@@ -179,7 +179,7 @@ class Scope:
     uses: list[Import] = field(default_factory=lambda: [])
 
     # The names to which two USE statements of intrinsic modules give
-    # different procedures.
+    # different routines.
     ambiguous_imports: set[str] = field(default_factory=lambda: set())
 
     generics: dict[str, list[tuple[str, str]]] = field(
@@ -188,7 +188,9 @@ class Scope:
     issues: list[str] = field(default_factory=lambda: [])
 
     # What a module lets the scopes that use it see.
-    access: Access = field(default_factory=lambda: Access(True, {}))
+    access: Access = field(
+        default_factory=lambda: Access(public=True, named={})
+    )
 
     externals: set[str] = field(default_factory=lambda: set())
     procedure_arguments: set[str] = field(default_factory=lambda: set())
@@ -343,7 +345,7 @@ def list_use_sources(scope: Scope, name: str) -> tuple[Brought, ...] | None:
     ``resolver.list_brought_from`` lists them.
 
     Returns None where the imports of the name are ambiguous: two statements
-    list it for two names of modules, or for two procedures of intrinsic
+    list it for two names of modules, or for two routines of intrinsic
     modules.
     """
     if name in scope.ambiguous_imports:
@@ -360,14 +362,13 @@ class Lookup[Found]:
     """
     Finds what a name means in a scope, for one kind of thing that names mean.
 
-    The resolver decides which scope gives the name its meaning (see
-    ``resolver.Resolver.find_in_scope``); ``local`` gives what a scope declares
-    under a name.
-    A name that a scope declares nothing of this kind under, and that the
-    scope names, or that ``closed`` tells it gives another meaning, means
-    nothing of this kind.
-    Where neither the scope nor its USE statements name it, the name means
-    what the scope around means by it.
+    ``local`` gives what a scope declares under a name: a binding or a derived
+    type.
+    Where it gives nothing, the resolver decides which scope gives the name
+    its meaning (see ``resolver.Resolver.find_in_scope``): a module that the
+    scope uses, or one of the scopes around.
+    The name means nothing of this kind where ``closed`` tells that the scope
+    gives it another meaning, or where the scope names it as something else.
     ``visit`` is called with the depth of every lookup that is made.
     """
 
@@ -411,8 +412,9 @@ class Lookup[Found]:
         Find what a name, in lower case, means in a scope.
 
         Returns None where it means nothing of this kind, or what the sources
-        do not show. ``active`` holds the lookups that this one is part of,
-        each a scope, by identity, and a name.
+        do not show.
+        ``active`` holds the lookups that this one is part of, each a scope, by
+        identity, and a name.
         """
         if scope is None:
             return None

@@ -4,17 +4,22 @@ reader of **Named constants** and the frontend (``SourceEffects``) give one
 answer, the resolver's.
 """
 
+import gc
+import weakref
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
+from fparser.two.utils import walk
 
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.resident.result_functions import ResultFunctions
 from compiler.tests.resident_application_support import require_fortran
 
 # Modules that give `x` a value of their own: `used` shows it, `kept` keeps it
@@ -52,7 +57,7 @@ end module
 """
 
 
-class Meaning(NamedTuple):
+class Answers(NamedTuple):
     """What `x` means in `s`, as each of the three users answers."""
 
     # The module of the constant that `Names.locate` finds, "host" for the
@@ -66,7 +71,7 @@ class Meaning(NamedTuple):
     resource: str | None
 
 
-def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Meaning:
+def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Answers:
     """Ask the three users what `x` means in `host::s` of ``host``."""
     routine = next(
         item
@@ -83,16 +88,16 @@ def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Meaning:
     binding = analysis.variables.resolve(
         analysis.routines["host::s"].scope, "x"
     )
-    return Meaning(
+    return Answers(
         None if located is None else located.module or "host",
         value.get("x"),
         None if binding is None else binding.root,
     )
 
 
-HOSTS = Meaning("host", 1, "host::x")
-USED = Meaning("used", 2, "used::x")
-NOTHING_KNOWN = Meaning(None, None, None)
+HOSTS = Answers("host", 1, "host::x")
+USED = Answers("used", 2, "used::x")
+NOTHING_KNOWN = Answers(None, None, None)
 
 
 @pytest.mark.parametrize(
@@ -112,7 +117,7 @@ NOTHING_KNOWN = Meaning(None, None, None)
         ("use used, only: x\nuse used, only: z => x", USED),
         # PRIVATE and PUBLIC.
         ("use kept", HOSTS),
-        ("use listed", Meaning("listed", 5, "listed::x")),
+        ("use listed", Answers("listed", 5, "listed::x")),
         # An intrinsic module brings its own names alone.
         ("use iso_fortran_env", HOSTS),
         ("use, intrinsic :: iso_c_binding", HOSTS),
@@ -149,8 +154,13 @@ def test_name_of_inner_statement_hides_host_constant(tmp_path, statement):
 def test_routine_written_inside_hides_host_constant(tmp_path):
     host = HOST.format(statements="").replace(
         "v = x\nend subroutine",
-        "v = x()\ncontains\ninteger function x()\nx = 7\nend function\n"
-        "end subroutine",
+        dedent("""\
+            v = x()
+            contains
+            integer function x()
+            x = 7
+            end function
+            end subroutine"""),
     )
     assert _ask(tmp_path, host) == NOTHING_KNOWN
 
@@ -165,3 +175,85 @@ def test_preparation_refuses_module_that_two_sources_hold(tmp_path):
         ValueError, match=r"module used is held by .*first\.f90.*second\.f90"
     ):
         prepare(project, tmp_path / "prepared", fortran=fortran)
+
+
+# A generic name whose routine for REAL(8) changes a variable of its module.
+GENERIC = dedent("""\
+    module counting
+    implicit none
+    real(8) :: total = 0
+    interface f
+      module procedure f, f_counted
+    end interface
+    contains
+    real function f(x)
+      real, intent(in) :: x
+      f = 2 * x
+    end function
+    real(8) function f_counted(x)
+      real(8), intent(in) :: x
+      total = total + x
+      f_counted = total
+    end function
+    end module
+    """)
+
+GENERIC_USER = dedent("""\
+    module user
+    use counting
+    implicit none
+    contains
+    subroutine s(a, b)
+      real(8), intent(inout) :: a(:)
+      real(8), intent(in) :: b(:)
+      integer :: i
+      do i = 1, size(a)
+        a(i) = f(b(i))
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_generic_name_is_no_function_that_only_computes_its_result():
+    routine = next(
+        item
+        for item in list_procedures(parse_fortran(GENERIC_USER))
+        if item.qualified == "user::s"
+    )
+    statement = next(
+        node
+        for node in walk(routine.node)
+        if kind_of(node) == "Assignment_Stmt"
+    )
+    functions = ResultFunctions(routine, Modules(GENERIC_USER, [GENERIC]))
+    assert not functions.calls_only_results(statement, (), ())
+
+
+def test_name_that_namelist_lists_means_nothing_known(tmp_path):
+    # The group may read the variable of the module, or one of the routine.
+    host = HOST.replace("implicit none\n", "").format(
+        statements="use used\nnamelist /settings/ x"
+    )
+    routine = next(
+        item
+        for item in list_procedures(parse_fortran(host))
+        if item.qualified == "host::s"
+    )
+    names = Names(routine, Modules(host, [MODULES]))
+    assert names.find_entity("x") is None
+    assert _ask(tmp_path, host) == NOTHING_KNOWN
+
+
+def test_constants_keep_no_tree_of_routine_asked_about():
+    constants = collect_integer_constants([MODULES])
+    tree = parse_fortran_once(HOST.format(statements="use used"))
+    routine = next(
+        item for item in list_procedures(tree) if item.qualified == "host::s"
+    )
+    assert constants.find_values(routine)["x"] == 2
+
+    kept = weakref.ref(tree)
+    del tree, routine
+    gc.collect()
+    assert kept() is None

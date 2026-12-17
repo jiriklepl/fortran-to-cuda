@@ -22,12 +22,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
     UNKNOWN,
-    Brought,
     Declared,
     Import,
+    NodeCache,
+    Resolution,
     Resolver,
-    Table,
-    Unknown,
+    ScopeNames,
 )
 from compiler.frontend.syntax import (
     find_part,
@@ -38,7 +38,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
     require_part,
 )
-from compiler.frontend.uses import read_use_statement
+from compiler.frontend.uses import UseStatement, read_use_statement
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
@@ -251,7 +251,7 @@ class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
 
-    Each name that the scope names (see ``resolver.Table``) is among its
+    Each name that the scope names (see ``resolver.ScopeNames``) is among its
     variables.
     A variable that a statement other than its type declaration shapes or
     stores is None: nothing is told of it.
@@ -278,7 +278,7 @@ class _Scope(NamedTuple):
 
     # The names that a statement other than a type declaration or a DIMENSION
     # statement gives an attribute, a value or storage (see
-    # ``resolver.Table``).
+    # ``resolver.ScopeNames``).
     attributed: frozenset[str]
 
 
@@ -388,24 +388,24 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
     return found
 
 
-def _read_scope(node: Base, table: Table) -> _Scope:
+def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
-    Read what a module, a routine or a BLOCK construct declares and brings,
-    of the names that ``table`` says it names.
+    Read what a module, a routine or a BLOCK construct declares and brings, of
+    the ``names`` that it names.
     """
     declared = read_declarations(node)
     elsewhere = _read_elsewhere(node)
     return _Scope(
         {
-            **dict.fromkeys(table.named),
+            **dict.fromkeys(names.named),
             **declared,
             **{
                 name: _join_elsewhere(declared.get(name), given)
                 for name, given in elsewhere.items()
             },
-            **dict.fromkeys(table.not_variables),
+            **dict.fromkeys(names.not_variables),
         },
-        table.imports,
+        names.imports,
         read_derived_types(node),
         read_module_name(node) if kind_of(node) == "Module" else None,
         frozenset(
@@ -421,7 +421,7 @@ def _read_scope(node: Base, table: Table) -> _Scope:
             }
         ),
         {name: declaration.dtype for name, declaration in declared.items()},
-        table.attributed,
+        names.attributed,
     )
 
 
@@ -438,9 +438,10 @@ class Modules:
         # The source at hand and the others: each holds modules of its own.
         self.resolver = Resolver.read((own, *others))
 
-        # What each scope declares and brings, by its ``id``, with the node
-        # that keeps the ``id`` its own.
-        self._scopes: dict[int, tuple[Base, _Scope]] = {}
+        # What each scope declares and brings.
+        self._scopes = NodeCache(
+            lambda node: _read_scope(node, self.resolver.find_scope_names(node))
+        )
 
         # Whether each routine, by its node, and each module, by its name, the
         # nature of its USE statement and whether it is accessible, may give an
@@ -457,59 +458,22 @@ class Modules:
         return self.resolver.find_module(module)
 
     def read_scope(self, node: Base) -> _Scope:
-        """Read what a scope declares and brings, the first time it is asked."""
-        if id(node) not in self._scopes:
-            self._scopes[id(node)] = (
-                node,
-                _read_scope(node, self.resolver.read_table(node)),
-            )
-        return self._scopes[id(node)][1]
+        """Read what a scope declares and brings."""
+        return self._scopes.read(node)
 
     def read_declaring(self, found: Declared) -> _Scope:
         """
-        Read what the scope that the resolver found names a name declares and
-        brings.
+        Read what the scope declares and brings where the resolver found a
+        name declared.
         """
-        if found.node is not None:
-            return self.read_scope(found.node)
-
-        node = self.find_module(found.module or "")
+        node = (
+            found.node
+            if found.node is not None
+            else self.find_module(found.module or "")
+        )
         if node is None:
             raise ValueError(f"Expected a source to hold {found.module}")
         return self.read_scope(node)
-
-    def read_module(self, module: str) -> _Scope | None:
-        """
-        Read what ``module`` declares and brings.
-
-        Returns None for a module that no source of the project holds.
-        """
-        node = self.find_module(module)
-        return None if node is None else self.read_scope(node)
-
-    def find_used(self, module: str, nature: str) -> Base | None:
-        """
-        Find the node of the module of the sources that a USE statement means
-        (see ``resolver.Resolver.find_used``).
-        """
-        return self.resolver.find_used(module, nature)
-
-    def read_used(self, brought: Brought) -> _Scope | None:
-        """
-        Read the module of the sources that a USE statement brings a name from
-        (see ``read_module``).
-
-        Returns None where ``find_used`` finds no module.
-        """
-        node = self.find_used(brought.module, brought.nature)
-        return None if node is None else self.read_scope(node)
-
-    def shows(self, module: str, name: str) -> bool:
-        """
-        Tell whether ``module``, one that the sources hold, lets the scopes that
-        use it see ``name``.
-        """
-        return self.resolver.shows(module, name)
 
     def may_redefine(self, routine: Procedure) -> bool:
         """
@@ -549,11 +513,7 @@ class Modules:
                 statement = read_use_statement(item)
                 only = statement.only
                 if (accessible and only and _REDEFINING.search(str(item))) or (
-                    self._module_redefines(
-                        statement.module,
-                        statement.nature,
-                        accessible and not only,
-                    )
+                    self._module_redefines(statement, accessible and not only)
                 ):
                     return True
             elif kind == "Final_Binding" or (
@@ -566,27 +526,23 @@ class Modules:
                 return True
         return False
 
-    def _module_redefines(
-        self, module: str, nature: str, accessible: bool
-    ) -> bool:
+    def _module_redefines(self, used: UseStatement, accessible: bool) -> bool:
         """
-        Tell whether a module gives an operator, assignment or finalization a
-        routine.
-
-        ``nature`` is that of the USE statement (see ``Import``).
+        Tell whether the module of a USE statement gives an operator, an
+        assignment or a finalization a routine.
         """
 
         def read_redefines() -> bool:
-            node = self.find_used(module, nature)
+            node = self.resolver.find_used(used)
             if node is None:
-                return self.resolver.may_bring_any_name(module, nature)
+                return self.resolver.may_bring_any_name(used)
 
             return self._redefines(node, accessible)
 
         # A module that uses itself, on the way, is taken to.
         return compute_once(
             self._modules_redefining,
-            (module, nature, accessible),
+            (used.module, used.nature, accessible),
             provisional=True,
             compute=read_redefines,
         )
@@ -614,7 +570,7 @@ class Modules:
             return None
         return Entity(found.module, found.name)
 
-    def find_declared[Offered: (Declaration, DerivedType)](
+    def read_meaning[Offered: (Declaration, DerivedType)](
         self,
         found: Declared,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
@@ -645,7 +601,7 @@ class Modules:
         found = self.resolver.find_within(module, name)
         if not isinstance(found, Declared):
             return None
-        return self.find_declared(found, table)
+        return self.read_meaning(found, table)
 
     def locate_within(self, module: str, name: str) -> Located | None:
         """
@@ -668,7 +624,7 @@ class Modules:
             return None
         if (
             found.module == module
-            and self.find_declared(found, lambda offer: offer.variables) is None
+            and self.read_meaning(found, lambda offer: offer.variables) is None
         ):
             return None
         return Entity(found.module, found.name)
@@ -792,8 +748,8 @@ class Names:
         if self.find(name) is None:
             return None
 
-        found = self.modules.resolver.find_meaning(self.chain, name)
-        if not isinstance(found, Declared):
+        found = self._find_declared(name)
+        if found is None:
             return None
 
         # The scope that declares the variable: a module, or a routine.
@@ -849,10 +805,10 @@ class Names:
         ``table`` gives the variables or the derived types of a scope.
         Returns None if unknown.
         """
-        found = self.modules.resolver.find_meaning(self.chain, name)
-        if not isinstance(found, Declared):
-            return None
-        return self.modules.find_declared(found, table)
+        found = self._find_declared(name)
+        return (
+            None if found is None else self.modules.read_meaning(found, table)
+        )
 
     def find_named(self, name: str) -> Named | None:
         """
@@ -871,6 +827,13 @@ class Names:
             self.modules.resolver.find_meaning(self.chain, name)
         )
 
+    def _find_declared(self, name: str) -> Declared | None:
+        """
+        Find where the routine's ``name`` is declared (see
+        ``resolver.Resolver.find_declared``).
+        """
+        return self.modules.resolver.find_declared(self.chain, name)
+
     def find_named_in(self, block: Base, name: str) -> Named | None:
         """
         Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
@@ -880,7 +843,7 @@ class Names:
             self.modules.resolver.find_in_scope(block, name)
         )
 
-    def _read_named(self, found: Declared | Unknown | None) -> Named | None:
+    def _read_named(self, found: Resolution) -> Named | None:
         """
         Read what a scope makes the name that the resolver found it names: its
         type declaration, and whether it is an array.
@@ -904,13 +867,11 @@ class Names:
         """
         Find the ``Entity`` that ``name`` stands for, as ``locate`` finds it.
 
-        Two names of one variable find the same (see ``Modules.find_origin``).
+        Two names of one variable find the same.
         Returns None where the sources do not show what the name is.
         """
-        found = self.modules.resolver.find_meaning(self.chain, name.lower())
-        if not isinstance(found, Declared):
-            return None
-        return Entity(found.module, found.name)
+        found = self._find_declared(name.lower())
+        return None if found is None else Entity(found.module, found.name)
 
     def locate_reference(self, reference: Base) -> Located | None:
         """

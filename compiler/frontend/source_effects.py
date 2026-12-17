@@ -51,7 +51,6 @@ from compiler.frontend.uses import (
     IEEE_MODULES,
     IEEE_NAMES,
     UseStatement,
-    is_intrinsic_module,
     read_use_statement,
 )
 from compiler.ir import CompilationError, SourceLocation
@@ -770,8 +769,8 @@ class SourceEffects:
         issues: list[str] = []
         scope.uses = [
             item
-            for item in self.resolver.read_table(scope.node).imports
-            if not self._means_intrinsic_module(item.module, item.nature)
+            for item in self.resolver.find_scope_names(scope.node).imports
+            if not self.resolver.means_intrinsic_module(item)
         ]
         scope.access = read_access(scope.node)
         for node in list_children(spec):
@@ -805,26 +804,16 @@ class SourceEffects:
         register_types(scope, spec)
         return issues
 
-    def _means_intrinsic_module(self, module: str, nature: str) -> bool:
-        """
-        Tell whether a USE statement of ``module`` means an intrinsic module
-        of the standard, not one that a source holds (see
-        ``uses.is_intrinsic_module``).
-        """
-        return self.resolver.find_used(module, nature) is None and (
-            is_intrinsic_module(module, nature)
-        )
-
     def _register_intrinsic_use(self, scope: Scope, use: UseStatement) -> None:
         """
-        Register the procedures that a USE statement of an IEEE module brings
+        Register the routines that a USE statement of an IEEE module brings
         into a scope.
 
         What the USE statement of any other module brings, the resolver
         answers (see ``Scope.uses``).
         """
-        if use.module not in _IEEE_USED or not self._means_intrinsic_module(
-            use.module, use.nature
+        if use.module not in _IEEE_USED or not (
+            self.resolver.means_intrinsic_module(use)
         ):
             return
 
@@ -1006,6 +995,12 @@ class SourceEffects:
         if name in scope.generics:
             return [m + "::" + p for m, p in scope.generics[name]]
 
+        # A name that the scope names as nothing above, such as an array that
+        # only a DIMENSION statement declares, means no routine that is known.
+        names = self.resolver.find_scope_names(scope.node)
+        if name in names.named or name in names.attached:
+            return []
+
         sources = list_use_sources(scope, name)
         if sources is None:
             return []
@@ -1014,9 +1009,8 @@ class SourceEffects:
         for brought in sources:
             module, remote = brought.module, brought.original_name
             if module not in self.modules:
-                if any(
-                    not item.only and item.module == module
-                    for item in scope.uses
+                if not brought.listed and self.resolver.may_bring_any_name(
+                    brought
                 ):
                     return []
 
@@ -1034,6 +1028,8 @@ class SourceEffects:
 
         if found:
             return sorted(set(found))
+        if names.includes:
+            return []
 
         if scope.parent is not None:
             return self._list_candidates(scope.parent, name, visited | {key})
@@ -1068,8 +1064,7 @@ class SourceEffects:
         # SUM/SIZE/etc. was invoked.
         while scope is not None:
             if any(
-                not item.only
-                and self.resolver.may_bring_any_name(item.module, item.nature)
+                not item.only and self.resolver.may_bring_any_name(item)
                 for item in scope.uses
             ):
                 return True

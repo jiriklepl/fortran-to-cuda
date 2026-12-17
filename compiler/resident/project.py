@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
-from compiler.frontend.resolver import list_held_modules
+from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import (
     lower_array_statements,
@@ -1717,10 +1717,7 @@ def _refuse_modules_held_twice(texts: Mapping[Path, str]) -> None:
 
     Raises ``ValueError`` naming the module and the sources.
     """
-    holding: dict[str, list[Path]] = {}
-    for original, text in texts.items():
-        for module in list_held_modules(text):
-            holding.setdefault(module, []).append(original)
+    holding = map_held_modules(texts)
     for module, held in holding.items():
         if len(held) > 1:
             raise ValueError(

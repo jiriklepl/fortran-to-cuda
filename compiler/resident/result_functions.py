@@ -34,12 +34,12 @@ shows, nothing is taken for a result (see ``names.Modules.may_redefine``).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.resolver import Declared, Meaning
+from compiler.frontend.resolver import Declared, Resolution
 from compiler.frontend.syntax import (
     find_part,
     get_result_name,
@@ -312,30 +312,37 @@ class ResultFunctions:
         key = (id(caller.node), name)
         if key not in self._found:
             chain = (caller.node, *caller.hosts)
-            self._found[key] = self._hold(
-                self.modules.resolver.find_meaning(chain, name), caller
+            self._found[key] = self._find_held(
+                self.modules.resolver.find_meaning(chain, name),
+                caller.qualified,
+                chain,
             )
         return self._found[key]
 
-    def _hold(self, found: Meaning, caller: Procedure) -> _Held | None:
+    def _find_held(
+        self, found: Resolution, caller: str, chain: Sequence[Base]
+    ) -> _Held | None:
         """
-        Find what the scope that the resolver found holds under the name: a
+        Find what the scope that the resolver found holds under a name: a
         function written in it, or something else.
 
-        A function written in one of the scopes of ``caller`` sees them; one of
-        a module sees its module.
+        ``chain`` holds the scopes of the routine ``caller``, innermost first.
+        A function written in one of them sees them; one of a module sees its
+        module.
+        A generic name may mean any of its routines: it holds no one function.
         Returns None where the resolver found no scope.
         """
         if not isinstance(found, Declared):
             return None if found is None else _Held(None)
+        if self.modules.resolver.is_generic(found):
+            return _Held(None)
 
         if found.node is not None:
-            chain = (caller.node, *caller.hosts)
             index = next(
                 index for index, node in enumerate(chain) if node is found.node
             )
             scopes = chain[index:]
-            qualified = f"{caller.qualified}::{found.name}"
+            qualified = f"{caller}::{found.name}"
 
             # Written in the routine itself, or in one written inside it.
             inside = any(item is self.scope.node for item in scopes)

@@ -22,11 +22,16 @@ the names of ``faces::apply`` have the values ``{"inlet": 4, "wall": 2}``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 from fparser.two.utils import Base
 
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import (
+    NodeCache,
+    Resolver,
+    list_listed_names,
+    list_whole_uses,
+)
 from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.procedures import (
     Procedure,
@@ -84,47 +89,61 @@ class IntegerConstants:
     def __init__(self, resolver: Resolver):
         self.resolver = resolver
 
-        # The values that each module declares, by its name.
-        self._values: dict[str, _Values] = {}
+        # The values that each module declares, by its name, and those of the
+        # other scopes asked about last.
+        self._module_values: dict[str, _Values] = {}
+        self._scope_values = NodeCache(_read_values)
 
     def find_values(self, routine: Procedure) -> Mapping[str, int]:
         """
         Find the value of each integer named constant that a routine sees, by
         lower-case name.
 
-        A name means what the resolver says (see
-        ``resolver.Resolver.find_meaning``), and has the value of its integer
-        named constant there.
+        A name means what ``resolver.Resolver.find_meaning`` says, and has the
+        value of its integer named constant there.
         A name whose value is not known stands for no constant, and hides the
         name of an outer scope all the same: a variable, a constant whose value
         is no literal, a name that two USE statements bring from two entities,
         one that a module which no source holds may bring, or one that an
         included file may declare.
         """
-        return _SeenValues(self, routine)
+        return _SeenValues(self, (routine.node, *routine.hosts))
 
-    def read_module_values(self, module: str) -> _Values:
+    def find_value(self, chain: Sequence[Base], name: str) -> int | None:
         """
-        Read the value of each name that ``module`` declares by a type
-        declaration (see ``_read_values``).
+        Find the value of the integer named constant that the lower-case
+        ``name`` means in the first scope of ``chain``, which the scopes after
+        it hold (see ``resolver.Resolver.find_meaning``).
+
+        Returns None where it means none, or one whose value is no integer
+        literal.
         """
-        if module not in self._values:
+        found = self.resolver.find_declared(chain, name)
+        if found is None:
+            return None
+        if found.node is not None:
+            return self._scope_values.read(found.node).get(found.name)
+
+        module = found.module or ""
+        if module not in self._module_values:
             node = self.resolver.find_module(module)
-            self._values[module] = {} if node is None else _read_values(node)
-        return self._values[module]
+            self._module_values[module] = (
+                {} if node is None else _read_values(node)
+            )
+        return self._module_values[module].get(found.name)
 
-    def list_seen(self, routine: Procedure) -> Iterator[str]:
+    def list_seen(self, chain: Sequence[Base]) -> Iterator[str]:
         """
-        List the names that a routine may see a constant by: those that its
-        scopes name, and those that their USE statements may bring.
+        List the names that the first scope of ``chain`` may see a constant by:
+        those that the scopes name, and those that their USE statements may
+        bring.
         """
-        for node in (routine.node, *routine.hosts):
-            table = self.resolver.read_table(node)
-            yield from table.named
-            for statement in table.imports:
-                yield from statement.names
-                if not statement.only:
-                    yield from self.resolver.list_offered(statement.module)
+        for node in chain:
+            names = self.resolver.find_scope_names(node)
+            yield from names.named
+            yield from list_listed_names(names.imports)
+            for module in list_whole_uses(names.imports):
+                yield from self.resolver.list_offered(module)
 
 
 class _SeenValues(Mapping[str, int]):
@@ -133,47 +152,25 @@ class _SeenValues(Mapping[str, int]):
     when it is asked for.
     """
 
-    def __init__(self, constants: IntegerConstants, routine: Procedure):
-        self._constants, self._routine = constants, routine
-        self._chain = (routine.node, *routine.hosts)
+    def __init__(self, constants: IntegerConstants, chain: Sequence[Base]):
+        # The routine, then the scopes that hold it.
+        self._constants, self._chain = constants, chain
 
-        # The values of the names asked for, and those that each scope of the
-        # routine declares, by the ``id`` of its node.
         self._found: dict[str, int | None] = {}
-        self._declared: dict[int, _Values] = {}
 
     def __getitem__(self, name: str) -> int:
         if name not in self._found:
-            self._found[name] = self._find_value(name)
+            self._found[name] = self._constants.find_value(self._chain, name)
 
         value = self._found[name]
         if value is None:
             raise KeyError(name)
         return value
 
-    def _find_value(self, name: str) -> int | None:
-        """
-        Find the value of the integer named constant that the lower-case
-        ``name`` means; None where it means none, or one whose value is no
-        integer literal.
-        """
-        found = self._constants.resolver.find_meaning(self._chain, name)
-        if not isinstance(found, Declared):
-            return None
-        if found.node is None:
-            return self._constants.read_module_values(found.module or "").get(
-                found.name
-            )
-
-        key = id(found.node)
-        if key not in self._declared:
-            self._declared[key] = _read_values(found.node)
-        return self._declared[key].get(found.name)
-
     def __iter__(self) -> Iterator[str]:
         return (
             name
-            for name in dict.fromkeys(self._constants.list_seen(self._routine))
+            for name in dict.fromkeys(self._constants.list_seen(self._chain))
             if name in self
         )
 
@@ -188,7 +185,8 @@ NO_CONSTANTS = IntegerConstants(Resolver(lambda module: None))
 
 def collect_integer_constants(texts: Iterable[str]) -> IntegerConstants:
     """
-    Collect the integer named constants of the modules in ``texts``, and what
-    the modules bring from each other by USE statements.
+    Make the reader of the integer named constants of the modules in
+    ``texts``, which reads a module when a routine first asks for a name of
+    it.
     """
-    return IntegerConstants(Resolver.read(list(texts)))
+    return IntegerConstants(Resolver.read(texts))

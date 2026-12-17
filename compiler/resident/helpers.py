@@ -105,9 +105,8 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
-    Declared,
     Resolver,
-    list_held_modules,
+    map_held_modules,
     read_imports,
 )
 from compiler.frontend.syntax import (
@@ -2601,6 +2600,13 @@ class _Definition[Source: Hashable](NamedTuple):
     module: str
 
 
+class _Resolved(NamedTuple):
+    """The resolver of texts, and the texts as they were when it was made."""
+
+    texts: list[str]
+    resolver: Resolver
+
+
 class _Elsewhere[Source: Hashable]:
     """
     The module procedures that the names of a project's procedures mean where
@@ -2612,15 +2618,16 @@ class _Elsewhere[Source: Hashable]:
 
     def __init__(self, texts: Mapping[Source, str]) -> None:
         self.texts = texts
-        self.modules: dict[str, Source] = {}
-        for source, text in texts.items():
-            for module in list_held_modules(text):
-                self.modules.setdefault(module, source)
+
+        # The source that holds each module: one, as a preparation checks.
+        self.modules = {
+            module: sources[0]
+            for module, sources in map_held_modules(texts).items()
+        }
+
         self._procedures: dict[str, dict[str, Procedure]] = {}
         self._declared: dict[tuple[str, str], bool] = {}
-
-        # The resolver of the texts as they were when it was made.
-        self._resolved: tuple[list[str], Resolver] | None = None
+        self._resolved: _Resolved | None = None
 
     def _read_resolver(self) -> Resolver:
         """
@@ -2629,10 +2636,10 @@ class _Elsewhere[Source: Hashable]:
         texts = list(self.texts.values())
         if self._resolved is None or any(
             text is not kept
-            for text, kept in zip(texts, self._resolved[0], strict=True)
+            for text, kept in zip(texts, self._resolved.texts, strict=True)
         ):
-            self._resolved = texts, Resolver.read(texts)
-        return self._resolved[1]
+            self._resolved = _Resolved(texts, Resolver.read(texts))
+        return self._resolved.resolver
 
     def _find_procedure(
         self, source: Source, qualified: str
@@ -2675,15 +2682,15 @@ class _Elsewhere[Source: Hashable]:
         ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
         source that holds ``module walls``.
 
-        Returns None where the name means no procedure of a module (see
+        Returns None where the name means no routine of a module (see
         ``resolver.Resolver.find_meaning``): the scope or one of its hosts
         names it, or their USE statements bring something else, or what the
         sources do not show.
         """
-        found = self._read_resolver().find_meaning(
+        found = self._read_resolver().find_declared(
             (scope.node, *scope.hosts), name
         )
-        if not isinstance(found, Declared) or found.module is None:
+        if found is None or found.module is None:
             return None
 
         source = self.modules[found.module]
