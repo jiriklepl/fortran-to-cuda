@@ -237,6 +237,41 @@ def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
 
 
 @pytest.mark.native
+def test_a_failed_batch_whose_wait_fails_fails_the_context(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    arrays = [register(scope, identity) for identity in (1, 2)]
+    for _, handle in arrays:
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
+        pointer[0] += 100
+        scope.gpu_end(handle)
+
+    # The second download cannot be planned, and the wait for the first fails.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
+    bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
+    assert begin(scope, bindings) == 6
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
+
+    first = arrays[0][1]
+    overwrite = make_access(flags=6)
+    assert (
+        acquisition.fort_scope_host_begin(
+            scope.handle, first, c.byref(overwrite)
+        )
+        == 6
+    )
+    assert begin(scope, bindings) == 6
+    assert acquisition.fort_scope_close(scope.handle) == 6
+
+
+@pytest.mark.native
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize(
     "failure", ["stale", "effects", "undefined", "duplicate"]
