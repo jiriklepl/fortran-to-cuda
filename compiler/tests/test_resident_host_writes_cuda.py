@@ -15,6 +15,7 @@ from compiler.tests.test_resident_host_writes import (
     FIELD_WRITES,
     GASES,
     REACHING,
+    UNNAMED_CALLS,
     WALLS,
     write_host_writes,
 )
@@ -72,6 +73,24 @@ def test_index_array_set_through_associate_name_reaches_check(
     # As for the call that sets the array: the second check finds that points
     # 4 and 5 add to one cell.
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+
+
+@pytest.mark.parametrize(
+    ("statement", "declarations"),
+    UNNAMED_CALLS.values(),
+    ids=list(UNNAMED_CALLS),
+)
+def test_index_array_set_by_unnamed_call_reaches_check(
+    tmp_path, statement, declarations
+):
+    device, native = build_and_run(
+        tmp_path,
+        WALLS,
+        write_host_writes(statement, "add_a", declarations),
+        *ENTRIES,
+    )
+    assert "va(8), va(10):      3.0     1.0" in native.output
+    assert device.output == native.output
 
 
 # Allocatable arrays, which an associate name of each stands for.

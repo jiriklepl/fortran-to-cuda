@@ -119,6 +119,15 @@ ASSOCIATED_INDICES = {
     "section": "associate (q => xis(2:6))\nq(4) = q(3)\nend associate",
 }
 
+# Host statements that run ``set_xis``, which sets ``xis(5)`` to ``xis(4)``,
+# through a procedure pointer.
+UNNAMED_CALLS = {
+    "procedure pointer": (
+        "pp => set_xis\ncall pp()",
+        "procedure(set_xis), pointer :: pp => null()",
+    ),
+}
+
 # A function of another module reads an element field that an entry changes,
 # under a USE of its own, in a host loop of a selected routine: the PRINT keeps
 # the loop on the host.
@@ -317,6 +326,20 @@ def test_statement_through_associate_name_of_hidden_array_publishes(tmp_path):
     )[1]
     assert "call resident%publish()" in inside
     assert "xis" not in inside.split("\n", 1)[1]
+
+
+def test_call_through_procedure_pointer_publishes(tmp_path):
+    statement, declarations = UNNAMED_CALLS["procedure pointer"]
+    text = prepare_program(
+        tmp_path,
+        WALLS,
+        write_host_writes(statement, "add_a", declarations),
+        ENTRIES,
+    )
+
+    # The routine cannot be told: every value comes back, and the domain lets
+    # go of its copies.
+    assert "call resident%publish()" in find_access(text, "call pp()", "add_a")
 
 
 def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):

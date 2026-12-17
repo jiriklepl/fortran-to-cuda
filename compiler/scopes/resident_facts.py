@@ -111,6 +111,14 @@ class ExportFacts:
         return _collect_bound_procedures(self.analysis)
 
     @cached_property
+    def procedure_pointers(self) -> set[str]:
+        """
+        List the names of the procedure pointers of the sources
+        (``_collect_procedure_pointers``).
+        """
+        return _collect_procedure_pointers(self.analysis)
+
+    @cached_property
     def procedure_names(self) -> set[str]:
         """
         List the last names of all procedures of the sources.
@@ -124,6 +132,31 @@ class ExportFacts:
                 *self.analysis.numerical_helpers,
             )
         }
+
+
+def _collect_procedure_pointers(analysis: SourceEffects) -> set[str]:
+    """
+    Collect the names of the procedure pointers that the sources declare.
+
+    ``procedure(step), pointer :: advance => null()`` declares ``advance``.
+    """
+    return {
+        str(
+            entity.items[0] if kind_of(entity) == "Proc_Decl" else entity
+        ).lower()
+        for scope in (
+            *analysis.modules.values(),
+            *(routine.scope for routine in analysis.routines.values()),
+        )
+        for declaration in walk(scope.node)
+        if kind_of(declaration) == "Procedure_Declaration_Stmt"
+        and "pointer"
+        in {
+            str(attribute).lower()
+            for attribute in list_children(declaration.items[1])
+        }
+        for entity in list_children(declaration.items[2])
+    }
 
 
 def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:

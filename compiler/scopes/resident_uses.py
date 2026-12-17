@@ -751,6 +751,15 @@ class _ArrayUses:
                 self.calls.add(candidates[0])
                 self.note_whole_arguments(reference.items[1], candidates[0])
                 self.note_written_arguments(candidates[0], reference.items[1])
+            elif (
+                not candidates
+                and str(reference.items[0]).lower()
+                in self.facts.procedure_pointers
+                and analysis._find_binding(scope, reference.items[0]) is None
+            ):
+                # A function that a procedure pointer points at, which cannot
+                # be told.
+                self.calls.update((UNRESOLVED, OPAQUE))
 
     def note_writes_in(self, node: Base) -> None:
         """Note the arrays that ``node`` assigns, reads into and deallocates."""

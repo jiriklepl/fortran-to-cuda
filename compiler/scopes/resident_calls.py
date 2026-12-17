@@ -99,12 +99,14 @@ def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     Tell whether a call that did not resolve may still reach a procedure of
     the sources.
 
-    A dummy procedure may be any of them. Another name is one of them only if
-    the sources define a procedure of that name; else it is an intrinsic or a
-    library's, which sees no array it is not handed.
+    A dummy procedure may be any of them, and so may a procedure pointer.
+    Another name is one of them only if the sources define a procedure of that
+    name; else it is an intrinsic or a library's, which sees no array it is
+    not handed.
     """
     return (
         name in routine.scope.procedure_arguments
+        or name in facts.procedure_pointers
         or name in facts.procedure_names
     )
 
