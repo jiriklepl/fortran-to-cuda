@@ -18,6 +18,8 @@ from compiler.tests.resident_application_support import (
     UNITS,
     find_fortran_compiler,
     make_box_project,
+    read_compiler_report,
+    read_entry_source,
     require_fortran,
 )
 
@@ -1125,9 +1127,7 @@ def prepare_march(tmp_path, more=""):
 def read_execution_plans(prepared):
     """Read the execution plan of each entry from its compiler report."""
     return [
-        json.loads((Path(entry) / "compiler-report.json").read_text())[
-            "execution_plan"
-        ]
+        read_compiler_report(entry)["execution_plan"]
         for entry in prepared["entries"]
     ]
 
@@ -1461,12 +1461,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
             fortran=require_fortran(),
         )
         summary = result["selection"]
-        return summary, [
-            json.loads((Path(entry) / "compiler-report.json").read_text())[
-                "execution_plan"
-            ]
-            for entry in result["entries"]
-        ]
+        return summary, read_execution_plans(result)
 
     # Each element of x sums over j: the loop over i is parallel, the one over j
     # runs in each of its iterations.
@@ -2844,7 +2839,7 @@ end module
     # given values where an iteration starts.
     # An iteration is one of both loops over the grid: set between them, the
     # values would make the inner loop wait for the point before.
-    entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
+    entry_source = read_entry_source(result["entries"][0])
     order = [
         "DO j = 1, n",
         "DO i = 1, n",
@@ -2852,13 +2847,11 @@ end module
         "b(2,2) = 0",
         "a(1, 1) = ",
     ]
-    assert [entry.index(item) for item in order] == sorted(
-        entry.index(item) for item in order
+    assert [entry_source.index(item) for item in order] == sorted(
+        entry_source.index(item) for item in order
     )
 
-    plan = json.loads(
-        (Path(result["entries"][0]) / "compiler-report.json").read_text()
-    )["execution_plan"]
+    (plan,) = read_execution_plans(result)
     assert (
         "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0\n"
         in plan

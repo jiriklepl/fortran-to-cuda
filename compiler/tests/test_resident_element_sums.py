@@ -3,8 +3,6 @@ A nest that sums into array elements in a free order sums one iteration of its
 outer loops at a time first.
 """
 
-import json
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -13,6 +11,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_element_sums
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    read_compiler_report,
     require_fortran,
 )
 from compiler.tests.resident_element_sums_support import SUMS
@@ -217,9 +216,7 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
         }
     ]
 
-    plan = json.loads(
-        (Path(prepared["entries"][0]) / "compiler-report.json").read_text()
-    )["execution_plan"]
+    plan = read_compiler_report(prepared["entries"][0])["execution_plan"]
 
     # The nest with its innermost loop inside each iteration, the partial sum of
     # which it sets to zero first (the two nests are fused), and the sums of
