@@ -31,7 +31,6 @@ from compiler.frontend.syntax import (
 from compiler.scopes.numerical import ARRAY_INQUIRIES
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
-    EntryRegion,
     IndexRequirement,
     RegionRecord,
     ResourceRecord,
@@ -176,14 +175,14 @@ def list_indirect_writes(
       they write or read it through reads: an index array, or an array or a
       field that the condition or a DO statement of the check reads. The check
       runs before the nests, so it would certify the index values from before
-      them (see ``_may_change``);
+      them (see ``_may_change``). A write by another entry, by host code or
+      through the runtime's device access the check notices: its answer is
+      kept on the write versions of the arrays it reads;
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
       reaches it (see ``_find_reach``).
-
-    ``refuse_stale_read_checks`` refuses more of them across the preparation.
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
@@ -517,71 +516,6 @@ def list_indirect_writes(
         if root not in refused
         for requirement in found[root]
     ]
-
-
-def refuse_stale_read_checks(
-    regions: Iterable[EntryRegion], writers: Iterable[EntryRegion]
-) -> None:
-    """
-    Refuse the requirements of the arrays that entries also read through index
-    values, where their check may keep an answer that no longer holds.
-
-    The entry makes one check for all its arrays, and makes it again after a
-    host access that announces a change of an array or field that the entry
-    binds. So an entry keeps the requirements of the arrays that it also reads
-    only where it binds every array and field that the check reads index
-    values from, and where none of them may be:
-
-    - what an entry of ``writers`` writes (see ``_may_share_storage``);
-    - what a pointer is associated with (see ``_Storage.pointed``): no host
-      access announces a change through a pointer.
-
-    A host statement that changes index values without a host access is not
-    seen here: the check keeps its answer past it.
-    """
-    # What the writers write, as storage.
-    written_storage = [
-        _read_storage(resource, writer["resources"])
-        for writer in writers
-        for resource in writer["written_resources"]
-    ]
-
-    for region in regions:
-        requirements = region["injective"]
-        with_reads = {
-            requirement["resource"]
-            for requirement in requirements
-            if requirement.get("read_only")
-        }
-
-        # The arrays and fields that the entry binds, and those of them whose
-        # every change the check notices.
-        bound = {
-            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
-        }
-        noticed: set[str] = set()
-        for resource in bound:
-            storage = _read_storage(resource, region["resources"])
-            if not storage.pointed and not any(
-                _may_share_storage(storage, other) for other in written_storage
-            ):
-                noticed.add(resource)
-
-        # The entry has one check, whose answer it keeps for all its arrays.
-        refused = (
-            with_reads
-            if any(
-                not noticed.issuperset(requirement["index_resources"])
-                for requirement in requirements
-            )
-            else set()
-        )
-
-        region["injective"] = [
-            requirement
-            for requirement in requirements
-            if requirement["resource"] not in refused
-        ]
 
 
 class _Storage(NamedTuple):
