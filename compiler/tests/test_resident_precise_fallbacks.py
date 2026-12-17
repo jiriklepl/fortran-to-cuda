@@ -175,7 +175,10 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
     _prepared, text = objects
     for statement in ("    pts(2)%x = 0", "      pts = saved"):
         access = find_access_before(text, statement)
-        assert "call resident%host_objects(.true., c_loc(pts), &\n" in access
+        assert (
+            "if (size(pts,kind=c_size_t) > 0) call resident%host_objects(.true., c_loc(pts), &\n"
+            in access
+        )
         assert (
             "int(size(pts,kind=c_size_t)*(storage_size(pts)/8),c_size_t))"
             in access

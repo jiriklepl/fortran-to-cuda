@@ -108,7 +108,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     # it is one that can be.
     order = [
         f"if (fort_resident) fort_resident = associated({one})",
-        f"if (fort_resident) fort_resident = size({one}) > 0",
+        f"if (fort_resident) fort_resident = size({one},kind=c_size_t) > 0",
         f"if (fort_resident) fort_resident = is_contiguous({one})",
         dedent(f"""\
             resident%bind_field(c_loc({one}(lbound({one},1))%ustar), &

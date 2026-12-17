@@ -884,7 +884,7 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
         dedent("""\
             fort_resident = resident%active .and. ((SIZE(points)) >= (1))
                   if (fort_resident) fort_resident = allocated(points)
-                  if (fort_resident) fort_resident = size(points) > 0
+                  if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0
             """)
     ) in sense
 

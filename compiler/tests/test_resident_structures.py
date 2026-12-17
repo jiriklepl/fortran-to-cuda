@@ -419,7 +419,7 @@ resident%bind_field(c_loc(points(lbound(points,1))%flux), &
         for text in (
             "      fort_resident = resident%active .and. ((SIZE(points)) >= (1))\n",
             "      if (fort_resident) fort_resident = allocated(points)\n",
-            "      if (fort_resident) fort_resident = size(points) > 0\n",
+            "      if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0\n",
             "resident%bind_field(",
             "if (any(fort_checked /= [resident%generation, resident%changed([",
             "DO i = 1, SIZE(points)",
@@ -628,7 +628,7 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
         for text in (
             "      fort_resident = resident%active .and. ((n) >= (1))\n",
             "      if (fort_resident) fort_resident = allocated(points)\n",
-            "      if (fort_resident) fort_resident = size(points) > 0\n",
+            "      if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0\n",
             "resident%bind_field(",
         )
     ]
@@ -637,7 +637,7 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
     order = [
         handed.index(text)
         for text in (
-            "      fort_resident = resident%active .and. ((n) >= (1)) .and. size(objects) > 0\n",
+            "      fort_resident = resident%active .and. ((n) >= (1)) .and. size(objects,kind=c_size_t) > 0\n",
             "      if (fort_resident) fort_resident = is_contiguous(objects)\n",
             "resident%bind_field(",
         )

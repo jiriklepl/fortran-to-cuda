@@ -816,10 +816,12 @@ def _write_residency_conditions(
     structures = region.get("structures", ())
 
     # An empty array of derived type has no element whose fields could be bound.
+    # Its elements are counted in a wide kind: a default INTEGER counts 2**31
+    # of them as fewer than none, and 2**32 as none.
     code = [
         f"      {_RESIDENT} = {active}"
         + "".join(
-            f" .and. size({item['name']}) > 0"
+            f" .and. size({item['name']},kind=c_size_t) > 0"
             for item in structures
             if not item.get("exists")
         )
@@ -831,7 +833,7 @@ def _write_residency_conditions(
         if item.get("exists"):
             code += [
                 f"      if ({_RESIDENT}) {_RESIDENT} = {item['exists']}({item['name']})",
-                f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']}) > 0",
+                f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']},kind=c_size_t) > 0",
             ]
         if item.get("apart"):
             code.append(
@@ -1368,7 +1370,7 @@ def _write_objects_taken(
         dedent(f"""\
             if ({condition}) then
               if (is_contiguous({objects})) then
-                if (size({objects}) > 0) call resident%host_objects({flag}, c_loc({objects}), &
+                if (size({objects},kind=c_size_t) > 0) call resident%host_objects({flag}, c_loc({objects}), &
                   int(size({objects},kind=c_size_t)*(storage_size({objects})/{_BYTE}),c_size_t))
               else
                 call resident%host_objects({flag})
