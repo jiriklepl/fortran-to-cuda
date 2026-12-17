@@ -51,10 +51,12 @@ from compiler.ir.integers import (
     fits_integer,
     make_integer,
 )
+from compiler.ir.intrinsics import make_conversion
 from compiler.ir.nodes import walk_statements
 
 from . import effects
 from .proof import ParallelizationError
+from .semantics import check_expression_type
 
 # The first letters of the names in the relations of a region: of the axis of a
 # loop and of the term that orders its iterations, of an event, of an array, and
@@ -900,6 +902,9 @@ class _Scalars:
 
     # The expressions that scalars stand for, with the definitions before them
     # substituted.
+    # Each has the scalar type of its scalar: where an assignment converts the
+    # value, the expression converts it too.
+    # Where ``k = x`` sets an INTEGER from a REAL, ``k`` stands for ``int(x)``.
     definitions: dict[Symbol, Expr]
 
     # The scalars that have a value on every path to the statement.
@@ -1355,7 +1360,11 @@ class _EventModel:
         scalars.available.add(symbol)
         resolved = resolve_definitions(statement.value, scalars.definitions)
         scalars.drop_readers({symbol})
-        scalars.definitions[symbol] = resolved
+        scalars.definitions[symbol] = make_conversion(
+            resolved,
+            check_expression_type(statement.value, statement.location),
+            symbol.dtype,
+        )
 
         if symbol.dtype is ScalarType.INTEGER:
             value = self.convert_and_note_parameters(

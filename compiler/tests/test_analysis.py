@@ -9,7 +9,13 @@ from typing import NamedTuple
 import islpy as isl
 import pytest
 
-from compiler.analysis import build_execution_plan, find_ordered_conflicts
+from compiler.analysis import (
+    ParallelizationError,
+    build_execution_plan,
+    find_ordered_conflicts,
+)
+from compiler.driver.options import CompilerOptions
+from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import (
     ArrayAccess,
@@ -653,6 +659,120 @@ def test_square_certificate_collects_invariant_operand_parameters(tmp_path):
     )
     assert len(plan.regions) == 1
     assert "p2" in plan.regions[0].report.domain
+
+
+def lower_step(tmp_path, declarations, body, arguments="a"):
+    """
+    Lower the subroutine `step` of a module, which takes the arguments and
+    declares `integer, intent(inout) :: a(:)` and the declarations.
+    """
+    source = tmp_path / "step.f90"
+    source.write_text(f"""\
+module m
+implicit none
+contains
+subroutine step({arguments})
+integer, intent(inout) :: a(:)
+{declarations}
+{body}
+end subroutine
+end module
+""")
+    return lower_file(source, "step")
+
+
+def lower_square_through_r(tmp_path, dtype, r_value, k_value):
+    """
+    Lower a nest whose iterations write `a((k-16777215)*(k-16777215))`, where
+    `r` of the type `dtype` is `r_value` and `k` is `k_value`.
+
+    With `16777216 + i` for `r` and `r` for `k`, the iterations write `a(1)`
+    and `a(4)` where `r` is an INTEGER. A REAL(4) rounds `16777217` to
+    `16777216`, so both write `a(1)` where `r` is one.
+    """
+    return lower_step(
+        tmp_path,
+        f"integer :: i, k\n{dtype} :: r",
+        dedent(f"""\
+            do i = 0, 1
+            r = {r_value}
+            k = {k_value}
+            a((k-16777215)*(k-16777215)) = i
+            end do"""),
+    )
+
+
+def plan_at(function, level):
+    """
+    Plan the function alone where `level` is None, and else as preparing it at
+    that optimization level does.
+    """
+    if level is None:
+        return build_execution_plan(function)
+    return prepare_function(function, options=CompilerOptions(opt_level=level))[
+        1
+    ]
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+def test_square_through_integer_scalars_is_one_region(tmp_path, level):
+    function = lower_square_through_r(tmp_path, "integer", "16777216 + i", "r")
+    plan = plan_at(function, level)
+    assert len(plan.regions) == 1
+    assert not plan.regions[0].assumptions
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@pytest.mark.parametrize(
+    ("r_value", "k_value"),
+    [("16777216 + i", "r"), ("real(16777216 + i, 4)", "int(r)")],
+    ids=["by assignment", "by intrinsics"],
+)
+def test_square_through_real_scalar_keeps_rounding(
+    tmp_path, r_value, k_value, level
+):
+    function = lower_square_through_r(tmp_path, "real(4)", r_value, k_value)
+    with pytest.raises(ParallelizationError, match="WAW"):
+        plan_at(function, level)
+
+
+def lower_read_through_k(tmp_path, declarations, conversions):
+    """
+    Lower a nest whose iterations each set `a(i)` from `a(k)`, where the
+    statements `conversions` give `k` a value of the argument `n`.
+    """
+    return lower_step(
+        tmp_path,
+        f"integer, intent(in) :: n, m\ninteger :: i, k\n{declarations}",
+        f"do i = 1, m\n{conversions}\na(i) = a(k) + 1\nend do",
+        "a, n, m",
+    )
+
+
+@pytest.mark.parametrize(
+    ("declarations", "by_assignment", "by_intrinsics"),
+    [
+        ("real(4) :: r", "r = n\nk = r", "r = real(n, 4)\nk = int(r)"),
+        (
+            "real(4) :: r\nreal(8) :: d",
+            "d = n\nr = d\nk = r",
+            "d = real(n, 8)\nr = real(d, 4)\nk = int(r)",
+        ),
+    ],
+    ids=["REAL(4)", "REAL(8) then REAL(4)"],
+)
+def test_condition_reads_value_as_assignments_convert_it(
+    tmp_path, declarations, by_assignment, by_intrinsics
+):
+    # `k` is `n` rounded to REAL(4), which a condition on `n` itself misses.
+    (assigned,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_assignment)
+    ).regions
+    (converted,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_intrinsics)
+    ).regions
+    assert converted.assumptions
+    assert assigned.assumptions == converted.assumptions
 
 
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):

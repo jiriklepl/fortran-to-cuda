@@ -295,6 +295,22 @@ def test_private_affine_index_is_resolved(tmp_path):
     }
 
 
+@pytest.mark.parametrize("t_value", ["r", "int(r)"])
+def test_index_through_real_scalar_reads_whole_array(tmp_path, t_value):
+    # A REAL may round `i+1`: no box of the iterations bounds what `b(t)` reads.
+    analysis = analyze(
+        tmp_path,
+        RANK1 + "\nreal :: r",
+        dedent(f"""\
+            do i=1,n
+            r=i+1
+            t={t_value}
+            a(i)=b(t)
+            end do"""),
+    )
+    assert find_footprint(analysis, "b").full_read
+
+
 def test_conditional_writes_preserve_holes_and_mark_upper_bounds(tmp_path):
     body = dedent("""\
         do i=1,n
