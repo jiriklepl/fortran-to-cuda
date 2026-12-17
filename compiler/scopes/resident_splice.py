@@ -1251,9 +1251,7 @@ def _write_fallback(
     if code.get("leave"):
         return [f"{margin}if ({active}) call resident%end_epoch()"]
 
-    arrays = [
-        item for item in code["arrays"] if may_be_kept(item["resource"], bound)
-    ]
+    arrays = [item for item in code["arrays"] if may_hold_kept(item, bound)]
     through = code.get("through", ())
     if not arrays and not through:
         return []
@@ -1353,6 +1351,21 @@ def may_be_kept(resource: str, bound: Collection[str]) -> bool:
         resource in bound
         or resource.startswith("argument::")
         or _holds_fields(resource, bound)
+    )
+
+
+def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
+    """
+    Tell whether an array that host code touches may hold values that entries
+    keep on the device.
+
+    It may where its resource may be kept (``may_be_kept``). A pointer, which
+    is asked whether it is ``associated``, is known by its name only as well:
+    it may point at an array that entries bind under its own name, and whether
+    the domain holds what it points at is asked when the statement runs.
+    """
+    return may_be_kept(item["resource"], bound) or "associated" in item.get(
+        "exists", ()
     )
 
 
@@ -1709,9 +1722,7 @@ def write_host_access_block(
             end block
     """
     arrays = [
-        item
-        for item in code.get("arrays", ())
-        if may_be_kept(item["resource"], bound)
+        item for item in code.get("arrays", ()) if may_hold_kept(item, bound)
     ]
     if "arrays" not in code:
         return write_published_native_block()

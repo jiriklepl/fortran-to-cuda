@@ -14,7 +14,10 @@ from compiler.tests.test_resident_host_writes import (
     ENTRIES,
     FIELD_WRITES,
     GASES,
+    POINTED,
     REACHING,
+    SHIFTING,
+    SHIFTING_ENTRIES,
     UNNAMED_CALLS,
     WALLS,
     write_host_writes,
@@ -119,6 +122,14 @@ def test_associate_names_of_allocatable_arrays_keep_native_values(tmp_path):
     device, native = build_and_run(
         tmp_path, module, ALLOCATED_ASSOCIATING, "m::s"
     )
+    assert device.output == native.output
+
+
+def test_write_through_pointer_reaches_entry(tmp_path):
+    device, native = build_and_run(
+        tmp_path, POINTED, SHIFTING, *SHIFTING_ENTRIES
+    )
+    assert native.output == "sum: 4000052000210\n"
     assert device.output == native.output
 
 

@@ -203,6 +203,55 @@ end program
 BUOYANT_ENTRIES = ("forces::bump", "forces::buoyancy")
 
 
+# ``shift`` stays on the host: it writes ``lefts`` through the pointer ``lp``.
+# The entry ``fill`` reads ``lefts``.
+POINTED = """module walls
+implicit none
+integer, allocatable :: xis(:)
+real(8), allocatable :: v(:)
+integer, allocatable, target :: lefts(:)
+integer, pointer :: lp(:) => null()
+contains
+subroutine shift()
+  integer :: i
+  do i = 1, size(lp)
+    lp(i) = lp(i) + 3
+  end do
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(xis)
+    v(xis(i)) = v(xis(i)) + lefts(i)
+  end do
+end subroutine
+end module
+"""
+
+# Natively the sum is 4000052000210.
+SHIFTING = """program shifting
+use walls
+implicit none
+integer :: k, n
+n = 1000000
+allocate(xis(n), v(2 * n + 8), lefts(n))
+xis = [(2 * k, k = 1, n)]
+lefts = [(2 * k + 1, k = 1, n)]
+v = 0
+lp => lefts
+!$fort enter
+call shift()
+call fill()
+call shift()
+call fill()
+!$fort leave
+print '(a, i0)', 'sum: ', nint(sum(v), 8)
+!$fort close
+end program
+"""
+
+SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
+
+
 def write_host_writes(statement, entry="read_f", declarations=""):
     """Write the program with ``statement`` between two calls of ``entry``."""
     return HOST_WRITES.format(
@@ -366,6 +415,20 @@ def test_assignment_of_other_type_calls_no_routine(tmp_path):
     assert (
         "xis"
         not in find_access(text, statement, "add_a").split("call add_a()", 1)[1]
+    )
+
+
+def test_host_loop_writing_through_pointer_takes_its_target(tmp_path):
+    prepare_program(tmp_path, POINTED, SHIFTING, SHIFTING_ENTRIES)
+    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    shift = text[text.index("subroutine shift") : text.index("subroutine fill")]
+
+    # Whether the domain keeps what the pointer points at is asked where the
+    # loop runs.
+    before = shift[: shift.index("do i = 1, size(lp)")]
+    assert "fort_host1 = associated(lp)" in before
+    assert (
+        "call resident%host_takes([ &\n          resident%held(lp)])" in before
     )
 
 

@@ -73,6 +73,7 @@ from compiler.scopes.resident_splice import (
     collect_bound_fields,
     collect_bound_resources,
     may_be_kept,
+    may_hold_kept,
     splice_resident_entries,
 )
 
@@ -480,7 +481,7 @@ class HostAudit:
         items = {
             item["resource"]: item
             for item in code["arrays"]
-            if may_be_kept(item["resource"], self.bound)
+            if may_hold_kept(item, self.bound)
         }
         if code.get("acknowledged"):
             return None
@@ -498,7 +499,7 @@ class HostAudit:
         behind: set[str] = set()
         for item in code.get("reached", ()):
             use = touched.get(item["resource"])
-            if use is None or not may_be_kept(item["resource"], self.bound):
+            if use is None or not may_hold_kept(item, self.bound):
                 continue
 
             behind.add(item["resource"])
