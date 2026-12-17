@@ -163,6 +163,35 @@ def _require_kind(binding: Mapping[str, Any], what: str) -> _Kind:
     return kind
 
 
+def write_has_elements(array: str) -> str:
+    """
+    Write the test that an array has an element, such as
+    ``size(a,kind=c_size_t) > 0``.
+
+    The elements are counted in a wide kind: a default INTEGER counts 2**31 of
+    them as fewer than none, and 2**32 as none.
+    """
+    return f"size({array},kind=c_size_t) > 0"
+
+
+def write_observe_field(domain: str, objects: str, member: str) -> str:
+    """
+    Write the statement that has ``domain`` bring the field ``member`` of the
+    elements of ``objects`` up to date on the host, where ``objects`` has an
+    element (see ``write_has_elements``).
+
+    It passes the address of the field of the first element and the count of
+    elements: ``c_loc(p(lbound(p, 1))%x)`` and ``size(p,kind=c_size_t)`` for
+    the field ``x`` of ``p``.
+    """
+    first = f"c_loc({objects}(lbound({objects}, 1))%{member})"
+    count = f"size({objects},kind=c_size_t)"
+    return (
+        f"if ({write_has_elements(objects)}) "
+        f"call {domain}%observe_field({first}, {count})"
+    )
+
+
 def _write_mask_allocation(
     seen: str, requirement: Mapping[str, Any]
 ) -> list[str]:
@@ -780,13 +809,13 @@ class _Bound:
                 self.declared_stand_ins.append(f"      logical :: {some}")
                 there = f"""\
         {some} = allocated({name})
-        if ({some}) {some} = size({name}, kind=c_int64_t) > 0
+        if ({some}) {some} = {write_has_elements(name)}
         if ({some}) then"""
             else:
                 there = (
                     f"        if (allocated({name})) then"
                     if unallocated
-                    else f"        if (size({name}, kind=c_int64_t) > 0) then"
+                    else f"        if ({write_has_elements(name)}) then"
                 )
             self.registration += [
                 there,
@@ -856,12 +885,10 @@ def _write_residency_conditions(
     structures = region.get("structures", ())
 
     # An empty array of derived type has no element whose fields could be bound.
-    # Its elements are counted in a wide kind: a default INTEGER counts 2**31
-    # of them as fewer than none, and 2**32 as none.
     code = [
         f"      {_RESIDENT} = {active}"
         + "".join(
-            f" .and. size({item['name']},kind=c_size_t) > 0"
+            f" .and. {write_has_elements(item['name'])}"
             for item in structures
             if not item.get("exists")
         )
@@ -873,7 +900,7 @@ def _write_residency_conditions(
         if item.get("exists"):
             code += [
                 f"      if ({_RESIDENT}) {_RESIDENT} = {item['exists']}({item['name']})",
-                f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']},kind=c_size_t) > 0",
+                f"      if ({_RESIDENT}) {_RESIDENT} = {write_has_elements(item['name'])}",
             ]
         if item.get("apart"):
             code.append(
@@ -1416,7 +1443,7 @@ def _write_objects_taken(
         dedent(f"""\
             if ({condition}) then
               if (is_contiguous({objects})) then
-                if (size({objects},kind=c_size_t) > 0) call resident%host_objects({flag}, c_loc({objects}), &
+                if ({write_has_elements(objects)}) call resident%host_objects({flag}, c_loc({objects}), &
                   int(size({objects},kind=c_size_t)*(storage_size({objects})/{_BYTE}),c_size_t))
               else
                 call resident%host_objects({flag})
@@ -1757,7 +1784,7 @@ def _write_field_observed(
     return indent(
         dedent(f"""\
             if ({condition}) then
-              if (size({objects},kind=c_size_t) > 0) call resident%observe_field(c_loc({objects}(lbound({objects}, 1))%{member}), size({objects},kind=c_size_t))
+              {write_observe_field("resident", objects, member)}
             end if"""),
         margin,
     ).split("\n")
