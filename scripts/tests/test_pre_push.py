@@ -217,3 +217,91 @@ def test_deleting_branch_runs_no_tests(repository):
 
     assert result.returncode == 0, result.stderr
     assert repository.read_runs() == []
+
+
+def test_skips_ref_changing_no_tested_file(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: refs/heads/main changes none of" in result.stderr
+    assert repository.read_runs() == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "compiler/other.py",
+        "benchmarks/a.toml",
+        "pyproject.toml",
+        "scripts/pre-push",
+    ],
+)
+def test_tests_ref_changing_tested_file(repository, path):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit(path, "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_tests_ref_whose_remote_commit_is_unknown(repository):
+    unknown = "1" * 40
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {unknown}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_new_branch_compares_with_where_it_leaves_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: refs/heads/topic changes none of" in result.stderr
+    assert repository.read_runs() == []
+
+
+@pytest.mark.parametrize("remote_is_parent", [False, True])
+def test_tests_every_commit_without_remote(repository, remote_is_parent):
+    parent = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", parent)
+    pushed = repository.commit("README.md", "changed")
+    remote = parent if remote_is_parent else ABSENT
+
+    result = repository.push(
+        f"refs/heads/ci {pushed} refs/heads/ci {remote}", remote=None
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_tests_new_branch_when_remote_main_is_unknown(repository):
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1

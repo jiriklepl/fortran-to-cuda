@@ -3,6 +3,11 @@
 #
 # The tests run on an export of each pushed commit, not on the working folder.
 # The folder stays free to edit during the run, and uncommitted changes do not count.
+# A ref whose push changes no file that the tests check is not tested.
+# GitHub's workflow runs the hook without a remote, so it tests every pushed commit there.
+
+# The name of the remote, such as `origin`.
+remote=$1
 
 root=$(git rev-parse --show-toplevel) || exit 1
 python="$root/.venv/bin/python"
@@ -14,10 +19,13 @@ cd "$root" || exit 1
 # and with GIT_DIR set their `git commit` would go to this repository instead.
 unset $(git rev-parse --local-env-vars)
 
+# The paths that the tests check.
+tested_paths="compiler benchmarks pyproject.toml scripts"
+
 commits=
 
 # Git writes one line per pushed ref to standard input.
-while read -r local_ref local_object _remote_ref _remote_object; do
+while read -r local_ref local_object _remote_ref remote_object; do
     # `git push origin --delete branch` sends no code.
     if [ "$local_ref" = "(delete)" ]; then
         continue
@@ -25,6 +33,23 @@ while read -r local_ref local_object _remote_ref _remote_object; do
 
     # An annotated tag is an object of its own; `^{commit}` follows it.
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
+
+    # The commit on the remote that the push changes:
+    # the ref's commit there, or for a new ref, where the pushed commit leaves the remote's main.
+    # It stays empty without a remote, as on GitHub, or when this repository does not have it.
+    # Git gives a ref that the remote does not have as a row of zeros.
+    base=
+    if [ -n "$remote" ]; then
+        case $remote_object in
+        *[!0]*) base=$(git rev-parse --verify --quiet "$remote_object^{commit}") ;;
+        *) base=$(git merge-base "refs/remotes/$remote/main" "$commit" 2>/dev/null) ;;
+        esac
+    fi
+
+    if [ -n "$base" ] && git diff --quiet "$base" "$commit" -- $tested_paths; then
+        echo "pre-push: $local_ref changes none of: $tested_paths; skipping its tests." >&2
+        continue
+    fi
 
     # A commit that two refs push is tested once.
     case " $commits " in
