@@ -1993,6 +1993,7 @@ bool dispose(Context &c) noexcept {
     c.buffers.clear(); c.identities.clear(); c.workspaces.clear(); c.workspace_bytes = 0;
     c.closed = true;
     trace(c, "dispose");
+    statistics_trace(c);
     return settled;
 }
 }

@@ -145,6 +145,7 @@ int main(int argc,char **argv) {
         for(int i=0;i<8;++i) assert(prefix[i]==i+2); // First launch executed exactly once.
         assert(fort_scope_close(f.context)==FORT_SCOPE_EXECUTION);
         assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
+        check(fort_scope_dispose_v1(f.context));
         return 0;
     }
     f.run();
@@ -326,14 +327,14 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
     graphs = [
         record for record in records if record["event"] == "graph_statistics"
     ]
-    if mode in {"launch_failure", "direct_failure"}:
-        # A failed context does not close.
-        assert graphs == []
-    elif mode != "invalid":
+    if mode != "invalid":
         assert len(graphs) == 1
         assert graphs[0]["complete"]
         assert graphs[0]["live_graphs"] == 0
         assert graphs[0]["creations"] == graphs[0]["destructions"]
+    if mode == "launch_failure":
+        # Disposal destroys the graph whose launch failed.
+        assert graphs[0]["creations"] == 1
     if mode == "one_shot":
         assert "FORT_SCOPED graph_warmup_direct bytes=2 " in result.stderr
         assert "FORT_SCOPED graph_submit " not in result.stderr
