@@ -6,6 +6,7 @@ Owned deferred tasks keep virtual definitions separate from executed state.
 from __future__ import annotations
 
 import ctypes as c
+from typing import NamedTuple
 
 import pytest
 
@@ -73,6 +74,11 @@ def queue(graphs):
         TOKEN,
         c.POINTER(QueueStats),
     ]
+    graphs.fort_scope_test_parsed_access_lists.argtypes = [
+        TOKEN,
+        c.POINTER(SIZE),
+        c.POINTER(SIZE),
+    ]
     return graphs
 
 
@@ -85,6 +91,30 @@ def read_queue_stats(scope):
     )
     assert out.version == 1
     return out
+
+
+class ParsedLists(NamedTuple):
+    """What the context's cache of parsed section lists holds."""
+
+    # The hashes it keeps lists under.
+    hashes: int
+
+    # The lists its bound of 4,096 counts.
+    lists: int
+
+
+def read_parsed_lists(scope):
+    """
+    Read how many hashes and lists the context's cache of parsed section lists
+    holds.
+    """
+    hashes, lists = SIZE(), SIZE()
+    scope.check(
+        scope.lib.fort_scope_test_parsed_access_lists(
+            scope.handle, c.byref(hashes), c.byref(lists)
+        )
+    )
+    return ParsedLists(hashes.value, lists.value)
 
 
 def reserve(scope, identity, *, initialized=False):
@@ -432,20 +462,10 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
 
 
 def test_rejected_section_lists_are_not_kept_parsed(queue):
-    queue.fort_scope_test_parsed_access_lists.argtypes = [
-        TOKEN,
-        c.POINTER(SIZE),
-    ]
     scope = Scope(queue)
 
     def kept():
-        out = SIZE()
-        scope.check(
-            queue.fort_scope_test_parsed_access_lists(
-                scope.handle, c.byref(out)
-            )
-        )
-        return out.value
+        return read_parsed_lists(scope).hashes
 
     # Each list reads past the end of the eight values, and is rejected.
     _, a = reserve(scope, 1, initialized=True)
@@ -454,13 +474,33 @@ def test_rejected_section_lists_are_not_kept_parsed(queue):
         assert enqueue(scope, 1, pack((a, access))) == 1
     assert kept() == 0
 
-    # A list that is accepted is kept once, and found again.
-    for key in (2, 3):
-        scope.check(
-            enqueue(scope, key, pack((a, make_access(read=[([0], [4])]))))
-        )
-    assert kept() == 1
+    scope.close()
+
+
+@pytest.mark.native
+def test_repeated_section_list_is_parsed_once(queue):
+    scope = Scope(queue)
+    _, a = reserve(scope, 1, initialized=True)
+    _, b = reserve(scope, 2, initialized=True)
+
+    # The second launch is new, but its list of sections is the first one's.
+    for key, handle in ((1, a), (2, b)):
+        access = make_access(read=[([0], [4])])
+        scope.check(enqueue(scope, key, pack((handle, access))))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=1, lists=1)
+
     scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+    scope.close()
+
+
+def test_section_lists_past_cache_bound(queue):
+    scope = Scope(queue)
+
+    def kept():
+        return read_parsed_lists(scope).hashes
+
+    _, a = reserve(scope, 1, initialized=True)
+    scope.check(enqueue(scope, 1, pack((a, make_access(read=[([0], [4])])))))
 
     # Past 4,096 lists the context begins anew; the queued tasks keep theirs.
     values = (c.c_double * 4200)()
