@@ -227,3 +227,43 @@ def test_array_without_element_holds_nothing(reference_domain, tmp_path):
     # no handle, and its release retires nothing.
     # Storage without an element is no loan, and its return frees it.
     assert run(reference_domain, tmp_path, EMPTY) == ["T", "0", "T", "0"]
+
+
+# Storage lent for 2**31 REAL32 elements, which a default INTEGER counts as
+# -2**31: 8 GiB of address space that nothing touches.
+# Without that much, the program says so and stops.
+LOAN = """\
+program loan
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t), pointer :: reserved(:)
+  integer :: status
+  allocate(reserved(1073741824_c_int64_t), stat=status)
+  if (status /= 0) then
+    print '(a)', 'unreserved'
+    stop
+  endif
+  deallocate(reserved)
+  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+  call owner%work(77_c_int64_t, [1, 1, 1], [2048, 1024, 1024], values)
+  print '(i0)', owner%lent_bytes()
+  call owner%work_done(values)
+  print '(l1)', associated(values)
+  call owner%close()
+end program
+"""
+
+
+def test_storage_lent_past_default_integer_count_is_returned(
+    reference_domain, tmp_path
+):
+    printed = run(reference_domain, tmp_path, LOAN)
+    if printed == ["unreserved"]:
+        pytest.skip("8 GiB of address space cannot be reserved here")
+
+    # The slot takes the storage back, and the domain closes with none lent.
+    assert printed == [str(2**33), "F"]
