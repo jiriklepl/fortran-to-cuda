@@ -13,11 +13,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.common.readfortran import FortranReaderBase, FortranStringReader
-from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2003 import Expr, Program
 from fparser.two.parser import ParserFactory
 from fparser.two.symbol_table import SYMBOL_TABLES
 from fparser.two.utils import Base, walk
@@ -44,7 +45,9 @@ def load_parser() -> type[Program]:
 
     It is created once: creating one registers all its syntax classes.
     """
-    return ParserFactory().create(std="f2008")
+    # Creating a parser clears fparser's symbol tables.
+    with _set_symbol_tables_aside():
+        return ParserFactory().create(std="f2008")
 
 
 # The trees of the texts parsed last, by their text; the one used last comes
@@ -92,21 +95,55 @@ def parse_fortran_once(text: str) -> Program:
 
 def run_parser(reader: FortranReaderBase) -> Program:
     """
-    Parse what ``reader`` reads with the process's one parser, each parse on
-    its own.
+    Parse what ``reader`` reads with the process's one parser, as a fresh
+    process would.
 
-    fparser keeps the symbol tables of what it parses in a global, which it
-    clears only where a parser is created. A parse adds to the table of every
-    unit of the same name that came before: a declaration of an earlier text
-    changes how a later one reads (``abs(x)`` an element of an array), and the
-    tables keep every tree alive. They are cleared before and after each
-    parse.
+    The parse leaves fparser's symbol tables as it found them, also where it
+    fails. Raises ``FortranSyntaxError`` where the text is no valid Fortran.
     """
+    parser = load_parser()
+    with _set_symbol_tables_aside():
+        return parser(reader)
+
+
+def parse_expression_alone(text: str) -> Base:
+    """
+    Parse the text of an expression with no unit around it, as a fresh process
+    would.
+
+    ``min(n, 2)`` reads as the intrinsic. Raises ``NoMatchError`` where the
+    text is no expression.
+    """
+    # The expression classes exist once a parser has been created.
+    load_parser()
+    with _set_symbol_tables_aside():
+        return Expr(text)
+
+
+@contextmanager
+def _set_symbol_tables_aside() -> Iterator[None]:
+    """
+    Give fparser empty symbol tables while the block runs, and put back the
+    ones it had afterwards, also where the block raises.
+
+    fparser keeps its symbol tables in a global of the process. They hold the
+    nodes of the trees parsed, and fparser reads their declarations to tell an
+    array from a function: a parse of a unit adds to the symbol table of a
+    unit of the same name parsed before, where ``abs(x)`` reads as an element
+    of an array ``abs`` that the earlier text declared. A parse that fails can
+    leave its scope current, and a later parse then nests in it.
+
+    The symbol tables put back may belong to another user of fparser in the
+    process, in the middle of a parse of its own. fparser has no method that
+    puts back symbol tables or a current scope, so this sets its attributes.
+    """
+    tables, scope = SYMBOL_TABLES._symbol_tables, SYMBOL_TABLES.current_scope
     SYMBOL_TABLES.clear()
     try:
-        return load_parser()(reader)
+        yield
     finally:
-        SYMBOL_TABLES.clear()
+        SYMBOL_TABLES._symbol_tables = tables
+        SYMBOL_TABLES._current_scope = scope
 
 
 def kind_of(node: object) -> str:

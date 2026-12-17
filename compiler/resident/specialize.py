@@ -30,7 +30,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
-    load_parser,
+    parse_expression_alone,
     parse_fortran,
     read_item_span,
 )
@@ -146,9 +146,6 @@ class Conditions(Decider):
     """
 
     def __init__(self, conditions: Iterable[str], constants: Mapping[str, int]):
-        # The expression classes exist once a parser has been created.
-        load_parser()
-
         self.constants = constants
 
         # The value of each expression that a condition gives one, by the
@@ -166,7 +163,7 @@ class Conditions(Decider):
         self.truths: dict[str, bool] = {}
 
         for text in conditions:
-            node = Fortran2003.Expr(text)
+            node = parse_expression_alone(text)
 
             # A LOGICAL variable, or its negation, is a value of its own.
             negated = (
