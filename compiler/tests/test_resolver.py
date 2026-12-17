@@ -14,6 +14,8 @@ from compiler.frontend.syntax import parse_fortran
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_fortran
 
 # Modules that give `x` a value of their own: `used` shows it, `kept` keeps it
 # private, and `listed` shows it alone.
@@ -151,3 +153,15 @@ def test_routine_written_inside_hides_host_constant(tmp_path):
         "end subroutine",
     )
     assert _ask(tmp_path, host) == NOTHING_KNOWN
+
+
+def test_preparation_refuses_module_that_two_sources_hold(tmp_path):
+    fortran = require_fortran()
+    first, second = tmp_path / "first.f90", tmp_path / "second.f90"
+    first.write_text(MODULES)
+    second.write_text(MODULES.split("\n\n")[0] + "\n")
+    project = ResidentProject((first, second), Selection(("used::*",)))
+    with pytest.raises(
+        ValueError, match=r"module used is held by .*first\.f90.*second\.f90"
+    ):
+        prepare(project, tmp_path / "prepared", fortran=fortran)
