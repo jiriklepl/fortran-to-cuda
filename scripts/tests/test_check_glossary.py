@@ -1,6 +1,6 @@
 """
 `scripts/check_glossary.py` as the pre-commit hook runs it: on GLOSSARY.md, and
-on small glossaries, each with one kind of mistake or none.
+on small glossaries.
 """
 
 import subprocess
@@ -77,7 +77,7 @@ def test_term_defined_twice_fails(tmp_path):
     )
 
 
-def test_one_line_entry_is_entry(tmp_path):
+def test_definition_on_heading_line_is_read(tmp_path):
     glossary = write_glossary(
         tmp_path,
         """\

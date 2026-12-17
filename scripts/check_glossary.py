@@ -3,8 +3,9 @@ Check a glossary in the format of GLOSSARY.md for mistakes an edit can leave.
 
 It finds:
 - a term with two entries, such as two `**Named constant**:` headings;
-- a bold reference that names no term, such as `**Constant**` with no entry
-  for **Constant**, while a plural such as `**Nests**` names its term;
+- a bold reference in a definition that names no term, such as `**Constant**`
+  with no entry for **Constant**, while a plural such as `**Nests**` names its
+  term;
 - a word to avoid that is a term, singular or plural, with no parenthesis
   after it that says how the two differ, such as `_Avoid_: version` beside an
   entry for **Version**;
