@@ -315,7 +315,7 @@ def _generate(
         field.groups() for item in names if (field := _FIELD.match(item))
     ):
         binds.append(
-            f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}), size({objects}))"
+            f"  if (size({objects},kind=c_size_t) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}), size({objects},kind=c_size_t))"
         )
 
     declaration = (

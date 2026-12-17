@@ -171,7 +171,7 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
     # One field of the source list is brought back through the domain's copy of
     # it.
     field = diagnostics.index(
-        "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))"
+        "if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points,kind=c_size_t))"
     )
     assert (
         observe
@@ -884,7 +884,7 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
         dedent("""\
             fort_resident = resident%active .and. ((SIZE(points)) >= (1))
                   if (fort_resident) fort_resident = allocated(points)
-                  if (fort_resident) fort_resident = size(points) > 0
+                  if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0
             """)
     ) in sense
 
@@ -3257,14 +3257,14 @@ end module
     one = "faces(fort_t1)%points"
     for field in ("ustar", "zk"):
         assert (
-            f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one}))"
+            f"if (size({one},kind=c_size_t) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one},kind=c_size_t))"
             in mean
         )
 
     # So is the one field that a condition reads of all the elements of an
     # array.
     assert mean.index(
-        "if (size(lower) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower))"
+        "if (size(lower,kind=c_size_t) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower,kind=c_size_t))"
     ) < mean.index("any(lower%zk == 1)")
 
     nest = mean[mean.index("any(lower%zk == 1)") :]
@@ -3324,7 +3324,7 @@ end module
     one = "faces(fort_t1)%points"
     for field in ("ustar", "zk"):
         assert (
-            f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one}))"
+            f"if (size({one},kind=c_size_t) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one},kind=c_size_t))"
             in mean
         )
 
