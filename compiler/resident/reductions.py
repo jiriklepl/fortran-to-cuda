@@ -105,7 +105,11 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran_once,
+    read_assignment_target,
+    read_assignment_value,
+    read_reference_name,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -123,7 +127,13 @@ from compiler.resident.editing import (
     rename_in_lines,
     split_comment,
 )
-from compiler.resident.names import ELEMENTAL, Modules, Names, list_subscripts
+from compiler.resident.names import (
+    ELEMENTAL,
+    Entity,
+    Modules,
+    Names,
+    list_subscripts,
+)
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
@@ -149,6 +159,7 @@ from compiler.resident.procedures import (
     read_heading,
     read_line_span,
 )
+from compiler.resident.result_functions import ResultFunctions
 from compiler.scopes.segments import (
     ALONE,
     REDUCTION_LINE,
@@ -1936,14 +1947,12 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
         there = (
             here
             if module is None
-            else names.modules.find_offered(
-                module, word, lambda entry: entry.variables
-            )
+            else names.modules.locate_within(module, word)
         )
         if (
             here is None
             or here != there
-            or "parameter" not in here[1].attributes
+            or "parameter" not in here.declaration.attributes
         ):
             return False
     return True
@@ -1952,6 +1961,159 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
 # What lets an array, or the object that holds it, be reached by another name or
 # be absent.
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
+
+
+def _loops_count_alike(
+    chain: Sequence[Loop],
+    statements: Sequence[Base],
+    result_functions: ResultFunctions,
+) -> bool:
+    """
+    Tell whether copies of a nest's loops count as its loops do.
+
+    A loop counts as its bounds said when it began; a copy after the nest begins
+    where the nest ended.
+    The copies count alike where the bounds and steps name nothing that the nest
+    assigns, neither a loop's own variable nor an inner loop's, and where every
+    function they call only computes its result and sees none of that
+    (``ResultFunctions``): each copy calls it again.
+    """
+    assigned = {
+        list_names_in(read_assignment_target(item))[0]
+        for item in statements
+        if kind_of(item) == "Assignment_Stmt"
+    }
+    variables = [str(loop.variable) for loop in chain]
+    return all(
+        not (assigned | set(variables[index:])) & set(list_names_in(limit))
+        and result_functions.calls_only_results(limit, assigned, variables)
+        for index, loop in enumerate(chain)
+        for limit in loop.limits
+    )
+
+
+def _collect_computed_scalars(statements: Iterable[Base]) -> set[str]:
+    """
+    Collect the lower-case names of the scalars that assignments compute.
+
+    ``t`` for ``t = abs(b(i))``; none for ``r(i) = t``.
+    """
+    return {
+        str(read_assignment_target(item)).lower()
+        for item in statements
+        if kind_of(read_assignment_target(item)) == "Name"
+    }
+
+
+def _carries_scalars(
+    statements: Sequence[Base], scalars: Collection[str]
+) -> bool:
+    """
+    Tell whether one of the assignments ``statements`` reads one of ``scalars``
+    before they assign it in the iteration: a value that one iteration leaves
+    for the next.
+    """
+    unassigned = set(scalars)
+    for item in statements:
+        target = list_names_in(read_assignment_target(item))
+        if (
+            set(target[1:]) | set(list_names_in(read_assignment_value(item)))
+        ) & unassigned:
+            return True
+
+        if kind_of(read_assignment_target(item)) == "Name":
+            unassigned.discard(target[0])
+    return False
+
+
+def _is_unaliased(names: Names, name: str) -> bool:
+    """
+    Tell whether no other name reaches a variable: one that the sources declare
+    and that is neither a pointer, a target, volatile, asynchronous nor
+    optional.
+    """
+    located = names.locate(name)
+    return located is not None and not _NOT_PLAIN.search(
+        located.declaration.attributes
+    )
+
+
+def _is_plain_element(names: Names, target: Base) -> bool:
+    """
+    Tell whether an assignment's target is an element of an array that no other
+    name reaches (see ``_is_unaliased``).
+    """
+    return (
+        kind_of(target) == "Part_Ref"
+        and names.is_array(read_reference_name(target))
+        and _is_unaliased(names, read_reference_name(target))
+    )
+
+
+# The constructs that give names a meaning of their own in a part of a routine:
+# an associate name stands for another variable.
+_CONSTRUCT_SCOPES = frozenset(
+    {"Block_Construct", "Associate_Construct", "Select_Type_Construct"}
+)
+
+
+def _has_unaliased_names(
+    nest: Base, chain: Sequence[Loop], computed: Collection[str], names: Names
+) -> bool:
+    """
+    Tell whether the names of a nest that a split would divide are the only
+    ones that reach what they name.
+
+    The split follows names: a write through one name that another name reads,
+    or that a loop's bound reads, would escape it.
+    So:
+    - every scalar that the nest computes, ``computed``, and every variable of
+      its loops is unaliased (``_is_unaliased``);
+    - no variable that the nest writes has a second name in it
+      (``_has_one_name_per_written_variable``);
+    - the nest lies in no construct that declares or associates names.
+    """
+    return (
+        not any(
+            kind_of(item) in _CONSTRUCT_SCOPES for item in walk_ancestors(nest)
+        )
+        and all(
+            _is_unaliased(names, name)
+            for name in (*computed, *(str(loop.variable) for loop in chain))
+        )
+        and _has_one_name_per_written_variable(nest, names)
+    )
+
+
+def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
+    """
+    Tell whether each variable that a nest writes, by an assignment or as the
+    variable of a loop, has one name in the nest.
+
+    USE statements may bring one variable of a module under two names, as
+    ``use sizes, only: p => nx`` beside ``use sizes, only: nx``: a write to
+    ``p`` changes the bound ``nx`` of a loop (see ``Names.find_entity``).
+    """
+    written = {
+        list_names_in(read_assignment_target(item))[0]
+        for item in walk(nest)
+        if kind_of(item) == "Assignment_Stmt"
+    } | {
+        variable
+        for item in walk(nest)
+        if kind_of(item) == "Nonlabel_Do_Stmt"
+        for variable in [find_do_variable(item)]
+        if variable is not None
+    }
+    named: dict[Entity, set[str]] = {}
+    for name in set(list_names_in(nest)):
+        entity = names.find_entity(name)
+        if entity is not None:
+            named.setdefault(entity, set()).add(name)
+    return not any(
+        len(group) > 1 and group & written for group in named.values()
+    )
+
 
 # What calls a procedure in an expression besides a reference with subscripts:
 # one without arguments, which the parser takes for a structure constructor, and
@@ -1975,29 +2137,10 @@ def _is_data_only(nest: Base, names: Names) -> bool:
         if kind in _CALLS:
             return False
 
-        if kind == "Data_Ref":
-            parts = node.items
-            if (
-                any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts)
-                or names.locate_component(
-                    [
-                        str(
-                            part.items[0]
-                            if kind_of(part) == "Part_Ref"
-                            else part
-                        ).lower()
-                        for part in parts
-                    ]
-                )
-                is None
-            ):
-                return False
-        elif kind == "Part_Ref" and (
-            kind_of(node.parent) != "Data_Ref" or node.parent.items[0] is node
-        ):
-            located = names.locate(str(node.items[0]))
-            if located is None or located[1].bounds is None:
-                return False
+        if (
+            kind == "Data_Ref" and names.locate_reference(node) is None
+        ) or names.is_call(node):
+            return False
     return True
 
 
@@ -2100,16 +2243,17 @@ def _find_scattered_sums(
         if (
             located is None
             or holder is None
-            or located[1].bounds is None
-            or "*" in located[1].bounds
-            or len(find_top_level_parts(located[1].bounds, ",")) != 1
+            or located.declaration.bounds is None
+            or "*" in located.declaration.bounds
+            or len(find_top_level_parts(located.declaration.bounds, ",")) != 1
             or _NOT_PLAIN.search(
-                f"{located[1].attributes} {holder[1].attributes}"
+                f"{located.declaration.attributes} "
+                f"{holder.declaration.attributes}"
             )
             or len(path) > 1
             and (
-                holder[1].bounds is not None
-                or "allocatable" in holder[1].attributes
+                holder.declaration.bounds is not None
+                or "allocatable" in holder.declaration.attributes
             )
         ):
             return None
@@ -2353,19 +2497,30 @@ class _Addition(NamedTuple):
     statements: list[Base]
 
 
-def _divide_scattered_additions(nest: Base) -> list[_Addition] | None:
+def _divide_scattered_additions(
+    nest: Base, result_functions: ResultFunctions
+) -> list[_Addition] | None:
     """
     Divide a nest that adds to array elements through several subscript
     tuples into the statements of one nest for each tuple.
 
-    Each nest takes all the assignments of scalars and the additions through
-    one tuple, in the order of the source. None for a nest that is not a
-    chain of counted loops around assignments alone, that adds through fewer
-    than two tuples, assigns an element in another way, reads a scalar it
-    assigns before assigning it (a value carried from one iteration to the
-    next), or reads an array it adds to anywhere but in the addition itself:
-    with none of that, each element ends with the same terms, added in
-    another order, and each scalar with the same value.
+    Each nest takes all the assignments of scalars and the additions through one
+    tuple, in the order of the source.
+    Each element then ends with the same terms, added in another order, and each
+    scalar with the same value.
+
+    None where the nest:
+    - is not a chain of counted loops around assignments alone;
+    - adds through fewer than two tuples, or through one whose element no value
+      of the nest chooses (the proof takes such a nest as it is);
+    - assigns an element in another way;
+    - has loops whose copies would not count alike (``_loops_count_alike``);
+    - reads a scalar before the iteration assigns it;
+    - reads an array that it adds to anywhere but in the addition;
+    - writes or counts with a variable that another name may reach, or lies in
+      a construct with names of its own (``_has_unaliased_names``);
+    - calls a function that does more than compute its result, or that may see
+      the arrays or the scalars the nest computes (``ResultFunctions``).
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -2379,41 +2534,62 @@ def _divide_scattered_additions(nest: Base) -> list[_Addition] | None:
     if any(kind_of(item) != "Assignment_Stmt" for item in body):
         return None
 
-    additions = [item for item in body if kind_of(item.items[0]) != "Name"]
-    arrays = {list_names_in(item.items[0])[0] for item in additions}
-    targets = {
-        str(item.items[0]).lower()
-        for item in body
-        if kind_of(item.items[0]) == "Name"
+    additions = [
+        item for item in body if kind_of(read_assignment_target(item)) != "Name"
+    ]
+    arrays = {
+        list_names_in(read_assignment_target(item))[0] for item in additions
     }
     tuples: dict[str, list[Base]] = {}
     for item in additions:
-        tuples.setdefault(normalize(item.items[0]), []).append(item)
-    if len(tuples) < 2:
+        tuples.setdefault(normalize(read_assignment_target(item)), []).append(
+            item
+        )
+    names = result_functions.names
+    computed = _collect_computed_scalars(body)
+    if (
+        len(tuples) < 2
+        or not all(
+            any(_is_chosen(subscript, computed) for subscript in subscripts)
+            for subscripts in (
+                list_subscripts(read_assignment_target(item))
+                for item in additions
+            )
+        )
+        or not _loops_count_alike(chain, body, result_functions)
+        or _carries_scalars(body, computed)
+        or not _has_unaliased_names(nest, chain, computed, names)
+    ):
         return None
 
-    assigned: set[str] = set()
     for item in body:
-        target = list_names_in(item.items[0])
-        read = set(target[1:]) | set(list_names_in(item.items[2]))
-        if read & targets - assigned:
-            return None
-
-        if kind_of(item.items[0]) == "Name":
+        target = list_names_in(read_assignment_target(item))
+        read = set(target[1:]) | set(list_names_in(read_assignment_value(item)))
+        if kind_of(read_assignment_target(item)) == "Name":
             if read & arrays:
                 return None
-            assigned.add(target[0])
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
             return None
 
+    # A function that reads a scalar that the nest computes would read, in the
+    # first iteration of a later nest, what the earlier nest left.
+    if not all(
+        _is_plain_element(names, read_assignment_target(item))
+        for item in additions
+    ) or not all(
+        result_functions.calls_only_results(item, arrays, computed)
+        for item in body
+    ):
+        return None
+
     return [
         _Addition(
-            list_names_in(group[0].items[0])[0],
+            list_names_in(read_assignment_target(group[0]))[0],
             [
                 item
                 for item in body
                 if any(item is addition for addition in group)
-                or kind_of(item.items[0]) == "Name"
+                or kind_of(read_assignment_target(item)) == "Name"
             ],
         )
         for group in tuples.values()
@@ -2530,8 +2706,12 @@ def lower_scattered_sums(
     split into one nest for each tuple (see ``_split_scattered_additions``).
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
-    what the names of a module stand for. Returns the new text and a record
-    per nest.
+    what the names of a module stand for.
+    No nest of a routine is split where the routine or its hosts use a module
+    that neither ``text`` nor ``sources`` holds, directly or through the
+    modules they use.
+    Intrinsic modules, such as ``iso_fortran_env``, do not count.
+    Returns the new text and a record per nest.
     """
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
@@ -2549,6 +2729,7 @@ def lower_scattered_sums(
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
         free = scope.qualified in unordered
+        result_functions = ResultFunctions(scope, modules)
         for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
             first, last = read_line_span(nest)
             stated = find_marker_before(lines, first)
@@ -2580,7 +2761,7 @@ def lower_scattered_sums(
                 else None
             )
             if found is None or written is None:
-                parts = _divide_scattered_additions(nest)
+                parts = _divide_scattered_additions(nest, result_functions)
                 if parts is None or not all(
                     free or operators.get(part.array) == "+" for part in parts
                 ):
@@ -4348,18 +4529,29 @@ class _Division(NamedTuple):
 
 
 def _divide_accumulations(
-    nest: Base, operators: Mapping[str, str]
+    nest: Base,
+    operators: Mapping[str, str],
+    result_functions: ResultFunctions,
 ) -> _Division | None:
     """
     Divide the statements of a nest between the accumulations of the scalars
     that ``operators`` names and the rest.
 
     The accumulations take the assignments of the scalars they read with them,
-    which stay among the rest as well. None for a nest that is not a chain of
-    counted loops around assignments alone, that accumulates none of the
-    scalars or does nothing else, that names one of them in another way than
-    in its accumulation, or whose second nest would read an array the first
-    one writes: the two nests compute what the one did only without that.
+    which stay among the rest as well.
+
+    None where the nest:
+    - is not a chain of counted loops around assignments alone;
+    - accumulates none of the scalars, or does nothing else;
+    - names one of them in another way than in its accumulation;
+    - has loops whose copies would not count alike (``_loops_count_alike``);
+    - reads a scalar before the iteration assigns it;
+    - writes or counts with a variable that another name may reach, or lies in
+      a construct with names of its own (``_has_unaliased_names``);
+    - would have its second nest read an array that the first one writes;
+    - calls a function that does more than compute its result, or that may see
+      what the other nest writes or a scalar the nest computes
+      (``ResultFunctions``).
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -4402,7 +4594,15 @@ def _divide_accumulations(
     others = [
         item for item in body if all(item is not s for s in accumulations)
     ]
-    if all(kind_of(item) == "Comment" for item in others):
+    names = result_functions.names
+    computed = _collect_computed_scalars(statements)
+    if (
+        all(kind_of(item) == "Comment" for item in others)
+        or not _loops_count_alike(chain, statements, result_functions)
+        # An accumulation reads its last value by design.
+        or _carries_scalars(statements, computed - set(accumulating))
+        or not _has_unaliased_names(nest, chain, computed, names)
+    ):
         return None
 
     # The scalars the accumulations read come with their assignments, and so
@@ -4411,16 +4611,16 @@ def _divide_accumulations(
     for statement in others:
         if (
             kind_of(statement) != "Comment"
-            and kind_of(statement.items[0]) == "Name"
+            and kind_of(read_assignment_target(statement)) == "Name"
         ):
-            scalars.setdefault(str(statement.items[0]).lower(), []).append(
-                statement
-            )
+            scalars.setdefault(
+                str(read_assignment_target(statement)).lower(), []
+            ).append(statement)
     taken = list(accumulations)
     wanted = [
         name
         for item in accumulations
-        for name in list_names_in(item.items[2])
+        for name in list_names_in(read_assignment_value(item))
         if name in scalars
     ]
     while wanted:
@@ -4429,19 +4629,38 @@ def _divide_accumulations(
             taken.append(statement)
             wanted += [
                 read
-                for read in list_names_in(statement.items[2])
+                for read in list_names_in(read_assignment_value(statement))
                 if read in scalars
             ]
 
-    written = {
-        list_names_in(item.items[0])[0]
+    elements = [
+        read_assignment_target(item)
         for item in others
-        if kind_of(item) != "Comment" and kind_of(item.items[0]) != "Name"
-    }
-    if any(
-        name in written
-        for statement in taken
-        for name in list_names_in(statement.items[2])
+        if kind_of(item) != "Comment"
+        and kind_of(read_assignment_target(item)) != "Name"
+    ]
+    written = {list_names_in(target)[0] for target in elements}
+    # A function that reads a scalar that the nest computes would read one
+    # that the second nest does not compute, or, in its first iteration, what
+    # the first nest left.
+    if (
+        any(
+            name in written
+            for statement in taken
+            for name in list_names_in(read_assignment_value(statement))
+        )
+        or not all(_is_plain_element(names, target) for target in elements)
+        or not all(
+            result_functions.calls_only_results(statement, written, computed)
+            for statement in taken
+        )
+        or not all(
+            result_functions.calls_only_results(
+                statement, set(accumulating), computed
+            )
+            for statement in others
+            if kind_of(statement) != "Comment"
+        )
     ):
         return None
 
@@ -4497,7 +4716,7 @@ def _write_split_nests(
 
 
 def _split_accumulations(
-    text: str, procedures: Iterable[str]
+    text: str, procedures: Selected, sources: Sequence[str]
 ) -> tuple[str, list[SplitNest]]:
     """
     Split each nest of the selected procedures that accumulates the scalars of
@@ -4535,15 +4754,19 @@ def _split_accumulations(
         end do
 
     whose first nest is an ordinary one, and whose second the rewrite of
-    ``lower_reductions`` takes. See ``_divide_accumulations`` for the nests
-    split. Returns the new text and a record for each nest split.
+    ``lower_reductions`` takes.
+    See ``_divide_accumulations`` for the nests split; ``sources`` are the texts
+    of the project's other sources, for what the names of a module stand for.
+    Returns the new text and a record for each nest split.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
     lines, records = rewrite.lines, []
+    modules = Modules(text, sources)
     for scope, execution in rewrite.list_procedures():
+        result_functions = ResultFunctions(scope, modules)
         for run, _ in _find_runs(execution):
             for nest in run:
                 first, last = read_line_span(nest)
@@ -4552,7 +4775,9 @@ def _split_accumulations(
                     continue
 
                 operators, private = parse_license(stated.match.group(0))
-                division = _divide_accumulations(nest, operators)
+                division = _divide_accumulations(
+                    nest, operators, result_functions
+                )
                 if division is None:
                     continue
 
@@ -4581,7 +4806,11 @@ def _split_accumulations(
 
 
 def lower_reductions(
-    text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+    text: str,
+    procedures: Iterable[str],
+    *,
+    unordered: Iterable[str] = (),
+    sources: Sequence[str] = (),
 ) -> tuple[str, list[ReductionRecord]]:
     """
     Rewrite the accumulating loop nests of the selected procedures in one
@@ -4598,8 +4827,15 @@ def lower_reductions(
     A nest that accumulates beside other assignments is split in two first
     (see ``_split_accumulations``), with a record of its own that names what
     the second nest accumulates (``split``).
+    ``sources`` are the texts of the project's other sources, which the split
+    reads.
+    No nest of a routine is split where the routine or its hosts use a module
+    that neither ``text`` nor ``sources`` holds, directly or through the
+    modules they use.
+    Intrinsic modules, such as ``iso_fortran_env``, do not count.
     """
-    text, split = _split_accumulations(text, procedures)
+    procedures = Selected.make(procedures)
+    text, split = _split_accumulations(text, procedures, sources)
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
         Selected.make(unordered),

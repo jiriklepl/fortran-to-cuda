@@ -2566,10 +2566,11 @@ class _Elsewhere[Source: Hashable]:
             if name in declared:
                 return None
 
-            for module, there in list_brought_from(imports, name):
+            for brought in list_brought_from(imports, name):
+                module, original_name = brought.module, brought.original_name
                 source = self.modules.get(module)
                 procedure = (
-                    self._find_procedure(source, f"{module}::{there}")
+                    self._find_procedure(source, f"{module}::{original_name}")
                     if source is not None
                     else None
                 )

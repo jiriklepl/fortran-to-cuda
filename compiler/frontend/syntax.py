@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from fparser.common.readfortran import FortranStringReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.parser import ParserFactory
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
 
@@ -127,6 +127,125 @@ def require_part(node: Base, name: str) -> Base:
     if part is None:
         raise ValueError(f"A {kind_of(node)} without its {name}")
     return part
+
+
+def read_assignment_target(statement: Base) -> Base:
+    """Read what an assignment statement assigns: ``a(i)`` in ``a(i) = b``."""
+    return statement.items[0]
+
+
+def read_assignment_value(statement: Base) -> Base:
+    """
+    Read the expression an assignment statement assigns: ``b`` in ``a = b``.
+    """
+    return statement.items[2]
+
+
+def read_reference_name(reference: Base) -> str:
+    """
+    Read the lower-case name that a reference with arguments begins with.
+
+    ``f`` for ``f(x)`` and for ``call f(x)``; ``a`` for ``a(i)``.
+    """
+    return str(reference.items[0]).lower()
+
+
+def read_module_name(module: Base) -> str:
+    """Read the lower-case name of a module: ``flow`` for ``module flow``."""
+    return str(require_part(module, "Module_Stmt").items[1]).lower()
+
+
+def read_access_spec(statement: Base) -> str:
+    """
+    Read what a PUBLIC or PRIVATE statement says: ``public`` or ``private``.
+    """
+    return str(statement.items[0]).lower()
+
+
+def list_access_names(statement: Base) -> list[str] | None:
+    """
+    List the lower-case names that a PUBLIC or PRIVATE statement names.
+
+    ``["a", "b"]`` for ``private :: a, b``; None for a bare ``private``.
+    """
+    named = statement.items[1]
+    if named is None:
+        return None
+
+    return [
+        str(item).lower() for item in walk(named) if kind_of(item) == "Name"
+    ]
+
+
+def list_attributes(statement: Base) -> list[str]:
+    """
+    List the attributes that a declaration gives, as written.
+
+    ``["PRIVATE", "POINTER"]`` for ``procedure(shape), private, pointer :: p``.
+    Reads a type declaration, a PROCEDURE statement, or a derived type's TYPE
+    statement.
+    """
+    attributes = (
+        statement.items[0]
+        if kind_of(statement) == "Derived_Type_Stmt"
+        else statement.items[1]
+    )
+    return [str(item) for item in list_children(attributes)]
+
+
+def list_declared_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names that a declaration declares.
+
+    ``["hook"]`` for ``procedure(shape), pointer :: hook => null()``.
+    Reads a PROCEDURE or EXTERNAL statement, or a derived type's TYPE
+    statement.
+    """
+    kind = kind_of(statement)
+    if kind == "Derived_Type_Stmt":
+        return [str(statement.items[1]).lower()]
+    if kind == "External_Stmt":
+        return [str(item).lower() for item in statement.items[1].items]
+
+    # ``hook => null()`` declares ``hook``.
+    return [
+        str(item if kind_of(item) == "Name" else item.items[0]).lower()
+        for item in statement.items[2].items
+    ]
+
+
+def read_generic_name(block: Base) -> str | None:
+    """
+    Read the lower-case generic name of an interface block.
+
+    ``step`` for ``interface step``; None for an abstract or nameless block,
+    and for one that defines an operator or assignment, such as
+    ``interface operator(+)``.
+    """
+    generic = require_part(block, "Interface_Stmt").items[0]
+    return str(generic).lower() if kind_of(generic) == "Name" else None
+
+
+def list_common_objects(statement: Base) -> list[Base]:
+    """
+    List the objects that a COMMON statement puts in its blocks.
+
+    ``[t, u]`` for ``common /work/ t /more/ u``; the blocks' names are left
+    out.
+    """
+    return [objects for _block, objects in statement.items[0]]
+
+
+def read_result_name(header: Base) -> str:
+    """
+    Read the lower-case name of a function's result from its header.
+
+    ``r`` for ``function f(x) result(r)``; ``f`` for ``function f(x)``.
+    """
+    _prefix, name, _dummies, suffix = header.items
+    if suffix is not None and kind_of(suffix) == "Suffix":
+        name = suffix.items[0]
+    return str(name).lower()
 
 
 def read_item_span(node: Base) -> tuple[int, int]:

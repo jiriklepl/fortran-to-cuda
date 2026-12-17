@@ -4,6 +4,7 @@ partial results.
 """
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -767,6 +768,27 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
             "          r(i,j,k) = bnorm",
         ),
+        # A copy of the loops would count from the bound the first nest left,
+        # or begin from where it left the loop's variable.
+        (
+            "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+            """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          nx = 1""",
+        ),
+        ("        do i = 1, nx", "        do i = i, nx"),
+        ("      do j = 1, ny", "      do j = i, ny"),
+        # Each nest would carry t on from where the other left it.
+        ("          t = abs(b(i,j,k))", "          t = t + abs(b(i,j,k))"),
+        # Another name may reach what the first nest writes.
+        (
+            "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+            """\
+  real(8), allocatable, target :: r(:,:,:)
+  real(8), allocatable :: a(:,:,:), b(:,:,:)""",
+        ),
+        # Both nests would call the function that the copied assignment calls.
+        ("          t = abs(b(i,j,k))", "          t = abs(b(i,j,k)) + tick()"),
     ],
 )
 def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
@@ -775,6 +797,737 @@ def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
     text, records = lower_reductions(changed, ["solve::residual"])
     assert not any("split" in record for record in records)
     assert "r(i,j,k) = " in text[text.index("bnorm = 0") :]
+
+
+# RESIDUAL with r a dummy argument, which no function written elsewhere sees,
+# and an accumulation that calls a function written inside the routine that
+# names nothing but its argument.
+# Of the two functions for a loop bound, one only computes its result and the
+# other counts its calls.
+INNER = (
+    RESIDUAL.replace(
+        "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+        "  real(8), allocatable :: a(:,:,:), b(:,:,:)",
+    )
+    .replace(
+        "  integer :: nx, ny, nz\n", "  integer :: nx, ny, nz, calls = 0\n"
+    )
+    .replace(
+        """\
+  subroutine residual(bnorm)
+    real(8), intent(out) :: bnorm
+""",
+        """\
+  subroutine residual(bnorm, r)
+    real(8), intent(out) :: bnorm
+    real(8), intent(out) :: r(:,:,:)
+""",
+    )
+    .replace(
+        "          bnorm = max(bnorm, t)",
+        "          bnorm = max(bnorm, half(t))",
+    )
+    .replace(
+        "    bnorm = max(bnorm, tiny(1d0))\n",
+        """\
+    bnorm = max(bnorm, tiny(1d0))
+  contains
+    real(8) function half(x)
+      real(8), intent(in) :: x
+      half = x / 2
+    end function
+    integer function width(n)
+      integer, intent(in) :: n
+      width = n
+    end function
+    integer function counted(n)
+      integer, intent(in) :: n
+      calls = calls + 1
+      counted = n
+    end function
+""",
+    )
+)
+
+# The specification of half, to which a case adds a local.
+HALF = """\
+      real(8), intent(in) :: x
+      half = x / 2
+"""
+
+
+def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
+    assert "subroutine residual(bnorm, r)" in INNER
+    assert "allocatable :: r" not in INNER
+    assert lower_reductions(INNER, ["solve::residual"])[1][0]["split"] == [
+        "bnorm"
+    ]
+
+    # Each copy of the loops may call a function that only computes its result
+    # in a bound.
+    bounded = INNER.replace("do i = 1, nx", "do i = 1, width(nx)")
+    assert "width(nx)" in bounded
+    assert lower_reductions(bounded, ["solve::residual"])[1][0]["split"] == [
+        "bnorm"
+    ]
+
+    # A function that changes a variable, or one that sees r, keeps the nest
+    # whole; so does r as a module array, which any function may read.
+    for changed in (
+        INNER.replace(
+            "      half = x / 2\n",
+            """\
+      half = x / 2
+      nx = 1
+""",
+        ),
+        INNER.replace(
+            "      half = x / 2\n", "      half = x / 2 + r(1,1,1)\n"
+        ),
+        RESIDUAL.replace(
+            "          bnorm = max(bnorm, t)",
+            "          bnorm = max(bnorm, half(t))",
+        ).replace(
+            "    bnorm = max(bnorm, tiny(1d0))\n",
+            """\
+    bnorm = max(bnorm, tiny(1d0))
+  contains
+    real(8) function half(x)
+      real(8), intent(in) :: x
+      half = x / 2
+    end function
+""",
+        ),
+    ):
+        assert not any(
+            "split" in record
+            for record in lower_reductions(changed, ["solve::residual"])[1]
+        )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        # The second nest would read t, which only the first nest computes.
+        [
+            ("half(t)", "half(1d0)"),
+            ("      half = x / 2\n", "      half = x / 2 + t\n"),
+        ],
+        # A local that lasts from call to call, or that another name shares.
+        *(
+            [
+                (
+                    HALF,
+                    f"""\
+      real(8), intent(in) :: x
+      real(8) :: uses
+      {storage}
+      uses = uses + 1
+      half = x / 2
+""",
+                )
+            ]
+            for storage in (
+                "save uses",
+                "data uses /0d0/",
+                "common /counts/ uses",
+            )
+        ),
+        # A counted DO assigns its variable, a variable of the module here.
+        [
+            (
+                "      half = x / 2\n",
+                """\
+      half = x / 2
+      do nx = 1, 1
+      end do
+""",
+            )
+        ],
+        # A scalar with subscripts is a function written elsewhere.
+        [
+            ("half(t))", "half(t) + tick(1))"),
+            ("    real(8) :: t\n", "    real(8) :: t, tick\n"),
+        ],
+        # Each copy of the loops would call a function that counts its calls.
+        [("do i = 1, nx", "do i = 1, counted(nx)")],
+        # A function reads through its pointer dummy the r that the first nest
+        # writes: the call names pr, not r, but pr can point to r only where r
+        # is a TARGET.
+        [
+            (
+                "    real(8), intent(out) :: r(:,:,:)\n",
+                "    real(8), intent(out), target :: r(:,:,:)\n",
+            ),
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t
+    real(8), pointer :: pr(:,:,:)
+""",
+            ),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pr => r
+""",
+            ),
+            (
+                "          bnorm = max(bnorm, half(t))",
+                "          bnorm = max(bnorm, half(t) + at(pr, i, j, k))",
+            ),
+            (
+                """\
+      counted = n
+    end function
+""",
+                """\
+      counted = n
+    end function
+    real(8) function at(p, i, j, k)
+      real(8), pointer, intent(in) :: p(:,:,:)
+      integer, intent(in) :: i, j, k
+      at = p(i, j, k)
+    end function
+""",
+            ),
+        ],
+        # A type-bound function, which counts its calls, called through an
+        # object: the assignment of t, which both nests hold, would call it
+        # twice.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type counter
+    integer :: n = 0
+  contains
+    procedure :: next => counter_next
+  end type
+""",
+            ),
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t
+    type(counter) :: c
+""",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = abs(b(i,j,k)) + c%next(1)",
+            ),
+            (
+                "end module solve\n",
+                """\
+  integer function counter_next(c, k)
+    class(counter), intent(in) :: c
+    integer, intent(in) :: k
+    calls = calls + 1
+    counter_next = k
+  end function
+end module solve
+""",
+            ),
+        ],
+        # A local of a type whose final subroutine counts: the function calls
+        # it when it returns.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type tally
+    integer :: n = 0
+  contains
+    final :: drop
+  end type
+""",
+            ),
+            (
+                HALF,
+                """\
+      real(8), intent(in) :: x
+      type(tally) :: kept
+      half = x / 2
+""",
+            ),
+            (
+                "end module solve\n",
+                """\
+  subroutine drop(t)
+    type(tally), intent(inout) :: t
+    calls = calls + 1
+  end subroutine
+end module solve
+""",
+            ),
+        ],
+        # An assignment through a pointer component writes what the component
+        # points to: a variable of the module, as the copied object brings it.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type box
+    real(8), pointer :: v => null()
+  end type
+  type(box) :: shared
+""",
+            ),
+            (
+                HALF,
+                """\
+      real(8), intent(in) :: x
+      type(box) :: local
+      local = shared
+      local%v = x
+      half = x / 2
+""",
+            ),
+        ],
+        # A function of the routine's own hides the intrinsic of its name: the
+        # assignment of t, which both nests hold, would call it twice.
+        [
+            (
+                "    integer function width(n)\n",
+                """\
+    real(8) function abs(x)
+      real(8), intent(in) :: x
+      calls = calls + 1
+      abs = x
+    end function
+    integer function width(n)
+""",
+            )
+        ],
+    ],
+)
+def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
+    edits,
+):
+    changed = INNER
+    for old, new in edits:
+        assert changed.count(old) == 1
+        changed = changed.replace(old, new)
+    assert not any(
+        "split" in record
+        for record in lower_reductions(changed, ["solve::residual"])[1]
+    )
+
+
+def test_the_selected_routines_may_be_given_once_as_an_iterator():
+    text, records = lower_reductions(
+        RESIDUAL, (name for name in ["solve::residual"])
+    )
+    assert [sorted(record) for record in records] == [
+        ["line", "procedure", "split"],
+        ["line", "procedure", "tag", "variables"],
+    ]
+
+
+def _is_split(text: str, sources: Sequence[str] = ()) -> bool:
+    """Tell whether the nest of the residual is split."""
+    return any(
+        "split" in record
+        for record in lower_reductions(
+            text, ["solve::residual"], sources=sources
+        )[1]
+    )
+
+
+def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
+    """Make each edit of a text, each in the one place it fits."""
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        # p is another name for nx: the first nest leaves nx at 1, and the
+        # second would count to that.
+        [
+            (
+                "  integer :: nx, ny, nz\n",
+                """\
+  integer, target :: nx
+  integer :: ny, nz
+""",
+            ),
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t
+    integer, pointer :: p
+""",
+            ),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    p => nx
+""",
+            ),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          p = 1""",
+            ),
+        ],
+        # The nest assigns t through pt: the second nest, which takes no
+        # assignment of t, would read the t that the first left.
+        [
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8), target :: t
+    real(8), pointer :: pt
+""",
+            ),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pt => t
+""",
+            ),
+            ("          t = abs(b(i,j,k))", "          pt = abs(b(i,j,k))"),
+        ],
+        # u is another name for t, as the construct associates them.
+        [
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    associate (u => t)
+""",
+            ),
+            (
+                "    bnorm = max(bnorm, tiny(1d0))\n",
+                """\
+    end associate
+    bnorm = max(bnorm, tiny(1d0))
+""",
+            ),
+            (
+                "          bnorm = max(bnorm, t)",
+                "          bnorm = max(bnorm, u)",
+            ),
+        ],
+        # p and nx are one variable of sizes, which two USE statements bring
+        # under two names: the first nest leaves nx at 1.
+        [
+            (
+                """\
+module solve
+  implicit none
+""",
+                """\
+module sizes
+  implicit none
+  integer :: nx
+end module sizes
+module solve
+  use sizes, only: nx
+  implicit none
+""",
+            ),
+            ("  integer :: nx, ny, nz\n", "  integer :: ny, nz\n"),
+            (
+                "  subroutine residual(bnorm)\n",
+                """\
+  subroutine residual(bnorm)
+    use sizes, only: p => nx
+""",
+            ),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          p = 1""",
+            ),
+        ],
+        # v and w are one array of fields under two names: the second nest
+        # would read through v what the first wrote through w.
+        [
+            (
+                """\
+module solve
+  implicit none
+""",
+                """\
+module fields
+  implicit none
+  real(8), allocatable :: w(:,:,:)
+end module fields
+module solve
+  use fields, only: w
+  implicit none
+""",
+            ),
+            (
+                "  subroutine residual(bnorm)\n",
+                """\
+  subroutine residual(bnorm)
+    use fields, only: v => w
+""",
+            ),
+            ("          t = abs(b(i,j,k))", "          t = abs(v(i,j,k))"),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                "          w(i,j,k) = b(i,j,k) - a(i,j,k)",
+            ),
+        ],
+        # pr points to r, which the first nest writes and the second would read
+        # through pr.
+        # Only a TARGET may be pointed to, so r is one.
+        [
+            (
+                "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+                """\
+  real(8), allocatable, target :: r(:,:,:)
+  real(8), allocatable :: a(:,:,:), b(:,:,:)
+  real(8), pointer :: pr(:,:,:)""",
+            ),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pr => r
+""",
+            ),
+            ("          t = abs(b(i,j,k))", "          t = abs(pr(i,j,k))"),
+        ],
+        # u shares t's storage: the second nest, which takes no assignment of
+        # t, would read the t that the first left.
+        [
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t, u
+    equivalence (t, u)
+""",
+            ),
+            (
+                "          bnorm = max(bnorm, t)",
+                "          bnorm = max(bnorm, u)",
+            ),
+        ],
+        # A COMMON block shares t, and i, with every routine that names it.
+        [
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t
+    common /work/ t
+""",
+            )
+        ],
+        [
+            (
+                "    integer :: i, j, k\n",
+                """\
+    integer :: i, j, k
+    common /loops/ i
+""",
+            )
+        ],
+    ],
+)
+def test_a_nest_that_another_name_reaches_into_is_not_split(edits):
+    assert _is_split(RESIDUAL)
+    assert not _is_split(_edit(RESIDUAL, edits))
+
+
+# A module whose function counts its calls.
+COUNTERS = """module counters
+  implicit none
+  integer :: calls = 0
+contains
+  real(8) function pick(x)
+    real(8), intent(in) :: x
+    calls = calls + 1
+    pick = x
+  end function
+end module counters
+"""
+
+
+def test_a_routine_calls_the_function_its_own_use_statement_brings():
+    # The host's pick only computes its result; the routine's USE statement
+    # brings the pick of counters, which hides it, and both nests would call
+    # that one.
+    hidden = _edit(
+        INNER,
+        [
+            (
+                "  subroutine residual(bnorm, r)\n",
+                """\
+  subroutine residual(bnorm, r)
+    use counters, only: pick
+""",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = pick(abs(b(i,j,k)))",
+            ),
+            (
+                "end module solve\n",
+                """\
+  real(8) function pick(x)
+    real(8), intent(in) :: x
+    pick = x
+  end function
+end module solve
+""",
+            ),
+        ],
+    )
+    assert not _is_split(hidden, [COUNTERS])
+
+    # Without that USE statement the call is the host's.
+    assert _is_split(
+        hidden.replace("    use counters, only: pick\n", ""), [COUNTERS]
+    )
+
+
+def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
+    # The routine's USE statement, without ONLY, brings the pick of
+    # counters, which counts its calls, and it hides the host's array pick:
+    # both nests would call it.
+    hidden = _edit(
+        INNER,
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  real(8) :: pick(10) = 0
+""",
+            ),
+            (
+                "  subroutine residual(bnorm, r)\n",
+                """\
+  subroutine residual(bnorm, r)
+    use counters
+""",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = abs(b(i,j,k)) + pick(1)",
+            ),
+        ],
+    )
+    assert not _is_split(hidden, [COUNTERS])
+
+    # Without that USE statement pick(1) is an element of the host's array.
+    assert _is_split(hidden.replace("    use counters\n", ""), [COUNTERS])
+
+
+# A module with a defined assignment, and a variable to use without it.
+OVERLOADS = """module overloads
+  implicit none
+  integer :: calls = 0
+  real(8) :: scale = 1
+  type cell
+    real(8) :: v
+  end type
+  interface assignment(=)
+    module procedure assign
+  end interface
+contains
+  subroutine assign(c, x)
+    type(cell), intent(out) :: c
+    real(8), intent(in) :: x
+    calls = calls + 1
+    c%v = x
+  end subroutine
+end module overloads
+"""
+
+# The same assignment, bound by the type.
+BOUND = """module overloads
+  implicit none
+  integer :: calls = 0
+  real(8) :: scale = 1
+  type cell
+    real(8) :: v
+  contains
+    procedure :: assign
+    generic :: assignment(=) => assign
+  end type
+contains
+  subroutine assign(c, x)
+    class(cell), intent(out) :: c
+    real(8), intent(in) :: x
+    calls = calls + 1
+    c%v = x
+  end subroutine
+end module overloads
+"""
+
+
+def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
+    # The assignment of t, which both nests would hold, calls assign.
+    def write_using(listed: str) -> str:
+        return _edit(
+            RESIDUAL,
+            [
+                (
+                    """\
+module solve
+  implicit none
+""",
+                    f"""\
+module solve
+  use overloads{listed}
+  implicit none
+""",
+                ),
+                ("    real(8) :: t\n", "    type(cell) :: t\n"),
+                (
+                    "          bnorm = max(bnorm, t)",
+                    "          bnorm = max(bnorm, t%v)",
+                ),
+            ],
+        )
+
+    assert not _is_split(write_using(""), [OVERLOADS])
+    assert not _is_split(
+        write_using(", only: cell, assignment(=)"), [OVERLOADS]
+    )
+
+    # A type binds its assignment wherever its objects are.
+    assert not _is_split(write_using(", only: cell"), [BOUND])
+
+    # A generic interface that the ONLY list does not name is not accessible:
+    # the assignments of real numbers are intrinsic.
+    assert _is_split(
+        _edit(
+            RESIDUAL,
+            [
+                (
+                    """\
+module solve
+  implicit none
+""",
+                    """\
+module solve
+  use overloads, only: scale
+  implicit none
+""",
+                )
+            ],
+        ),
+        [OVERLOADS],
+    )
 
 
 OPENMP = """module sums

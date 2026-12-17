@@ -214,6 +214,13 @@ def read_heading(node: Base) -> Base:
     return heading
 
 
+def read_routine_name(node: Base) -> str:
+    """
+    Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
+    """
+    return str(read_heading(node).items[1]).lower()
+
+
 def list_dummy_names(node: Base) -> tuple[str, ...]:
     """
     List the lower-case names of the dummy arguments of a procedure.
@@ -366,6 +373,21 @@ class Selected:
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
+
+
+def list_written_in(node: Base) -> Iterator[Base]:
+    """
+    List the functions and subroutines written in a module or a routine,
+    after its CONTAINS.
+    """
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        found = find_part(node, part)
+        for item in found.content if found is not None else ():
+            if kind_of(item) in {
+                "Function_Subprogram",
+                "Subroutine_Subprogram",
+            }:
+                yield item
 
 
 def list_procedures(tree: Base) -> Iterator[Procedure]:
