@@ -810,9 +810,9 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
             for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
         seal_uploads(c);
     } catch (...) {
-        // The downloads queued so far write into memory that the caller lends, and no completion follows them:
-        // they finish before the failure is reported, as in eviction, so that no later host access overtakes
-        // them. A wait that fails reports an execution failure instead, after which nothing replays.
+        // The downloads queued so far write into memory that the caller lends, and no completion follows them.
+        // They finish before the failure is reported, so that no later host access overtakes them.
+        // A wait that fails reports an execution failure instead, and the context then replays nothing.
         if (c.stats.download_bytes!=downloaded) wait(c);
         throw;
     }
