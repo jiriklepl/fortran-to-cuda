@@ -109,6 +109,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
+    parse_alone,
     parse_fortran,
     parse_fortran_once,
     read_item_span,
@@ -1004,7 +1005,7 @@ def _subscript_arrays(
 
     if kind_of(value) == "Name":
         return (
-            Fortran2003.Part_Ref(f"{value}({subscripts})")
+            parse_alone(Fortran2003.Part_Ref, f"{value}({subscripts})")
             if str(value).lower() in arrays
             else value
         )

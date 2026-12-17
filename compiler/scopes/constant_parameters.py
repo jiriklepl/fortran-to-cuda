@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     find_part,
     kind_of,
     list_children,
+    parse_alone,
     read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, SourceLocation
@@ -117,7 +118,7 @@ def evaluate_integer_constant(scope: Scope, value: Base) -> F.Level_2_Expr:
         raise CompilationError(
             "inline constant exceeds the existing INTEGER ABI"
         )
-    return F.Level_2_Expr(write_integer(result))
+    return parse_alone(F.Level_2_Expr, write_integer(result))
 
 
 class _UnsupportedInitializer(CompilationError):
@@ -616,14 +617,15 @@ class _Outline:
 
         refuse(kind, value)
         if kind == "Kind_Selector":
-            return F.Kind_Selector(
+            return parse_alone(
+                F.Kind_Selector,
                 "(kind="
                 + str(
                     scope.kinds.evaluate_constant(
                         value.items[1], SourceLocation(str(scope.path))
                     )
                 )
-                + ")"
+                + ")",
             )
 
         result = copy.copy(value)
