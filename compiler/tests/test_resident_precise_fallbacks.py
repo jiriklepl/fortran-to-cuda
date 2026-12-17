@@ -260,7 +260,7 @@ def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
         )
     ]
     assert (
-        "call resident%observe_field(c_loc(p(lbound(p, 1))%at), size(p))"
+        "call resident%observe_field(c_loc(p(lbound(p, 1))%at), size(p,kind=c_size_t))"
         in fallback
     )
     assert "all_points" not in fallback

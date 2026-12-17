@@ -128,7 +128,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     step = _find_procedure(spliced, "subroutine step")
     assert (
         dedent("""\
-            call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper))
+            call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper,kind=c_size_t))
                   end if
             total = total + upper(3)%ustar""")
         in step
@@ -174,7 +174,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     )
     assert (
         mean.index(
-            "call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower))"
+            "call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower,kind=c_size_t))"
         )
         < mean.index("if (any(lower%zk == 1)) then")
         < mean.index("bind_field")
@@ -236,7 +236,7 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
     order = [
         "do fort_t2 = lbound(table, 2), ubound(table, 2)",
         f"if (associated({one})) then",
-        f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%ustar), size({one}))",
+        f"if (size({one},kind=c_size_t) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%ustar), size({one},kind=c_size_t))",
         "do i = 1, 3",
         "u(i) = table(i,1)%points(1)%ustar",
     ]

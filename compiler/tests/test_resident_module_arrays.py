@@ -290,7 +290,7 @@ end module
     # A statement that reads them gets the field, which the domain knows by
     # where its first value stands; nothing else comes back.
     tail = text[text.index("n = n + 1") :]
-    asked = "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux), size(points))"
+    asked = "if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux), size(points,kind=c_size_t))"
     assert tail.count(asked) == 2
     assert (
         tail.index("fort_host1 = allocated(points)")
@@ -643,7 +643,7 @@ def test_host_code_names_an_element_field_of_another_module_through_its_array(
     assert "use gases, only: fort_gases_species => species\n" in host
     assert "fort_host3 = allocated(fort_gases_species)\n" in host
     assert (
-        "if (size(fort_gases_species) > 0) call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps), size(fort_gases_species))"
+        "if (size(fort_gases_species,kind=c_size_t) > 0) call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps), size(fort_gases_species,kind=c_size_t))"
         in host
     )
     assert "resident%held(fort_gases_species%eps)" not in host

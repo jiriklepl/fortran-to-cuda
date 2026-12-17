@@ -1489,8 +1489,7 @@ def _write_precise_block(
         f"{margin}block",
         *(
             [
-                f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc"
-                + (", c_size_t" if objects else "")
+                f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc, c_size_t"
             ]
             if through or fields or objects
             else []
@@ -1712,7 +1711,7 @@ def _write_field_observed(
     return indent(
         dedent(f"""\
             if ({condition}) then
-              if (size({objects}) > 0) call resident%observe_field(c_loc({objects}(lbound({objects}, 1))%{member}), size({objects}))
+              if (size({objects},kind=c_size_t) > 0) call resident%observe_field(c_loc({objects}(lbound({objects}, 1))%{member}), size({objects},kind=c_size_t))
             end if"""),
         margin,
     ).split("\n")

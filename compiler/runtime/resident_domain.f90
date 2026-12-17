@@ -744,7 +744,7 @@ contains
   subroutine observe_field(self, first, count)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
-    integer, intent(in) :: count
+    integer(c_size_t), intent(in) :: count
     integer(c_int64_t), allocatable :: handles(:)
     integer(c_intptr_t) :: address
     integer :: i

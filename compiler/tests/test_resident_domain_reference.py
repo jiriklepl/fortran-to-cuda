@@ -307,6 +307,45 @@ def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
     assert "workspace size overflows" in result.stderr
 
 
+# A field of four elements of derived type that the device is taken to have
+# written, which host statements then ask for through 2**31 elements: the four
+# and others after them.
+# The host's values change behind the domain's back first: the copy's come back
+# over them only where the field is asked for.
+FIELD = """\
+program field
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type :: point
+    real(c_double) :: x
+    integer(c_int) :: tag
+  end type
+  type(resident_domain) :: owner
+  type(point), target :: few(4)
+  type(point), pointer :: many(:)
+  integer(c_int64_t) :: handle
+  few%x = [1, 2, 3, 4]
+  call c_f_pointer(c_loc(few), many, [2147483648_c_int64_t])
+  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+  handle = owner%bind_field(c_loc(few(1)%x), int(storage_size(few)/8, c_size_t), &
+    4_c_size_t, FORT_SCOPE_REAL64, .true.)
+  few%x = 0
+  call owner%observe_field(c_loc(many(1)%x), size(many, kind=c_size_t))
+  print '(4f4.1)', few%x
+  call owner%close()
+end program
+"""
+
+
+def test_field_asked_for_through_elements_past_default_integer_count_comes_back(
+    reference_domain, tmp_path
+):
+    printed = run(reference_domain, tmp_path, FIELD)
+    assert printed == ["1.0", "2.0", "3.0", "4.0"]
+
+
 # The registration that a preparation of HEAT writes for ``t`` in ``step``,
 # where ``t`` has 2**32 REAL64 elements over one: of none, it would bind the
 # stand-in.
