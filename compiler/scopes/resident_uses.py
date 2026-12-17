@@ -392,9 +392,12 @@ class _ArrayUses:
         """
         Find the component array that a reference such as ``flow%u(i)`` names.
 
+        An element field named whole, as in ``points%left``, counts as one.
         Returns its resource, as a set of at most one.
         """
-        access = find_known_access(self.analysis, self.routine.scope, reference)
+        access = find_known_access(
+            self.analysis, self.routine.scope, reference
+        ) or _find_whole_field(self.analysis, self.routine, reference)
         return (
             {access.binding.root}
             if access is not None and access.binding.rank
@@ -1193,8 +1196,10 @@ def _find_whole_field(
     ``objects`` is a rank-one array of derived type and ``field`` a field of its
     elements. None for any other reference.
     """
-    if len(reference.items) != 2 or any(
-        kind_of(item) != "Name" for item in reference.items
+    if (
+        kind_of(reference) != "Data_Ref"
+        or len(reference.items) != 2
+        or any(kind_of(item) != "Name" for item in reference.items)
     ):
         return None
 

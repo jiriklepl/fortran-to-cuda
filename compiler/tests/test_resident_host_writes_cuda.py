@@ -9,6 +9,7 @@ from compiler.tests.test_resident_host_writes import (
     BUOYANT,
     BUOYANT_ENTRIES,
     ENTRIES,
+    FIELD_WRITES,
     GASES,
     REACHING,
     WALLS,
@@ -24,6 +25,17 @@ pytestmark = pytest.mark.cuda
 
 @pytest.mark.parametrize("statement", REACHING.values(), ids=list(REACHING))
 def test_field_set_by_called_routine_reaches_entry(tmp_path, statement):
+    device, native = build_and_run(
+        tmp_path, WALLS, write_host_writes(statement), *ENTRIES
+    )
+    assert "w(4), w(5):      9.0     8.0" in native.output
+    assert device.output == native.output
+
+
+@pytest.mark.parametrize(
+    "statement", FIELD_WRITES.values(), ids=list(FIELD_WRITES)
+)
+def test_whole_field_set_by_host_statement_reaches_entry(tmp_path, statement):
     device, native = build_and_run(
         tmp_path, WALLS, write_host_writes(statement), *ENTRIES
     )

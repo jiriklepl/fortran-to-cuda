@@ -96,6 +96,13 @@ REACHING = {
     "function reference": "k = bump_field()",
 }
 
+# Host statements that set ``points(5)%left`` through the whole field.
+FIELD_WRITES = {
+    "actual argument": "call set_dummy(points%left)",
+    "where": "where (points%left == 11) points%left = 8",
+    "assignment": "points%left = merge(8, points%left, points%left == 11)",
+}
+
 # A function of another module reads an element field that an entry changes,
 # under a USE of its own, in a host loop of a selected routine: the PRINT keeps
 # the loop on the host.
@@ -212,6 +219,18 @@ def test_statement_reaching_routine_that_sets_field_takes_its_elements(
     )
 
     # The domain forgets its copy of the field.
+    assert "call resident%host_objects(.true., c_loc(points)" in find_access(
+        text, statement
+    )
+
+
+@pytest.mark.parametrize(
+    "statement", FIELD_WRITES.values(), ids=list(FIELD_WRITES)
+)
+def test_statement_setting_whole_field_takes_its_elements(tmp_path, statement):
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement), ENTRIES
+    )
     assert "call resident%host_objects(.true., c_loc(points)" in find_access(
         text, statement
     )
