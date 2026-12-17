@@ -1,7 +1,7 @@
 """
-A Nest whose Distribution planning tries gives ISL a model it reads, whatever
-its loop bounds and subscripts: a nest that cannot run in parallel is
-rejected, and the other Selected routines still become Entries.
+A nest that planning tries to distribute gives ISL a model it can read, whatever
+its loop bounds and subscripts: a nest that cannot run in parallel is rejected,
+and the other selected routines still become entries.
 """
 
 import json
@@ -27,8 +27,8 @@ pytestmark = pytest.mark.skipif(
 
 # The nest of `fill` writes `v(i)` and reads `v(lefts(i))`, which may be an
 # element that another iteration writes: the proof fails, and planning tries a
-# Distribution.
-# It opens with `{nest}`.
+# distribution.
+# The nest's body opens with `{opening}`.
 WALLS = """module walls
 implicit none
 integer, allocatable :: lefts(:)
@@ -40,7 +40,7 @@ subroutine fill(n, m)
   integer, intent(in) :: n, m
   integer :: i, j
   do i = 1, size(lefts)
-{nest}
+{opening}
     v(i) = v(lefts(i)) + 1.0d0
   end do
 end subroutine
@@ -53,8 +53,8 @@ end subroutine
 end module
 """
 
-# The statements that open the nest of `fill`.
-NESTS = {
+# The statements that open the body of `fill`'s nest.
+OPENINGS = {
     # An inner loop bounded by a function of a REAL.
     "real_bound": """\
     do j = 1, nint(reach)
@@ -69,21 +69,22 @@ NESTS = {
     "unknown_subscript": "    w(i) = w(i) + u(n * m)",
 }
 
-DEPENDENCE = (
+# Why the nest of `fill` is rejected.
+DEPENDENCE_REASON = (
     "Cannot parallelize: RAW possible loop-carried conflict involving lefts, "
     "v; conservative dependence model"
 )
 
 
 def prepare_walls(
-    tmp_path: Path, nest: str, routines: tuple[str, ...]
+    tmp_path: Path, opening: str, routines: tuple[str, ...]
 ) -> PreparedProject:
     """
-    Prepare the Selected routines `routines` of `WALLS`, whose nest in `fill`
-    opens with `nest`.
+    Prepare the selected routines `routines` of `WALLS`, whose nest in `fill`
+    opens its body with `opening`.
     """
     source = tmp_path / "walls.f90"
-    source.write_text(WALLS.format(nest=nest))
+    source.write_text(WALLS.format(opening=opening))
     return prepare(
         ResidentProject((source,), Selection(routines), follow=False),
         tmp_path / "prepared",
@@ -92,7 +93,7 @@ def prepare_walls(
 
 
 def list_entry_routines(tmp_path: Path) -> list[str]:
-    """List the routine of each Entry that the preparation made."""
+    """List the routine of each entry that the preparation made."""
     packages = json.loads((tmp_path / "prepared/packages.json").read_text())
     return [
         entry["region"]["procedure"]
@@ -101,18 +102,18 @@ def list_entry_routines(tmp_path: Path) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("nest", NESTS.values(), ids=NESTS.keys())
-def test_nest_rejected_for_dependence(tmp_path: Path, nest: str) -> None:
-    prepared = prepare_walls(tmp_path, nest, ("walls::fill",))
+@pytest.mark.parametrize("opening", OPENINGS.values(), ids=OPENINGS.keys())
+def test_nest_rejected_for_dependence(tmp_path: Path, opening: str) -> None:
+    prepared = prepare_walls(tmp_path, opening, ("walls::fill",))
     (rejected,) = prepared["selection"]["rejected"]
     assert rejected["procedure"] == "walls::fill"
-    assert DEPENDENCE in rejected["reason"]
+    assert DEPENDENCE_REASON in rejected["reason"]
     assert prepared["selection"]["entries"] == 0
 
 
 def test_other_selected_routine_becomes_entry(tmp_path: Path) -> None:
     prepared = prepare_walls(
-        tmp_path, NESTS["real_bound"], ("walls::fill", "walls::other")
+        tmp_path, OPENINGS["real_bound"], ("walls::fill", "walls::other")
     )
     assert [
         rejected["procedure"] for rejected in prepared["selection"]["rejected"]
