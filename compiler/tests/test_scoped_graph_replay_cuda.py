@@ -40,6 +40,12 @@ __global__ void alternate(const double *b,double *out,int n,int first,int last,d
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n && i>=first && i<last) out[i]=factor*b[i]+1;
 }
+// Spin until the host releases the launch, for about a second at most, and count the release.
+__global__ void hold(const volatile int *release,int *released) {
+    const long long start=clock64();
+    while(!*release && clock64()-start<2000000000LL) {}
+    if(*release) ++*released;
+}
 struct Fixture {
     fort_scope_t context=0; fort_buffer_t a=0,b=0,out=0,other=0;
     double host_a[8],host_b[8]{},host_out[8]{},host_other[8]{};
@@ -71,10 +77,10 @@ struct Fixture {
         tasks[1]={{1,0,reinterpret_cast<const void *>(consume),{1,1,1},{32,1,1},0,consume_args,6},consumer,2};
     }
     // Queue the tasks in order and submit them as one group.
-    int submit(const fort_scope_graph_task_v1 *list,size_t count) {
+    int submit(const fort_scope_graph_task_v1 *list,size_t count,uint64_t key=17) {
         size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
         for(size_t i=0;i<count;++i)
-            if(const int status=fort_scope_graph_enqueue_v1(context,17+i,&list[i],sizes)) return status;
+            if(const int status=fort_scope_graph_enqueue_v1(context,key+i,&list[i],sizes)) return status;
         return fort_scope_graph_flush_v1(context);
     }
     void run() { check(submit(tasks,2)); }
@@ -83,6 +89,9 @@ struct Fixture {
     }
     fort_scope_stats stats() {
         fort_scope_stats result{}; check(fort_scope_stats_get(context,&result)); return result;
+    }
+    fort_scope_graph_queue_stats_v1 queue() {
+        fort_scope_graph_queue_stats_v1 result{}; check(fort_scope_graph_queue_stats_get_v1(context,&result)); return result;
     }
     void observe(fort_buffer_t handle) { check(fort_scope_observe_v1(context,&handle,1)); }
     int observe_all() { const fort_buffer_t handles[3]={a,b,out}; return fort_scope_observe_v1(context,handles,3); }
@@ -195,6 +204,48 @@ int main(int argc,char **argv) {
     }
     f.run(); // Second reach constructs; subsequent matching reach replays.
     assert(f.graph().creations==1 && f.graph().submissions==1 && f.stats().launches==4);
+    if(!std::strcmp(mode,"evict_in_flight")) {
+        void *memory=nullptr; check(cudaHostAlloc(&memory,2*sizeof(int),cudaHostAllocMapped));
+        auto *flags=static_cast<volatile int *>(memory); flags[0]=flags[1]=0;
+        void *device=nullptr; check(cudaHostGetDevicePointer(&device,memory,0));
+        int *release=static_cast<int *>(device),*released=release+1;
+        void *hold_args[2]={&release,&released};
+        const fort_scope_graph_task_v1 held{{1,0,reinterpret_cast<const void *>(hold),{1,1,1},{1,1,1},0,hold_args,2},
+                                            nullptr,0};
+        // In a cache of two (FORT_SCOPE_GRAPH_CACHE=2), the graph of both tasks replays behind a held launch.
+        check(f.submit(&held,1,99));
+        f.add=4; f.factor=5; f.run();
+        // The held launch is reached again, so the producer alone evicts the graph of both tasks.
+        check(f.submit(&held,1,99));
+        check(f.submit(f.tasks,1));
+        assert(f.graph().destructions==1 && f.graph().live_graphs==1);
+        // Only now are both held launches released, and neither ran out of time.
+        flags[0]=1;
+        f.observe(f.out);
+        assert(flags[1]==2);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==5*(i+4));
+        check(fort_scope_close(f.context)); check(cudaFreeHost(memory));
+        return 0;
+    }
+    if(!std::strcmp(mode,"create_failure_after_eviction")) {
+        // In a cache of one (FORT_SCOPE_GRAPH_CACHE=1), the producer alone evicts the graph of both tasks.
+        f.add=4; check(f.submit(f.tasks,1));
+        assert(!f.graph().live_graphs && f.graph().destructions==1);
+        // Its own graph fails to be built, and it runs directly.
+        setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);
+        f.add=5; check(f.submit(f.tasks,1));
+        unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE");
+        assert(f.queue().graph_resource_fallbacks==1 && f.graph().creations==1);
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+5);
+        // The context keeps working: the next reach builds the graph.
+        f.add=6; check(f.submit(f.tasks,1));
+        assert(f.graph().creations==2 && f.graph().live_graphs==1);
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+6);
+        check(fort_scope_close(f.context));
+        return 0;
+    }
     if(!std::strcmp(mode,"update_failure")) {
         // A failed parameter update launches directly and installs nothing.
         f.add=7;
@@ -349,17 +400,43 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
 
 
 @pytest.mark.cuda
-def test_a_context_keeps_as_many_graphs_as_it_is_told(cuda_graph_executable):
+@pytest.mark.parametrize(
+    ("mode", "capacity"),
+    [
+        ("capacity", "1"),
+        ("evict_in_flight", "2"),
+        ("create_failure_after_eviction", "1"),
+    ],
+)
+def test_context_keeps_graphs_of_sequences_reached_last(
+    cuda_graph_executable, mode, capacity
+):
     result = subprocess.run(
-        [str(cuda_graph_executable), "capacity"],
+        [str(cuda_graph_executable), mode],
         capture_output=True,
         text=True,
-        env={**os.environ, "FORT_SCOPE_GRAPH_CACHE": "1"},
+        env={
+            **os.environ,
+            "FORT_RUNTIME_TRACE": "1",
+            "FORT_SCOPE_GRAPH_CACHE": capacity,
+        },
         timeout=30,
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
+    records = [
+        json.loads(line.removeprefix("FORT_SCOPED evidence "))
+        for line in result.stderr.splitlines()
+        if line.startswith("FORT_SCOPED evidence ")
+    ]
+    (graphs,) = [
+        record for record in records if record["event"] == "graph_statistics"
+    ]
+    assert graphs["complete"]
+    assert graphs["live_graphs"] == 0
+    assert graphs["creations"] == graphs["destructions"]
 
 
 @pytest.mark.cuda
