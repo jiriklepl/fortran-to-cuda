@@ -3,7 +3,6 @@ A private array of run-time size gets elements for each iteration of the loops
 it is private to.
 """
 
-import json
 import re
 from pathlib import Path
 from textwrap import dedent
@@ -12,7 +11,10 @@ import pytest
 
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_compiler_report,
+    require_fortran,
+)
 
 # A procedure as the preparation leaves it: the loop's OpenMP directive is the
 # comment at the end of its DO statement.
@@ -548,9 +550,7 @@ def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (4, [])
     plans = [
-        json.loads((Path(entry) / "compiler-report.json").read_text())[
-            "execution_plan"
-        ]
+        read_compiler_report(entry)["execution_plan"]
         for entry in result["entries"]
     ]
     schedules = [
@@ -688,9 +688,7 @@ def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(
     # two that close a line at a boundary of the field: their conditions are
     # those of the whole call, and stand outside the loops.
     plans = [
-        json.loads((Path(entry) / "compiler-report.json").read_text())[
-            "execution_plan"
-        ]
+        read_compiler_report(entry)["execution_plan"]
         for entry in result["entries"]
     ]
     schedules = [

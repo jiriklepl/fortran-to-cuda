@@ -20,6 +20,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     make_compiling_pool,
 )
+from compiler.tests.resident_application_support import read_compiler_report
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -85,7 +86,7 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
         "compiler-report.json",
     }
 
-    report = json.loads((directory / "compiler-report.json").read_text())
+    report = read_compiler_report(directory)
     assert report["supported"]
     assert report["scoped"] == json.loads(json.dumps(item["entry"]))
     assert all(
