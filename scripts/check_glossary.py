@@ -167,6 +167,13 @@ def find_mistakes(text: str) -> list[Mistake]:
     """Find the mistakes in the glossary `text`, ordered by line."""
     text = blank_code(text)
     entries = read_entries(text)
+
+    # A glossary in another format would otherwise pass unread.
+    if not entries:
+        return [
+            Mistake(1, "no entry, such as **Term**: at the start of a line")
+        ]
+
     return sorted(
         [
             *find_repeated_terms(entries),

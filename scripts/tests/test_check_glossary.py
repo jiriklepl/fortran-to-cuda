@@ -36,6 +36,25 @@ def test_repository_glossary_passes():
     assert result.stdout == ""
 
 
+def test_glossary_without_entries_fails(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        ### Nest
+        A loop.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == (
+        f"{glossary}:1: no entry, such as **Term**: at the start of a line\n"
+    )
+
+
 def test_term_defined_twice_fails(tmp_path):
     glossary = write_glossary(
         tmp_path,
