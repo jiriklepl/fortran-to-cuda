@@ -1,10 +1,11 @@
 #!/bin/sh
 # Stops a push when a test fails.
 #
-# The tests run on an export of each pushed commit, not on the working folder.
-# The folder stays free to edit during the run, and uncommitted changes do not count.
+# The tests run on an export of the commit of each pushed ref,
+# not on the working folder.
+# The folder stays free to edit during the run,
+# and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
-# GitHub's workflow runs the hook without a remote, so it tests every pushed commit there.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -23,7 +24,8 @@ unset $(git rev-parse --local-env-vars)
 tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scripts"
 
 # The memory in MB that one test worker may take.
-# The most a worker took, with the compilers and programs it ran, was 1.3 GB on 2026-12-17.
+# The most a worker took, with the compilers and programs it ran,
+# was 1.3 GB on 2026-12-17.
 worker_memory=1500
 
 commits=
@@ -39,8 +41,10 @@ while read -r local_ref local_object _remote_ref remote_object; do
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
 
     # The commit on the remote that the push changes:
-    # the ref's commit there, or for a new ref, where the pushed commit leaves the remote's main.
-    # It stays empty without a remote, as on GitHub, or when this repository does not have it.
+    # the ref's commit there,
+    # or for a new ref, where the pushed commit leaves the remote's main.
+    # It stays empty without a remote, as GitHub's workflow runs the hook,
+    # or when this repository does not have that commit.
     # Git gives a ref that the remote does not have as a row of zeros.
     base=
     if [ -n "$remote" ]; then
@@ -71,8 +75,10 @@ if [ ! -x "$python" ]; then
     exit 1
 fi
 
-# `-n auto` starts one test worker per CPU, or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.
-# Without that variable, the hook starts no more than the available memory holds, and at least one.
+# `-n auto` starts one test worker per CPU,
+# or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.
+# Without that variable, the hook starts no more workers
+# than the available memory holds, and at least one.
 limit=
 if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
     available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
@@ -87,7 +93,8 @@ fi
 exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
 trap 'rm -rf "$exports"' EXIT
 
-# A signal, such as Ctrl-C, ends the hook through the EXIT trap, which removes the exports.
+# A signal, such as Ctrl-C, ends the hook through the EXIT trap,
+# which removes the exports.
 trap 'exit 1' HUP INT TERM
 
 for commit in $commits; do
