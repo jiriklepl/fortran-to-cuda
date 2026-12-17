@@ -271,6 +271,15 @@ def write_walls(body):
     return WALLS.format(body=body)
 
 
+# The point adds only where the flag that an integer scalar chooses is set.
+SELECTED = write_walls("""\
+  do i = 1, size(points)
+    if (points(i)%flags(sel) == 1) then
+      v(points(i)%xi) = v(points(i)%xi) + 1.0d0
+    end if
+  end do
+""")
+
 # The point adds to twice the half of its left, which an integer scalar keeps
 # the whole part of.
 HALVED = write_walls("""\
@@ -279,6 +288,101 @@ HALVED = write_walls("""\
     v(2 * k) = v(2 * k) + 1.0d0
   end do
 """)
+
+# The point adds to the cell that a CALL makes of its own.
+HALVED_BY_CALL = write_walls("""\
+  do i = 1, size(points)
+    k = points(i)%xi
+    call halve(k)
+    v(k) = v(k) + 1.0d0
+  end do
+""")
+
+
+class Keyed(NamedTuple):
+    """A nest, and what the key of the check of its writes holds."""
+
+    source: str
+
+    # The scalars, and the arrays and fields.
+    values: list[str]
+    index_resources: list[str]
+
+
+# What the check reads beside the subscripts, and the key holds.
+KEYED = {
+    "an integer scalar in a condition": Keyed(
+        SELECTED, ["sel"], ["walls::points%flags", "walls::points%xi"]
+    ),
+    "a field in a loop bound": Keyed(
+        write_walls("""\
+  do i = 1, size(points)
+    do j = 1, points(i)%many
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+        [],
+        ["walls::points%many", "walls::points%xi"],
+    ),
+}
+
+
+@pytest.mark.parametrize("keyed", KEYED.values(), ids=list(KEYED))
+def test_what_check_of_writes_reads_is_keyed(tmp_path, keyed):
+    # The check runs again where one of them changes.
+    prepare_source(tmp_path, keyed.source, "walls::fill")
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (requirement["values"], requirement["index_resources"])
+        for requirement in entry["region"]["injective"]
+    ] == [(keyed.values, keyed.index_resources)]
+
+
+# Nests whose check of their writes would read what no key holds, or another
+# value than the nest reads.
+UNCHECKED = {
+    "a real scalar in a loop bound": write_walls("""\
+  do i = 1, size(points)
+    do j = 1, nint(reach)
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+    "a name that a BLOCK construct declares": write_walls("""\
+  block
+    real(8) :: k
+    k = reach
+    do i = 1, size(points)
+      v(points(i)%xi + nint(k)) = v(points(i)%xi + nint(k)) + 1.0d0
+    end do
+  end block
+"""),
+    "a forwarded scalar in a loop bound": write_walls("""\
+  do i = 1, size(points)
+    k = points(i)%many
+    do j = 1, k
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+    "a forwarded scalar that a CALL changes": HALVED_BY_CALL,
+}
+
+
+@pytest.mark.parametrize("source", UNCHECKED.values(), ids=list(UNCHECKED))
+def test_nest_whose_check_of_writes_would_read_other_values_stays_on_host(
+    tmp_path, source
+):
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    selection = prepared["selection"]
+    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
+    assert "possible loop-carried conflict" in refused["reason"]
+
+    # A loop inside the nest may be an entry of its own.
+    assert all(
+        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    )
 
 
 def test_forwarded_scalar_of_write_is_checked_as_its_assignment_converts_it(

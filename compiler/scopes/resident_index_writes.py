@@ -135,11 +135,11 @@ def list_indirect_writes(
 
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read_only``: it may address no element that another iteration
-    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. Only by that check
-    does such a nest run, so the rules for it hold for every array of the nest
-    that has requirements. Their requirements key all that the check reads.
-    An array with such a tuple gets no requirements where the check of an
-    array of its nest:
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
+
+    The requirements key all that their check reads, also what its DO
+    statements and its conditions read, and write a forwarded scalar as its
+    assignment converts it. An array gets no requirements where its check:
 
     - reads what it does not key (see ``_reads_only_keyed_values`` and
       ``_is_keyed_by_bounds``);
@@ -148,6 +148,10 @@ def list_indirect_writes(
       subscript (see ``_find_forwarded_scalars``);
     - reads a scalar variable while the nests stand in a loop: the loop may
       set it, and the check would run again at each of its iterations.
+
+    A nest that reads an array through a tuple of its requirements runs only by
+    the check, so the array gets none either where the check of another array
+    of the nest does one of these.
 
     Nor does it get any where:
 
@@ -175,11 +179,6 @@ def list_indirect_writes(
 
     # The arrays that a nest reads through a tuple of their requirements.
     with_reads: set[str] = set()
-
-    # The requirements as the rules for reads have them, by the array: they
-    # key all that the check reads, also what its DO statements and its
-    # conditions read as the source writes them.
-    keyed: dict[str, list[IndexRequirement]] = {}
 
     # The arrays with requirements, by the nest.
     by_nest: list[set[str]] = []
@@ -398,12 +397,19 @@ def list_indirect_writes(
                         _substitute_forwarded(part, forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted({*indexed, *tuple_reach.fields}),
-                    "values": [
-                        name
-                        for name in scalars
-                        if name.lower() not in forwarded
-                    ],
+                    "index_resources": sorted(
+                        {*indexed, *tuple_reach.fields, *beside}
+                    ),
+                    "values": sorted(
+                        {
+                            *(
+                                name
+                                for name in scalars
+                                if name.lower() not in forwarded
+                            ),
+                            *condition_scalars,
+                        }
+                    ),
                     **(
                         {"where": tuple_reach.where}
                         if tuple_reach.where
@@ -413,18 +419,6 @@ def list_indirect_writes(
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
-
-                all_keyed: IndexRequirement = {
-                    **requirement,
-                    "index_resources": sorted(
-                        {*requirement["index_resources"], *beside}
-                    ),
-                    "values": sorted(
-                        {*requirement["values"], *condition_scalars}
-                    ),
-                }
-                if all_keyed not in keyed.setdefault(root, []):
-                    keyed[root].append(all_keyed)
 
                 by_nest[-1].add(root)
 
@@ -439,31 +433,24 @@ def list_indirect_writes(
 
     refused |= _find_changed_checks(read_by_writes, region)
 
-    # A nest with an array that is also read runs only by the check of the
-    # reads, so the rules for reads hold for all its arrays. Where one of them
-    # fails, the arrays that are also read lose their requirements, which
-    # takes their keys from the others: those are looked at again.
+    # Where the check of an array fails the rules, the array loses its
+    # requirements, and so do the arrays that its nest also reads. That takes
+    # their keys from the others: those are looked at again.
     refused |= with_reads & unchecked
     while True:
-        by_rules_for_reads = list_sharing_a_nest(with_reads - refused) - refused
-        key = [
-            requirement
-            for root in by_rules_for_reads
-            for requirement in keyed[root]
-        ]
+        checked = set(found) - refused
+        key = [requirement for root in checked for requirement in found[root]]
         failed = {
             root
-            for root in by_rules_for_reads
+            for root in checked
             if root in stale
             or root in unkeyed
-            or not _is_keyed_by_bounds(
-                by_rules_for_reads, key, inquired.get(root, ())
-            )
+            or not _is_keyed_by_bounds(checked, key, inquired.get(root, ()))
             or (
                 in_loop
                 and any(
                     not _is_constant(analysis, routine, name)
-                    for requirement in keyed[root]
+                    for requirement in found[root]
                     for name in requirement["values"]
                 )
             )
@@ -471,15 +458,13 @@ def list_indirect_writes(
         if not failed:
             break
 
-        refused |= with_reads & list_sharing_a_nest(failed)
+        refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
     return [
         requirement
         for root in sorted(found)
         if root not in refused
-        for requirement in (keyed if root in by_rules_for_reads else found)[
-            root
-        ]
+        for requirement in found[root]
     ]
 
 
