@@ -442,3 +442,75 @@ def find_kind_selector(spec: Base) -> Base | None:
     if selector is None or kind_of(selector) == "Length_Selector":
         return None
     return selector.items[1]
+
+
+def read_header_prefix(header: Base) -> Base | None:
+    """
+    Read the words that a routine's header has before FUNCTION or SUBROUTINE.
+
+    ``pure elemental`` of ``pure elemental function f(x)``; None without them.
+    """
+    return header.items[0]
+
+
+def is_declared_pure(routine: Base) -> bool:
+    """
+    Tell whether a routine's header says that it is PURE.
+
+    It says so in that word, or as an ELEMENTAL routine that is not IMPURE:
+    ``elemental function f(x)`` does, ``impure elemental function f(x)`` does
+    not, and a main program does not either.
+    """
+    header = find_part(routine, "Subroutine_Stmt") or find_part(
+        routine, "Function_Stmt"
+    )
+    if header is None:
+        return False
+
+    prefixes = {
+        str(prefix).lower()
+        for prefix in list_children(read_header_prefix(header))
+    }
+    return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})
+
+
+# The literal constants that may give their kind: ``1_ik``, ``0.0_wp``,
+# ``.true._lk`` and ``ck_'a'``.
+_KINDED_LITERALS = frozenset(
+    {
+        "Int_Literal_Constant",
+        "Signed_Int_Literal_Constant",
+        "Real_Literal_Constant",
+        "Signed_Real_Literal_Constant",
+        "Logical_Literal_Constant",
+        "Char_Literal_Constant",
+    }
+)
+
+
+def read_literal_kind(node: Base) -> str | None:
+    """
+    Read the kind that a literal constant gives itself, as written.
+
+    ``wp`` of ``0.0_wp`` and ``8`` of ``1_8``; None for ``1.0d0``, and for a
+    node that is no literal constant with a kind.
+    """
+    if kind_of(node) not in _KINDED_LITERALS:
+        return None
+    return node.items[1]
+
+
+def read_label(statement: Base) -> int | None:
+    """
+    Read the label of a statement: ``10`` of ``10 continue``; None for one
+    without a label.
+    """
+    return getattr(getattr(statement, "item", None), "label", None)
+
+
+def read_construct_name(statement: Base) -> str | None:
+    """
+    Read the name that a statement gives the construct it opens: ``inner`` of
+    ``inner: do j = 1, n``; None for one that gives none.
+    """
+    return getattr(getattr(statement, "item", None), "name", None)

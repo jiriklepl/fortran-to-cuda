@@ -116,6 +116,10 @@ _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
+# The expressions of operations that the sources define, such as ``.twice. x``:
+# they call routines that no name in them shows.
+DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
+
 
 class Located(NamedTuple):
     """Where a name is declared, and its declaration."""
@@ -514,6 +518,24 @@ class Modules:
         found = self.find_within(module, name, lambda offer: offer.variables)
         return None if found is None else Located(found.module, found.value)
 
+    def find_variable_within(self, module: str, name: str) -> Entity | None:
+        """
+        Find the variable of a module that ``name`` means in ``module`` itself.
+
+        It is one that the module declares, or one that its USE statements
+        bring, as ``Names.find_module_variable`` finds in a routine.
+        Returns None where the sources do not say.
+        """
+        offer = self._read_module(module)
+        if offer is None:
+            return None
+
+        if offer.variables.get(name) is not None:
+            return Entity(module, name)
+        if name in offer.variables or name in offer.types:
+            return None
+        return self.find_origin(offer.imports, name)
+
     def find_brought[Offered: (Declaration, DerivedType)](
         self,
         imports: Iterable[Import],
@@ -678,12 +700,17 @@ def list_brought_from(
 
 def read_path(reference: Base) -> list[str] | None:
     """
-    Read the lower-case names of the parts of a reference to a component,
-    ``["objects", "a"]`` for ``objects(i)%a``.
+    Read the lower-case names of a variable and of the components that a
+    reference selects of it: ``["objects", "a"]`` for ``objects(i)%a``,
+    ``["a"]`` for ``a`` and for ``a(i)``.
 
     Returns None where a part is neither a name nor one with subscripts.
     """
-    parts = list_children(reference)
+    parts = (
+        list_children(reference)
+        if kind_of(reference) == "Data_Ref"
+        else [reference]
+    )
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
 
@@ -882,6 +909,16 @@ class Names:
         """
         path = read_path(reference)
         return None if path is None else self.locate_component(path)
+
+    def find_component(self, path: Sequence[str]) -> Declaration | None:
+        """
+        Find the declaration of what a path of names selects, that of ``coef``
+        for ``("last", "coef")`` (see ``locate_component``).
+
+        Returns None when the sources do not say.
+        """
+        found = self.locate_component(path)
+        return None if found is None else found.declaration
 
     def locate_component(self, path: Sequence[str]) -> Located | None:
         """

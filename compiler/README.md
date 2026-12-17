@@ -777,8 +777,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   `faces(i, j)%points(k)%flux`, with a rank-one pointer or allocatable
   `points` in each element of `faces`. The list is bound as the array it is
   when the entry is called. The subscripts of the table are therefore names
-  or constants that the nest leaves alone; a loop that goes from list to
-  list is the host's, and what stands in it is an entry per list. A list
+  or constants that the nest leaves alone. A nest of a selected routine that
+  goes from element to element of a rank-one table, and only reads REAL or
+  default INTEGER fields of their allocatable lists, runs on the device too;
+  `prepared.json` lists such nests under `gathered_lists`. Any other loop
+  that goes from list to list is the host's, and what stands in it is an
+  entry per list. A list
   that is not associated, that is empty, or whose elements stand apart
   (`points => all(1:n:2)`) leaves the statements to the host. A list may be
   an array that also has a name of its own, or a part of one. A nest that

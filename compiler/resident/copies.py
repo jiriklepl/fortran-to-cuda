@@ -73,6 +73,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran,
     read_item_span,
+    read_label,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -494,11 +495,6 @@ def _is_target(scope: Procedure, name: str) -> bool:
     )
 
 
-def _read_label(statement: Base) -> int | None:
-    """Read the label of a statement; None if it has none."""
-    return getattr(getattr(statement, "item", None), "label", None)
-
-
 def _move_label(
     statement: Base, lines: Sequence[str], procedure: Base
 ) -> tuple[list[str], str]:
@@ -516,7 +512,7 @@ def _move_label(
     """
     first, _last = read_item_span(statement)
     line = lines[first - 1]
-    label = _read_label(statement)
+    label = read_label(statement)
     if label is None:
         return [], line
 

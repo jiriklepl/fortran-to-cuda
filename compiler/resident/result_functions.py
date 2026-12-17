@@ -50,6 +50,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import IEEE_MODULES, read_use_statement
 from compiler.resident.names import (
+    DEFINED_OPERATIONS,
     Import,
     Modules,
     Names,
@@ -99,9 +100,6 @@ _SPECIFICATIONS = frozenset(
 # USE statement brings is the module's, and a PUBLIC or PRIVATE statement or a
 # MODULE PROCEDURE line names a routine written elsewhere.
 _NOT_DECLARING = frozenset({"Use_Stmt", "Access_Stmt", "Procedure_Stmt"})
-
-# Defined operations call routines that no name in the expression shows.
-_DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
 
 # A generic interface that may give an intrinsic operator, or assignment, a
 # routine of its own.
@@ -309,7 +307,7 @@ class ResultFunctions:
         calls: list[_Call] = []
         for item in walk(node):
             kind = kind_of(item)
-            if kind in _DEFINED_OPERATIONS or (
+            if kind in DEFINED_OPERATIONS or (
                 kind == "Data_Ref" and names.locate_reference(item) is None
             ):
                 return None

@@ -23,7 +23,7 @@ from compiler.frontend.component_bindings import (
     register_associates,
 )
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import is_declared_pure, parse_fortran
 from compiler.ir import (
     Assignment,
     CompilationError,
@@ -51,7 +51,6 @@ from compiler.resident.inlining import inline_calls
 from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import collect_integer_parameters, specialize
-from compiler.scopes.helper_closure import is_declared_pure
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -711,7 +710,7 @@ end module
 """
     )
     se = SourceEffects([p])
-    assert is_declared_pure(se.routines["m::f"]) is False
+    assert is_declared_pure(se.routines["m::f"].scope.node) is False
 
 
 # Section 4: emission, offload and the build.

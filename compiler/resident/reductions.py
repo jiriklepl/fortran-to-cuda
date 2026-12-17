@@ -129,6 +129,7 @@ from compiler.resident.editing import (
     split_comment,
 )
 from compiler.resident.names import (
+    DEFINED_OPERATIONS,
     ELEMENTAL,
     Entity,
     Modules,
@@ -161,6 +162,7 @@ from compiler.resident.procedures import (
     read_line_span,
 )
 from compiler.resident.result_functions import ResultFunctions
+from compiler.resident.switches import write_switch, write_switch_test
 from compiler.scopes.segments import (
     ALONE,
     REDUCTION_LINE,
@@ -190,18 +192,6 @@ _ONE = "_one"
 # loop.
 _DO_LINE = re.compile(r"(?i)\s*do\b")
 _END_DO_LINE = re.compile(r"(?i)\s*end\s*do\b")
-
-
-def write_switch(tag: str, compiled: bool = True) -> str:
-    """
-    Write the declaration that says whether the nests of a rewritten reduction
-    run.
-
-    For the tag ``fort_red1_``, as the rewrite writes it:
-
-        logical, parameter :: fort_red1_compiled = .true.
-    """
-    return f"logical, parameter :: {tag}compiled = {'.true.' if compiled else '.false.'}"
 
 
 def write_original_marker(tag: str) -> str:
@@ -1275,7 +1265,7 @@ def _lower_nest(
             {tag}wide = -1
             {tag}now = .false.
             !$fort active({tag}now)
-            if ({tag}compiled) then
+            {write_switch_test(str(tag))}
               if ({tag}now) then
             """).splitlines(),
     )
@@ -2115,7 +2105,7 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
 # one without arguments, which the parser takes for a structure constructor, and
 # defined operations.
 _CALLS = frozenset(
-    {"Function_Reference", "Structure_Constructor", "Expr", "Level_1_Expr"}
+    {"Function_Reference", "Structure_Constructor", *DEFINED_OPERATIONS}
 )
 
 

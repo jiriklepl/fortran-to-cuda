@@ -91,6 +91,10 @@ class Prefix:
     # The array of one element that keeps an accumulated value on the device.
     KEPT_VALUE = "fort_kept"
 
+    # The routine that gathers the lists of the elements of a table for a nest,
+    # and the copies it gathers them into.
+    GATHER = "fort_gath"
+
     # The flag that says a loop goes on, the one that says the rest of an
     # iteration runs, the counter of a loop without control, and the flag that
     # says a RETURN was reached.

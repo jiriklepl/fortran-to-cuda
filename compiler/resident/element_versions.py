@@ -159,6 +159,7 @@ from compiler.resident.procedures import (
     Procedure,
     TypeDeclaration,
     find_line_span,
+    is_derived_array_of_rank_one,
     list_dummy_names,
     list_written_in,
     map_actual_arguments,
@@ -1015,12 +1016,7 @@ def _read_element_array(
 
     name = read_reference_name(actual)
     declared = caller_names.find(name)
-    if (
-        declared is None
-        or not normalize(declared.dtype).startswith("type(")
-        or declared.bounds is None
-        or len(find_top_level_parts(declared.bounds, ",")) != 1
-    ):
+    if declared is None or not is_derived_array_of_rank_one(declared):
         return None
     return _ElementArray(name, declared)
 

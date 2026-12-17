@@ -34,6 +34,7 @@ from compiler.resident.editing import (
     Edit,
     apply_edits,
     find_closing_parenthesis,
+    find_top_level_parts,
     make_margin,
     rename_in_lines,
     wrap_statement,
@@ -100,6 +101,21 @@ class Declaration(NamedTuple):
     attributes: str
     bounds: str | None
     initialized: bool
+
+
+def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
+    """
+    Tell whether a declaration declares a rank-one array of a derived type that
+    is not polymorphic.
+
+    ``type(point) :: points(:)`` does; ``class(point) :: points(:)`` does not,
+    nor does ``type(point) :: grid(:, :)``.
+    """
+    return (
+        normalize(declaration.dtype).startswith("type(")
+        and declaration.bounds is not None
+        and len(find_top_level_parts(declaration.bounds, ",")) == 1
+    )
 
 
 def normalize(node: Base | str) -> str:
@@ -200,6 +216,13 @@ class Procedure:
     qualified: str
     node: Base
     hosts: tuple[Base, ...] = ()
+
+    def is_internal(self) -> bool:
+        """
+        Tell whether the routine is written inside another routine or a main
+        program, after its CONTAINS.
+        """
+        return bool(self.hosts) and kind_of(self.hosts[0]) != "Module"
 
 
 def read_heading(node: Base) -> Base:
