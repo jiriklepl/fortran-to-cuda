@@ -332,31 +332,52 @@ def test_nest_whose_check_cannot_test_its_conditions_stays_on_host(
     )
 
 
-# Each point writes its cell, and reads the cell on its left where a scalar
-# that the nest computes says so.
-COMPUTED_READ = """module m
+# Each point writes its cell, and reads the cell on its left where a condition
+# lets it.
+READ_UNDER = """module m
 implicit none
 type point
   integer :: xi, left
 end type
 type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
+real(8), allocatable :: v(:), w(:)
 contains
 subroutine fill()
   integer :: i, k
   do i = 1, size(points)
-    k = 0
-    if (points(i)%left > 0) k = 1
-    v(points(i)%xi) = 0
-    if (k > 0) v(points(i)%xi) = v(points(i)%left) + 1
+{body}    v(points(i)%xi) = 0
+    if ({condition}) v(points(i)%xi) = v(points(i)%left) + 1
   end do
 end subroutine
 end module
 """
 
+# Conditions of the read that the check could not test before the nest, with
+# what the nest sets before them.
+UNREACHABLE_READS = {
+    "a scalar that the nest computes": READ_UNDER.format(
+        body="""\
+    k = 0
+    if (points(i)%left > 0) k = 1
+""",
+        condition="k > 0",
+    ),
+    "an array that the nest writes": READ_UNDER.format(
+        body="""\
+    w(i) = 1
+""",
+        condition="w(i) > 0",
+    ),
+}
 
-def test_nest_reading_under_condition_that_it_computes_stays_on_host(tmp_path):
-    prepared = prepare_source(tmp_path, COMPUTED_READ, "m::fill")
+
+@pytest.mark.parametrize(
+    "source", UNREACHABLE_READS.values(), ids=list(UNREACHABLE_READS)
+)
+def test_nest_reading_under_condition_check_cannot_test_stays_on_host(
+    tmp_path, source
+):
+    prepared = prepare_source(tmp_path, source, "m::fill")
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]
