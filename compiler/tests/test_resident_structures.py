@@ -425,7 +425,7 @@ resident%bind_field(c_loc(points(lbound(points,1))%flux), &
             "      if (fort_resident) fort_resident = allocated(points)\n",
             "      if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0\n",
             "resident%bind_field(",
-            "if (any(fort_checked /= [resident%generation, resident%changed([",
+            "if (any(fort_checked /= [resident%generation, resident%written([",
             "DO i = 1, SIZE(points)",
             "fort_resident = fort_distinct",
             "call resident_require(fort_device_run(",

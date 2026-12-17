@@ -902,7 +902,7 @@ def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
         text.index("subroutine inject(a)") : text.index("end subroutine inject")
     ]
     check = inject.index(
-        "if (any(fort_checked /= [resident%generation, resident%changed(["
+        "if (any(fort_checked /= [resident%generation, resident%written(["
     )
 
     # The index fields are made current on the host, then every source must name
