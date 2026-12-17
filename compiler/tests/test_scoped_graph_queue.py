@@ -500,11 +500,24 @@ def test_queued_tasks_keep_their_section_lists_across_cache_rollover(queue):
     written = make_access(write=[lower], overwrite=[lower])
     scope.check(enqueue(scope, 1, pack((a, written))))
 
-    # 4,200 new lists more: the cache begins anew at the 4,097th list of all.
+    # 4,095 new lists more fill the cache.
     _, wide = reserve(scope, 2, initialized=True, size=4200)
-    for end in range(1, 4201):
+
+    def enqueue_read(end):
         access = make_access(read=[([0], [end])])
-        scope.check(enqueue(scope, 2, pack((wide, access))))
+        return enqueue(scope, 2, pack((wide, access)))
+
+    for end in range(1, 4096):
+        scope.check(enqueue_read(end))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=4096, lists=4096)
+
+    # A rejected list leaves the full cache as it is.
+    assert enqueue_read(4201) == 1
+    assert read_parsed_lists(scope) == ParsedLists(hashes=4096, lists=4096)
+
+    # The 4,097th list begins it anew.
+    for end in range(4096, 4201):
+        scope.check(enqueue_read(end))
     assert read_parsed_lists(scope) == ParsedLists(hashes=105, lists=105)
     assert read_queue_stats(scope).pending_tasks == 4201
 
