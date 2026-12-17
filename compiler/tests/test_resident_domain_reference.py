@@ -101,7 +101,7 @@ def run(
     return result.stdout.split()
 
 
-# An array of 2**32 REAL32 elements, whose count in default integers is 0.
+# A REAL32 array of a shape that it takes from a pointer over one element.
 # Only its address and its shape are used: nothing of it is read or written.
 LARGE = """\
 program large
@@ -113,7 +113,7 @@ program large
   real(c_float), target :: one(1)
   real(c_float), pointer :: b(:,:,:)
   integer(c_int64_t) :: handle
-  call c_f_pointer(c_loc(one), b, [2048, 2048, 1024])
+  call c_f_pointer(c_loc(one), b, [{shape}])
   call owner%begin_epoch(0_c_int, 1048576_c_size_t)
   handle = owner%bind_real32(b, lbound(b), .true.)
   print '(l1)', handle /= 0
@@ -125,11 +125,14 @@ end program
 """
 
 
-def test_an_array_of_more_elements_than_a_default_integer_counts_is_kept_and_released(
-    reference_domain, tmp_path
+# A default INTEGER counts 2**31 elements as -2**31, and 2**32 as none.
+@pytest.mark.parametrize("shape", ["2048, 1024, 1024", "2048, 2048, 1024"])
+def test_array_past_default_integer_count_is_kept_and_released(
+    reference_domain, tmp_path, shape
 ):
     # Bound, asked for by host statements, and retired by its release.
-    assert run(reference_domain, tmp_path, LARGE) == ["T", "1", "F"]
+    program = LARGE.format(shape=shape)
+    assert run(reference_domain, tmp_path, program) == ["T", "1", "F"]
 
 
 # Three sites of lent storage: one whose bounds shift on each call, one of
