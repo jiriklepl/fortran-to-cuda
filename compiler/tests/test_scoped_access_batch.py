@@ -271,6 +271,35 @@ def test_failed_batch_whose_wait_fails_fails_context(acquisition, monkeypatch):
 
 
 @pytest.mark.native
+def test_failed_batch_waits_for_part_of_download_it_queued(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    values = (c.c_double * 16)(*range(16))
+    status, handle = scope.register(values, [2, 2, 2, 2])
+    scope.check(status)
+    pointer = scope.gpu_begin(handle, make_access(flags=3))
+    pointer[0] += 100
+    scope.gpu_end(handle)
+    scope.check(acquisition.fort_scope_wait(scope.handle))
+
+    # The section comes down in two copies, and the second cannot be made.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    section = make_access(read=[([0, 0, 0, 0], [1, 2, 2, 2])])
+    assert begin(scope, pack((handle, section))) == Status.RESOURCE
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    after = scope.stats()
+    assert after.downloads - before.downloads == 1
+    assert after.waits - before.waits == 1
+    assert values[0] == 100
+    scope.close()
+
+
+@pytest.mark.native
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize(
     "failure", ["stale", "effects", "undefined", "duplicate"]

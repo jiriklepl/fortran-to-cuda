@@ -566,11 +566,6 @@ void statistics_trace(const Context &c) noexcept {
             {"dirty_download_bytes",r.dirty_download_bytes}, {"pressure_flushes",r.pressure_flushes}});
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
-#ifdef FORT_SCOPE_TEST_FAULTS
-    // A copy that cannot be planned, once as many copies as the variable says are made.
-    if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
-        if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
-#endif
     const fort_physical::CopyPlan plan(b.element_bytes, b.extents, box.lo, box.hi);
     require(plan.valid, FORT_SCOPE_ARGUMENT, "invalid physical transfer layout");
     if (!plan.bytes) return;
@@ -582,6 +577,11 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     const auto direction = upload ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
 #endif
     plan.visit([&](const fort_physical::CopyOperation &op) {
+#ifdef FORT_SCOPE_TEST_FAULTS
+        // An operation that cannot be queued, once as many as the variable says are queued.
+        if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
+            if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
+#endif
         auto *to = upload ? device+op.offset : host+op.offset;
         const auto *from = upload ? host+op.offset : device+op.offset;
 #ifdef FORT_SCOPE_CPU_TEST
@@ -608,10 +608,11 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
         }
 #endif
         if (upload) ++c.stats.uploads; else ++c.stats.downloads;
+        // A wait from here on waits for the operation, also where the next one fails.
+        mark_context_pending(c);
         return true;
     });
     if (upload) c.stats.upload_bytes += plan.bytes; else c.stats.download_bytes += plan.bytes;
-    mark_context_pending(c);
     trace(c, upload ? "upload" : "download", &b, plan.bytes);
 }
 void copy_region(Context &c, Buffer &b, const Region &parts, bool upload) {
@@ -797,7 +798,7 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
 void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
                                bool device, void **devices) {
     const size_t count=prepared.size();
-    const auto downloaded=c.stats.download_bytes;
+    const auto downloads=c.stats.downloads;
     try {
         for (auto &item : prepared)
             for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
@@ -806,7 +807,7 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
         // The downloads queued so far write into memory that the caller lends, and no completion follows them.
         // They finish before the failure is reported, so that no later host access overtakes them.
         // A wait that fails reports an execution failure instead, and the context then replays nothing.
-        if (c.stats.download_bytes!=downloaded) wait(c);
+        if (c.stats.downloads!=downloads) wait(c);
         throw;
     }
     if (!device && count) {
