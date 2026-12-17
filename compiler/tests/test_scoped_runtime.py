@@ -661,6 +661,31 @@ def test_failed_contexts_disposed_of_leave_nothing_allocated(runtime):
 
 
 @pytest.mark.native
+def test_disposed_handle_is_stale(runtime):
+    scope = Scope(runtime)
+    host = (c.c_double * 8)(*range(8))
+    status, buffer = scope.register(host, [8])
+    scope.check(status)
+    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+    scope.check(runtime.fort_scope_dispose_v1(scope.handle))
+
+    handle = scope.handle
+    statuses = [
+        runtime.fort_scope_dispose_v1(handle),
+        runtime.fort_scope_close(handle),
+        runtime.fort_scope_wait(handle),
+        runtime.fort_scope_stats_get(handle, c.byref(Stats())),
+        runtime.fort_scope_execution_error(handle, b"failed"),
+        runtime.fort_scope_host_begin(
+            handle, buffer, c.byref(make_access(flags=1))
+        ),
+        runtime.fort_scope_unregister(handle, buffer),
+        scope.register(host, [8], identity=2)[0],
+    ]
+    assert statuses == [2] * len(statuses)
+
+
+@pytest.mark.native
 def test_disposal_takes_unfinished_accesses_and_outstanding_leases(runtime):
     before = runtime.fort_scope_test_reference_bytes()
     scope = Scope(runtime)
