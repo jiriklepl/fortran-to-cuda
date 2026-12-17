@@ -64,6 +64,8 @@ inline const char *invalid(const fort_scope_kernel_v1 *kernels, size_t count) {
 #ifndef FORT_SCOPE_CPU_TEST
 #include <cuda_runtime.h>
 #include <cstdlib>
+#include <iterator>
+#include <list>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -100,8 +102,8 @@ struct Entry {
     std::vector<Topology> topology;
     std::vector<Parameters> parameters;
     bool replaces_graph = false;
-    // When the sequence was last reached, as the cache counts reaches.
-    uint64_t used = 0;
+    // The key's place in the cache's order of reaches.
+    std::list<uint64_t>::iterator place;
 };
 inline cudaKernelNodeParams parameters(const fort_scope_kernel_v1 &kernel) {
     cudaKernelNodeParams p{};
@@ -135,19 +137,35 @@ inline cudaError_t destroy(Entry &entry, fort_scope_graph_stats_v1 &stats) noexc
 }
 class Cache {
     std::unordered_map<uint64_t, Entry> entries_;
-    uint64_t reaches_ = 0;
+    // The keys of the entries, from the sequence reached longest ago to the one reached last.
+    std::list<uint64_t> order_;
     size_t capacity_ = 1024;
+    // Count the entry's sequence as the one reached last.
+    void reach(Entry &entry) noexcept { order_.splice(order_.end(),order_,entry.place); }
+    // A replacement takes the place of the entry in the order of reaches too.
+    void replace(Entry &entry, Entry &&replacement) noexcept {
+        replacement.place = entry.place;
+        entry = std::move(replacement);
+    }
+    // Keep a new entry as the one reached last.
+    std::unordered_map<uint64_t, Entry>::iterator insert(uint64_t key, Entry &&entry) {
+        order_.push_back(key);
+        try {
+            const auto inserted = entries_.emplace(key,std::move(entry)).first;
+            inserted->second.place = std::prev(order_.end());
+            return inserted;
+        } catch (...) { order_.pop_back(); throw; }
+    }
     // Room for one more sequence: the one reached longest ago goes, even where destroying its graph fails.
     // Its graph may still run: the driver frees an executable graph that is destroyed in flight once it completes.
+    // The launch reads nothing else of the entry: CUDA copied the nodes' arguments when they were added or set.
     cudaError_t make_room(fort_scope_graph_stats_v1 &stats) noexcept {
         while (!entries_.empty() && entries_.size() >= capacity_) {
-            auto oldest = entries_.begin();
-            for (auto i = entries_.begin(); i != entries_.end(); ++i)
-                if (i->second.used < oldest->second.used) oldest = i;
+            const auto oldest = entries_.find(order_.front());
             const bool had_graph = oldest->second.graph != nullptr;
             const auto status = destroy(oldest->second,stats);
             if (had_graph) --stats.live_graphs;
-            entries_.erase(oldest);
+            entries_.erase(oldest); order_.pop_front();
             if (status != cudaSuccess) return status;
         }
         return cudaSuccess;
@@ -171,25 +189,25 @@ public:
         warmup = false;
         auto found = entries_.find(key);
         if (found != entries_.end() && matches(found->second,kernels,count)) {
-            found->second.used = ++reaches_;
+            reach(found->second);
             return cudaSuccess;
         }
         Entry replacement;
-        replacement.used = ++reaches_;
         replacement.topology.reserve(count);
         for (size_t i=0; i<count; ++i)
             replacement.topology.push_back({kernels[i].function,kernels[i].argument_count});
         if (found == entries_.end()) {
             const auto status = make_room(stats);
             if (status != cudaSuccess) return status;
-            entries_.emplace(key,std::move(replacement));
+            insert(key,std::move(replacement));
         } else {
             const bool had_graph = found->second.graph != nullptr;
             replacement.replaces_graph = had_graph || found->second.replaces_graph;
             const auto status = destroy(found->second,stats);
             if (status != cudaSuccess) return status;
             if (had_graph) --stats.live_graphs;
-            found->second = std::move(replacement);
+            replace(found->second,std::move(replacement));
+            reach(found->second);
         }
         warmup = true;
         return cudaSuccess;
@@ -234,12 +252,12 @@ public:
             if (found == entries_.end()) {
                 status = make_room(stats);
                 if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
-                try { found = entries_.emplace(key,std::move(replacement)).first; }
+                try { found = insert(key,std::move(replacement)); }
                 catch (...) { (void)destroy(replacement,stats); throw; }
             } else {
                 status = destroy(found->second,stats);
                 if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
-                found->second = std::move(replacement);
+                replace(found->second,std::move(replacement));
                 if (rebuild) ++stats.rebuilds;
             }
             if (!had_graph) ++stats.live_graphs;
@@ -266,7 +284,7 @@ public:
 #endif
         const auto status = cudaGraphLaunch(found->second.executable,stream);
         if (status != cudaSuccess) return status;
-        found->second.used = ++reaches_;
+        reach(found->second);
         ++stats.submissions;
         if (replay) ++stats.replays;
         stats.logical_kernels += count;
@@ -278,7 +296,7 @@ public:
             const auto next = destroy(entry.second,stats);
             if (status == cudaSuccess) status = next;
         }
-        entries_.clear();
+        entries_.clear(); order_.clear();
         stats.live_graphs = 0;
         return status;
     }
