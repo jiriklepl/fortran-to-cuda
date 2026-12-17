@@ -84,6 +84,9 @@ struct Fixture {
     fort_scope_stats stats() {
         fort_scope_stats result{}; check(fort_scope_stats_get(context,&result)); return result;
     }
+    fort_scope_graph_queue_stats_v1 queue() {
+        fort_scope_graph_queue_stats_v1 result{}; check(fort_scope_graph_queue_stats_get_v1(context,&result)); return result;
+    }
     void observe(fort_buffer_t handle) { check(fort_scope_observe_v1(context,&handle,1)); }
     int observe_all() { const fort_buffer_t handles[3]={a,b,out}; return fort_scope_observe_v1(context,handles,3); }
     void rebind() {
@@ -195,6 +198,25 @@ int main(int argc,char **argv) {
     }
     f.run(); // Second reach constructs; subsequent matching reach replays.
     assert(f.graph().creations==1 && f.graph().submissions==1 && f.stats().launches==4);
+    if(!std::strcmp(mode,"create_failure_after_eviction")) {
+        // In a cache of one (FORT_SCOPE_GRAPH_CACHE=1), the producer alone evicts the graph of both tasks.
+        f.add=4; check(f.submit(f.tasks,1));
+        assert(!f.graph().live_graphs && f.graph().destructions==1);
+        // Its own graph fails to be built, and it runs directly.
+        setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);
+        f.add=5; check(f.submit(f.tasks,1));
+        unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE");
+        assert(f.queue().graph_resource_fallbacks==1 && f.graph().creations==1);
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+5);
+        // The context keeps working: the next reach builds the graph.
+        f.add=6; check(f.submit(f.tasks,1));
+        assert(f.graph().creations==2 && f.graph().live_graphs==1);
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+6);
+        check(fort_scope_close(f.context));
+        return 0;
+    }
     if(!std::strcmp(mode,"update_failure")) {
         // A failed parameter update launches directly and installs nothing.
         f.add=7;
@@ -349,17 +371,42 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
 
 
 @pytest.mark.cuda
-def test_a_context_keeps_as_many_graphs_as_it_is_told(cuda_graph_executable):
+@pytest.mark.parametrize(
+    ("mode", "capacity"),
+    [
+        ("capacity", "1"),
+        ("create_failure_after_eviction", "1"),
+    ],
+)
+def test_context_keeps_graphs_of_sequences_reached_last(
+    cuda_graph_executable, mode, capacity
+):
     result = subprocess.run(
-        [str(cuda_graph_executable), "capacity"],
+        [str(cuda_graph_executable), mode],
         capture_output=True,
         text=True,
-        env={**os.environ, "FORT_SCOPE_GRAPH_CACHE": "1"},
+        env={
+            **os.environ,
+            "FORT_RUNTIME_TRACE": "1",
+            "FORT_SCOPE_GRAPH_CACHE": capacity,
+        },
         timeout=30,
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
+    records = [
+        json.loads(line.removeprefix("FORT_SCOPED evidence "))
+        for line in result.stderr.splitlines()
+        if line.startswith("FORT_SCOPED evidence ")
+    ]
+    (graphs,) = [
+        record for record in records if record["event"] == "graph_statistics"
+    ]
+    assert graphs["complete"]
+    assert graphs["live_graphs"] == 0
+    assert graphs["creations"] == graphs["destructions"]
 
 
 @pytest.mark.cuda
