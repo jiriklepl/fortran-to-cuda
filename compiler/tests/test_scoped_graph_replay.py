@@ -494,13 +494,22 @@ int main(int argc,char **argv) {
         assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
     } else if(mode=="eviction_failure") {
         // FORT_SCOPE_GRAPH_CACHE=1: a failed eviction is reported, and the evicted sequence is gone.
+        // Its graph counts as live until the cache is cleared, as that of a failed replacement does.
         reach(1); reach(1);
         failure="destroy_exec"; bool warmup=false;
         assert(cache.observe(2,group,2,stats,warmup)!=cudaSuccess && !warmup);
         failure.clear();
-        assert(!cache.size() && !stats.live_graphs && !live_execs);
+        assert(!cache.size() && stats.live_graphs==1 && !live_execs);
         reach(2); reach(2);
-        assert(cache.size()==1 && stats.live_graphs==1);
+        assert(cache.size()==1 && stats.live_graphs==2);
+    } else if(mode=="replacement_failure") {
+        // A sequence that changes its kernels replaces its graph, whose destruction fails.
+        reach(1); reach(1);
+        failure="destroy_exec"; bool warmup=false;
+        group[1]=a.descriptor;
+        assert(cache.observe(1,group,2,stats,warmup)!=cudaSuccess && !warmup);
+        failure.clear();
+        assert(cache.size()==1 && stats.live_graphs==1 && !live_execs);
     } else {
         if(mode=="update" || mode=="launch") {
             check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
@@ -583,7 +592,12 @@ def test_simulated_cuda_graph_cache(simulated_cuda, mode):
 @pytest.mark.native
 @pytest.mark.parametrize(
     ("mode", "capacity"),
-    [("bounded", "32"), ("default", None), ("eviction_failure", "1")],
+    [
+        ("bounded", "32"),
+        ("default", None),
+        ("eviction_failure", "1"),
+        ("replacement_failure", None),
+    ],
 )
 def test_graph_cache_keeps_sequences_reached_last(
     simulated_cuda, mode, capacity
