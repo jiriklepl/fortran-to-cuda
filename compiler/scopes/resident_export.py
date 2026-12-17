@@ -533,13 +533,11 @@ class _ProcedureScan:
         name here, or as ``unnameable``. Which of them count is decided
         where the selected and the kept arrays are known.
         """
-        arrays, calls, elsewhere, written, released, sections = (
-            self._collect_array_uses(nodes)
-        )
+        uses = self._collect_array_uses(nodes)
         reached = [
-            self._build_reached_item(root, binding, arrays)
+            self._build_reached_item(root, binding, uses.arrays)
             for root, binding in sorted(
-                self._collect_reached_arrays(calls).items()
+                self._collect_reached_arrays(uses.calls).items()
             )
         ]
         through = find_table_uses(self.analysis, self.routine, nodes)
@@ -547,14 +545,16 @@ class _ProcedureScan:
             self.analysis, self.routine, nodes, through.references
         )
         return {
-            "arrays": list_touched_arrays(
-                arrays, written, released, elsewhere, sections
-            ),
-            "calls": sorted(calls - {OPAQUE}),
+            "arrays": list_touched_arrays(uses),
+            "calls": sorted(uses.calls - {OPAQUE}),
             **({"reached": reached} if reached else {}),
             **({"through": through.fields} if through.fields else {}),
             **({"inside": inside} if inside else {}),
-            **({"opaque": True} if OPAQUE in calls or through.assigned else {}),
+            **(
+                {"opaque": True}
+                if OPAQUE in uses.calls or through.assigned
+                else {}
+            ),
         }
 
     def describe_host_code(

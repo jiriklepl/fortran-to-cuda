@@ -1251,18 +1251,11 @@ def rename_field_as_written(binding: Binding, owner: Base) -> Binding:
     return renamed
 
 
-def list_touched_arrays(
-    arrays: Mapping[str, Binding],
-    written: Collection[str],
-    released: Collection[str],
-    elsewhere: Collection[str],
-    sections: Collection[str] = (),
-) -> list[ArrayItem]:
+def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
     """
     List the records of the arrays that host code touches, sorted by resource.
 
-    The arguments are as the fields of ``ArrayUses``. For a dummy argument
-    ``real(8) :: a(n)`` that the statements assign:
+    For a dummy argument ``real(8) :: a(n)`` that the statements assign:
 
         {
             "name": "a",
@@ -1289,11 +1282,11 @@ def list_touched_arrays(
             "rank": binding.rank,
             "field": "element_field" in binding.attributes,
             # All the code does with the array is pass it whole to procedures.
-            "handed": root not in elsewhere,
+            "handed": root not in uses.elsewhere,
             # Handed as a section: only a procedure with entries sees to it.
             **(
                 {"section": True}
-                if root in sections and root not in elsewhere
+                if root in uses.sections and root not in uses.elsewhere
                 else {}
             ),
             # What must hold for the array to exist when the statements start:
@@ -1314,10 +1307,10 @@ def list_touched_arrays(
                 if name in EXISTS
             ),
             "access": "release"
-            if root in released
+            if root in uses.released
             else "write"
-            if root in written
+            if root in uses.written
             else "read",
         }
-        for root, binding in sorted(arrays.items())
+        for root, binding in sorted(uses.arrays.items())
     ]

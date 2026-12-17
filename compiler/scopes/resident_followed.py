@@ -752,18 +752,15 @@ def build_host_procedure_records(
             return None
 
         try:
-            arrays, calls, elsewhere, written, released, _sections = (
-                collect_array_uses(
-                    facts, routine, tuple(list_children(routine.execution))
-                )
+            uses = collect_array_uses(
+                facts, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
-            arrays, calls, elsewhere, written, released, _sections = ArrayUses(
-                {}, {OPAQUE}, set(), set(), set(), set()
-            )
+            uses = ArrayUses({}, {OPAQUE}, set(), set(), set(), set())
+        calls = uses.calls
 
         outside: dict[str, OutsideArray] = {}
-        for root, binding in arrays.items():
+        for root, binding in uses.arrays.items():
             # An array of an object the procedure is handed is the object's:
             # whoever hands it on names it.
             entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
@@ -787,9 +784,9 @@ def build_host_procedure_records(
             outside[root] = {
                 "binding": binding,
                 "host": host,
-                "passed": root not in elsewhere,
-                "written": root in written,
-                "released": root in released,
+                "passed": root not in uses.elsewhere,
+                "written": root in uses.written,
+                "released": root in uses.released,
             }
 
         try:
@@ -800,7 +797,7 @@ def build_host_procedure_records(
             inside, calls = [], calls | {OPAQUE}
 
         records[name] = {
-            "used": sorted(elsewhere),
+            "used": sorted(uses.elsewhere),
             "calls": sorted(calls - {OPAQUE}),
             "opaque": OPAQUE in calls,
             "outside": outside,
