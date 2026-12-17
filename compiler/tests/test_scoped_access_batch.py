@@ -200,9 +200,7 @@ def test_entry_downloads_all_resources_before_one_host_wait(acquisition):
 
 
 @pytest.mark.native
-def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
-    acquisition, monkeypatch
-):
+def test_failed_batch_waits_for_downloads_it_queued(acquisition, monkeypatch):
     scope = Scope(acquisition)
     arrays = [register(scope, identity) for identity in (1, 2)]
     for _, handle in arrays:
@@ -239,9 +237,7 @@ def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
 
 
 @pytest.mark.native
-def test_a_failed_batch_whose_wait_fails_fails_the_context(
-    acquisition, monkeypatch
-):
+def test_failed_batch_whose_wait_fails_fails_context(acquisition, monkeypatch):
     scope = Scope(acquisition)
     arrays = [register(scope, identity) for identity in (1, 2)]
     for _, handle in arrays:
