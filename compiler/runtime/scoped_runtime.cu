@@ -1042,6 +1042,11 @@ void unqueue(const QueuedTask &task) noexcept {
         --b.queued; b.queued_changes-=binding.changes; b.after_fresh=false;
     }
 }
+// Give up every task that the queue holds: none of them runs.
+void drop_queued_commands(Context &c) noexcept {
+    for (const auto &task : c.commands) unqueue(*task);
+    c.commands.clear(); c.queue_stats.pending_tasks=0; c.queued_work=0;
+}
 void forget_buffer(Context &c,fort_buffer_t handle) {
     c.identities.erase(buffer(c,handle).identity);
     c.buffers.erase(handle);
@@ -1889,9 +1894,7 @@ extern "C" int fort_scope_graph_flush_v1(fort_scope_t h) {
 }
 extern "C" int fort_scope_graph_queue_cancel_v1(fort_scope_t h) {
     return with(h,[&](Context &c) {
-        for (const auto &task : c.commands) unqueue(*task);
-        c.commands.clear(); c.queue_stats.pending_tasks=0;
-        c.queued_work=0;
+        drop_queued_commands(c);
         trace(c,"queue_cancel");
     });
 }
@@ -1930,6 +1933,24 @@ extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
 namespace {
+#ifndef FORT_SCOPE_CPU_TEST
+// Destroy the completion events, the pool and the stream of a context whose device is selected.
+// Each goes even where another fails to; returns the first failure.
+cudaError_t free_device_resources(Context &c) noexcept {
+    cudaError_t status = cudaSuccess;
+    for (auto &event : c.completion_events) {
+        const auto next = event ? cudaEventDestroy(event) : cudaSuccess;
+        if (status == cudaSuccess) status = next;
+        event = nullptr;
+    }
+    c.completion_events.clear(); c.available_completion_events.clear();
+    fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
+    const auto next = fort_scoped::cuda_resources::destroy(resources);
+    if (status == cudaSuccess) status = next;
+    c.stream = resources.stream; c.pool = resources.pool;
+    return status;
+}
+#endif
 // Take the context out of the registry: its handle is stale from here on.
 std::shared_ptr<Context> take(fort_scope_t handle) {
     std::lock_guard<std::mutex> lock(registry_mutex);
@@ -1958,7 +1979,7 @@ bool settle(Context &c) noexcept {
 // Returns whether the device's use of the caller's host memory was seen to end.
 bool dispose(Context &c) noexcept {
     // Work still queued was never submitted, and never runs.
-    c.commands.clear(); c.queued_work = 0; c.queue_stats.pending_tasks = 0;
+    drop_queued_commands(c);
 #ifdef FORT_SCOPE_CPU_TEST
     const bool settled = settle(c);
     for (auto &entry : c.buffers) release(c, *entry.second);
@@ -1977,10 +1998,7 @@ bool dispose(Context &c) noexcept {
             (void)cudaFree(b.device);
             b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
         }
-        for (const auto event : c.completion_events) if (event) (void)cudaEventDestroy(event);
-        c.completion_events.clear(); c.available_completion_events.clear();
-        fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-        (void)fort_scoped::cuda_resources::destroy(resources);
+        (void)free_device_resources(c);
         c.stream = nullptr; c.pool = nullptr; c.ready = false;
         if (selected && previous != c.device) (void)cudaSetDevice(previous);
         // A failure to free is not left for the caller's next CUDA call to report.
@@ -2058,15 +2076,7 @@ extern "C" int fort_scope_close(fort_scope_t h) {
 #ifndef FORT_SCOPE_CPU_TEST
         if (c.ready) {
             DeviceGuard guard(c);
-            for (auto &event : c.completion_events) {
-                if (event) cuda_check(c,cudaEventDestroy(event));
-                event = nullptr;
-            }
-            c.completion_events.clear(); c.available_completion_events.clear();
-            fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-            const auto status = fort_scoped::cuda_resources::destroy(resources);
-            c.stream = resources.stream; c.pool = resources.pool;
-            cuda_check(c, status);
+            cuda_check(c, free_device_resources(c));
             c.ready = false;
         }
 #endif
