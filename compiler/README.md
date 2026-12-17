@@ -896,11 +896,15 @@ Forms beyond plain array loops that are supported in selected procedures:
   than the writes or in a helper. A nest that only reads the array runs in a
   launch of its own. In a loop that an OpenMP directive calls parallel, the
   promise covers the reads.
-  Where every reference to the array stands under conditions on the fields of
-  the element the loop is at, as in a loop over points each of which changes
-  the velocity component that its `component` names, only the iterations that
-  those conditions let through are checked: two points of different
-  components may stand at one place.
+  A tuple is checked only in the iterations that reach it: the check tests
+  the conditions of the IF statements and constructs around it as the nest
+  does, each inside the one before, and reads the tuple's index values only
+  where they hold. So a point that skips an index value of 0 is not checked
+  against the array, and in a loop over points each of which changes the
+  velocity component that its `component` names, two points of different
+  components may stand at one place. A condition follows the rules of the
+  rest of the check; one that the check cannot test before the nest, or not
+  where the nest tests it, keeps the nest on the host.
 - **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
   that the iterations of its loops are independent. The promise is taken
   where the compiler's own model cannot decide, through subscripts it does

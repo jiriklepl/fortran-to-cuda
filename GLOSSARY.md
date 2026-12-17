@@ -205,8 +205,8 @@ An array or **Element field** that a subscript reads, such as `idx` in `a(idx(i)
 The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
 
 **Checked tuple**:
-A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and condition around it, that
-the **Index check** covers.
+A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and conditions around it, that
+the **Index check** covers in the iterations that reach it.
 _Avoid_: requirement, injective (reads are no injectivity condition)
 
 **Index check**:

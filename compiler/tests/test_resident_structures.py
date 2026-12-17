@@ -658,7 +658,7 @@ type point
   real(8) :: force
 end type
 type(point), allocatable :: points(:)
-real(8) :: limit
+integer :: limit
 contains
 subroutine add(u, v)
 real(8), contiguous, intent(inout) :: u(:), v(:)
@@ -694,22 +694,32 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         if item["procedure"] == "stresses::add"
     )
 
-    # The condition on the point's own fields is kept; one that reads anything
-    # else is left out, which checks more iterations than reach the array.
-    # The field of the condition is watched like the index.
+    # Every condition is kept, each inside the one before, and what it reads is
+    # keyed like the index.
     assert [
-        (item["array"], item["where"], item["index_resources"])
+        (
+            item["array"],
+            item["guards"],
+            item["index_resources"],
+            item["values"],
+        )
         for item in entry["injective"]
     ] == [
         (
             "u",
-            "((points(m) % component == 1))",
-            ["stresses::points%component", "stresses::points%i"],
+            [["points(m) % component == 1", "points(m) % force > limit"]],
+            [
+                "stresses::points%component",
+                "stresses::points%force",
+                "stresses::points%i",
+            ],
+            ["limit"],
         ),
         (
             "v",
-            "(.not. (points(m) % component == 1))",
+            [[".not. (points(m) % component == 1)"]],
             ["stresses::points%component", "stresses::points%i"],
+            [],
         ),
     ]
     package = compile_resident_entries(
@@ -724,19 +734,22 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
     ]
     assert (
         check.index("DO m = 1, SIZE(points)")
-        < check.index("if (((points(m) % component == 1))) then")
+        < check.index("if (points(m) % component == 1) then")
+        < check.index("if (points(m) % force > limit) then")
         < check.index("else if (fort_seen_1(points(m) % i)) then")
-        < check.index("endif\n            endif")
+        < check.index("endif\n            endif\n            endif")
         < check.index("END DO")
     )
 
-    # Without a condition on the fields every iteration is checked, as before.
+    # Under a condition on another field alone, only that is tested.
     (plain,) = (
         item
         for item in exported["entries"]
         if item["procedure"] == "stresses::any_kind"
     )
-    assert ["where" in item for item in plain["injective"]] == [False]
+    assert [item["guards"] for item in plain["injective"]] == [
+        [["points(m) % force > limit"]]
+    ]
 
 
 # A host program around the check of the array ``q`` that a nest writes through

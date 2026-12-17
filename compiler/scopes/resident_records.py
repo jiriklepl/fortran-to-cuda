@@ -71,17 +71,26 @@ class IndexRequirement(TypedDict):
     indices: list[str]
 
     # The arrays and fields that the check reads index values from: those of
-    # the subscripts, of the loops and of ``where``.
+    # the subscripts, of the loops and of the conditions.
     index_resources: list[str]
 
-    # The integer scalars that the loops' bounds, the subscripts and ``where``
-    # read, and the elements that the entry is passed as values, such as
-    # ``counts(1)``: the answer holds while they do.
+    # The integer scalars that the loops' bounds, the subscripts and the
+    # conditions read, and the elements that the entry is passed as values,
+    # such as ``counts(1)``: the answer holds while they do.
     values: list[str]
 
-    # The condition on the fields of the loop's element under which an iteration
-    # reaches the array at all.
-    where: NotRequired[str]
+    # The conditions of the IF statements and constructs that the nest tests
+    # on its way to the tuple, by the loop that they stand in.
+    # Those of ``loops[k]`` stand in front of ``loops[k + 1]``, each inside the
+    # one before, as ``.not. (c)`` where ``c`` has to fail.
+    # The nest reaches the tuple where all hold, and only there is it checked.
+    guards: NotRequired[list[list[str]]]
+
+    # Where the nest reaches the tuple on several ways: the conditions of each
+    # way past ``guards``, tested in the innermost loop, each inside the one
+    # before.
+    # The tuple is reached where those of one way hold.
+    ways: NotRequired[list[list[str]]]
 
     # Whether the nest only reads the array through the tuple: it may name no
     # element that another iteration writes.
