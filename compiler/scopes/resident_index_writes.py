@@ -859,19 +859,12 @@ def _find_reach(
     # The ways, each as the conditions with their loops that tell it apart.
     ways: list[list[_Guard]] = []
     for reference in references:
-        around = [
-            write_text_of(read_do_statement(node))
-            for node in _list_enclosing_loops(reference, loop)
-        ]
-        shared = next(
-            (
-                number
-                for number, (one, other) in enumerate(
-                    zip(around, statements, strict=False)
-                )
-                if one != other
-            ),
-            min(len(around), len(statements)),
+        shared = _count_shared_start(
+            [
+                write_text_of(read_do_statement(node))
+                for node in _list_enclosing_loops(reference, loop)
+            ],
+            statements,
         )
 
         way: list[_Guard] = []
@@ -889,17 +882,18 @@ def _find_reach(
             return _Reach([[] for _ in loops], [], [])
         ways.append(way)
 
-    def list_tested(way: Sequence[_Guard]) -> frozenset[tuple[int, str]]:
-        """List what a way tests, whatever the order."""
-        return frozenset((guard.level, guard.text) for guard in way)
+    def list_tested(way: Sequence[_Guard]) -> list[tuple[int, str]]:
+        """List what a way tests, in its loops."""
+        return [(guard.level, guard.text) for guard in way]
 
     kept = [
         way
         for number, way in enumerate(ways)
         if not any(
-            list_tested(other) < list_tested(way)
+            set(list_tested(other)) < set(list_tested(way))
             or (
-                list_tested(other) == list_tested(way) and other_number < number
+                set(list_tested(other)) == set(list_tested(way))
+                and other_number < number
             )
             for other_number, other in enumerate(ways)
         )
@@ -907,18 +901,9 @@ def _find_reach(
 
     # The conditions that every way starts with.
     shared_guards = kept[0][
-        : next(
-            (
-                number
-                for number, guard in enumerate(kept[0])
-                if any(
-                    len(way) <= number
-                    or (way[number].level, way[number].text)
-                    != (guard.level, guard.text)
-                    for way in kept
-                )
-            ),
-            len(kept[0]),
+        : min(
+            _count_shared_start(list_tested(kept[0]), list_tested(way))
+            for way in kept
         )
     ]
     guards: list[list[str]] = [[] for _ in loops]
@@ -944,6 +929,25 @@ def _find_reach(
             *(guard.condition for guard in shared_guards),
             *(guard.condition for way in rest for guard in way),
         ],
+    )
+
+
+def _count_shared_start(
+    first: Sequence[object], second: Sequence[object]
+) -> int:
+    """
+    Count the items that two sequences start with alike: 2 for ``[a, b, c]``
+    and ``[a, b, d]``.
+    """
+    return next(
+        (
+            number
+            for number, (one, other) in enumerate(
+                zip(first, second, strict=False)
+            )
+            if one != other
+        ),
+        min(len(first), len(second)),
     )
 
 
