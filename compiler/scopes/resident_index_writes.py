@@ -33,6 +33,7 @@ from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
     EntryRegion,
     IndexRequirement,
+    RegionRecord,
     ResourceRecord,
 )
 from compiler.scopes.resident_syntax import (
@@ -106,11 +107,17 @@ class _Reach(NamedTuple):
 
 
 def list_indirect_writes(
-    analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
+    analysis: SourceEffects,
+    routine: Routine,
+    loops: Sequence[Base],
+    region: RegionRecord,
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
     index values.
+
+    ``region`` is the record of the entry of the nests: what it binds and what
+    the nests write.
 
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
     iterations when its subscript tuple addresses a different element each
@@ -145,6 +152,11 @@ def list_indirect_writes(
 
     Nor does it get any where:
 
+    - the nests, or what they call, may write what the check of a tuple that
+      they write it through reads: an index array, or an array or a field that
+      the condition or a DO statement of the check reads. The check runs before
+      the nests, so it would certify the index values from before them (see
+      ``_may_change``);
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it.
@@ -185,6 +197,10 @@ def list_indirect_writes(
 
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
+
+    # The arrays and fields that the check of the tuples that the nests write an
+    # array through reads, by the array.
+    read_by_writes: dict[str, set[str]] = {}
 
     # Whether the nests stand in a loop, which the host runs around them.
     in_loop = any(
@@ -362,6 +378,14 @@ def list_indirect_writes(
                     _collect_inquired_arrays(analysis, routine, evaluated)
                 )
 
+                beside = _collect_index_resources(
+                    analysis, routine, (*enclosing, *conditions)
+                )
+                if not read_only:
+                    read_by_writes.setdefault(root, set()).update(
+                        {*indexed, *beside}
+                    )
+
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
                 ]
@@ -392,9 +416,6 @@ def list_indirect_writes(
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
 
-                beside = _collect_index_resources(
-                    analysis, routine, (*enclosing, *conditions)
-                )
                 all_keyed: IndexRequirement = {
                     **requirement,
                     "indices": [
@@ -421,6 +442,8 @@ def list_indirect_writes(
             if not roots.isdisjoint(arrays)
             for root in roots
         }
+
+    refused |= _find_changed_checks(read_by_writes, region)
 
     # A nest with an array that is also read runs only by the check of the
     # reads, so the rules for reads hold for all its arrays. Where one of them
@@ -548,6 +571,11 @@ class _Storage(NamedTuple):
     # have either.
     pointed: bool
 
+    # Whether it is a dummy argument's array without the POINTER and TARGET
+    # attributes: while its routine runs, it is no other name's storage where
+    # either changes it (see ``_may_change``).
+    unaliased: bool
+
     # Its type, such as "integer" or "type(point)", and its kind.
     # None where they are not known.
     dtype: str | None
@@ -573,19 +601,21 @@ def _read_storage(resource: str, records: Iterable[ResourceRecord]) -> _Storage:
             resources=frozenset({resource}),
             associated=True,
             pointed=True,
+            unaliased=False,
             dtype=None,
             kind=None,
             field=None,
         )
 
     parts = [record["part"]["resource"]] if "part" in record else []
-    associated = (
-        resource.startswith("argument::") or "pointer" in record["attributes"]
-    )
+    dummy = resource.startswith("argument::")
+    associated = dummy or "pointer" in record["attributes"]
     return _Storage(
         resources=frozenset({resource, *record.get("may_be", ()), *parts}),
         associated=associated,
         pointed=associated or "target" in record["attributes"],
+        unaliased=dummy
+        and not {"pointer", "target"} & set(record["attributes"]),
         dtype=record["type"],
         kind=record["kind"],
         field=record.get("of"),
@@ -602,13 +632,7 @@ def _may_share_storage(first: _Storage, second: _Storage) -> bool:
     or where it is a field, the same field of any array. One that is no field
     may also be a field of its type and kind.
     """
-    if any(
-        one == other
-        or one.startswith(other + "%")
-        or other.startswith(one + "%")
-        for one in first.resources
-        for other in second.resources
-    ):
+    if _share_resource(first, second):
         return True
 
     if not (first.associated or second.associated) or _differ_in_type(
@@ -624,6 +648,78 @@ def _may_share_storage(first: _Storage, second: _Storage) -> bool:
     return any(
         item.field is None and item.associated for item in (first, second)
     )
+
+
+def _share_resource(first: _Storage, second: _Storage) -> bool:
+    """
+    Tell whether two arrays are known by one resource, or one is a field of the
+    other.
+    """
+    return any(
+        one == other
+        or one.startswith(other + "%")
+        or other.startswith(one + "%")
+        for one in first.resources
+        for other in second.resources
+    )
+
+
+def _may_change(written: _Storage, read: _Storage) -> bool:
+    """
+    Tell whether a write of the nests of an entry may change an array that their
+    routine reads.
+
+    It may where the two may be one storage (see ``_may_share_storage``),
+    except that a dummy argument's array without the POINTER and TARGET
+    attributes is no other name's storage: while the routine runs, Fortran lets
+    only the dummy argument change it, and read it once it has changed
+    (Fortran 2018, 15.5.2.13).
+    """
+    if (written.unaliased or read.unaliased) and not _share_resource(
+        written, read
+    ):
+        return False
+    return _may_share_storage(written, read)
+
+
+def _find_changed_checks(
+    read: Mapping[str, Collection[str]], region: RegionRecord
+) -> set[str]:
+    """
+    Find the arrays whose check reads what the nests of an entry may write.
+
+    ``read`` has the arrays and fields that the check of each array reads, by
+    the array, and ``region`` is the record of the entry.
+
+    An array that the entry does not bind, such as ``counts`` where the entry
+    is passed ``counts(1)`` as a value, the nests do not name: they may write
+    it only through a part of it that the entry binds, or through a name that
+    a pointer may be associated with.
+    """
+    records = region["resources"]
+    bound = {record["resource"] for record in records}
+    written = [
+        _read_storage(resource, records)
+        for resource in region["written_resources"]
+    ]
+
+    def may_be_written(resource: str) -> bool:
+        """Tell whether the nests may write the array or field ``resource``."""
+        storage = _read_storage(resource, records)
+        if resource in bound:
+            return any(_may_change(item, storage) for item in written)
+
+        return any(
+            _share_resource(item, storage)
+            or (item.pointed and not item.unaliased)
+            for item in written
+        )
+
+    return {
+        root
+        for root, resources in read.items()
+        if any(map(may_be_written, resources))
+    }
 
 
 def _differ_in_type(first: _Storage, second: _Storage) -> bool:
