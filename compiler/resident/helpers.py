@@ -104,6 +104,12 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import (
+    Declared,
+    Resolver,
+    list_held_modules,
+    read_imports,
+)
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -115,7 +121,6 @@ from compiler.frontend.syntax import (
     read_item_span,
     walk_ancestors,
 )
-from compiler.frontend.uses import may_mean_source
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -159,14 +164,10 @@ from .element_versions import (
 )
 from .names import (
     ELEMENTAL,
-    MODULE_LINE,
-    Import,
     Modules,
     Names,
     Unchanged,
-    list_brought_from,
     list_subscripts,
-    read_imports,
 )
 from .specialize import Decider, Folder
 
@@ -2589,16 +2590,6 @@ def prepare_helpers(
     return text, records
 
 
-class _ScopeNames(NamedTuple):
-    """What a scope declares, and what its USE statements bring."""
-
-    # The scope itself: as long as it is kept, no other node gets its ``id``,
-    # which is what the names are kept by.
-    node: Base
-    declared: frozenset[str]
-    imports: list[Import]
-
-
 class _Definition[Source: Hashable](NamedTuple):
     """
     Where a module procedure is defined: its source, the procedure and the
@@ -2615,30 +2606,33 @@ class _Elsewhere[Source: Hashable]:
     The module procedures that the names of a project's procedures mean where
     their own source has none.
 
-    It answers for the texts as they are when it is asked, and keeps what it
-    read of the scopes that ask: one is made for each look through them.
+    It answers for the texts as they are when it is asked: one is made for
+    each look through them.
     """
 
     def __init__(self, texts: Mapping[Source, str]) -> None:
         self.texts = texts
         self.modules: dict[str, Source] = {}
         for source, text in texts.items():
-            for module in MODULE_LINE.findall(text):
-                self.modules.setdefault(module.lower(), source)
-        self._scopes: dict[int, _ScopeNames] = {}
+            for module in list_held_modules(text):
+                self.modules.setdefault(module, source)
         self._procedures: dict[str, dict[str, Procedure]] = {}
         self._declared: dict[tuple[str, str], bool] = {}
 
-    def _read_scope(self, node: Base) -> tuple[frozenset[str], list[Import]]:
-        """Read what a scope declares, and what its USE statements bring."""
-        kept = self._scopes.get(id(node))
-        if kept is None:
-            kept = self._scopes[id(node)] = _ScopeNames(
-                node,
-                frozenset(read_declarations(node)),
-                list(read_imports(node)),
-            )
-        return kept.declared, kept.imports
+        # The resolver of the texts as they were when it was made.
+        self._resolved: tuple[list[str], Resolver] | None = None
+
+    def _read_resolver(self) -> Resolver:
+        """
+        Read the resolver of the texts as they are: anew where a text changed.
+        """
+        texts = list(self.texts.values())
+        if self._resolved is None or any(
+            text is not kept
+            for text, kept in zip(texts, self._resolved[0], strict=True)
+        ):
+            self._resolved = texts, Resolver.read(texts)
+        return self._resolved[1]
 
     def _find_procedure(
         self, source: Source, qualified: str
@@ -2681,34 +2675,26 @@ class _Elsewhere[Source: Hashable]:
         ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
         source that holds ``module walls``.
 
-        Returns None where the scope or one of its hosts declares the name,
-        where no USE statement of theirs brings it from the module that
-        defines it, and where their USE statements may bring it from more
-        than one.
+        Returns None where the name means no procedure of a module (see
+        ``resolver.Resolver.find_meaning``): the scope or one of its hosts
+        names it, or their USE statements bring something else, or what the
+        sources do not show.
         """
-        found: dict[str, _Definition[Source]] = {}
-        for node in (scope.node, *scope.hosts):
-            declared, imports = self._read_scope(node)
-            if name in declared:
-                return None
+        found = self._read_resolver().find_meaning(
+            (scope.node, *scope.hosts), name
+        )
+        if not isinstance(found, Declared) or found.module is None:
+            return None
 
-            for brought in list_brought_from(imports, name):
-                module, original_name = brought.module, brought.original_name
-                source = (
-                    self.modules.get(module)
-                    if may_mean_source(brought.nature)
-                    else None
-                )
-                procedure = (
-                    self._find_procedure(source, f"{module}::{original_name}")
-                    if source is not None
-                    else None
-                )
-                if source is not None and procedure is not None:
-                    found[procedure.qualified] = _Definition(
-                        source, procedure, module
-                    )
-        return next(iter(found.values())) if len(found) == 1 else None
+        source = self.modules[found.module]
+        procedure = self._find_procedure(
+            source, f"{found.module}::{found.name}"
+        )
+        return (
+            None
+            if procedure is None
+            else _Definition(source, procedure, found.module)
+        )
 
 
 class _VersionElsewhere[Source: Hashable](NamedTuple):

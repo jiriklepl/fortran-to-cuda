@@ -1433,7 +1433,7 @@ end function"""
 
 
 @pytest.mark.parametrize(
-    ("sources", "reason"),
+    ("sources", "reasons"),
     [
         # A generic name of the caller's module, which is one routine's too.
         (
@@ -1458,8 +1458,10 @@ end subroutine
 end module
 """
             },
-            "weighted is a generic name of walls, which may mean another "
-            "routine",
+            [
+                "weighted is a generic name of walls, which may mean another "
+                "routine"
+            ],
         ),
         # The same of another module, brought by another name.
         (
@@ -1491,8 +1493,10 @@ end subroutine
 end module
 """,
             },
-            "weighted is a generic name of shapes, which may mean another "
-            "routine",
+            [
+                "weighted is a generic name of shapes, which may mean another "
+                "routine"
+            ],
         ),
         # A routine of a third module, which a module that the caller's
         # routine uses passes on.
@@ -1529,7 +1533,9 @@ end subroutine
 end module
 """,
             },
-            "walls::sample gives weighted a meaning of its own",
+            # The routine's USE statement brings the routine of the third
+            # module, which does not see the points.
+            ["negated::weighted does not see fields::points"],
         ),
         # A generic name of a third module, which a second USE statement
         # brings beside the routine.
@@ -1578,7 +1584,8 @@ end subroutine
 end module
 """,
             },
-            "walls::sample gives weighted a meaning of its own",
+            # The name means two routines: none is looked for.
+            [],
         ),
         # A routine that its module keeps to itself: the call is of a routine
         # that no module holds, whose type is implicit.
@@ -1617,7 +1624,8 @@ end subroutine
 end module
 """,
             },
-            "walls::sample does not see shapes::weighted",
+            # The routine that the module keeps to itself is not looked for.
+            [],
         ),
         # A statement function of the caller, whose type is implicit.
         (
@@ -1647,16 +1655,16 @@ end subroutine
 end module
 """
             },
-            "walls::sample gives scaled a meaning of its own",
+            ["walls::sample gives scaled a meaning of its own"],
         ),
     ],
 )
 def test_a_call_by_a_name_that_may_mean_another_routine_stays(
-    tmp_path, sources, reason
+    tmp_path, sources, reasons
 ):
     texts = {"spare": SPARE, "fields": FIELDS, **sources}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [reason]
+    assert _list_reasons(records) == reasons
 
     # The calls are of the routine that takes the point alone, of the third
     # module's routine, of the routine that no module holds, and of the
@@ -1745,7 +1753,6 @@ end module
     assert sorted(_list_reasons(records)) == [
         "p of walls::sample::weighted is not only read: its type declaration "
         "does not say INTENT(IN), or says another attribute",
-        f"{caller} gives weighted a meaning of its own",
     ]
 
     # The calls call the routine written inside.
@@ -2075,9 +2082,10 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [
-        "walls::apply gives points a meaning of its own"
-    ]
+
+    # The call hands an element of the dummy, of no module's array.
+    assert _list_reasons(records) == []
+    assert rewritten == texts
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
@@ -2645,7 +2653,7 @@ subroutine sample()
     w(i) = shifted(points(i), 5d0)
   end do
 end subroutine""",
-            "walls::shifted gives points a meaning of its own",
+            "walls::shifted does not see walls::points",
             ["6.0", "7.0", "8.0"],
         ),
         # A constant that only a PARAMETER statement names.
@@ -2665,7 +2673,7 @@ subroutine sample()
     w(i) = shifted(points(i))
   end do
 end subroutine""",
-            "walls::shifted gives points a meaning of its own",
+            "walls::shifted does not see walls::points",
             ["6.0", "7.0", "8.0"],
         ),
     ],
