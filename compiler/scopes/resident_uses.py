@@ -31,6 +31,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
+    Member,
     find_declaring_type,
     find_member,
     list_array_components,
@@ -313,6 +314,10 @@ class ArrayUses(NamedTuple):
     # The pointers that the statements write through, by resource: assignment
     # targets and input items (see ``may_point_at_kept``).
     through: set[str]
+
+    # The pointers that can be asked where they point, by resource (see
+    # ``is_askable_pointer``).
+    pointers: set[str]
 
 
 class _ArrayUses:
@@ -828,9 +833,8 @@ class _ArrayUses:
             if member is None:
                 return False
 
-            if "pointer" in member.flags and not member.dtype.startswith(
-                "character"
-            ):
+            name = str(find_leading_name(part))
+            if may_point_at_kept(member, name, self.facts.assigned_pointers):
                 return True
 
             dtype, scope = member.dtype, member.scope
@@ -848,7 +852,9 @@ class _ArrayUses:
             if kind_of(name) == "Name" and id(name) not in self.others
             else None
         )
-        if binding is not None and may_point_at_kept(binding):
+        if binding is not None and may_point_at_kept(
+            binding, binding.name, self.facts.assigned_pointers
+        ):
             self.through.add(binding.root)
 
     def note_writes_in(self, node: Base) -> None:
@@ -1017,7 +1023,9 @@ class _ArrayUses:
         # What a write through a pointer that cannot be asked where it points
         # changes is not known.
         unknown = any(
-            not is_askable_pointer(self.arrays[root])
+            not is_askable_pointer(
+                self.arrays[root], self.facts.assigned_pointers
+            )
             for root in self.through & named
         )
         return ArrayUses(
@@ -1033,6 +1041,13 @@ class _ArrayUses:
                 if root in named
             },
             through=self.through & named,
+            pointers={
+                root
+                for root, binding in self.arrays.items()
+                if is_askable_pointer(
+                    _find_owner(binding), self.facts.assigned_pointers
+                )
+            },
         )
 
 
@@ -1058,17 +1073,36 @@ def _is_array_or_pointer(binding: Binding) -> bool:
     return bool(binding.rank) or "pointer" in binding.attributes
 
 
-def may_point_at_kept(binding: Binding) -> bool:
+def may_point_at_kept(
+    binding: Binding | Member, name: str, assigned: Collection[str]
+) -> bool:
     """
-    Tell whether a variable is a pointer that may point at values that entries
-    keep: one of any type but CHARACTER.
+    Tell whether a variable or a component ``name`` is a pointer that may point
+    at values that entries keep.
+
+    It is one of any type but CHARACTER that a pointer assignment of the
+    sources associates (``ExportFacts.assigned_pointers``), or a dummy
+    argument, which the caller associates.
     """
-    return "pointer" in binding.attributes and not binding.dtype.replace(
-        " ", ""
-    ).lower().startswith("character")
+    flags = (
+        binding.attributes if isinstance(binding, Binding) else binding.flags
+    )
+    return (
+        "pointer" in flags
+        and not binding.dtype.replace(" ", "").lower().startswith("character")
+        and (
+            name.rsplit("%", 1)[-1].lower() in assigned
+            or isinstance(binding, Binding)
+            and (
+                binding.root.startswith("argument::")
+                or binding.root.rsplit("::", 1)[-1].rsplit("%", 1)[-1]
+                in assigned
+            )
+        )
+    )
 
 
-def is_askable_pointer(binding: Binding) -> bool:
+def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
     """
     Tell whether a pointer may point at values that entries keep, and can be
     asked where it points wherever host code names it.
@@ -1078,7 +1112,7 @@ def is_askable_pointer(binding: Binding) -> bool:
     undefined: ``associated`` cannot be asked of it.
     """
     scope = binding.declaring_scope
-    return may_point_at_kept(binding) and (
+    return may_point_at_kept(binding, binding.name, assigned) and (
         (binding.root.startswith("argument::") and binding.intent != "out")
         or (
             scope is not None
@@ -1537,11 +1571,7 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
                 for name in _find_owner(binding).attributes
                 if name in EXISTS
             ),
-            **(
-                {"pointer": True}
-                if is_askable_pointer(_find_owner(binding))
-                else {}
-            ),
+            **({"pointer": True} if root in uses.pointers else {}),
             "access": "release"
             if root in uses.released
             else "write"

@@ -503,7 +503,11 @@ class _ProcedureScan:
             "exists": sorted(
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
-            **({"pointer": True} if is_askable_pointer(owner) else {}),
+            **(
+                {"pointer": True}
+                if is_askable_pointer(owner, self.facts.assigned_pointers)
+                else {}
+            ),
         }
 
         if root in arrays:

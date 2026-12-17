@@ -765,6 +765,7 @@ def build_host_procedure_records(
                 sections=set(),
                 objects={},
                 through=set(),
+                pointers=set(),
             )
 
         calls = uses.calls

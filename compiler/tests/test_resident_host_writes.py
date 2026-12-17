@@ -734,6 +734,19 @@ def test_subscript_of_associated_pointer_is_read(tmp_path):
     assert "resident%held(va)" in prepare_host_writes(tmp_path, host)
 
 
+def test_pointer_that_no_assignment_associates_gets_no_access(tmp_path):
+    # ``ap`` points at storage of its own: no entry keeps it.
+    host = HostStatement(
+        dedent("""\
+            allocate(ap(10))
+            ap(1) = 0"""),
+        "ap(1) = 0",
+        "add_a",
+        "integer, pointer :: ap(:) => null()",
+    )
+    assert "resident" not in prepare_host_writes(tmp_path, host)
+
+
 def test_pointer_at_characters_gets_no_access(tmp_path):
     assert "resident" not in prepare_host_writes(tmp_path, CHARACTERS)
 

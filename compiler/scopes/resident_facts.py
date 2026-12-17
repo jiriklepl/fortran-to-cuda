@@ -116,6 +116,14 @@ class ExportFacts:
         return _collect_bound_procedures(self.analysis)
 
     @cached_property
+    def assigned_pointers(self) -> set[str]:
+        """
+        List the last names of the pointers that pointer assignments of the
+        sources associate (``_collect_assigned_pointers``).
+        """
+        return _collect_assigned_pointers(self.analysis)
+
+    @cached_property
     def routine_pointers(self) -> set[str]:
         """
         List the names of the pointers at routines of the sources
@@ -137,6 +145,36 @@ class ExportFacts:
                 *self.analysis.numerical_helpers,
             )
         }
+
+
+def _collect_assigned_pointers(analysis: SourceEffects) -> set[str]:
+    """
+    Collect the last names of the pointers that pointer assignments of the
+    sources associate: ``a`` for ``hp%a => xis``, ``p`` for ``p => xis``.
+
+    A pointer that no pointer assignment names is associated only by ALLOCATE
+    or by ``c_f_pointer``: it points at storage of its own or at C memory, not
+    into an array that entries keep.
+    """
+    return {
+        str(
+            [
+                part
+                for part in (
+                    statement.items[0].items
+                    if kind_of(statement.items[0]) == "Data_Pointer_Object"
+                    else (statement.items[0],)
+                )
+                if kind_of(part) == "Name"
+            ][-1]
+        ).lower()
+        for scope in (
+            *analysis.modules.values(),
+            *(routine.scope for routine in analysis.routines.values()),
+        )
+        for statement in walk(scope.node)
+        if kind_of(statement) == "Pointer_Assignment_Stmt"
+    }
 
 
 def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
