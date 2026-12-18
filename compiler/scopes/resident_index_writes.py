@@ -548,9 +548,10 @@ def list_indirect_writes(
 
         refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
-    # Host code that changes an index array through a pointer makes no host
-    # access, so no write version moves and the entry keeps the answer of its
-    # one check.
+    # Host code outside the selected routines that changes an index array
+    # through a pointer makes no host access.
+    # So no write version moves, and the entry keeps the answer of its one
+    # check.
     # A read that the kept answer lets the device make may then race a write
     # of another iteration, and give other values than the native program.
     # So the arrays with reads keep requirements only where no array or field
