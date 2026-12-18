@@ -596,8 +596,7 @@ class _Storage(NamedTuple):
     pointed: bool
 
     # Whether it is a dummy argument's array without the POINTER and TARGET
-    # attributes: while its routine runs, it is no other name's storage where
-    # either changes it (see ``_may_change``).
+    # attributes (see ``_may_change``).
     unaliased: bool
 
     # Its type, such as "integer" or "type(point)", and its kind.
