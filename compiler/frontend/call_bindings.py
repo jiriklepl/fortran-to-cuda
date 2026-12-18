@@ -20,7 +20,6 @@ from compiler.frontend.arguments import (
     Misplaced,
     MisplacedArgument,
     match_actuals_to_dummies,
-    read_keyword,
 )
 from compiler.frontend.component_bindings import (
     _read_classname,
@@ -40,6 +39,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_intrinsic_type_spec,
+    read_keyword,
     require_part,
 )
 from compiler.ir import CompilationError, SourceLocation

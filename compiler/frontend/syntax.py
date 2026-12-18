@@ -540,17 +540,29 @@ class KeywordArgument(NamedTuple):
     value: Base
 
 
+def read_keyword(argument: Base) -> str | None:
+    """
+    Read the keyword of an actual argument as it is written.
+
+    ``N`` for ``N=3``; None for one given by position.
+    """
+    # fparser reads ``f(N=3)`` as a structure constructor where it does not
+    # know ``f``.
+    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+        return None
+    return str(argument.items[0])
+
+
 def read_keyword_argument(argument: Base) -> KeywordArgument | None:
     """
     Read an actual argument given by keyword.
 
     ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
     """
-    # fparser reads ``f(n=3)`` as a structure constructor where it does not
-    # know ``f``.
-    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+    keyword = read_keyword(argument)
+    if keyword is None:
         return None
-    return KeywordArgument(str(argument.items[0]).lower(), argument.items[1])
+    return KeywordArgument(keyword.lower(), argument.items[1])
 
 
 def read_module_name(module: Base) -> str:
