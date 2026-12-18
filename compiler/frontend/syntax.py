@@ -47,7 +47,7 @@ _KEPT_TREES = 256
 _DOUBLE = {"double precision": "real", "double complex": "complex"}
 
 # The names of the intrinsic functions, in lower case.
-_INTRINSIC_FUNCTIONS = frozenset(
+INTRINSIC_FUNCTIONS = frozenset(
     name.lower() for name in cast("list[str]", Intrinsic_Name.function_names)
 )
 
@@ -371,7 +371,7 @@ def _declare_in_scopes(
 
         # A generic interface with the name of an intrinsic function extends
         # the intrinsic.
-        extends = bool(declared.generics & _INTRINSIC_FUNCTIONS)
+        extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
         if extends or (cut_from_module and top_routine):
             _use_unknown_module(scope)
@@ -550,6 +550,23 @@ def get_left_operand(expression: Base) -> Base:
     Read the left operand of a binary expression: ``a`` in ``a == b``.
     """
     return expression.items[0]
+
+
+def get_operator(operation: Base) -> str:
+    """
+    Read the operator of a unary or binary operation, as written: ``+`` for
+    ``a + b`` and for ``-a``'s ``-``, ``.TWICE.`` for ``.twice. x``.
+    """
+    items = operation.items
+    return str(items[0] if len(items) == 2 else items[1])
+
+
+def get_bound_name(designator: Base) -> str:
+    """
+    Read the lower-case binding name of the designator of a type-bound call:
+    ``f`` for ``obj%f`` of ``call obj%f(x)``.
+    """
+    return str(designator.items[2]).lower()
 
 
 def get_call_receiver(designator: Base) -> Base | None:
@@ -950,6 +967,73 @@ def get_generic_name(block: Base) -> str | None:
     """
     generic = require_part(block, "Interface_Stmt").items[0]
     return str(generic).lower() if kind_of(generic) == "Name" else None
+
+
+def list_procedure_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names that a PROCEDURE statement of an interface block
+    lists: ``["add_ints", "add_reals"]`` for
+    ``module procedure add_ints, add_reals``.
+    """
+    return [str(item).lower() for item in list_children(statement.items[0])]
+
+
+class SpecificBinding(NamedTuple):
+    """
+    A binding of a derived type to one routine:
+    ``procedure, pass(self) :: grow => grow_list``.
+    """
+
+    # The lower-case name of the binding: ``grow``.
+    name: str
+
+    # The lower-case name of the routine it binds, or of its interface where
+    # it is deferred: ``grow_list``.
+    routine: str
+
+    # Its attributes in lower case and without blanks: ``["pass(self)"]``.
+    attributes: list[str]
+
+
+def read_specific_binding(binding: Base) -> SpecificBinding:
+    """Read a ``Specific_Binding`` of a derived type."""
+    name = str(binding.items[3]).lower()
+    routine = binding.items[4]
+    attributes = binding.items[1]
+    return SpecificBinding(
+        name,
+        name if routine is None else str(routine).lower(),
+        [
+            re.sub(r"\s+", "", str(item)).lower()
+            for item in list_children(attributes)
+        ],
+    )
+
+
+class GenericBinding(NamedTuple):
+    """
+    A generic binding of a derived type: ``generic :: operator(+) => add``.
+    """
+
+    # Its generic spec as written: ``operator(+)``, or a generic name.
+    spec: str
+
+    # The lower-case names of the bindings it stands for: ``["add"]``.
+    bindings: list[str]
+
+
+def read_generic_binding(binding: Base) -> GenericBinding:
+    """Read a ``Generic_Binding`` of a derived type."""
+    names = binding.items[2]
+    return GenericBinding(
+        str(binding.items[1]),
+        [
+            str(item).lower()
+            for item in (
+                list_children(names) if kind_of(names) != "Name" else [names]
+            )
+        ],
+    )
 
 
 def list_common_objects(statement: Base) -> list[Base]:
