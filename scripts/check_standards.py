@@ -4,6 +4,7 @@ import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tokenize
@@ -138,9 +139,55 @@ def find_reads(
         yield from find_reads(child, known, owner)
 
 
+# A keyword alone could be part of a diagnostic. Require a whole unit.
+FORTRAN = re.compile(
+    r"^[ \t]*(?:(?:pure|recursive|elemental|real|integer|logical)[ \t]+)*"
+    r"(subroutine|function|program|module)[ \t]+\w+[ \t]*(?:\(|!|$)"
+    r".*?^[ \t]*end[ \t]*\1(?:[ \t]+\w+)?[ \t]*(?:!|$)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def read_text(node: ast.expr) -> str:
+    """Keep literal text and stand in for interpolated names."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(read_text(part) for part in node.values)
+    return "_"
+
+
+def find_fortran(node: ast.AST) -> Iterator[Finding]:
+    """Look for complete units in literals, f-strings and newline joins."""
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+        # A docstring can show an example of a Fortran routine.
+        return
+    if isinstance(node, ast.Call) and name_of(node.func) == "dedent":
+        return
+
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+        and read_text(node.func.value) == "\n"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.List | ast.Tuple)
+    ):
+        text = "\n".join(read_text(part) for part in node.args[0].elts)
+    elif isinstance(node, ast.Constant | ast.JoinedStr):
+        text = read_text(node)
+    else:
+        for child in ast.iter_child_nodes(node):
+            yield from find_fortran(child)
+        return
+    if FORTRAN.search(text):
+        yield Finding(node.lineno, 'use a multiline dedent(f"""...""") string')
+
+
 def check_source(source: str) -> Iterator[Finding]:
     tree = ast.parse(source)
     yield from find_reads(tree, {}, "")
+    yield from find_fortran(tree)
     for line in sorted(find_long_lines(source, tree)):
         yield Finding(line, "wrap at 80 columns")
 

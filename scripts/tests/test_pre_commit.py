@@ -170,3 +170,53 @@ def inspect_other(call: object, entity: object):
 """,
     )
     assert result.returncode == 0, result.stdout
+
+
+def test_suggest_dedent_for_multiline_fortran(repository: Path):
+    result = run_hook(
+        repository,
+        r'''source = "\n".join(["subroutine entry(a)", "real :: a", "end subroutine entry"])
+program = "PROGRAM demo\nprint *, 1\nEND PROGRAM demo"
+name = "entry"
+routine = f"""
+    subroutine {name}(a)
+    end subroutine {name}
+"""
+''',
+    )
+    assert result.returncode == 1, result.stdout
+    for line in (1, 2, 4):
+        assert f"{MODULE}:{line}: use a multiline dedent(" in result.stdout
+
+
+def test_allow_dedent_and_ordinary_multiline_text(repository: Path):
+    result = run_hook(
+        repository,
+        r'''"""
+Example:
+subroutine entry(a)
+end subroutine entry
+"""
+
+from textwrap import dedent
+
+name = "entry"
+source = dedent(f"""\
+    subroutine {name}(a)
+    real :: a
+    end subroutine {name}
+    """)
+fixed = dedent(f"""\
+    subroutine entry(a)
+    real :: a
+    end subroutine entry
+    ! {name}
+    """)
+text = """
+An ordinary string about a function.
+The end of the function.
+"""
+message = "\n".join(["subroutine entry(a)", "missing end subroutine"])
+''',
+    )
+    assert result.returncode == 0, result.stdout
