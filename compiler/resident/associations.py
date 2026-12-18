@@ -31,7 +31,9 @@ pointer another target, could point that pointer elsewhere (see
 ``_may_repoint``). A construct whose body includes a file stays: the
 statements of the file are not read. A name with subscripts in a selector is
 an element only where the innermost scope that names it, in this source or
-in the project's others, makes it an array (see ``_Scopes``). Any other name
+in the project's others, makes it an array (see ``_Scopes``) and each of
+its subscripts is a scalar that the scopes show (see ``_is_scalar``): an
+array ``idx`` makes ``a(idx)`` a section. Any other name
 may be a function, which each use of the associate name would call again,
 and so may the name of an intrinsic function where a scope names it. A
 construct with another selector (a section, an expression, a name that may
@@ -111,11 +113,13 @@ from compiler.resident.editing import (
 )
 from compiler.resident.names import (
     ALWAYS_CALLING,
+    ELEMENTAL,
     Modules,
     Named,
     Names,
     Reach,
     list_path_parts,
+    list_subscripts,
     read_path,
 )
 from compiler.resident.procedures import (
@@ -195,6 +199,31 @@ _OBJECTS = {
 _CALLING_STATEMENTS = frozenset(
     {"Call_Stmt", "Read_Stmt", "Write_Stmt", "Print_Stmt"}
 )
+
+# The operations of an expression, which give a scalar where each operand is
+# one: ``-k``, ``(k)``, ``2 * k + 1``.
+_OPERATIONS = frozenset(
+    {
+        "Level_2_Expr",
+        "Level_2_Unary_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Parenthesis",
+        "Level_3_Expr",
+        "Level_4_Expr",
+        "And_Operand",
+        "Or_Operand",
+        "Equiv_Operand",
+    }
+)
+
+# The intrinsic functions that give a scalar where each argument is one: the
+# elemental ones, such as ``max(i, 1)``.
+_SCALAR_OF_SCALARS = ELEMENTAL | {"len_trim"}
+
+# The intrinsic functions that give a scalar whatever their arguments are:
+# ``size(a)`` and ``len(text)``.
+_SCALAR_ALWAYS = frozenset({"size", "len"})
 
 # The constructs that give associate names, each with the statement that gives
 # them.
@@ -425,11 +454,11 @@ def _find_reason_to_keep(
     subscripted: set[str] = set()
     bases: set[str] = set()
     for name, selector in _list_associations(construct):
-        if not _is_variable(selector):
-            return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
-
         if _may_call_function(selector, construct, scopes):
             return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
+
+        if not _is_variable(selector, construct, scopes):
+            return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
 
         subscripted.update(
             read
@@ -689,24 +718,66 @@ def _read_counted_name(control: Base) -> str:
     return str(control.items[0]).lower()
 
 
-def _is_variable(selector: Base) -> bool:
+def _is_variable(selector: Base, construct: Base, scopes: _Scopes) -> bool:
     """
-    Tell whether a selector is a name, an element, or a path of components
-    through elements, all subscripts scalar.
+    Tell whether a selector of ``construct`` is a name, an element, or a path
+    of components through elements, all subscripts scalar (see
+    ``_is_scalar``).
 
     So ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
-    ``a(1:n)`` and ``a + 1`` are none.
+    ``a(1:n)``, ``a(idx)`` for an array ``idx``, and ``a + 1`` are none.
     """
     kind = kind_of(selector)
     if kind == "Name":
         return True
     if kind == "Part_Ref":
         return kind_of(selector.items[0]) == "Name" and all(
-            kind_of(item) not in {"Subscript_Triplet", "Array_Constructor"}
-            for item in list_children(selector.items[1])
+            _is_scalar(subscript, construct, scopes)
+            for subscript in list_subscripts(selector)
         )
     if kind == "Data_Ref":
-        return all(_is_variable(part) for part in selector.items)
+        return all(
+            _is_variable(part, construct, scopes) for part in selector.items
+        )
+    return False
+
+
+def _is_scalar(expression: Base, at: Base, scopes: _Scopes) -> bool:
+    """
+    Tell whether an expression is a scalar, its names looked up from the
+    scopes around ``at``.
+
+    It is a literal constant, a name or a path that selects a scalar (see
+    ``_Scopes.selects_scalar``), or an operation or an intrinsic function of
+    scalars. For an array ``idx``, ``idx(1) + 1`` and ``max(j, 1)`` are
+    scalars, and ``idx``, ``idx + 1`` and ``idx(1:2)`` are none.
+    """
+    kind = kind_of(expression)
+    if kind.endswith("Literal_Constant"):
+        return True
+    if kind in {"Name", "Part_Ref", "Data_Ref"}:
+        return scopes.selects_scalar(expression, at)
+    if kind == "Intrinsic_Function_Reference":
+        name = read_reference_name(expression)
+        return name in _SCALAR_ALWAYS or (
+            name in _SCALAR_OF_SCALARS
+            and all(
+                _is_scalar(
+                    argument.items[1]
+                    if kind_of(argument) == "Actual_Arg_Spec"
+                    else argument,
+                    at,
+                    scopes,
+                )
+                for argument in list_children(expression.items[1])
+            )
+        )
+    if kind in _OPERATIONS:
+        return all(
+            _is_scalar(item, at, scopes)
+            for item in expression.items
+            if isinstance(item, Base)
+        )
     return False
 
 
@@ -795,6 +866,56 @@ class _Scopes:
 
         selected = self.names.find_component_of(start.named, start.components)
         return selected is not None and selected.is_array
+
+    def selects_scalar(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether what a name, an element or a path of components at
+        ``at`` selects is a scalar.
+
+        Each part with subscripts is an element of an array at scalar
+        subscripts (see ``_is_scalar``), and each other part is no array:
+        ``j``, ``idx(1)`` and ``points(j)%i`` select scalars where ``j`` and
+        the component ``i`` are scalars, and ``points%i`` selects none.
+        A name whose type the sources do not show selects none.
+        """
+        path = read_path(reference)
+        if path is None:
+            return False
+
+        for place, part in enumerate(list_path_parts(reference)):
+            selected = path[: place + 1]
+            if kind_of(part) == "Part_Ref":
+                if not self.is_array(selected, at) or not all(
+                    _is_scalar(subscript, at, self)
+                    for subscript in list_subscripts(part)
+                ):
+                    return False
+            elif not self._is_scalar_path(selected, at):
+                return False
+        return True
+
+    def _is_scalar_path(self, path: Sequence[str], at: Base) -> bool:
+        """
+        Tell whether what a path of names at ``at`` selects is a scalar that
+        the sources declare.
+
+        The path is that of ``is_array``.
+        An associate name is a scalar where its selector is one.
+        """
+        found = self.find(path[0], at)
+        if isinstance(found, _Associated) and len(path) == 1:
+            return _is_scalar(found.selector, found.construct, self)
+
+        start = self._follow(found, path[1:])
+        if start is None or start.named is None:
+            return False
+
+        selected = self.names.find_component_of(start.named, start.components)
+        return (
+            selected is not None
+            and not selected.is_array
+            and selected.type_spec is not None
+        )
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """

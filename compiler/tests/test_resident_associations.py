@@ -1874,13 +1874,14 @@ def run_with_program(module, program, directory: Path):
     """
     (directory / "m.f90").write_text(module)
     (directory / "main.f90").write_text(program)
-    subprocess.run(
+    built = subprocess.run(
         [require_fortran(), "m.f90", "main.f90", "-o", "main"],
         cwd=directory,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    assert built.returncode == 0, built.stderr
     return subprocess.run(
         ["./main"], cwd=directory, capture_output=True, text=True, check=True
     ).stdout
@@ -2004,6 +2005,59 @@ def test_a_construct_whose_namelist_read_of_a_module_may_change_a_subscript_stay
         text,
         [{"procedure": "m::step", "line": 11, "reason": reason}],
     )
+
+
+SUBSCRIPTED_STEP = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, idx(2)
+    idx = [3, 1]
+    do i = 1, 2
+      associate (p => a({subscript}))
+        b(i) = {use}
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# An array as a subscript makes the selector a section: ``p(i)`` written out
+# would be ``a(idx)(i)``, which is no Fortran.
+def test_a_construct_whose_selector_has_a_vector_subscript_stays(
+    tmp_path: Path,
+):
+    module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
+    written, records = expand_associations(module, ["m::step"])
+    assert run_with_program(module, STEPPING, tmp_path) == "  30  10\n"
+    assert run_with_program(written, STEPPING, tmp_path) == "  30  10\n"
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 9,
+            "reason": "the selector of p is no variable with scalar subscripts: a(idx)",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("subscript", "written", "printed"),
+    [
+        ("idx(1)", "a(idx(1))", "  30  30\n"),
+        ("max(idx(2), i) - 1 + 1", "a(MAX(idx(2), i) - 1 + 1)", "  10  20\n"),
+    ],
+)
+def test_a_construct_whose_selector_has_scalar_subscripts_is_written_out(
+    subscript, written, printed, tmp_path: Path
+):
+    module = SUBSCRIPTED_STEP.format(subscript=subscript, use="p")
+    text, records = expand_associations(module, ["m::step"])
+    assert f"        b(i) = {written}\n" in text
+    assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
+    assert run_with_program(module, STEPPING, tmp_path) == printed
+    assert run_with_program(text, STEPPING, tmp_path) == printed
 
 
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
