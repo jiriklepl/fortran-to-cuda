@@ -603,26 +603,13 @@ def get_argument_list(reference: Base) -> Base | None:
     return reference.items[1]
 
 
-# The list wrapper nodes that hold call arguments or subscripts.
-_ARGUMENT_LISTS = frozenset(
-    {"Actual_Arg_Spec_List", "Component_Spec_List", "Section_Subscript_List"}
-)
-
-
 def list_actual_arguments(reference: Base) -> list[Base]:
     """
-    List the actual arguments of a reference with arguments, handling both
-    list wrappers and single unwrapped argument nodes.
+    List the actual arguments of a reference with arguments.
 
-    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[obj%x]`` for ``f(obj%x)``;
-    ``[]`` for ``call step``.
+    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
     """
-    listed = get_argument_list(reference)
-    if listed is None:
-        return []
-    if kind_of(listed) in _ARGUMENT_LISTS:
-        return list(list_children(listed))
-    return [listed]
+    return list(getattr(get_argument_list(reference), "items", ()))
 
 
 class Specifier(NamedTuple):
