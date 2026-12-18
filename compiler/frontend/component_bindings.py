@@ -29,6 +29,7 @@ from compiler.frontend.source_scopes import (
     evaluate_kinds,
 )
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
     kind_of,
     list_children,
     parse_alone,
@@ -1243,7 +1244,7 @@ def find_references(
                 yield from find_references(analysis, scope, index)
         return
 
-    if kind == "Actual_Arg_Spec":
+    if kind in KEYWORD_ARGUMENTS:
         yield from find_references(analysis, scope, node.items[1])
         return
 

@@ -522,13 +522,22 @@ def read_designator(reference: Base) -> Base:
     return reference.items[0]
 
 
+def read_argument_list(reference: Base) -> Base | None:
+    """
+    Read the list of actual arguments of a reference with arguments.
+
+    ``a, n=3`` for ``call scale(a, n=3)``; None for ``call step``.
+    """
+    return reference.items[1]
+
+
 def list_actual_arguments(reference: Base) -> list[Base]:
     """
     List the actual arguments of a reference with arguments.
 
     ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
     """
-    return list(getattr(reference.items[1], "items", ()))
+    return list(getattr(read_argument_list(reference), "items", ()))
 
 
 class Specifier(NamedTuple):
@@ -562,17 +571,33 @@ class KeywordArgument(NamedTuple):
     value: Base
 
 
+# The nodes of an actual argument given by keyword, such as `n=3`.
+# fparser reads `f(n=3)` as a structure constructor where it does not know `f`:
+# its name is then a `Type_Name`, and the argument a `Component_Spec`.
+KEYWORD_ARGUMENTS = frozenset({"Actual_Arg_Spec", "Component_Spec"})
+
+
+def read_keyword(argument: Base) -> str | None:
+    """
+    Read the keyword of an actual argument as it is written.
+
+    ``N`` for ``N=3``; None for one given by position.
+    """
+    if kind_of(argument) not in KEYWORD_ARGUMENTS:
+        return None
+    return str(argument.items[0])
+
+
 def read_keyword_argument(argument: Base) -> KeywordArgument | None:
     """
     Read an actual argument given by keyword.
 
     ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
     """
-    # fparser reads ``f(n=3)`` as a structure constructor where it does not
-    # know ``f``.
-    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+    keyword = read_keyword(argument)
+    if keyword is None:
         return None
-    return KeywordArgument(str(argument.items[0]).lower(), argument.items[1])
+    return KeywordArgument(keyword.lower(), argument.items[1])
 
 
 def read_module_name(module: Base) -> str:
