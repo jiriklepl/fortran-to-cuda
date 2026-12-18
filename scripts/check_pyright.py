@@ -5,6 +5,10 @@ Run it from the repository, with a base revision such as `main`:
 
 python scripts/check_pyright.py main
 
+It compares with the merge base of the base and `HEAD`,
+so commits that the base gained after the change left it do not count.
+With `--exact`, it compares with the base itself.
+
 It checks the modules under `compiler/`, `.py` and `.pyi`, that a change
 touches:
 - those whose file differs between the base and the working folder,
@@ -61,6 +65,15 @@ SETUP_FAILURE = 2
 
 class SetupError(Exception):
     """The comparison cannot run, for the reason the message gives."""
+
+
+class Base(NamedTuple):
+    """The commit that the working folder is compared with."""
+
+    commit: str
+
+    # How the output names it, such as `merge base with main (a1b2c3d)`.
+    label: str
 
 
 class Change(NamedTuple):
@@ -200,8 +213,12 @@ def check_requirements(root: Path) -> None:
         )
 
 
-def resolve_base(root: Path, base: str) -> str:
-    """Return the id of the commit that `base` names."""
+def resolve_base(root: Path, base: str, *, exact: bool) -> Base:
+    """
+    Find the commit to compare with.
+
+    It is the merge base of `base` and `HEAD`, or with `exact`, `base` itself.
+    """
     try:
         commit = run_git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     except SetupError:
@@ -209,7 +226,28 @@ def resolve_base(root: Path, base: str) -> str:
             f"this repository has no commit `{base}`; "
             "fetch it first, such as with `git fetch origin main`"
         ) from None
-    return commit.strip()
+    if exact:
+        return Base(commit.strip(), base)
+
+    try:
+        run_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    except SetupError:
+        raise SetupError(
+            "HEAD has no commit yet, so it has no merge base with "
+            f"`{base}`; commit first, or pass --exact"
+        ) from None
+
+    # Of several merge bases, which a criss-cross merge makes, it takes any.
+    try:
+        merge_base = run_git(root, "merge-base", base, "HEAD").strip()
+    except SetupError:
+        raise SetupError(
+            f"`{base}` and HEAD have no common ancestor; in a shallow clone, "
+            "fetch the whole history, such as with `git fetch --unshallow`"
+        ) from None
+
+    short_id = run_git(root, "rev-parse", "--short", merge_base).strip()
+    return Base(merge_base, f"merge base with {base} ({short_id})")
 
 
 def is_module(path: str | None) -> bool:
@@ -464,7 +502,7 @@ def compare(
     return Comparison(existing, new, fixed=remaining.total())
 
 
-def report(comparison: Comparison, modules: int, base: str) -> None:
+def report(comparison: Comparison, modules: int, base: Base) -> None:
     """Print the existing errors, the new ones and a summary."""
     for title, errors in (
         ("Existing errors", comparison.existing),
@@ -477,29 +515,34 @@ def report(comparison: Comparison, modules: int, base: str) -> None:
             print()
 
     print(
-        f"New errors since {base}: {len(comparison.new)}; "
+        f"New errors since {base.label}: {len(comparison.new)}; "
         f"existing: {len(comparison.existing)}, fixed: {comparison.fixed}, "
         f"modules checked: {modules}."
     )
 
 
-def check(base: str) -> int:
-    """Compare the working folder with `base`; return the exit status."""
+def check(base: str, *, exact: bool = False) -> int:
+    """
+    Compare the working folder with `base`; return the exit status.
+
+    It compares with the merge base of `base` and `HEAD`,
+    or with `exact`, with `base` itself.
+    """
     root = find_root()
-    commit = resolve_base(root, base)
+    resolved = resolve_base(root, base, exact=exact)
     check_requirements(root)
 
     with tempfile.TemporaryDirectory(prefix="check-pyright.") as temporary:
         index = Path(temporary) / "index"
         stage_working_folder(root, index)
-        changes = list_changes(root, commit, index)
+        changes = list_changes(root, resolved.commit, index)
         if not any(change.path is not None for change in changes):
-            print(f"No changed compiler module since {base}.")
+            print(f"No changed compiler module since {resolved.label}.")
             return 0
 
         base_folder = Path(temporary) / "base"
         working_folder = Path(temporary) / "working"
-        export_base(root, commit, base_folder)
+        export_base(root, resolved.commit, base_folder)
         export_working_folder(root, index, working_folder)
         for folder in (base_folder, working_folder):
             copy_settings(root, folder)
@@ -509,7 +552,7 @@ def check(base: str) -> int:
         base_errors = run_pyright(
             base_folder,
             [change.base_path for change in checked if change.base_path],
-            f"base {base}",
+            f"base, {resolved.label},",
         )
         errors = run_pyright(
             working_folder,
@@ -518,7 +561,7 @@ def check(base: str) -> int:
         )
 
     comparison = compare(changes, base_errors, errors)
-    report(comparison, len(checked), base)
+    report(comparison, len(checked), resolved)
     return 1 if comparison.new else 0
 
 
@@ -529,10 +572,16 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("base", help="such as main or a commit id")
-    base: str = parser.parse_args().base
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help="compare with the base itself, not its merge base with HEAD",
+    )
+    arguments = parser.parse_args()
+    base: str = arguments.base
 
     try:
-        return check(base)
+        return check(base, exact=arguments.exact)
     except SetupError as error:
         print(
             f"check_pyright: could not compare with {base}: {error}",

@@ -59,12 +59,16 @@ class Repository:
         self.run_git("commit", "-q", "-m", message)
         return self.run_git("rev-parse", "HEAD")
 
+    def find_short_id(self, revision: str) -> str:
+        """Find the short id of the commit that `revision` names."""
+        return self.run_git("rev-parse", "--short", revision)
+
     def run_check(
-        self, base: str, python: str = sys.executable
+        self, *arguments: str, python: str = sys.executable
     ) -> subprocess.CompletedProcess[str]:
-        """Compare the working folder with `base` using `python`."""
+        """Run the check with `arguments`, such as a base, using `python`."""
         return subprocess.run(
-            [python, str(CHECK_SCRIPT), base],
+            [python, str(CHECK_SCRIPT), *arguments],
             cwd=self.folder,
             capture_output=True,
             text=True,
@@ -127,7 +131,11 @@ def test_unchanged_error_passes(repository):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compiler/code.py:2:12" in result.stdout
-    assert "New errors since HEAD: 0;" in result.stdout
+    short_id = repository.find_short_id("HEAD")
+    assert (
+        f"New errors since merge base with HEAD ({short_id}): 0;"
+        in result.stdout
+    )
 
 
 @needs_pyright
@@ -189,7 +197,8 @@ def test_added_error_fails(repository):
         '    \u00a0\u00a0"Literal[3]" is not assignable to "str" '
         "[reportAssignmentType]\n"
         "\n"
-        "New errors since HEAD: 1; "
+        f"New errors since merge base with HEAD "
+        f"({repository.find_short_id('HEAD')}): 1; "
         "existing: 1, fixed: 0, modules checked: 1.\n"
     )
 
@@ -347,11 +356,112 @@ def test_base_without_settings_reads_same_stubs(repository):
     assert "Missing" not in result.stdout
 
 
+def branch_before_fix(repository: Repository) -> None:
+    """
+    Branch `feature` off `main`, then fix `main`'s error after it.
+
+    `feature` adds a function to `compiler/code.py` and keeps the error.
+    """
+    repository.run_git("switch", "-q", "-c", "feature")
+    repository.write(
+        "compiler/code.py",
+        """\
+        def find_count() -> int:
+            return "many"
+
+
+        def find_name() -> str:
+            return "name"
+        """,
+    )
+    repository.commit("feature")
+    repository.run_git("switch", "-q", "main")
+    repository.write(
+        "compiler/code.py",
+        """\
+        def find_count() -> int:
+            return 3
+        """,
+    )
+    repository.commit("fix")
+    repository.run_git("switch", "-q", "feature")
+
+
+@needs_pyright
+def test_fix_on_base_after_branching_is_not_counted(repository):
+    branch_before_fix(repository)
+
+    result = repository.run_check("main")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compiler/code.py:2:12" in result.stdout
+    assert "existing: 1, fixed: 0," in result.stdout
+
+
+@needs_pyright
+def test_exact_base_counts_fix_after_branching(repository):
+    branch_before_fix(repository)
+
+    result = repository.run_check("--exact", "main")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "New errors (1):\n  compiler/code.py:2:12:" in result.stdout
+    assert "New errors since main: 1;" in result.stdout
+
+
+@needs_pyright
+def test_merging_base_moves_merge_base(repository):
+    repository.run_git("switch", "-q", "-c", "feature")
+    repository.write("compiler/sizes.py", "SIZE: int = 3\n")
+    repository.commit("feature")
+    repository.run_git("switch", "-q", "main")
+    repository.write("compiler/names.py", "NAME: str = 3\n")
+    repository.commit("names")
+    repository.run_git("switch", "-q", "feature")
+    repository.run_git("merge", "-q", "--no-edit", "main")
+    repository.write("compiler/names.py", "NAME: str = 3\nSIZE = 3\n")
+
+    result = repository.run_check("main")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compiler/names.py:1:13" in result.stdout
+    assert "existing: 1, fixed: 0," in result.stdout
+
+
+@needs_pyright
+def test_exact_base_needs_no_common_ancestor(repository):
+    repository.run_git("switch", "-q", "--orphan", "other")
+    shutil.copy(ROOT / "pyproject.toml", repository.folder / "pyproject.toml")
+    shutil.copytree(ROOT / "typings", repository.folder / "typings")
+    repository.write("compiler/__init__.py", "")
+    repository.write("compiler/code.py", WRONG_RESULT)
+    repository.commit("other")
+    repository.write("compiler/code.py", WRONG_RESULT + "\n\nSIZE = 3\n")
+
+    result = repository.run_check("--exact", "main")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "New errors since main: 0; existing: 1," in result.stdout
+
+
 @needs_pyright
 def test_unchanged_compiler_passes(repository):
     repository.write("README.md", "Words.\n")
 
     result = repository.run_check("HEAD")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == (
+        "No changed compiler module since merge base with HEAD "
+        f"({repository.find_short_id('HEAD')}).\n"
+    )
+
+
+@needs_pyright
+def test_exact_base_is_named_as_given(repository):
+    repository.write("README.md", "Words.\n")
+
+    result = repository.run_check("--exact", "HEAD")
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "No changed compiler module since HEAD.\n"
@@ -363,6 +473,28 @@ def test_unknown_base_fails_setup(repository):
     assert result.returncode == 2
     assert result.stdout == ""
     assert "this repository has no commit `no-such-branch`" in result.stderr
+
+
+def test_unborn_head_fails_setup(repository):
+    repository.run_git("switch", "-q", "--orphan", "other")
+
+    result = repository.run_check("main")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "HEAD has no commit yet" in result.stderr
+
+
+def test_unrelated_base_fails_setup(repository):
+    repository.run_git("switch", "-q", "--orphan", "other")
+    repository.write("README.md", "Words.\n")
+    repository.commit("other")
+
+    result = repository.run_check("main")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "`main` and HEAD have no common ancestor" in result.stderr
 
 
 def test_missing_checker_fails_setup(repository, tmp_path):
