@@ -54,7 +54,7 @@ statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
 
 What a statement may change, and which names it gives anew, is read here for
-**Specialization** too (``list_changed_names``, ``list_given_names``).
+**Specialization** too (``list_changes``, ``list_given_names``).
 """
 
 from __future__ import annotations
@@ -494,27 +494,20 @@ def _find_reason_to_keep(
     # for the variables of the loops around the construct.
     counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
-        groups = _collect_read_groups(statement, scopes)
-        if groups.unknown:
-            return f"the construct reads the namelist group {', '.join(groups.unknown)}, whose objects the sources do not show"
+        changes = list_changes(statement, scopes.routine, scopes.names)
+        if changes.unknown_groups:
+            return f"the construct reads the namelist group {', '.join(changes.unknown_groups)}, whose objects the sources do not show"
 
-        # The objects of a namelist group are variables of the scope that
-        # declares the group, which no associate name stands for.
-        changed = (
-            groups.objects
-            | {
-                scopes.resolve(name, item, construct)
-                for item in walk(statement, _CHANGING)
-                for name in _collect_changed_names(item)
-            }
-            | {
-                scopes.resolve(name, node, construct)
-                for node in walk(statement)
-                if _calls_function(node, node, scopes)
-                for name in list_names_in(node)
-                if name not in counting
-            }
-        )
+        changed = {
+            name if at is None else scopes.resolve(name, at, construct)
+            for name, at in changes.named
+        } | {
+            scopes.resolve(name, node, construct)
+            for node in walk(statement)
+            if _calls_function(node, node, scopes)
+            for name in list_names_in(node)
+            if name not in counting
+        }
         if changed & subscripted:
             return f"the construct changes {', '.join(sorted(changed & subscripted))}, which a selector's subscripts read"
 
@@ -1297,39 +1290,6 @@ def _list_read_bases(items: Base) -> set[str]:
     }
 
 
-class _ReadGroups(NamedTuple):
-    """What the READ statements of namelist groups in a statement change."""
-
-    # The objects of the groups, by the names that the routine sees them by.
-    objects: frozenset[str]
-
-    # The groups whose objects the sources do not show, sorted.
-    unknown: list[str]
-
-
-def _collect_read_groups(statement: Base, scopes: _Scopes) -> _ReadGroups:
-    """
-    Collect what the READ statements of namelist groups in a statement, or
-    in a construct, change (see ``_Scopes.list_namelist_objects``).
-
-    ``read (buf, nml=grp)`` changes the objects of ``grp``, which it does not
-    name.
-    """
-    objects: set[str] = set()
-    unknown: set[str] = set()
-    for read in walk(statement, Read_Stmt):
-        group = _read_namelist_group(read)
-        if group is None:
-            continue
-
-        found = scopes.list_namelist_objects(group, read)
-        if found is None:
-            unknown.add(group)
-        else:
-            objects |= found
-    return _ReadGroups(frozenset(objects), sorted(unknown))
-
-
 def _read_namelist_group(statement: Base) -> str | None:
     """
     Read the lower-case name that a READ statement gives a namelist group:
@@ -1417,19 +1377,59 @@ def list_given_names(statement: Base) -> list[GivenName]:
     return given
 
 
-def list_changed_names(statement: Base) -> set[str]:
-    """
-    List the names that a statement may change, in lower case, by the rule of
-    ``_collect_changed_names``.
+class Change(NamedTuple):
+    """A name that a statement may change."""
 
-    The statement's parts count too: ``mode`` for ``allocate (w(2),
-    stat=mode)``, ``i`` for ``write (buf, *) (w(i), i = 1, 2)``.
+    # In lower case.
+    name: str
+
+    # The part of the statement that names it, whose scopes say what the name
+    # means: an associate name there stands for its selector's variable.
+    # None for an object of a namelist group, which the scope that declares the
+    # group names.
+    at: Base | None
+
+
+class Changes(NamedTuple):
+    """What a statement may change."""
+
+    named: list[Change]
+
+    # The namelist groups that the statement reads, whose objects the sources
+    # do not show, sorted.
+    unknown_groups: list[str]
+
+
+def list_changes(statement: Base, routine: Procedure, names: Names) -> Changes:
     """
-    return {
-        name
+    List what a statement of ``routine``, or a construct, may change.
+
+    Each of its parts counts by the rule of ``_collect_changed_names``:
+    ``mode`` for ``allocate (w(2), stat=mode)``, ``i`` for ``write (buf, *)
+    (w(i), i = 1, 2)``.
+    A READ statement of a namelist group changes the group's objects, which
+    it does not name: ``k`` for ``read (buf, nml=grp)`` after ``namelist /grp/
+    k`` (see ``_Scopes.list_namelist_objects``).
+    ``names`` are those of ``routine``.
+    """
+    named = [
+        Change(name, item)
         for item in walk(statement, _CHANGING)
         for name in _collect_changed_names(item)
-    }
+    ]
+    scopes = _Scopes(routine, names)
+    unknown: set[str] = set()
+    for read in walk(statement, Read_Stmt):
+        group = _read_namelist_group(read)
+        if group is None:
+            continue
+
+        objects = scopes.list_namelist_objects(group, read)
+        if objects is None:
+            unknown.add(group)
+        else:
+            named += [Change(name, None) for name in objects]
+    return Changes(named, sorted(unknown))
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
