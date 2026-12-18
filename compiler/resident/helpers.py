@@ -1043,7 +1043,9 @@ def _subscript_arrays(
 
     result = copy.copy(value)
     if hasattr(value, "items"):
-        result.items = _subscript_arrays(value.items, arrays, subscripts)
+        result.items = tuple(
+            _subscript_arrays(part, arrays, subscripts) for part in value.items
+        )
     return result
 
 

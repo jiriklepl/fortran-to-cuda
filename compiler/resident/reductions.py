@@ -2947,8 +2947,9 @@ def _rewrite_at_place(
         and str(value.items[0]).lower() in ELEMENTAL
     ):
         result = copy.copy(value)
-        result.items = _rewrite_at_place(
-            value.items, name, place, index, extent, names
+        result.items = tuple(
+            _rewrite_at_place(item, name, place, index, extent, names)
+            for item in value.items
         )
         return result
 
