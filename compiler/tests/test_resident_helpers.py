@@ -2212,6 +2212,22 @@ end function
             ["2.0", "2.0", "2.0"],
             id="continued_before_result",
         ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) result(r) & ! the C name (x) isn't Fortran's
+    ! as bind(c) alone would give
+    bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="commented",
+        ),
     ],
 )
 def test_pruned_copy_leaves_c_name_to_original(
@@ -2221,10 +2237,10 @@ def test_pruned_copy_leaves_c_name_to_original(
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
 
-    # Only the original has the BIND clause: its C callers call it.
-    original = scaled.splitlines()[0]
-    assert prepared.count(original) == 1
-    assert prepared.count("bind(c") == 1
+    # The original stays as it is, with the BIND clause for its C callers, and
+    # the copy after it has none.
+    _before, copy = prepared.split(scaled)
+    assert "bind(" not in copy
 
     for directory, built in (("before", text), ("after", prepared)):
         assert (

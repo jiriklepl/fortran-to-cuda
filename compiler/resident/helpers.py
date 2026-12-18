@@ -323,7 +323,11 @@ def _copy(
     heading = read_heading(scope.node)
     head_first, head_last = read_line_span(heading)
     original = str(heading.items[1])
-    text = "".join(lines[head_first - 1 : head_last])
+
+    # The header without its comments, which may hold any text.
+    text = "".join(
+        read_code(line) + "\n" for line in lines[head_first - 1 : head_last]
+    )
     pattern = re.compile(
         r"(?is)(\b(?:subroutine|function)\s+)"
         + re.escape(original)
