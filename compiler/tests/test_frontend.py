@@ -1046,9 +1046,12 @@ def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
         ("twice(y=a(i))", "twice(a(i))"),
         ("subtract(y=a(1), x=a(i))", "subtract(a(i), a(1))"),
         ("subtract(a(i), y=a(1))", "subtract(a(i), a(1))"),
+        # fparser reads a reference with a REAL literal argument as a structure
+        # constructor too, because no subscript can be one.
+        ("subtract(a(i), 1.0_knd)", "subtract(a(i), (1.0_knd))"),
     ],
 )
-def test_keyword_function_reference_lowers_as_positional(
+def test_reference_read_as_structure_constructor_lowers_as_positional(
     tmp_path: Path, keyword: str, positional: str
 ) -> None:
     assert lower_reference_loop(tmp_path, keyword) == lower_reference_loop(

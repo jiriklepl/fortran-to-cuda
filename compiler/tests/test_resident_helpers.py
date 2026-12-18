@@ -1457,6 +1457,7 @@ end function
     [
         pytest.param("a(i) = subtract(y=1d0, x=a(i))", SUBTRACT, id="keywords"),
         pytest.param("a(i) = subtract(a(i), y=1d0)", SUBTRACT, id="mixed"),
+        pytest.param("a(i) = subtract(a(i), 1d0)", SUBTRACT, id="real_literal"),
         pytest.param(
             "call twice(a(i))",
             SUBTRACT + TWICE.replace("scale(y)", "subtract(y=1d0, x=y)"),
@@ -1464,7 +1465,7 @@ end function
         ),
     ],
 )
-def test_function_referenced_with_keywords_is_inlined(
+def test_function_read_as_structure_constructor_is_inlined(
     statement, after, tmp_path
 ):
     text = _write_scaling_module(statement, "", after)
