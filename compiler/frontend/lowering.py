@@ -1819,14 +1819,12 @@ class _Lowerer:
                     location,
                 )
 
+            # Only a PARAMETER has an initializer, and a scalar one is a
+            # symbol (see `create_local_storage`).
+            symbol = frame.bindings[declaration.name]
+            assert isinstance(symbol, Symbol)
             initializers.extend(prelude)
-            initializers.append(
-                Assignment(
-                    Reference(frame.bindings[declaration.name]),
-                    value,
-                    location,
-                )
-            )
+            initializers.append(Assignment(Reference(symbol), value, location))
         return initializers
 
     def evaluate_constant_array(
@@ -1849,6 +1847,7 @@ class _Lowerer:
         """
         bindings = frame.bindings
         constant = bindings[declaration.name]
+        assert isinstance(constant, _ConstantArray)
         count = _compute_extents(declaration.bounds)[0]
         values = (
             value.elements
@@ -2725,7 +2724,9 @@ class _Lowerer:
             self.check_writable_storage_disjoint(call)
 
         if callee.result is not None:
-            call.actuals[callee.result] = self.create_function_result(call)
+            call.actuals[callee.result] = self.create_function_result(
+                call, callee.result
+            )
 
         self.save_copy_back_subscripts(call)
 
@@ -3140,9 +3141,9 @@ class _Lowerer:
             raise call.make_mismatch_error(dummy_name)
         return actual
 
-    def create_function_result(self, call: _Call) -> _Storage:
+    def create_function_result(self, call: _Call, result: str) -> _Storage:
         """
-        Create the result variable of a function helper.
+        Create the result variable `result` of a function helper.
 
         It is a new scalar, or a new private array for a result of constant
         bounds.
@@ -3167,7 +3168,7 @@ class _Lowerer:
                 location,
             )
 
-        declaration = call.dummy_declarations[callee.result]
+        declaration = call.dummy_declarations[result]
         if declaration.rank and not declaration.bounds:
             raise CompilationError(
                 "numerical helper function results must be scalars or fixed arrays",
@@ -4563,7 +4564,7 @@ class _Lowerer:
     def lower_bounded_array_element(
         self,
         node: Base,
-        symbol: _BoundedArray,
+        symbol: _PrivateArray | _ConstantArray,
         indices: tuple[Expr, ...],
         location: SourceLocation,
     ) -> Expr:
@@ -4756,7 +4757,7 @@ class _Lowerer:
                 "invalid operand types for operator " + operator, location
             )
 
-        dtype = self.infer_dtype(Binary(operator, left, right))
+        dtype = self.infer_operation_dtype(operator, left, right)
         return self.apply_elementwise(
             (left, right), lambda a, b: Binary(operator, a, b), dtype, location
         )
@@ -4787,6 +4788,9 @@ class _Lowerer:
                 tuple(Reference(element) for element in result.elements),
                 location,
             )
+
+        # Any other result is a symbol (see `create_function_result`).
+        assert isinstance(result, Symbol)
         return Reference(result)
 
     def require_scalar(
@@ -4817,12 +4821,20 @@ class _Lowerer:
             return ScalarType.INTEGER
         if isinstance(expression, Unary):
             return self.infer_dtype(expression.operand)
-        if expression.operator not in ARITHMETIC_OPERATORS:
-            return ScalarType.LOGICAL
-        return promote(
-            self.infer_dtype(expression.left),
-            self.infer_dtype(expression.right),
+        return self.infer_operation_dtype(
+            expression.operator, expression.left, expression.right
         )
+
+    def infer_operation_dtype(
+        self, operator: str, left: _Value, right: _Value
+    ) -> ScalarType:
+        """
+        Infer the type of `left` `operator` `right`, LOGICAL where `operator`
+        compares or is logical.
+        """
+        if operator not in ARITHMETIC_OPERATORS:
+            return ScalarType.LOGICAL
+        return promote(self.infer_dtype(left), self.infer_dtype(right))
 
 
 def _parse_file(path: Path) -> Program:
