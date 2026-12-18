@@ -85,6 +85,9 @@ plans without importing fparser or ISL. Package entry points are
 which returns the optimized function and its checked plan with schedules and
 addressing decisions.
 
+[What code may change](../docs/change-analyses.md) says which analysis answers
+whether a statement, a routine or a call may change a variable.
+
 ## Command line
 
 ```bash
