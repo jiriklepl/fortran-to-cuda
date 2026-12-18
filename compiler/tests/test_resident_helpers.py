@@ -2010,10 +2010,17 @@ real(8) function scaled(x, factor)
 end function
 end module
 """
-HANDED_MAIN = SCALED_MAIN.replace(
-    "use example, only: step\n",
-    "use example, only: step\nuse other, only: negated => scaled\n",
-).replace("call step(a, 3)", "call step(a, 3, negated)")
+HANDED_MAIN = """\
+program main
+use example, only: step
+use other, only: negated => scaled
+implicit none
+real(8) :: a(3)
+a = 1
+call step(a, 3, negated)
+print '(3f6.1)', a
+end program
+"""
 
 
 @pytest.mark.parametrize(
@@ -2088,12 +2095,14 @@ real(8) function keep(scaled)
 end function
 """
 
-# A function that tests a module variable against a character constant that
-# holds its name.
+# A function that tests a variable against a character constant that holds
+# its name.
 NAMED_IN_CONSTANT = """\
 real(8) function scaled(x, factor)
   real(8), intent(in) :: x
   real(8), intent(in), optional :: factor
+  character(len=6) :: mode
+  mode = 'scaled'
   scaled = x
   if (mode == 'scaled') scaled = 2 * x
   if (present(factor)) scaled = scaled * factor
@@ -2118,13 +2127,7 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
 
 
 def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
-    text = _write_scaled_module(
-        "    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT
-    ).replace(
-        "implicit none\n",
-        "implicit none\ncharacter(len=6) :: mode = 'scaled'\n",
-        1,
-    )
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
     assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
