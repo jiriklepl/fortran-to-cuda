@@ -22,6 +22,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
+    Status,
     make_access,
 )
 
@@ -183,9 +184,6 @@ end subroutine
 end module
 """,
 }
-
-# What an entry returns where its conditions do not hold: FORT_SCOPE_DECLINED.
-DECLINED = 9
 
 
 def _run(command, *, directory, env=None):
@@ -842,7 +840,7 @@ assert libc.munmap(pointer,4096)==0
     ("run", "n", "status", "values"),
     [
         (0, 1, 0, [1, 2, 3, 4, 5, 6, 7, 8]),
-        (1, 1, DECLINED, [1, 2, 3, 4, 5, 6, 7, 8]),
+        (1, 1, Status.DECLINED, [1, 2, 3, 4, 5, 6, 7, 8]),
         (1, 3, 0, [1, 2, 3, 1, 2, 3, 7, 8]),
     ],
 )
