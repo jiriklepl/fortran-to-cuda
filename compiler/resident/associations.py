@@ -76,6 +76,7 @@ from fparser.two.Fortran2003 import (
     Inquire_Stmt,
     Io_Control_Spec,
     Io_Implied_Do_Control,
+    Io_Implied_Do_Object_List,
     Label_Do_Stmt,
     Name,
     Nonlabel_Do_Stmt,
@@ -1011,7 +1012,9 @@ def _collect_changed_names(node: Base) -> set[str]:
     A specifier changes the variable it assigns: ``k`` of ``stat=k`` or
     ``iostat=k``, or of any specifier of an INQUIRE statement but those that
     say what it asks about.
-    Of every other statement, such as a call or an input statement, each name
+    An input statement changes the variables it reads into: ``w`` for ``read
+    (buf, *) w(k)``.
+    Of every other statement, such as a call or a namelist read, each name
     counts.
     """
     kind = kind_of(node)
@@ -1032,6 +1035,11 @@ def _collect_changed_names(node: Base) -> set[str]:
             _read_base(item)
             for item in list_children(require_part(node, _OBJECTS[kind]))
         }
+    if kind == "Read_Stmt" and (
+        items := find_part(node, "Input_Item_List")
+        or find_part(node, "Output_Item_List")
+    ):
+        return _list_read_bases(items)
     if kind in {"Write_Stmt", "Inquire_Stmt"}:
         assigned = _find_assigned_unit(node)
         return {_read_base(assigned)} if assigned is not None else set()
@@ -1042,6 +1050,22 @@ def _collect_changed_names(node: Base) -> set[str]:
         )
         return {_read_base(value)} if assigns else set()
     return {str(item).lower() for item in walk(node, Name)}
+
+
+def _list_read_bases(items: Base) -> set[str]:
+    """
+    List the variables that the items of an input statement read into, in
+    lower case.
+
+    Those in an implied DO count too: ``w`` and ``n`` for ``(w(k), k = 1, m),
+    n``.
+    """
+    return {
+        _read_base(item)
+        for listed in (items, *walk(items, Io_Implied_Do_Object_List))
+        for item in list_children(listed)
+        if kind_of(item) != "Io_Implied_Do"
+    }
 
 
 def _find_assigned_unit(statement: Base) -> Base | None:

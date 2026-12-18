@@ -637,6 +637,37 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
     ]
 
 
+# An input statement changes what it reads into, and no name it only reads.
+@pytest.mark.parametrize(
+    ("read", "reason"),
+    [
+        (
+            "read(text, *) m",
+            "the construct changes m, which a selector's subscripts read",
+        ),
+        (
+            "read(text, *) (flux(m), m = 1, 2)",
+            "the construct changes m, which a selector's subscripts read",
+        ),
+        ("read(text, *) flux(m)", None),
+        ("read(text, *) (flux(i), i = 1, m)", None),
+    ],
+)
+def test_a_read_changes_the_variables_it_reads_into(read, reason):
+    body = f"""    character(8) :: text
+    integer :: i
+    text = '1'
+    do j = 1, n
+      associate(p => a(m))
+        {read}
+        flux(j) = p
+      end associate
+    end do
+"""
+    _, records = write_out_associations(body)
+    assert [record.get("reason") for record in records] == [reason]
+
+
 def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript():
     text, records = write_out_associations("""    do j = 1, n
       associate(p => a(j))

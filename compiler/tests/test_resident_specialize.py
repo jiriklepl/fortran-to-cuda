@@ -677,6 +677,8 @@ def test_body_changing_tested_variable_without_assignment_is_refused(
     "statement",
     [
         "write (buf, *) mode",
+        "read (buf, *, iostat=k) w(mode)",
+        "read (buf, *) (w(k), k = 1, mode)",
         "allocate (a(mode), stat=k)",
         "write (buf, *) (w(k), k = 1, mode)",
         "forall (k = 1:mode) w(k) = mode",
