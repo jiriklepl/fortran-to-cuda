@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 
@@ -141,14 +142,19 @@ end module
 """
 
 
-def fold_step(source):
-    """Write the body of `config::step` that `specialize` folds for mode 1."""
-    text = specialize(
+def specialize_step(source, condition="mode == 1"):
+    """Specialize `config::step` of `source` for `condition`."""
+    return specialize(
         source,
         ["config::step"],
-        ("mode == 1",),
+        (condition,),
         collect_integer_constants([source]),
     )
+
+
+def fold_step(source):
+    """Write the body of `config::step` that `specialize` folds for mode 1."""
+    text = specialize_step(source)
     return text[
         text.index("if ((mode == 1)) then\n") : text.index("    else\n")
     ]
@@ -562,6 +568,15 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             do mode = 1, 2
                     u(mode) = 0
                   end do"""),
+        "forall (mode = 1:2) u(mode) = 0",
+        dedent("""\
+            associate (mode => n)
+                    u(mode) = 0
+                  end associate"""),
+        dedent("""\
+            associate (mode => mode + 1)
+                    u(mode) = 0
+                  end associate"""),
     ],
 )
 def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
@@ -580,6 +595,194 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
             conditions,
             collect_integer_constants([CONSTANTS]),
         )
+
+
+# `step` sets `v` by what `mode` is after `{statement}`, with `buf` holding
+# `{buffer}`.
+STEP_AFTER_STATEMENT = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout) :: mode
+    integer, intent(out) :: v
+    character(len=64) :: buf
+    integer :: k, w(2)
+    integer, allocatable :: a(:)
+    w = 0
+    buf = '{buffer}'
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+CALL_STEP = """program check
+  use config
+  implicit none
+  integer :: mode, v
+  mode = 1
+  call step(mode, v)
+  print *, v
+end program
+"""
+
+
+def run_program(directory, *texts):
+    """Build the texts as one program with gfortran, run it, return its words."""
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join(texts))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout.split()
+
+
+@pytest.mark.parametrize(
+    ("buffer", "statement"),
+    [
+        ("2", "read (buf, *) mode"),
+        ("x", "read (buf, *, iostat=mode) k"),
+        ("", "allocate (a(2), stat=mode)"),
+        ("", "write (buf, *) (w(mode), mode = 1, 2)"),
+        (
+            "",
+            dedent("""\
+                associate (m => mode)
+                      m = 2
+                    end associate"""),
+        ),
+    ],
+)
+def test_body_changing_tested_variable_without_assigning_its_name_is_refused(
+    tmp_path, buffer, statement
+):
+    source = STEP_AFTER_STATEMENT.format(buffer=buffer, statement=statement)
+
+    # The statement changes `mode` before the IF tests it: called with mode 1,
+    # the routine takes the ELSE branch.
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "write (buf, *) mode",
+        "read (buf, *, iostat=k) w(mode)",
+        "read (buf, *) (w(k), k = 1, mode)",
+        "allocate (a(mode), stat=k)",
+        "write (buf, *) (w(k), k = 1, mode)",
+        "forall (k = 1:mode) w(k) = mode",
+        dedent("""\
+            do concurrent (k = 1:mode)
+                  w(k) = mode
+                end do"""),
+        dedent("""\
+            associate (m => mode)
+                  w(m) = m
+                end associate
+                associate (m => mode)
+                  w(m) = m
+                end associate"""),
+    ],
+)
+def test_body_only_reading_tested_variable_is_specialized(tmp_path, statement):
+    source = STEP_AFTER_STATEMENT.format(buffer="2", statement=statement)
+    text = specialize_step(source)
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["1"]
+    assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
+
+
+def test_associate_name_of_select_type_changing_tested_variable_is_refused(
+    tmp_path,
+):
+    source = """module config
+  implicit none
+  type t
+    integer :: mode
+  end type
+contains
+  subroutine step(cfg, v)
+    class(t), intent(inout) :: cfg
+    integer, intent(out) :: v
+    select type (m => cfg)
+    type is (t)
+      m%mode = 2
+    end select
+    if (cfg%mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  type(t) :: cfg
+  integer :: v
+  cfg%mode = 1
+  call step(cfg, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source, "cfg%mode == 1")
+
+
+def test_index_hiding_tested_variable_is_refused(tmp_path):
+    source = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(out) :: v(2)
+    v = 0
+    do concurrent (mode = 1:2)
+      if (mode == 1) then
+        v(mode) = 10
+      else
+        v(mode) = 20
+      end if
+    end do
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer :: v(2)
+  call step(1, v)
+  print *, v
+end program
+"""
+
+    # Inside the loop `mode` is its index, which the condition does not decide.
+    assert run_program(tmp_path / "original", source, main) == ["10", "20"]
+
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
 
 
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
