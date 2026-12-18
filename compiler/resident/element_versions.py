@@ -112,7 +112,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Association, Comment, Name
+from fparser.two.Fortran2003 import Comment, Name
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import read_imports
@@ -125,7 +125,6 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     read_assignment_target,
     read_reference_name,
-    require_part,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -160,6 +159,7 @@ from compiler.resident.procedures import (
 from compiler.resident.versions import (
     find_reason_against_copy,
     find_reason_in_caller,
+    list_associate_names,
     rename_in_copy,
 )
 
@@ -409,8 +409,13 @@ def _list_handing(
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
         reason = (
-            find_reason_in_caller(
+            _find_reason_around(
+                statement,
+                sorted({str(name).lower() for name in walk(call, Name)}),
+            )
+            or find_reason_in_caller(
                 scope,
+                statement,
                 written.lower(),
                 callee,
                 read_names(scope).modules.resolver,
@@ -418,10 +423,6 @@ def _list_handing(
             or _find_reason_in_names(scope, [item.given for item in handed])
             or _find_reason_in_directives(
                 scope, _list_names_of_arrays(handed, read_names(scope))
-            )
-            or _find_reason_around(
-                statement,
-                sorted({str(name).lower() for name in walk(call, Name)}),
             )
             or _find_reason_in_assignments(
                 call, callee, handed, read_names(scope), read_names(callee)
@@ -572,7 +573,7 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
             return None
 
         if kind == "Associate_Construct":
-            associated = _list_associate_names(construct)
+            associated = list_associate_names(construct)
             rebound = next((name for name in names if name in associated), None)
             if rebound is not None:
                 return f"an ASSOCIATE around the call rebinds {rebound}"
@@ -583,20 +584,6 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
         elif kind not in _PLAIN_CONSTRUCTS:
             return "a construct around the call may rebind its names"
     return None
-
-
-def _list_associate_names(construct: Base) -> set[str]:
-    """
-    List the lower-case names that an ASSOCIATE construct associates.
-
-    ``{"q"}`` for ``associate (q => points(i))``.
-    """
-    names: set[str] = set()
-    opening = require_part(construct, "Associate_Stmt")
-    for association in walk(opening, Association):
-        name, _arrow, _selector = association.items
-        names.add(str(name).lower())
-    return names
 
 
 def _find_reason_in_block(
@@ -679,7 +666,7 @@ def _find_reason_in_assignments(
             name
             for construct in walk_ancestors(holder)
             if kind_of(construct) == "Associate_Construct"
-            for name in sorted(_list_associate_names(construct))
+            for name in sorted(list_associate_names(construct))
         ),
     ]
     array = next((name for name in names if name in assigned), None)

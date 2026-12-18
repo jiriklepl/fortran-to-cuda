@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from fparser.two.Fortran2003 import Association
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import Declared, Resolver
@@ -32,6 +33,8 @@ from compiler.frontend.syntax import (
     list_children,
     read_assignment_target,
     read_reference_name,
+    require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import Code, rename_in_lines
 from compiler.resident.names import Unchanged
@@ -116,22 +119,31 @@ def rename_in_copy(
 
 
 def find_reason_in_caller(
-    caller: Procedure, name: str, callee: Procedure, resolver: Resolver
+    caller: Procedure,
+    statement: Base,
+    name: str,
+    callee: Procedure,
+    resolver: Resolver,
 ) -> str | None:
     """
-    Find why a call by the lower-case ``name``, in the routine ``caller``, may
-    call another routine than ``callee``: ``walls::sample gives weighted a
-    meaning of its own``.
+    Find why a call by the lower-case ``name``, in the statement ``statement``
+    of the routine ``caller``, may call another routine than ``callee``:
+    ``walls::sample gives weighted a meaning of its own``.
 
     The name must mean ``callee`` where the call stands, as ``resolver`` finds
-    it, and be no generic name, whose routines the arguments of the call
-    choose among.
-    A statement function of the name, which the resolver does not read, gives
-    it a meaning of its own too.
+    it from the BLOCK constructs around the statement out, and be no generic
+    name, whose routines the arguments of the call choose among.
+    An ASSOCIATE around the statement, and a statement function, which the
+    resolver does not read, give the name a meaning of their own too.
     Returns None where the call calls ``callee``.
     """
     reason = f"{caller.qualified} gives {name} a meaning of its own"
+    constructs = _list_constructs_around(statement)
     if any(
+        name in list_associate_names(construct)
+        for construct in constructs
+        if kind_of(construct) == "Associate_Construct"
+    ) or any(
         name in _list_statement_functions(node)
         for node in caller.chain
         if kind_of(node) != "Module"
@@ -139,7 +151,12 @@ def find_reason_in_caller(
         return reason
 
     # A name that no scope names means a routine written in no module.
-    found = resolver.find_meaning(caller.chain, name)
+    blocks = [
+        construct
+        for construct in constructs
+        if kind_of(construct) == "Block_Construct"
+    ]
+    found = resolver.find_meaning([*blocks, *caller.chain], name)
     if found is None:
         return (
             None
@@ -162,17 +179,49 @@ def find_reason_in_caller(
     return None if _is_meant(found, callee) else reason
 
 
+def _list_constructs_around(statement: Base) -> list[Base]:
+    """
+    List the constructs around a statement of a routine, innermost first.
+    """
+    constructs: list[Base] = []
+    for node in walk_ancestors(statement):
+        if kind_of(node) == "Execution_Part":
+            break
+        constructs.append(node)
+    return constructs
+
+
+def list_associate_names(construct: Base) -> set[str]:
+    """
+    List the lower-case names that an ASSOCIATE construct associates.
+
+    ``{"q"}`` for ``associate (q => points(i))``.
+    """
+    names: set[str] = set()
+    opening = require_part(construct, "Associate_Stmt")
+    for association in walk(opening, Association):
+        name, _arrow, _selector = association.items
+        names.add(str(name).lower())
+    return names
+
+
 def _read_declaring_scope(caller: Procedure, found: Declared) -> str:
     """
     Read the name of the scope that declares a name that the resolver found
-    from ``caller``: its module, ``walls``, or a scope of ``caller``,
-    ``walls::sample``.
+    from ``caller``: its module, ``walls``, or ``caller`` or a routine that
+    holds it, ``walls::sample``.
+    A BLOCK construct is named by its routine.
     """
     if found.node is None:
         return str(found.module)
 
     depth = next(
-        depth for depth, node in enumerate(caller.chain) if node is found.node
+        (
+            depth
+            for depth, node in enumerate(caller.chain)
+            if node is found.node
+        ),
+        0,
     )
     return caller.qualified.rsplit("::", depth)[0]
 

@@ -1772,7 +1772,7 @@ def _make_optional_versions(
                 continue
 
             reason = find_reason_in_caller(
-                scope, name.lower(), callee, resolver
+                scope, find_statement_of(call), name.lower(), callee, resolver
             )
             if reason is not None:
                 records.append({**record, "reason": reason})
@@ -1829,7 +1829,9 @@ def _make_optional_versions(
                     )
                     continue
 
-                reason = find_reason_in_caller(scope, name, callee, resolver)
+                reason = find_reason_in_caller(
+                    scope, statement, name, callee, resolver
+                )
                 if reason is not None:
                     records.append({**record, "reason": reason})
                     continue
@@ -3123,7 +3125,11 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     reason = find_reason_in_caller(
-                        scope, name, callee, elsewhere.read_resolver()
+                        scope,
+                        find_statement_of(call),
+                        name,
+                        callee,
+                        elsewhere.read_resolver(),
                     ) or _find_reason_for_no_version(
                         definition, source, selected
                     )

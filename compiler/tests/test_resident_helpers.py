@@ -2018,6 +2018,31 @@ HANDED_MAIN = SCALED_MAIN.replace(
             id="use_statement",
         ),
         pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_argument"),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    block
+      use other, only: scaled
+      a(i) = scaled(a(i))
+    end block
+""",
+                PLAIN_SCALED,
+            ),
+            SCALED_MAIN,
+            id="block_use_statement",
+        ),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    associate (scaled => -a)
+      a(i) = scaled(i)
+    end associate
+""",
+                PLAIN_SCALED,
+            ),
+            SCALED_MAIN,
+            id="associate_name",
+        ),
     ],
 )
 def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
