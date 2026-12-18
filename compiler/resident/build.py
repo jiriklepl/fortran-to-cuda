@@ -84,10 +84,6 @@ RUNTIME, RUNTIME_TARGET, RUNTIME_PLACE = (
 # The languages the runtime's objects need at link time.
 RUNTIME_LANGUAGES = "CXX;CUDA;Fortran"
 
-# Changing how the runtime library is built changes this, which makes every
-# library in a **Build cache** stale.
-RUNTIME_FORMAT = 1
-
 # The cache entries that differ between two projects of one toolchain, by name.
 # The cache of a configured toolchain is reused without them.
 _PROJECT_ENTRIES = ("CMAKE_PROJECT_", RUNTIME + "_")
@@ -523,8 +519,9 @@ def build_runtime_library(
     Compile the **Runtime library** with an application's options.
 
     With a **Build cache** ``cache``, it is compiled once for each key there:
-    the runtime's sources, CMake, the compilers, the architecture and the
-    options. Without one, it is compiled in ``directory/runtime-library``.
+    the runtime's sources, CMake, the compilers, the architecture and the text
+    of the library's project, which holds every compile option. Without one,
+    it is compiled in ``directory/runtime-library``.
     """
     source = Path(__file__).resolve().parents[1] / RUNTIME
     cmake = shutil.which("cmake")
@@ -535,26 +532,27 @@ def build_runtime_library(
         find_compiler_path(tool) for tool in (fortran, cxx, nvcc)
     ]
 
+    def write_project(runtime: Path) -> str:
+        return write_cmake_lists(
+            RUNTIME,
+            [
+                ObjectLibrary(
+                    RUNTIME,
+                    tuple(runtime / name for name in RESIDENT_SOURCES),
+                    link=("CUDA::cudart",),
+                    static=True,
+                )
+            ],
+            [],
+            include_directories=(runtime,),
+            definitions=definitions,
+            fortran_options=fortran_options,
+            strict_fp=strict_fp,
+        )
+
     def fill(place: Path) -> None:
         runtime = snapshot_directory(source, place / RUNTIME)
-        (place / "CMakeLists.txt").write_text(
-            write_cmake_lists(
-                RUNTIME,
-                [
-                    ObjectLibrary(
-                        RUNTIME,
-                        tuple(runtime / name for name in RESIDENT_SOURCES),
-                        link=("CUDA::cudart",),
-                        static=True,
-                    )
-                ],
-                [],
-                include_directories=(runtime,),
-                definitions=definitions,
-                fortran_options=fortran_options,
-                strict_fp=strict_fp,
-            )
-        )
+        (place / "CMakeLists.txt").write_text(write_project(runtime))
         configure_and_compile(
             place,
             fortran=fortran,
@@ -569,14 +567,13 @@ def build_runtime_library(
         place.mkdir(parents=True, exist_ok=True)
         fill(place)
     else:
+        # The project as it would be for a runtime at `/runtime`: the place
+        # depends on the key.
         key = {
-            "format": RUNTIME_FORMAT,
             "sources": _hash_sources(source),
             "tools": [identify_tool(tool) for tool in tools],
             "architecture": architecture,
-            "fortran_options": list(fortran_options),
-            "definitions": list(definitions),
-            "strict_fp": strict_fp,
+            "project": write_project(Path("/runtime")),
         }
         digest = sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
         place = fill_cache_entry(cache, RUNTIME + "-" + digest[:16], fill)
