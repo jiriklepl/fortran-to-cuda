@@ -2162,11 +2162,13 @@ def _write_helper_calls(
         )
         inside = plain[opening + 1 : closing]
         parts = find_top_level_parts(inside, ",")
-        has_keyword = any(
-            _KEYWORD_ARG.match(inside, begin, end) for begin, end in parts
-        )
+        # Positional arguments would fill any optional dummies left out.
+        supplied = len(parts) if inside.strip() else 0
+        use_keywords = supplied < len(
+            list_dummy_names(helper.callee.node)
+        ) or any(_KEYWORD_ARG.match(inside, begin, end) for begin, end in parts)
         extra = ", ".join(
-            f"{dummy}={actual}" if has_keyword else actual
+            f"{dummy}={actual}" if use_keywords else actual
             for dummy, actual in zip(dummies, actuals, strict=True)
         )
         separator = ", " if inside.strip() else ""

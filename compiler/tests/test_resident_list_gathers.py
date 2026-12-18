@@ -1008,6 +1008,22 @@ def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
     assert "a helper chooses the list" in rejected["reason"]
 
 
+def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
+    source = WALLS_HELPER.replace("interp(p)", "interp(p, scale)").replace(
+        "  integer :: j",
+        "  real(8), optional, intent(in) :: scale\n  integer :: j",
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    module = tmp_path / "walls.f90"
+    module.write_text(changed)
+    subprocess.run(
+        [require_fortran(), "-ffree-line-length-none", "-fsyntax-only", module],
+        cwd=tmp_path,
+        check=True,
+    )
+
+
 def test_gathers_lists_read_inside_helper():
     changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
