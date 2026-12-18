@@ -168,8 +168,13 @@ class PreparedProject(TypedDict):
     entries: list[str]
     selection: SelectionSummary
     directives: int
-    audit: list[AuditFinding]
+
+    # The audit's findings, merged with those of calls: a finding may also hold
+    # ``unless`` (see ``CopyWriter``).
+    audit: list[dict[str, Any]]
+
     inlined: list[InlineRecord]
+    associations: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
