@@ -25,22 +25,15 @@ class ScalarType(Enum):
 @dataclass(frozen=True)
 class FileLine:
     """
-    A line of a source file, without an inlined-through chain.
-
-    Reading a routine gives only this, because each call that inlines the
-    routine has a chain of its own. `SourceLocation` adds the chain.
+    A line of a source file.
     """
 
     path: str
-
-    # 1 also stands for the whole file, as in an error about its syntax.
     line: int = 1
 
 
 @dataclass(frozen=True)
 class SourceLocation:
-    """A line of a source file, and the calls through which it was inlined."""
-
     file_line: FileLine
 
     # The inlined-through chain of the line, the outermost call first, such as
