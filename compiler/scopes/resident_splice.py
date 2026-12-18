@@ -1317,9 +1317,7 @@ def _write_fallback(
     if code.get("leave"):
         return [f"{margin}if ({active}) call resident%end_epoch()"]
 
-    arrays = [
-        item for item in code["arrays"] if may_be_kept(item["resource"], bound)
-    ]
+    arrays = [item for item in code["arrays"] if may_hold_kept(item, bound)]
     through = code.get("through", ())
     if not arrays and not through:
         return []
@@ -1413,13 +1411,30 @@ def may_be_kept(resource: str, bound: Collection[str]) -> bool:
     ``bound`` holds the resources entries bind. A dummy argument is known by
     its name only, and the array it is associated with may be bound under any
     other: whether the domain holds it is asked when the statement runs. An
-    array of derived type counts when entries bind one of its fields.
+    array of derived type counts when entries bind one of its fields, and a
+    field or a component counts when its array or object is bound whole, as
+    one handed to a dummy argument whose fields an entry binds.
     """
     return (
         resource in bound
         or resource.startswith("argument::")
         or _holds_fields(resource, bound)
+        or resource.split("%", 1)[0] in bound
     )
+
+
+def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
+    """
+    Tell whether an array that host code touches may hold values that entries
+    keep on the device.
+
+    It may where its resource may be kept (``may_be_kept``). A pointer that
+    can be asked where it points (``ArrayItem.pointer``) is known by its name
+    only as well: it may point at an array, or at a field, that entries bind
+    under its own name, and whether the domain holds what it points at is
+    asked when the statement runs.
+    """
+    return may_be_kept(item["resource"], bound) or item.get("pointer", False)
 
 
 def _holds_fields(resource: str, bound: Iterable[str]) -> bool:
@@ -1515,6 +1530,38 @@ def _write_objects_taken(
                 call resident%host_objects({flag})
               end if
             end if"""),
+        margin,
+    ).split("\n")
+
+
+def _is_polymorphic(item: Mapping[str, Any]) -> bool:
+    """Tell whether an array or a scalar is polymorphic: ``class(...)``."""
+    return re.match(r"(?i)\s*class\s*\(", str(item["type"])) is not None
+
+
+def _write_scalar_taken(
+    margin: str, condition: str, scalar: Mapping[str, Any]
+) -> list[str]:
+    """
+    Write the statement that brings back what the domain keeps of the fields
+    that stand in the bytes of a scalar, where ``condition`` holds.
+
+    With a change the domain forgets it. The bytes of a polymorphic scalar
+    cannot be asked for: every copy comes back. For ``integer, pointer :: ip``
+    that a statement assigns:
+
+        if (fort_host1) call resident%host_objects(.true., c_loc(ip), &
+          int(storage_size(ip)/8,c_size_t))
+    """
+    writing = scalar["access"] != "read"
+    name = scalar["name"]
+    if _is_polymorphic(scalar):
+        return _write_objects_taken(margin, condition, name, writing, False)
+
+    return indent(
+        dedent(f"""\
+            if ({condition}) call resident%host_objects({".true." if writing else ".false."}, c_loc({name}), &
+              int(storage_size({name})/{_BYTE},c_size_t))"""),
         margin,
     ).split("\n")
 
@@ -1615,11 +1662,25 @@ def _write_precise_block(
         for item in fields
         if item["access"] == "read" and item["rank"] == 1
     ]
+
+    # The arrays and scalars that are not fields.
+    plain = (*touched.read, *touched.write, *touched.release)
     objects = [item for item in fields if item not in observed] + [
-        item
-        for item in (*touched.read, *touched.write, *touched.release)
-        if _is_derived(item)
+        item for item in plain if _is_derived(item) and item["rank"]
     ]
+
+    # A pointer may point at a field of the elements of an array of derived
+    # type: an array pointer at the field or a part of it, a scalar one at one
+    # value of it, or at an element.
+    pointing = [
+        item
+        for item in plain
+        if item.get("pointer") and item["rank"] and not _is_derived(item)
+    ]
+
+    # A scalar comes back by its bytes.
+    scalars = [item for item in plain if not item["rank"]]
+
     read, write, release = (
         [item for item in items if not _is_derived(item)]
         for items in (touched.read, touched.write, touched.release)
@@ -1630,7 +1691,7 @@ def _write_precise_block(
             [
                 f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc, c_size_t"
             ]
-            if through or fields or objects
+            if through or fields or objects or pointing or scalars
             else []
         ),
         f"{margin}  use fort_resident_application, only: resident",
@@ -1686,6 +1747,18 @@ def _write_precise_block(
             item["access"] != "read",
             item["field"] or _holds_fields(item["resource"], bound),
         )
+
+    for item in pointing:
+        body += _write_objects_taken(
+            margin + "  ",
+            find_flag(item),
+            item["name"],
+            item["access"] != "read",
+            True,
+        )
+
+    for item in scalars:
+        body += _write_scalar_taken(margin + "  ", find_flag(item), item)
 
     body += _write_lists_observed(through, margin + "  ")
     body += [] if opening else [ORIGINAL]
@@ -1775,9 +1848,7 @@ def write_host_access_block(
             end block
     """
     arrays = [
-        item
-        for item in code.get("arrays", ())
-        if may_be_kept(item["resource"], bound)
+        item for item in code.get("arrays", ()) if may_hold_kept(item, bound)
     ]
     if "arrays" not in code:
         return write_published_native_block()

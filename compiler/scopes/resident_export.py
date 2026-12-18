@@ -82,6 +82,7 @@ from compiler.scopes.resident_uses import (
     collect_array_uses,
     collect_structure_fields,
     find_table_uses,
+    is_askable_pointer,
     list_fields_inside,
     list_fields_reached,
     list_same_fields,
@@ -450,6 +451,17 @@ class _ProcedureScan:
             or (self.procedure + "::").startswith(item["host"] + "::")
         }
 
+    def _reaches_unknown(self, calls: Iterable[str]) -> bool:
+        """
+        Tell whether a host routine behind ``calls``, or one it calls, may
+        reach what is not known (``HostRecord.opaque``).
+        """
+        return any(
+            record["opaque"]
+            for name in compute_closure(sorted(calls), self._list_host_calls)
+            if (record := self.setting.host_procedure(name)) is not None
+        )
+
     def _list_host_calls(self, name: str) -> list[str]:
         """List what a host procedure calls; nothing for any other."""
         record = self.setting.host_procedure(name)
@@ -490,6 +502,11 @@ class _ProcedureScan:
             "handed": False,
             "exists": sorted(
                 EXISTS[name] for name in owner.attributes if name in EXISTS
+            ),
+            **(
+                {"pointer": True}
+                if is_askable_pointer(owner, self.facts.assigned_pointers)
+                else {}
             ),
         }
 
@@ -533,13 +550,11 @@ class _ProcedureScan:
         name here, or as ``unnameable``. Which of them count is decided
         where the selected and the kept arrays are known.
         """
-        arrays, calls, elsewhere, written, released, sections = (
-            self._collect_array_uses(nodes)
-        )
+        uses = self._collect_array_uses(nodes)
         reached = [
-            self._build_reached_item(root, binding, arrays)
+            self._build_reached_item(root, binding, uses.arrays)
             for root, binding in sorted(
-                self._collect_reached_arrays(calls).items()
+                self._collect_reached_arrays(uses.calls).items()
             )
         ]
         through = find_table_uses(self.analysis, self.routine, nodes)
@@ -547,14 +562,18 @@ class _ProcedureScan:
             self.analysis, self.routine, nodes, through.references
         )
         return {
-            "arrays": list_touched_arrays(
-                arrays, written, released, elsewhere, sections
-            ),
-            "calls": sorted(calls - {OPAQUE}),
+            "arrays": list_touched_arrays(uses),
+            "calls": sorted(uses.calls - {OPAQUE}),
             **({"reached": reached} if reached else {}),
             **({"through": through.fields} if through.fields else {}),
             **({"inside": inside} if inside else {}),
-            **({"opaque": True} if OPAQUE in calls or through.assigned else {}),
+            **(
+                {"opaque": True}
+                if OPAQUE in uses.calls
+                or through.assigned
+                or self._reaches_unknown(uses.calls)
+                else {}
+            ),
         }
 
     def describe_host_code(

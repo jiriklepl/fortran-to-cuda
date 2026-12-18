@@ -224,6 +224,9 @@ class DerivedType(NamedTuple):
     components: dict[str, Declaration]
     parent: str | None
 
+    # A PRIVATE statement inside this type hides its components by default.
+    private_components: bool
+
 
 class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
     """
@@ -374,6 +377,10 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
         found[str(statement.items[1]).lower()] = DerivedType(
             read_declarations(definition),
             extended[1].lower() if extended else None,
+            any(
+                kind_of(item) == "Private_Components_Stmt"
+                for item in list_children(definition)
+            ),
         )
     return found
 
@@ -852,6 +859,19 @@ class Names:
         """
         path = read_path(reference)
         return None if path is None else self.locate_component(path)
+
+    def find_module_type(self, dummy: str) -> DerivedType | None:
+        """Find the type of a dummy if the routine's own module defines it."""
+        declared = self.locate(dummy)
+        name = _read_type_name(declared) if declared is not None else None
+        if name is None or self.scopes[-1].module is None:
+            return None
+
+        # A USE in the routine may hide a type of the module's.
+        found = self._find_derived_type(None, name)
+        if found is None or found.value is not self.scopes[-1].types.get(name):
+            return None
+        return found.value
 
     def find_component(self, path: Sequence[str]) -> Declaration | None:
         """

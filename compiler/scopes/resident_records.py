@@ -137,7 +137,13 @@ class ArrayItem(TypedDict):
     # The inquiries that say whether the array is there, such as ``allocated``.
     exists: list[str]
 
-    # The array of derived type whose elements have the field.
+    # A pointer whose association can be asked where the statements start (see
+    # ``resident_uses.is_askable_pointer``).
+    pointer: NotRequired[bool]
+
+    # The array that ``exists`` asks about where it is not the array named:
+    # of a field, the array of derived type whose elements have it, and of an
+    # array named by an associate name, the array the name stands for.
     object: NotRequired[str]
 
     # ``read``, ``write`` or ``release``; an array that a called procedure

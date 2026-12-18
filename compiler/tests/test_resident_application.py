@@ -64,10 +64,19 @@ def test_the_box_is_prepared_from_its_description(box):
     # Its selected procedures hold nothing but loop nests.
     # The main program runs in the stay it enters, and its time loop hands the
     # field to a report that the host makes.
+    # The report reads an element field of a module array, which an entry
+    # writes.
     assert [
         (row["procedure"], row["text"], row["access"], row["arrays"])
         for row in prepared["audit"]
-    ] == [("$program::box", "CALL report(step, u)", "arrays", ["u"])]
+    ] == [
+        (
+            "$program::box",
+            "CALL report(step, u)",
+            "arrays",
+            ["u", "points%seen"],
+        )
+    ]
 
     sources = {Path(row["original"]).name: row for row in prepared["sources"]}
     assert list(sources) == [name + ".f90" for name in UNITS]
