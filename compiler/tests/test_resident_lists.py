@@ -254,3 +254,70 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
         f"lbound({one}(lbound({one},1))%pad,1), &\n          lbound({one},1)))"
         in normals
     )
+
+
+# interpolate reads the list of the point it is handed: the call of apply's
+# loop hands it another point in every iteration.
+CHOSEN_BY_HELPER = """module interpolation
+implicit none
+type ipoint
+  integer :: xi = 0
+  real(8) :: coef = 0
+end type
+type ibpoint
+  integer :: xi = 0
+  integer :: interp = 0
+  type(ipoint), allocatable :: ip(:)
+end type
+type(ibpoint), allocatable, target :: points(:)
+contains
+pure function interpolate(p, u) result(r)
+real(8) :: r
+type(ibpoint), intent(in) :: p
+real(8), intent(in) :: u(:)
+integer :: i
+r = 0
+do i = 1, p%interp
+  r = r + p%ip(i)%coef * u(p%ip(i)%xi)
+end do
+end function
+subroutine apply(u)
+real(8), contiguous :: u(:)
+integer :: i
+!$omp parallel do
+do i = 1, size(points)
+  u(points(i)%xi) = interpolate(points(i), u)
+end do
+!$omp end parallel do
+end subroutine
+end module
+"""
+
+
+def test_list_helper_chooses_stays_with_host(tmp_path):
+    source = tmp_path / "interpolation.f90"
+    source.write_text(CHOSEN_BY_HELPER)
+    prepared = prepare(
+        ResidentProject(
+            (source,),
+            Selection(("interpolation::apply",), minimum_nests=0),
+        ),
+        tmp_path / "prepared",
+        fortran="gfortran",
+    )
+
+    # The version of interpolate takes the index of the point: its dummy
+    # argument picks the list.
+    assert [
+        (item["procedure"], item["reason"])
+        for item in prepared["selection"]["rejected"]
+    ] == [
+        (
+            "interpolation::apply",
+            "a helper chooses the list it uses: points(p)%ip",
+        )
+    ]
+    (path,) = (tmp_path / "prepared" / "spliced").glob("*_interpolation.f90")
+    apply = _find_procedure(path.read_text(), "subroutine apply")
+    assert "fort_device_run" not in apply
+    assert "points(p)" not in apply
