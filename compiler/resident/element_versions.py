@@ -125,6 +125,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
     walk_ancestors,
 )
+from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -157,7 +158,6 @@ from compiler.resident.procedures import (
 from compiler.resident.versions import (
     find_reason_against_version,
     find_reason_in_caller,
-    list_associate_names,
     rename_in_copy,
 )
 

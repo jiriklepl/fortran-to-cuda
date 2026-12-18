@@ -21,7 +21,6 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from fparser.two.Fortran2003 import Association
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import Declared, Resolver
@@ -33,9 +32,9 @@ from compiler.frontend.syntax import (
     list_children,
     read_assignment_target,
     read_reference_name,
-    require_part,
     walk_ancestors,
 )
+from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import Code, rename_in_lines
 from compiler.resident.names import Unchanged
 from compiler.resident.procedures import (
@@ -190,20 +189,6 @@ def _list_constructs_around(statement: Base) -> list[Base]:
             break
         constructs.append(node)
     return constructs
-
-
-def list_associate_names(construct: Base) -> set[str]:
-    """
-    List the lower-case names that an ASSOCIATE construct associates.
-
-    ``{"q"}`` for ``associate (q => points(i))``.
-    """
-    names: set[str] = set()
-    opening = require_part(construct, "Associate_Stmt")
-    for association in walk(opening, Association):
-        name, _arrow, _selector = association.items
-        names.add(str(name).lower())
-    return names
 
 
 def _read_declaring_scope(caller: Procedure, found: Declared) -> str:
