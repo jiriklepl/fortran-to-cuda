@@ -694,14 +694,14 @@ def _read_element_field(
 ) -> ComponentAccess:
     """
     Read what ``objects(i)%field`` accesses: one numeric field of the elements
-    of a rank-one array of derived type.
+    of an array of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
     structures, which the ``element_field`` attribute tells consumers. A field
     that is itself a vector of fixed size, ``objects(i)%vector`` or one element
-    of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
-    first, then that of ``objects``. The array of derived type may be the list
+    of it, ``objects(i)%vector(k)``, has the vector's axis first,
+    then those of ``objects``. The array of derived type may be the list
     of one element of a table, ``table(i, j)%objects`` (see ``_bind_list``).
     """
     *selector, reference, member = node.items

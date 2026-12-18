@@ -1017,23 +1017,20 @@ class Rewriter:
             # Every element field has the shape of its array of derived type,
             # after a vector field's own axis.
             # Prefer a scalar element field when one is present.
-            fields = sorted(
-                (
-                    "vector_field" in captures[root].attributes,
-                    name,
-                    captures[root].rank,
-                )
+            fields = {
+                name: captures[root]
                 for root, name in names.items()
-                if getattr(captures[root], "component_object", None) is not None
+                if "element_field" in captures[root].attributes
                 and captures[root].component_object.root == original_array.root
-                and "element_field" in captures[root].attributes
-            )
+            }
             if not fields:
                 raise CompilationError(
                     "SIZE of an array of derived type needs one of its fields in the entry nests"
                 )
 
-            is_vector, name, field_rank = fields[0]
+            name = min(fields, key=lambda name: (fields[name].rank, name))
+            field_rank = fields[name].rank
+            is_vector = "vector_field" in fields[name].attributes
             offset = 1 if is_vector else 0
             if intrinsic == "size" and len(arguments) == 1:
                 if not is_vector:

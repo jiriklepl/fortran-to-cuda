@@ -130,7 +130,7 @@ SOURCE = dedent("""\
     real(8), contiguous, intent(inout) :: u(0:,0:)
     integer :: i
     do i = 1, n
-      u(i, 0) = points(1:2)%flux(1)
+      u(i, 0) = sum(points(1:2)%flux)
     end do
     do i = 1, n
       u(i, 0) = points(i)%history(2)

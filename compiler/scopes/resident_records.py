@@ -145,6 +145,9 @@ class ArrayItem(TypedDict):
     # array named by an associate name, the array the name stands for.
     object: NotRequired[str]
 
+    # Rank of the array holding an element field, when greater than one.
+    object_rank: NotRequired[int]
+
     # ``read``, ``write`` or ``release``; an array that a called routine reaches
     # gets it from the audit.
     access: NotRequired[str]

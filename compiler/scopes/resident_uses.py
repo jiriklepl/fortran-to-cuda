@@ -46,6 +46,7 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_allocation_object,
     get_argument_list,
     get_assignment_target,
     get_designator,
@@ -863,7 +864,7 @@ class _ArrayUses:
 
     def note_writes_in(self, node: Base) -> None:
         """
-        Note the arrays that ``node`` assigns, reads into and deallocates.
+        Note writes, including allocation of components and deallocation.
 
         What an assignment through a pointer component changes is not known.
         """
@@ -890,14 +891,10 @@ class _ArrayUses:
 
         for statement in walk(node, Allocate_Stmt):
             for allocation in walk(statement, Allocation):
-                target = allocation.items[0]
-                if kind_of(target) != "Data_Ref":
-                    continue
-
-                root: Base = target
-                while kind_of(root) in {"Part_Ref", "Data_Ref"}:
-                    root = root.items[0]
-                self.written.update(self.collect_named_arrays(root))
+                target = get_allocation_object(allocation)
+                if kind_of(target) == "Data_Ref":
+                    root = find_leading_name(target)
+                    self.written.update(self.collect_named_arrays(root))
 
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """
@@ -1483,7 +1480,8 @@ def _find_whole_field(
     ] != ["Name", "Name"]:
         return None
 
-    binding = analysis._find_binding(routine.scope, reference.items[0])
+    objects, field = list_reference_parts(reference)
+    binding = analysis._find_binding(routine.scope, objects)
     if binding is None or binding.rank < 1:
         return None
 
@@ -1491,7 +1489,7 @@ def _find_whole_field(
     return find_known_access(
         analysis,
         routine.scope,
-        Data_Ref(f"{reference.items[0]}({subscripts}) % {reference.items[1]}"),
+        Data_Ref(f"{objects}({subscripts}) % {field}"),
     )
 
 
