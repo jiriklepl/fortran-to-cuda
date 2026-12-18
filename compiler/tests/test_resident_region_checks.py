@@ -291,3 +291,40 @@ def test_an_array_that_what_follows_sets_before_it_reads_it_is_no_longer_live(
     )
     assert len(exported["entries"]) == 1
     assert not exported["rejected"]
+
+
+@pytest.mark.parametrize(
+    "reference", ["bump(a(i), b(i))", "bump(y=b(i), x=a(i))"]
+)
+def test_function_writes_array_it_is_handed_for_writable_dummy(
+    tmp_path, reference
+):
+    source = tmp_path / "input.f90"
+    source.write_text(f"""module m
+implicit none
+contains
+real(8) function bump(x, y)
+real(8), intent(inout) :: x
+real(8), intent(in) :: y
+x = x + y
+bump = x
+end function
+subroutine step(a, b, c, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: a(n), b(n), c(n)
+integer :: i
+do i = 1, n
+c(i) = {reference}
+end do
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    routine = analysis.routines["m::step"]
+    nests = tuple(
+        item
+        for item in list_children(routine.execution)
+        if kind_of(item) == "Block_Nonlabel_Do_Construct"
+    )
+    uses = collect_array_uses(ExportFacts(analysis), routine, nests)
+    assert sorted(uses.written) == ["argument::a", "argument::c"]
