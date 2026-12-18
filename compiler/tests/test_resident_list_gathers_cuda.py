@@ -17,7 +17,10 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_list_gathers import INTERPOLATING, WALLS
 
 pytestmark = pytest.mark.cuda
@@ -37,7 +40,7 @@ class _Run(NamedTuple):
     trace: list[str]
 
 
-def _run_interpolating(tmp_path, walls):
+def _run_interpolating(tmp_path, build_cache, walls):
     """
     Prepare, build and run the program that interpolates with the module
     ``walls``, beside its native build.
@@ -60,7 +63,8 @@ def _run_interpolating(tmp_path, walls):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -100,8 +104,10 @@ def _count_launches(trace):
     )
 
 
-def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
-    run = _run_interpolating(tmp_path, WALLS)
+def test_interpolations_from_gathered_lists_are_the_native_ones(
+    tmp_path, build_cache
+):
+    run = _run_interpolating(tmp_path, build_cache, WALLS)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -112,6 +118,7 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
 
 def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     tmp_path,
+    build_cache,
 ):
     # A defined assignment changes a list where the nest names none, and no
     # entry takes it.
@@ -146,7 +153,7 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
                 end module"""),
         )
     )
-    run = _run_interpolating(tmp_path, flagging)
+    run = _run_interpolating(tmp_path, build_cache, flagging)
     assert run.values == run.native_values
     assert [
         record["compiled"] for record in run.prepared["gathered_lists"]

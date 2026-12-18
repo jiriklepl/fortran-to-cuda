@@ -14,6 +14,7 @@ from compiler.resident.associations import expand_associations
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
@@ -2465,6 +2466,7 @@ MAIN = dedent("""\
 @pytest.mark.cuda
 def test_a_loop_over_points_that_associates_each_runs_on_the_device(
     tmp_path: Path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
@@ -2492,7 +2494,8 @@ def test_a_loop_over_points_that_associates_each_runs_on_the_device(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

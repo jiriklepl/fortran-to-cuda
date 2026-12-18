@@ -76,12 +76,17 @@ end program
     ids=["a tuple written", "a tuple only read"],
 )
 def test_check_reads_no_index_value_that_nest_does_not_reach(
-    tmp_path, source, program, routine
+    tmp_path, source, program, routine, build_cache
 ):
     # The last two iterations have no index values: the check skips them as
     # the nest does, and the nest runs on the device.
     device, native = build_and_run(
-        tmp_path, source, program, routine, fortran_options=CHECKED_BOUNDS
+        tmp_path,
+        build_cache,
+        source,
+        program,
+        routine,
+        fortran_options=CHECKED_BOUNDS,
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
@@ -115,9 +120,11 @@ SKIPPING_MAIN = dedent("""\
 
 def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
     tmp_path,
+    build_cache,
 ):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         REACHES["an index value that names no element"].source,
         SKIPPING_MAIN,
         "m::step",
@@ -154,9 +161,12 @@ FLAGGED_MAIN = dedent("""\
     """)
 
 
-def test_check_runs_again_after_host_changes_logical_condition(tmp_path):
+def test_check_runs_again_after_host_changes_logical_condition(
+    tmp_path, build_cache
+):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         KEYED["a logical scalar"].source,
         FLAGGED_MAIN,
         "m::step",

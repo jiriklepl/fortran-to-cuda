@@ -16,6 +16,7 @@ from compiler.resident.reductions import (
     lower_reductions,
 )
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
@@ -223,7 +224,7 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
+def test_the_device_sums_the_faces_as_the_host_does(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
@@ -241,7 +242,8 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value

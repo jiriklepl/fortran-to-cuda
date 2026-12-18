@@ -4,14 +4,16 @@ the runtime accepts a write to an array that the check reads, by another
 entry, by host code or through the runtime's device access.
 """
 
-import os
 from textwrap import dedent
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_index_reads_cuda import (
     Run,
     build_and_run,
@@ -73,7 +75,7 @@ BETWEEN = {
 }
 
 
-def build_calling(tmp_path, programs, *, native=True):
+def build_calling(tmp_path, build_cache, programs, *, native=True):
     """
     Build the programs of ``CALLING`` named in ``programs``, each with what
     stands between its calls, with ``m::step`` and ``m::change`` selected.
@@ -102,7 +104,8 @@ def build_calling(tmp_path, programs, *, native=True):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
         native=native,
     )
 
@@ -129,9 +132,9 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 
 
 @pytest.fixture(scope="module")
-def calling(tmp_path_factory):
+def calling(tmp_path_factory, build_cache):
     tmp_path = tmp_path_factory.mktemp("calling")
-    return build_calling(tmp_path, {**BETWEEN, "nothing": ""})
+    return build_calling(tmp_path, build_cache, {**BETWEEN, "nothing": ""})
 
 
 # The native values: the second call adds 4 to the first element.
@@ -202,8 +205,12 @@ THROUGH_DEVICE = dedent("""\
     end block""")
 
 
-def test_write_through_device_access_between_calls_is_noticed(tmp_path):
-    built = build_calling(tmp_path, {"accessing": THROUGH_DEVICE}, native=False)
+def test_write_through_device_access_between_calls_is_noticed(
+    tmp_path, build_cache
+):
+    built = build_calling(
+        tmp_path, build_cache, {"accessing": THROUGH_DEVICE}, native=False
+    )
     device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
 
     # As if host code had named the first element four times: the second call
@@ -262,9 +269,12 @@ READ_BETWEEN = {
 
 
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
-def test_write_to_read_index_array_between_calls_is_noticed(tmp_path, between):
+def test_write_to_read_index_array_between_calls_is_noticed(
+    tmp_path, between, build_cache
+):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         READING,
         READ_CALLING.format(between=READ_BETWEEN[between]),
         "m::step",

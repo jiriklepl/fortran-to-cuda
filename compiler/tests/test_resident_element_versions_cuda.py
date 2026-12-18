@@ -11,7 +11,10 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_element_versions import SHAPES, USER
 
 pytestmark = pytest.mark.cuda
@@ -40,6 +43,7 @@ MAIN = dedent("""\
 
 def test_samples_that_a_routine_takes_of_each_element_are_the_native_ones(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     sources = []
@@ -65,7 +69,8 @@ def test_samples_that_a_routine_takes_of_each_element_are_the_native_ones(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

@@ -85,6 +85,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Entries compiled and build steps run at a time",
     )
     parser.add_argument(
+        "--build-cache",
+        type=Path,
+        metavar="DIRECTORY",
+        help="Where builds share the compiled runtime library and compiler checks",
+    )
+    parser.add_argument(
         "--fast-fp",
         action="store_true",
         help="FMA contraction and fast CUDA division and square root instead of strict options, "
@@ -158,6 +164,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 architecture=args.architecture,
                 jobs=args.jobs,
                 strict_fp=not args.fast_fp,
+                cache=args.build_cache,
             )
     except (
         CompilationError,

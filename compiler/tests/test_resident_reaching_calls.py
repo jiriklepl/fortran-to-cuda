@@ -13,6 +13,7 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     require_cuda_toolchain,
     require_fortran,
 )
@@ -125,7 +126,9 @@ def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
+def test_the_values_a_statement_reads_before_its_calls_are_the_newest(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
     module.write_text(FLOW)
@@ -143,7 +146,8 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name):
@@ -297,7 +301,9 @@ def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
 
 
 @pytest.mark.cuda
-def test_an_array_component_handed_whole_keeps_its_newest_values(tmp_path):
+def test_an_array_component_handed_whole_keeps_its_newest_values(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "held.f90", tmp_path / "main.f90"
     module.write_text(HELD)
@@ -315,7 +321,8 @@ def test_an_array_component_handed_whole_keeps_its_newest_values(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name):

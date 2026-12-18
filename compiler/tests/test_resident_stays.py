@@ -17,6 +17,7 @@ from compiler.resident.build import build
 from compiler.resident.directives import find_stay_holders
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     require_cuda_toolchain,
     require_fortran,
 )
@@ -165,6 +166,7 @@ def test_host_code_outside_every_stay_is_not_looked_at(tmp_path):
 @pytest.mark.cuda
 def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_values(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
@@ -183,7 +185,8 @@ def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_value
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -685,7 +688,9 @@ FRAMES_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
+def test_a_field_comes_back_only_for_the_frames_that_are_due(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
     module.write_text(FRAMES)
@@ -703,7 +708,8 @@ def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -947,7 +953,9 @@ def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
 
 
 @pytest.mark.cuda
-def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
+def test_writers_bring_back_what_they_write_when_they_write_it(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "writers.f90", tmp_path / "main.f90"
     module.write_text(WRITERS)
@@ -965,7 +973,8 @@ def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -1009,6 +1018,7 @@ def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
 @pytest.mark.cuda
 def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "main.f90"
@@ -1027,7 +1037,8 @@ def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -1181,6 +1192,7 @@ ADDRESSED_MAIN = dedent("""\
 @pytest.mark.cuda
 def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "addressed.f90", tmp_path / "main.f90"
@@ -1199,7 +1211,8 @@ def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value
