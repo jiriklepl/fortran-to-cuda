@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -20,44 +21,46 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-WORK = """module work
-implicit none
-contains
-subroutine scale(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-integer :: i
-do i = 1, n
-  x(i) = 2 * x(i) + 1
-end do
-end subroutine
-! The stay it opens goes on in its caller.
-subroutine step(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-!$fort enter
-call scale(x, n)
-end subroutine
-end module
-"""
+WORK = dedent("""\
+    module work
+    implicit none
+    contains
+    subroutine scale(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    integer :: i
+    do i = 1, n
+      x(i) = 2 * x(i) + 1
+    end do
+    end subroutine
+    ! The stay it opens goes on in its caller.
+    subroutine step(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    !$fort enter
+    call scale(x, n)
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use work
-implicit none
-real(8), allocatable :: x(:)
-integer :: k
-allocate(x(100))
-x = 1
-do k = 1, 3
-  call step(x, 100)
-  ! Host code of the caller, in the stay: the device has the newest values of x.
-  x(1:50) = x(1:50) + 1
-end do
-!$fort leave
-print '(es25.17)', sum(x)
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use work
+    implicit none
+    real(8), allocatable :: x(:)
+    integer :: k
+    allocate(x(100))
+    x = 1
+    do k = 1, 3
+      call step(x, 100)
+      ! Host code of the caller, in the stay: the device has the newest values of x.
+      x(1:50) = x(1:50) + 1
+    end do
+    !$fort leave
+    print '(es25.17)', sum(x)
+    !$fort close
+    end program
+    """)
 
 
 def test_the_procedures_that_open_a_stay_are_found_by_their_directives():
@@ -217,46 +220,47 @@ def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_value
     )
 
 
-REACHED = """module grid
-implicit none
-contains
-subroutine smooth(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-integer :: i
-do i = 2, n
-  x(i) = x(i) + 0.5d0 * x(i - 1)
-end do
-end subroutine
-subroutine relax(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-integer :: i
-do i = 1, n
-  x(i) = 0.25d0 * x(i)
-end do
-call smooth(x, n)
-end subroutine
-subroutine step(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-integer :: i
-do i = 1, n
-  x(i) = x(i) + 1
-end do
-call relax(x, n)
-end subroutine
-! Its loop holds entries only once what it calls is selected.
-subroutine stages(x, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: x(n)
-integer :: k
-do k = 1, 3
-  call relax(x, n)
-end do
-end subroutine
-end module
-"""
+REACHED = dedent("""\
+    module grid
+    implicit none
+    contains
+    subroutine smooth(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    integer :: i
+    do i = 2, n
+      x(i) = x(i) + 0.5d0 * x(i - 1)
+    end do
+    end subroutine
+    subroutine relax(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    integer :: i
+    do i = 1, n
+      x(i) = 0.25d0 * x(i)
+    end do
+    call smooth(x, n)
+    end subroutine
+    subroutine step(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    integer :: i
+    do i = 1, n
+      x(i) = x(i) + 1
+    end do
+    call relax(x, n)
+    end subroutine
+    ! Its loop holds entries only once what it calls is selected.
+    subroutine stages(x, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: x(n)
+    integer :: k
+    do k = 1, 3
+      call relax(x, n)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
@@ -302,35 +306,36 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     ) == ["grid::smooth", "grid::stages"]
 
 
-SUMS = """module sums
-implicit none
-real(8), allocatable :: a(:), b(:)
-contains
-! Made for the threads of a construct elsewhere.
-subroutine add(x, y)
-real(8), intent(inout) :: x(:)
-real(8), intent(in) :: y(:)
-integer :: i
-!$omp do
-do i = 1, size(x)
-  x(i) = x(i) + y(i)
-end do
-!$omp end do
-end subroutine
-subroutine stage()
-!$omp parallel
-call add(a, b)
-!$omp end parallel
-end subroutine
-subroutine advance()
-integer :: i
-do i = 1, size(b)
-  b(i) = 0.5d0 * b(i) + 1
-end do
-call stage()
-end subroutine
-end module
-"""
+SUMS = dedent("""\
+    module sums
+    implicit none
+    real(8), allocatable :: a(:), b(:)
+    contains
+    ! Made for the threads of a construct elsewhere.
+    subroutine add(x, y)
+    real(8), intent(inout) :: x(:)
+    real(8), intent(in) :: y(:)
+    integer :: i
+    !$omp do
+    do i = 1, size(x)
+      x(i) = x(i) + y(i)
+    end do
+    !$omp end do
+    end subroutine
+    subroutine stage()
+    !$omp parallel
+    call add(a, b)
+    !$omp end parallel
+    end subroutine
+    subroutine advance()
+    integer :: i
+    do i = 1, size(b)
+      b(i) = 0.5d0 * b(i) + 1
+    end do
+    call stage()
+    end subroutine
+    end module
+    """)
 
 # A procedure the selection does not reach, whose threads call add.
 TALLY = """module tally
@@ -345,24 +350,25 @@ end subroutine
 end module
 """
 
-SUMS_MAIN = """program main
-use sums
-implicit none
-integer :: k, i
-allocate(a(64), b(64))
-do i = 1, 64
-  a(i) = 0.1d0 * i
-  b(i) = 1
-end do
-!$fort enter
-do k = 1, 4
-  call advance()
-end do
-!$fort leave
-print '(2es25.17)', sum(a), sum(b)
-!$fort close
-end program
-"""
+SUMS_MAIN = dedent("""\
+    program main
+    use sums
+    implicit none
+    integer :: k, i
+    allocate(a(64), b(64))
+    do i = 1, 64
+      a(i) = 0.1d0 * i
+      b(i) = 1
+    end do
+    !$fort enter
+    do k = 1, 4
+      call advance()
+    end do
+    !$fort leave
+    print '(2es25.17)', sum(a), sum(b)
+    !$fort close
+    end program
+    """)
 
 
 def _find_procedure_text(text, name):
@@ -410,37 +416,38 @@ def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     assert "!$omp do" in _find_procedure_text(text, "add")
 
 
-NOISE = """module noise
-!$ use omp_lib
-implicit none
-real(8), allocatable :: a(:), b(:)
-contains
-! Each thread adds a value of its own: which team runs it changes what it computes.
-subroutine stir(x)
-real(8), intent(inout) :: x(:)
-integer :: i, tid
-tid = 0
-!$ tid = omp_get_thread_num()
-!$omp do
-do i = 1, size(x)
-  x(i) = x(i) + tid
-end do
-!$omp end do
-end subroutine
-subroutine mix()
-!$omp parallel
-call stir(a)
-!$omp end parallel
-end subroutine
-subroutine advance()
-integer :: i
-do i = 1, size(b)
-  b(i) = 0.5d0 * b(i) + 1
-end do
-call mix()
-end subroutine
-end module
-"""
+NOISE = dedent("""\
+    module noise
+    !$ use omp_lib
+    implicit none
+    real(8), allocatable :: a(:), b(:)
+    contains
+    ! Each thread adds a value of its own: which team runs it changes what it computes.
+    subroutine stir(x)
+    real(8), intent(inout) :: x(:)
+    integer :: i, tid
+    tid = 0
+    !$ tid = omp_get_thread_num()
+    !$omp do
+    do i = 1, size(x)
+      x(i) = x(i) + tid
+    end do
+    !$omp end do
+    end subroutine
+    subroutine mix()
+    !$omp parallel
+    call stir(a)
+    !$omp end parallel
+    end subroutine
+    subroutine advance()
+    integer :: i
+    do i = 1, size(b)
+      b(i) = 0.5d0 * b(i) + 1
+    end do
+    call mix()
+    end subroutine
+    end module
+    """)
 
 
 def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
@@ -463,64 +470,65 @@ def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     assert "!$omp parallel" in _find_procedure_text(text, "mix")
 
 
-PLANES = """module planes
-!$ use omp_lib
-implicit none
-type :: inlet
-  real(8), allocatable :: plane(:,:), noise(:,:)
-end type
-type(inlet) :: g
-real(8), allocatable :: f(:,:,:)
-interface set
-  module procedure set_2d, set_3d
-end interface
-contains
-subroutine set_2d(to, from)
-real(8), intent(out) :: to(:,:)
-real(8), intent(in) :: from
-integer :: j
-!$omp parallel do
-do j = 1, size(to, 2)
-  to(:, j) = from
-end do
-!$omp end parallel do
-end subroutine
-subroutine set_3d(to, from)
-real(8), intent(out) :: to(:,:,:)
-real(8), intent(in) :: from
-integer :: k
-!$omp parallel do
-do k = 1, size(to, 3)
-  to(:, :, k) = from
-end do
-!$omp end parallel do
-end subroutine
-! Made for a team: each thread adds a value of its own.
-subroutine generate(h)
-class(inlet), intent(inout) :: h
-integer :: j, tid
-tid = 0
-!$ tid = omp_get_thread_num()
-call set(h % plane, 0d0)
-! An argument whose type only the function of it tells.
-call set(h % noise, exp(-0.5d0 * tid))
-!$omp do
-do j = 1, size(h % noise, 2)
-  h % noise(:, j) = h % noise(:, j) + tid
-end do
-!$omp end do
-end subroutine
-subroutine generator_step()
-!$omp parallel
-call generate(g)
-!$omp end parallel
-end subroutine
-subroutine advance()
-call set(f, 1d0)
-call generator_step()
-end subroutine
-end module
-"""
+PLANES = dedent("""\
+    module planes
+    !$ use omp_lib
+    implicit none
+    type :: inlet
+      real(8), allocatable :: plane(:,:), noise(:,:)
+    end type
+    type(inlet) :: g
+    real(8), allocatable :: f(:,:,:)
+    interface set
+      module procedure set_2d, set_3d
+    end interface
+    contains
+    subroutine set_2d(to, from)
+    real(8), intent(out) :: to(:,:)
+    real(8), intent(in) :: from
+    integer :: j
+    !$omp parallel do
+    do j = 1, size(to, 2)
+      to(:, j) = from
+    end do
+    !$omp end parallel do
+    end subroutine
+    subroutine set_3d(to, from)
+    real(8), intent(out) :: to(:,:,:)
+    real(8), intent(in) :: from
+    integer :: k
+    !$omp parallel do
+    do k = 1, size(to, 3)
+      to(:, :, k) = from
+    end do
+    !$omp end parallel do
+    end subroutine
+    ! Made for a team: each thread adds a value of its own.
+    subroutine generate(h)
+    class(inlet), intent(inout) :: h
+    integer :: j, tid
+    tid = 0
+    !$ tid = omp_get_thread_num()
+    call set(h % plane, 0d0)
+    ! An argument whose type only the function of it tells.
+    call set(h % noise, exp(-0.5d0 * tid))
+    !$omp do
+    do j = 1, size(h % noise, 2)
+      h % noise(:, j) = h % noise(:, j) + tid
+    end do
+    !$omp end do
+    end subroutine
+    subroutine generator_step()
+    !$omp parallel
+    call generate(g)
+    !$omp end parallel
+    end subroutine
+    subroutine advance()
+    call set(f, 1d0)
+    call generator_step()
+    end subroutine
+    end module
+    """)
 
 
 def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_arguments_choose(
@@ -542,30 +550,31 @@ def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_argu
     assert "!$omp" not in _find_procedure_text(text, "set_3d")
 
 
-POINTS = """module points
-implicit none
-real(8), allocatable :: a(:), w(:)
-contains
-subroutine clear(x)
-real(8), intent(out) :: x(:)
-integer :: i
-do i = 1, size(x)
-  x(i) = 0
-end do
-end subroutine
-! A loop over points: the host runs it as one piece of host code, and nothing in it asks for arrays again.
-subroutine weigh()
-integer :: i
-do i = 1, size(w)
-  if (w(i) < 0) call clear(a)
-end do
-end subroutine
-subroutine advance()
-call clear(a)
-call weigh()
-end subroutine
-end module
-"""
+POINTS = dedent("""\
+    module points
+    implicit none
+    real(8), allocatable :: a(:), w(:)
+    contains
+    subroutine clear(x)
+    real(8), intent(out) :: x(:)
+    integer :: i
+    do i = 1, size(x)
+      x(i) = 0
+    end do
+    end subroutine
+    ! A loop over points: the host runs it as one piece of host code, and nothing in it asks for arrays again.
+    subroutine weigh()
+    integer :: i
+    do i = 1, size(w)
+      if (w(i) < 0) call clear(a)
+    end do
+    end subroutine
+    subroutine advance()
+    call clear(a)
+    call weigh()
+    end subroutine
+    end module
+    """)
 
 
 def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(
@@ -586,48 +595,49 @@ def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is
     assert (reached["selection"]["entries"], reached["followed"]) == (1, [])
 
 
-FRAMES = """module frames
-implicit none
-type :: frame
-  integer :: every = 1, written = 0
-contains
-  procedure :: save => frame_save
-end type
-type(frame), allocatable :: domains(:)
-real(8), allocatable :: u(:)
-contains
-subroutine frame_save(this, field, step)
-class(frame), intent(inout) :: this
-real(8), intent(in) :: field(:)
-integer, intent(in) :: step
-integer :: due
-due = this%written
-do while ((due + 1) * this%every <= step)
-  due = due + 1
-end do
-if (due > this%written) then
-  this%written = due
-  print '(i4,es25.17)', step, sum(field)
-end if
-end subroutine
-! A loop over the frames that a step saves, each by its own procedure.
-subroutine save_frames(step)
-integer, intent(in) :: step
-integer :: i
-do i = 1, size(domains)
-  call domains(i)%save(u, step)
-end do
-end subroutine
-subroutine advance(step)
-integer, intent(in) :: step
-integer :: i
-do i = 1, size(u)
-  u(i) = 0.5d0 * u(i) + 1
-end do
-call save_frames(step)
-end subroutine
-end module
-"""
+FRAMES = dedent("""\
+    module frames
+    implicit none
+    type :: frame
+      integer :: every = 1, written = 0
+    contains
+      procedure :: save => frame_save
+    end type
+    type(frame), allocatable :: domains(:)
+    real(8), allocatable :: u(:)
+    contains
+    subroutine frame_save(this, field, step)
+    class(frame), intent(inout) :: this
+    real(8), intent(in) :: field(:)
+    integer, intent(in) :: step
+    integer :: due
+    due = this%written
+    do while ((due + 1) * this%every <= step)
+      due = due + 1
+    end do
+    if (due > this%written) then
+      this%written = due
+      print '(i4,es25.17)', step, sum(field)
+    end if
+    end subroutine
+    ! A loop over the frames that a step saves, each by its own procedure.
+    subroutine save_frames(step)
+    integer, intent(in) :: step
+    integer :: i
+    do i = 1, size(domains)
+      call domains(i)%save(u, step)
+    end do
+    end subroutine
+    subroutine advance(step)
+    integer, intent(in) :: step
+    integer :: i
+    do i = 1, size(u)
+      u(i) = 0.5d0 * u(i) + 1
+    end do
+    call save_frames(step)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
@@ -653,24 +663,25 @@ def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
     )
 
 
-FRAMES_MAIN = """program main
-use frames
-implicit none
-integer :: step, i
-allocate(domains(1), u(64))
-domains(1)%every = 2
-do i = 1, 64
-  u(i) = cos(0.1d0 * i)
-end do
-!$fort enter
-do step = 1, 4
-  call advance(step)
-end do
-!$fort leave
-print '(es25.17)', sum(u)
-!$fort close
-end program
-"""
+FRAMES_MAIN = dedent("""\
+    program main
+    use frames
+    implicit none
+    integer :: step, i
+    allocate(domains(1), u(64))
+    domains(1)%every = 2
+    do i = 1, 64
+      u(i) = cos(0.1d0 * i)
+    end do
+    !$fort enter
+    do step = 1, 4
+      call advance(step)
+    end do
+    !$fort leave
+    print '(es25.17)', sum(u)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda
@@ -734,137 +745,139 @@ def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
 # procedure that C may call as well, on a thread of its own, and keeps the times
 # of what it wrote in a series that grows by a copy.
-WRITERS = """module writers
-use iso_c_binding
-implicit none
-type, abstract :: writer
-  integer :: every = 1, written = 0
-  real(8), allocatable :: times(:)
-contains
-  procedure :: save => writer_save
-  procedure(filling), deferred :: fill
-  procedure(saving), deferred :: dosave
-end type
-abstract interface
-  subroutine filling(this, field)
-    import :: writer
-    class(writer), intent(inout) :: this
-    real(8), intent(in) :: field(:)
-  end subroutine
-  subroutine saving(this)
-    import :: writer
+WRITERS = dedent("""\
+    module writers
+    use iso_c_binding
+    implicit none
+    type, abstract :: writer
+      integer :: every = 1, written = 0
+      real(8), allocatable :: times(:)
+    contains
+      procedure :: save => writer_save
+      procedure(filling), deferred :: fill
+      procedure(saving), deferred :: dosave
+    end type
+    abstract interface
+      subroutine filling(this, field)
+        import :: writer
+        class(writer), intent(inout) :: this
+        real(8), intent(in) :: field(:)
+      end subroutine
+      subroutine saving(this)
+        import :: writer
+        class(writer), target, intent(inout) :: this
+      end subroutine
+    end interface
+    type, extends(writer) :: sums
+      real(4), allocatable :: buffer(:)
+    contains
+      procedure :: fill => sums_fill
+      procedure :: dosave => sums_dosave
+    end type
+    ! Writes through its parent's writer, and names no array of its own.
+    type, extends(sums) :: echoes
+    contains
+      procedure :: dosave => echoes_dosave
+    end type
+    type(sums), allocatable :: outputs(:)
+    real(8), allocatable :: u(:)
+    type(c_funptr) :: handler = c_null_funptr
+    contains
+    subroutine append(series, k, value)
+    real(8), allocatable, intent(inout) :: series(:)
+    integer, intent(in) :: k
+    real(8), intent(in) :: value
+    real(8), allocatable :: grown(:)
+    if (k > ubound(series, 1)) then
+      allocate(grown(2 * k))
+      grown(1:size(series)) = series
+      call move_alloc(grown, series)
+    end if
+    series(k) = value
+    end subroutine
+    subroutine writer_save(this, field, step)
     class(writer), target, intent(inout) :: this
-  end subroutine
-end interface
-type, extends(writer) :: sums
-  real(4), allocatable :: buffer(:)
-contains
-  procedure :: fill => sums_fill
-  procedure :: dosave => sums_dosave
-end type
-! Writes through its parent's writer, and names no array of its own.
-type, extends(sums) :: echoes
-contains
-  procedure :: dosave => echoes_dosave
-end type
-type(sums), allocatable :: outputs(:)
-real(8), allocatable :: u(:)
-type(c_funptr) :: handler = c_null_funptr
-contains
-subroutine append(series, k, value)
-real(8), allocatable, intent(inout) :: series(:)
-integer, intent(in) :: k
-real(8), intent(in) :: value
-real(8), allocatable :: grown(:)
-if (k > ubound(series, 1)) then
-  allocate(grown(2 * k))
-  grown(1:size(series)) = series
-  call move_alloc(grown, series)
-end if
-series(k) = value
-end subroutine
-subroutine writer_save(this, field, step)
-class(writer), target, intent(inout) :: this
-real(8), intent(in) :: field(:)
-integer, intent(in) :: step
-integer :: due
-due = this%written
-do while ((due + 1) * this%every <= step)
-  due = due + 1
-end do
-if (due > this%written) then
-  this%written = due
-  if (.not. allocated(this%times)) allocate(this%times(1))
-  call append(this%times, due, real(step, 8))
-  call this%fill(field)
-  call this%dosave()
-end if
-end subroutine
-subroutine sums_fill(this, field)
-class(sums), intent(inout) :: this
-real(8), intent(in) :: field(:)
-this%buffer = real(field, 4)
-end subroutine
-subroutine sums_dosave(this)
-class(sums), target, intent(inout) :: this
-select type (it => this)
-type is (sums)
-  call write_sums(c_loc(it))
-end select
-end subroutine
-subroutine echoes_dosave(this)
-class(echoes), target, intent(inout) :: this
-associate (it => this%sums)
-  call write_sums(c_loc(it))
-end associate
-end subroutine
-recursive subroutine write_sums(pointer) bind(C)
-type(c_ptr), value :: pointer
-type(sums), pointer :: this
-call c_f_pointer(pointer, this)
-this%times(this%written) = -this%times(this%written)
-print '(i4,2es16.8)', this%written, this%times(this%written), sum(this%buffer)
-end subroutine
-subroutine start_writers()
-handler = c_funloc(write_sums)
-end subroutine
-subroutine save_all(step)
-integer, intent(in) :: step
-integer :: i
-do i = 1, size(outputs)
-  call outputs(i)%save(u, step)
-end do
-end subroutine
-subroutine advance(step)
-integer, intent(in) :: step
-integer :: i
-do i = 1, size(u)
-  u(i) = 0.5d0 * u(i) + 1
-end do
-call save_all(step)
-end subroutine
-end module
-"""
+    real(8), intent(in) :: field(:)
+    integer, intent(in) :: step
+    integer :: due
+    due = this%written
+    do while ((due + 1) * this%every <= step)
+      due = due + 1
+    end do
+    if (due > this%written) then
+      this%written = due
+      if (.not. allocated(this%times)) allocate(this%times(1))
+      call append(this%times, due, real(step, 8))
+      call this%fill(field)
+      call this%dosave()
+    end if
+    end subroutine
+    subroutine sums_fill(this, field)
+    class(sums), intent(inout) :: this
+    real(8), intent(in) :: field(:)
+    this%buffer = real(field, 4)
+    end subroutine
+    subroutine sums_dosave(this)
+    class(sums), target, intent(inout) :: this
+    select type (it => this)
+    type is (sums)
+      call write_sums(c_loc(it))
+    end select
+    end subroutine
+    subroutine echoes_dosave(this)
+    class(echoes), target, intent(inout) :: this
+    associate (it => this%sums)
+      call write_sums(c_loc(it))
+    end associate
+    end subroutine
+    recursive subroutine write_sums(pointer) bind(C)
+    type(c_ptr), value :: pointer
+    type(sums), pointer :: this
+    call c_f_pointer(pointer, this)
+    this%times(this%written) = -this%times(this%written)
+    print '(i4,2es16.8)', this%written, this%times(this%written), sum(this%buffer)
+    end subroutine
+    subroutine start_writers()
+    handler = c_funloc(write_sums)
+    end subroutine
+    subroutine save_all(step)
+    integer, intent(in) :: step
+    integer :: i
+    do i = 1, size(outputs)
+      call outputs(i)%save(u, step)
+    end do
+    end subroutine
+    subroutine advance(step)
+    integer, intent(in) :: step
+    integer :: i
+    do i = 1, size(u)
+      u(i) = 0.5d0 * u(i) + 1
+    end do
+    call save_all(step)
+    end subroutine
+    end module
+    """)
 
-WRITERS_MAIN = """program main
-use writers
-implicit none
-integer :: step, i
-allocate(outputs(1), u(64))
-outputs(1)%every = 2
-call start_writers()
-do i = 1, 64
-  u(i) = cos(0.1d0 * i)
-end do
-!$fort enter
-do step = 1, 4
-  call advance(step)
-end do
-!$fort leave
-print '(es25.17)', sum(u)
-!$fort close
-end program
-"""
+WRITERS_MAIN = dedent("""\
+    program main
+    use writers
+    implicit none
+    integer :: step, i
+    allocate(outputs(1), u(64))
+    outputs(1)%every = 2
+    call start_writers()
+    do i = 1, 64
+      u(i) = cos(0.1d0 * i)
+    end do
+    !$fort enter
+    do step = 1, 4
+      call advance(step)
+    end do
+    !$fort leave
+    print '(es25.17)', sum(u)
+    !$fort close
+    end program
+    """)
 
 
 def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
@@ -890,27 +903,28 @@ def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
     assert "resident" not in _find_procedure_text(text, "write_sums")
 
 
-HANDED_TO_C = """module reports
-use iso_c_binding
-implicit none
-real(8), allocatable :: a(:)
-type(c_funptr) :: handler = c_null_funptr
-contains
-recursive subroutine report() bind(C)
-print '(es25.17)', sum(a)
-end subroutine
-subroutine start()
-handler = c_funloc(report)
-end subroutine
-subroutine advance()
-integer :: i
-do i = 1, size(a)
-  a(i) = 0.5d0 * a(i) + 1
-end do
-call report()
-end subroutine
-end module
-"""
+HANDED_TO_C = dedent("""\
+    module reports
+    use iso_c_binding
+    implicit none
+    real(8), allocatable :: a(:)
+    type(c_funptr) :: handler = c_null_funptr
+    contains
+    recursive subroutine report() bind(C)
+    print '(es25.17)', sum(a)
+    end subroutine
+    subroutine start()
+    handler = c_funloc(report)
+    end subroutine
+    subroutine advance()
+    integer :: i
+    do i = 1, size(a)
+      a(i) = 0.5d0 * a(i) + 1
+    end do
+    call report()
+    end subroutine
+    end module
+    """)
 
 
 def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
@@ -1082,39 +1096,40 @@ def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
 
 # A writer that reaches the buffer it writes out through a C address: no access
 # can name that buffer.
-ADDRESSED = """module addressed
-use iso_c_binding
-implicit none
-type frame
-  real(4), allocatable :: buffer(:)
-end type
-type(frame), target :: last
-real(8), allocatable :: u(:)
-contains
-subroutine fill(this, field)
-type(frame), intent(inout) :: this
-real(8), intent(in) :: field(:)
-integer :: i
-do i = 1, size(field)
-  this%buffer(i) = real(field(i), 4)
-end do
-end subroutine
-recursive subroutine write_frame(pointer) bind(C)
-type(c_ptr), value :: pointer
-type(frame), pointer :: this
-call c_f_pointer(pointer, this)
-print '(es16.8)', sum(this%buffer)
-end subroutine
-subroutine advance()
-integer :: i
-do i = 1, size(u)
-  u(i) = 0.5d0 * u(i) + 1
-end do
-call fill(last, u)
-call write_frame(c_loc(last))
-end subroutine
-end module
-"""
+ADDRESSED = dedent("""\
+    module addressed
+    use iso_c_binding
+    implicit none
+    type frame
+      real(4), allocatable :: buffer(:)
+    end type
+    type(frame), target :: last
+    real(8), allocatable :: u(:)
+    contains
+    subroutine fill(this, field)
+    type(frame), intent(inout) :: this
+    real(8), intent(in) :: field(:)
+    integer :: i
+    do i = 1, size(field)
+      this%buffer(i) = real(field(i), 4)
+    end do
+    end subroutine
+    recursive subroutine write_frame(pointer) bind(C)
+    type(c_ptr), value :: pointer
+    type(frame), pointer :: this
+    call c_f_pointer(pointer, this)
+    print '(es16.8)', sum(this%buffer)
+    end subroutine
+    subroutine advance()
+    integer :: i
+    do i = 1, size(u)
+      u(i) = 0.5d0 * u(i) + 1
+    end do
+    call fill(last, u)
+    call write_frame(c_loc(last))
+    end subroutine
+    end module
+    """)
 
 
 def test_a_buffer_that_host_code_reaches_through_an_address_stays_on_the_host(
@@ -1143,23 +1158,24 @@ def test_a_buffer_that_host_code_reaches_through_an_address_stays_on_the_host(
     ] == []
 
 
-ADDRESSED_MAIN = """program main
-use addressed
-implicit none
-integer :: step, i
-allocate(u(16), last%buffer(16))
-do i = 1, 16
-  u(i) = sin(0.5d0 * i)
-end do
-!$fort enter
-do step = 1, 3
-  call advance()
-end do
-!$fort leave
-print '(es25.17)', sum(u)
-!$fort close
-end program
-"""
+ADDRESSED_MAIN = dedent("""\
+    program main
+    use addressed
+    implicit none
+    integer :: step, i
+    allocate(u(16), last%buffer(16))
+    do i = 1, 16
+      u(i) = sin(0.5d0 * i)
+    end do
+    !$fort enter
+    do step = 1, 3
+      call advance()
+    end do
+    !$fort leave
+    print '(es25.17)', sum(u)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda

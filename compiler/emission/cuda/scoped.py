@@ -5,6 +5,7 @@ Numerical entries borrowing common buffers through the versioned public ABI.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from textwrap import dedent
 from typing import Any, TypedDict
 
 from compiler.analysis.effects import walk_loops
@@ -401,22 +402,24 @@ def _write_fortran_interface(
             ),
         ]
     )
-    return f"""\
-module {identity.name}
-  use iso_c_binding
-  implicit none
-  private
-  public :: run
-  interface
-{header}
-      import :: c_int, c_int64_t, c_double, c_float, c_bool
-      integer(c_int) :: fort_status
-      integer(c_int64_t), value :: fort_context
-      integer(c_int), value :: fort_mode
-{declarations}    end function
-  end interface
-end module {identity.name}
-"""
+    return dedent("""\
+        module {name}
+          use iso_c_binding
+          implicit none
+          private
+          public :: run
+          interface
+        {header}
+              import :: c_int, c_int64_t, c_double, c_float, c_bool
+              integer(c_int) :: fort_status
+              integer(c_int64_t), value :: fort_context
+              integer(c_int), value :: fort_mode
+        {declarations}    end function
+          end interface
+        end module {name}
+        """).format(
+        name=identity.name, header=header, declarations=declarations
+    )
 
 
 def _build_report(

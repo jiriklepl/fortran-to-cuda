@@ -23,43 +23,42 @@ from compiler.resident.result_functions import ResultFunctions
 from compiler.tests.resident_application_support import require_fortran
 
 # A module that gives `x` a value of its own.
-USED_MODULE = """module used
-implicit none
-integer, parameter :: x = 2, y = 3
-end module
-"""
+USED_MODULE = dedent("""\
+    module used
+    implicit none
+    integer, parameter :: x = 2, y = 3
+    end module
+    """)
 
 # It, and modules that keep `x` private and that show it alone.
-MODULES = (
-    USED_MODULE
-    + """
-module kept
-implicit none
-integer, parameter :: x = 4
-private :: x
-end module
+MODULES = USED_MODULE + dedent("""
+        module kept
+        implicit none
+        integer, parameter :: x = 4
+        private :: x
+        end module
 
-module listed
-implicit none
-private
-integer, parameter :: x = 5
-public :: x
-end module
-"""
-)
+        module listed
+        implicit none
+        private
+        integer, parameter :: x = 5
+        public :: x
+        end module
+        """)
 
 # The module whose routine `s` asks what `x` means.
-HOST = """module host
-implicit none
-integer, parameter :: x = 1
-contains
-subroutine s(v)
-{statements}
-integer, intent(out) :: v
-v = x
-end subroutine
-end module
-"""
+HOST = dedent("""\
+    module host
+    implicit none
+    integer, parameter :: x = 1
+    contains
+    subroutine s(v)
+    {statements}
+    integer, intent(out) :: v
+    v = x
+    end subroutine
+    end module
+    """)
 
 
 class Answers(NamedTuple):

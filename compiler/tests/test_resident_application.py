@@ -307,27 +307,28 @@ def test_the_prepared_fortran_compiles_against_the_runtime_modules(
         assert result.returncode == 0, unit.name + "\n" + result.stderr
 
 
-PAIR = """module pair
-integer :: n
-contains
-subroutine both(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, n
-a(i) = a(i) + 1
-enddo
-{between}
-do i = 1, n
-b(i) = 2*b(i)
-enddo
-n = size(a)
-do i = 2, n
-{inside}
-b(i) = b(i-1) + a(i)
-enddo
-end subroutine
-end module
-"""
+PAIR = dedent("""\
+    module pair
+    integer :: n
+    contains
+    subroutine both(a, b)
+    real(8), contiguous, intent(inout) :: a(:), b(:)
+    integer :: i
+    do i = 1, n
+    a(i) = a(i) + 1
+    enddo
+    {between}
+    do i = 1, n
+    b(i) = 2*b(i)
+    enddo
+    n = size(a)
+    do i = 2, n
+    {inside}
+    b(i) = b(i-1) + a(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def prepare_pair(tmp_path, *, between="", inside="", **selection):
@@ -519,33 +520,34 @@ def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(
     assert not (tmp_path / "nested/extracted").exists()
 
 
-AUDITED = """module audited
-integer :: n
-contains
-subroutine step(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, n
-a(i) = a(i) + 1
-enddo
-{before}
-b(1) = a(n)
-call finish(a)
-n = n + 1
-end subroutine
-subroutine finish(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-a(i) = 2*a(i)
-enddo
-end subroutine
-subroutine untouched(c)
-real(8), contiguous, intent(inout) :: c(:)
-c(1) = 0
-end subroutine
-end module
-"""
+AUDITED = dedent("""\
+    module audited
+    integer :: n
+    contains
+    subroutine step(a, b)
+    real(8), contiguous, intent(inout) :: a(:), b(:)
+    integer :: i
+    do i = 1, n
+    a(i) = a(i) + 1
+    enddo
+    {before}
+    b(1) = a(n)
+    call finish(a)
+    n = n + 1
+    end subroutine
+    subroutine finish(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 1, n
+    a(i) = 2*a(i)
+    enddo
+    end subroutine
+    subroutine untouched(c)
+    real(8), contiguous, intent(inout) :: c(:)
+    c(1) = 0
+    end subroutine
+    end module
+    """)
 
 
 def list_audit_findings(tmp_path, procedures, *, before="", **options):
@@ -645,12 +647,13 @@ def test_a_directive_or_a_selected_callee_answers_a_finding(tmp_path):
 def test_a_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
     wrapped = AUDITED.replace("call finish(a)", "call twice(a)").replace(
         "subroutine untouched(c)",
-        """subroutine twice(a)
-real(8), contiguous, intent(inout) :: a(:)
-call finish(a)
-call finish(a)
-end subroutine
-subroutine untouched(c)""",
+        dedent("""\
+            subroutine twice(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            call finish(a)
+            call finish(a)
+            end subroutine
+            subroutine untouched(c)"""),
     )
 
     def list_finding_texts(directory, procedures, source):
@@ -771,21 +774,24 @@ def test_an_array_assignment_whose_nest_does_not_compile_is_the_host_statement_i
     tmp_path,
 ):
     source = tmp_path / "sums.f90"
-    source.write_text("""module sums
-integer :: n
-integer(8) :: wide
-contains
-subroutine step(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, n
-a(i) = a(i) + 1
-enddo
-b = a
-a = a * wide
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module sums
+            integer :: n
+            integer(8) :: wide
+            contains
+            subroutine step(a, b)
+            real(8), contiguous, intent(inout) :: a(:), b(:)
+            integer :: i
+            do i = 1, n
+            a(i) = a(i) + 1
+            enddo
+            b = a
+            a = a * wide
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("sums::step",), minimum_nests=2)),
         tmp_path / "prepared",
@@ -822,27 +828,30 @@ def test_an_array_assignment_that_stays_on_the_host_changes_the_array_its_dummy_
     tmp_path,
 ):
     source = tmp_path / "scale.f90"
-    source.write_text("""module scale
-contains
-subroutine p(a, b)
-real(8), intent(inout), optional :: a(:)
-real(8), intent(in) :: b(:)
-a = b * 2
-end subroutine
-subroutine run(u, v, n)
-real(8), intent(inout) :: u(:), v(:)
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-  u(i) = u(i) + 1
-end do
-call p(u, v)
-do i = 1, n
-  v(i) = u(i) * 2
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module scale
+            contains
+            subroutine p(a, b)
+            real(8), intent(inout), optional :: a(:)
+            real(8), intent(in) :: b(:)
+            a = b * 2
+            end subroutine
+            subroutine run(u, v, n)
+            real(8), intent(inout) :: u(:), v(:)
+            integer, intent(in) :: n
+            integer :: i
+            do i = 1, n
+              u(i) = u(i) + 1
+            end do
+            call p(u, v)
+            do i = 1, n
+              v(i) = u(i) * 2
+            end do
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("scale::run", "scale::p"))),
         tmp_path / "prepared",
@@ -951,28 +960,31 @@ def test_a_call_into_host_code_that_reaches_entries_ends_the_stay_on_the_device(
     tmp_path,
 ):
     source = tmp_path / "mixed.f90"
-    source.write_text("""module mixed
-integer :: n
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-call double(a)
-call both(a)
-end subroutine
-subroutine double(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-a(i) = 2*a(i)
-enddo
-end subroutine
-subroutine both(a)
-real(8), contiguous, intent(inout) :: a(:)
-call double(a)
-if (a(1) > 0) a(1) = 0
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module mixed
+            integer :: n
+            contains
+            subroutine step(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            call double(a)
+            call both(a)
+            end subroutine
+            subroutine double(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, n
+            a(i) = 2*a(i)
+            enddo
+            end subroutine
+            subroutine both(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            call double(a)
+            if (a(1) > 0) a(1) = 0
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("mixed::step", "mixed::double")), follow=False
     )
@@ -1002,28 +1014,31 @@ def test_generated_access_asks_whether_an_array_exists_and_knows_a_component_fro
     tmp_path,
 ):
     source = tmp_path / "sums.f90"
-    source.write_text("""module sums
-type record
-real(8) :: total
-end type
-integer :: n
-real(8), allocatable :: total(:)
-type(record) :: kept
-contains
-subroutine step(a, with)
-real(8), contiguous, intent(inout) :: a(:)
-logical, intent(in) :: with
-integer :: i
-if (with) then
-do i = 1, n
-total(i) = total(i) + a(i)
-enddo
-end if
-kept%total = a(1)
-n = n + int(total(1))
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module sums
+            type record
+            real(8) :: total
+            end type
+            integer :: n
+            real(8), allocatable :: total(:)
+            type(record) :: kept
+            contains
+            subroutine step(a, with)
+            real(8), contiguous, intent(inout) :: a(:)
+            logical, intent(in) :: with
+            integer :: i
+            if (with) then
+            do i = 1, n
+            total(i) = total(i) + a(i)
+            enddo
+            end if
+            kept%total = a(1)
+            n = n + int(total(1))
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("sums::step",))),
         tmp_path / "prepared",
@@ -1055,19 +1070,22 @@ end module
 
 def test_host_statements_that_shared_a_line_have_their_own_access(tmp_path):
     source = tmp_path / "pair.f90"
-    source.write_text("""module pair
-integer :: n
-contains
-subroutine both(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, n
-a(i) = a(i) + b(i)
-enddo
-a(1) = b(n); b(1) = a(n)
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module pair
+            integer :: n
+            contains
+            subroutine both(a, b)
+            real(8), contiguous, intent(inout) :: a(:), b(:)
+            integer :: i
+            do i = 1, n
+            a(i) = a(i) + b(i)
+            enddo
+            a(1) = b(n); b(1) = a(n)
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("pair::both",))),
         tmp_path / "prepared",
@@ -1094,25 +1112,26 @@ end module
     )
 
 
-MARCH = """module march
-integer :: n, steps
-contains
-subroutine run(a, b, c)
-real(8), contiguous, intent(inout) :: a(:,:), b(:,:), c(:,:,:)
-real(8) :: rate
-integer :: step, i, j
-rate = 0.1d0
-do step = 1, steps
-do j = 1, n
-do i = 1, n
-if (b(i,j) > 0) a(i,j) = a(i,j) + (b(i-1,j) + b(i+1,j) - 2 * a(i,j)) / rate
-enddo
-enddo
-enddo
-{more}
-end subroutine
-end module
-"""
+MARCH = dedent("""\
+    module march
+    integer :: n, steps
+    contains
+    subroutine run(a, b, c)
+    real(8), contiguous, intent(inout) :: a(:,:), b(:,:), c(:,:,:)
+    real(8) :: rate
+    integer :: step, i, j
+    rate = 0.1d0
+    do step = 1, steps
+    do j = 1, n
+    do i = 1, n
+    if (b(i,j) > 0) a(i,j) = a(i,j) + (b(i-1,j) + b(i+1,j) - 2 * a(i,j)) / rate
+    enddo
+    enddo
+    enddo
+    {more}
+    end subroutine
+    end module
+    """)
 
 
 def prepare_march(tmp_path, more=""):
@@ -1285,26 +1304,27 @@ def test_a_scalar_only_a_branch_reads_is_read_at_the_call_when_it_is_always_ther
     ]
 
 
-LEVELS = """module levels
-integer :: n, steps
-contains
-subroutine run(u)
-real(8), contiguous, intent(inout) :: u(0:,0:,:)
-integer :: step, i, j, old, new
-old = 1
-new = 2
-do step = 1, steps
-do j = 1, n
-do i = 1, n
-u(i,j,new) = 0.25d0 * (u(i-1,j,old) + u(i+1,j,old) + u(i,j-1,old) + u(i,j+1,old))
-enddo
-enddo
-old = new
-new = 3 - old
-enddo
-end subroutine
-end module
-"""
+LEVELS = dedent("""\
+    module levels
+    integer :: n, steps
+    contains
+    subroutine run(u)
+    real(8), contiguous, intent(inout) :: u(0:,0:,:)
+    integer :: step, i, j, old, new
+    old = 1
+    new = 2
+    do step = 1, steps
+    do j = 1, n
+    do i = 1, n
+    u(i,j,new) = 0.25d0 * (u(i-1,j,old) + u(i+1,j,old) + u(i,j-1,old) + u(i,j+1,old))
+    enddo
+    enddo
+    old = new
+    new = 3 - old
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_when_it_is_called(
@@ -1386,25 +1406,28 @@ def test_a_condition_under_which_the_work_that_conflicts_never_runs_is_no_condit
     tmp_path,
 ):
     source = tmp_path / "transposed.f90"
-    source.write_text("""module transposed
-integer :: n, m
-contains
-subroutine product(a, x, y, t)
-real(8), intent(in) :: a(m, n), x(m)
-real(8), intent(inout) :: y(m), t(n)
-integer :: i, j
-do i = 1, n
-t(i) = 0
-do j = 1, m
-t(i) = t(i) + a(j, i) * x(j) * y(j)
-enddo
-do j = 1, m
-y(j) = y(j) + a(j, i) * t(i)
-enddo
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module transposed
+            integer :: n, m
+            contains
+            subroutine product(a, x, y, t)
+            real(8), intent(in) :: a(m, n), x(m)
+            real(8), intent(inout) :: y(m), t(n)
+            integer :: i, j
+            do i = 1, n
+            t(i) = 0
+            do j = 1, m
+            t(i) = t(i) + a(j, i) * x(j) * y(j)
+            enddo
+            do j = 1, m
+            y(j) = y(j) + a(j, i) * t(i)
+            enddo
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("transposed::product",))),
         tmp_path / "prepared",
@@ -1432,21 +1455,22 @@ end module
     )
 
 
-PRODUCTS = """module products
-integer :: n
-contains
-subroutine product(a, x, y)
-real(8), intent(in) :: a(n, n), y(n)
-real(8), intent(inout) :: x(n)
-integer :: i, j
-do i = 1, n
-do j = 1, n
-x(i) = x(i) + a(j, i) * y(j)
-enddo
-enddo
-end subroutine
-end module
-"""
+PRODUCTS = dedent("""\
+    module products
+    integer :: n
+    contains
+    subroutine product(a, x, y)
+    real(8), intent(in) :: a(n, n), y(n)
+    real(8), intent(inout) :: x(n)
+    integer :: i, j
+    do i = 1, n
+    do j = 1, n
+    x(i) = x(i) + a(j, i) * y(j)
+    enddo
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parallel(
@@ -1500,19 +1524,22 @@ def test_an_entry_takes_an_assumed_shape_array_only_when_it_is_contiguous(
     tmp_path,
 ):
     source = tmp_path / "strides.f90"
-    source.write_text("""module strides
-integer :: n
-contains
-subroutine add(u, w)
-real(8), intent(inout) :: u(:)
-real(8), contiguous, intent(in) :: w(:)
-integer :: i
-do i = 1, n
-u(i) = u(i) + w(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module strides
+            integer :: n
+            contains
+            subroutine add(u, w)
+            real(8), intent(inout) :: u(:)
+            real(8), contiguous, intent(in) :: w(:)
+            integer :: i
+            do i = 1, n
+            u(i) = u(i) + w(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     prepare(
         ResidentProject(
             (source,), Selection(("strides::add",), minimum_nests=1)
@@ -1550,77 +1577,78 @@ end module
     assert "publish" not in call
 
 
-FRAMES = """module frames
-integer :: n
-type, abstract :: frame
-  integer :: number = 0
-contains
-  procedure :: save => frame_save
-  procedure(fill_interface), deferred :: fill
-end type
-abstract interface
-  subroutine fill_interface(self, a)
-    import :: frame
+FRAMES = dedent("""\
+    module frames
+    integer :: n
+    type, abstract :: frame
+      integer :: number = 0
+    contains
+      procedure :: save => frame_save
+      procedure(fill_interface), deferred :: fill
+    end type
+    abstract interface
+      subroutine fill_interface(self, a)
+        import :: frame
+        class(frame), intent(inout) :: self
+        real(8), contiguous, intent(in) :: a(:)
+      end subroutine
+    end interface
+    type, extends(frame) :: plane
+      real(8) :: kept = 0
+    contains
+      procedure :: fill => plane_fill
+    end type
+    type(plane) :: planes(2)
+    type :: record
+    contains
+      procedure :: save => record_save
+      procedure :: fill => record_fill
+    end type
+    contains
+    subroutine step(a, due)
+    real(8), contiguous, intent(inout) :: a(:)
+    logical, intent(in) :: due
+    integer :: i
+    do i = 1, n
+    a(i) = a(i) + 1
+    enddo
+    call save_all(a, due)
+    end subroutine
+    subroutine save_all(a, due)
+    real(8), contiguous, intent(in) :: a(:)
+    logical, intent(in) :: due
+    integer :: i
+    do i = 1, size(planes)
+    call planes(i)%save(a, due)
+    enddo
+    end subroutine
+    subroutine frame_save(self, a, due)
     class(frame), intent(inout) :: self
     real(8), contiguous, intent(in) :: a(:)
-  end subroutine
-end interface
-type, extends(frame) :: plane
-  real(8) :: kept = 0
-contains
-  procedure :: fill => plane_fill
-end type
-type(plane) :: planes(2)
-type :: record
-contains
-  procedure :: save => record_save
-  procedure :: fill => record_fill
-end type
-contains
-subroutine step(a, due)
-real(8), contiguous, intent(inout) :: a(:)
-logical, intent(in) :: due
-integer :: i
-do i = 1, n
-a(i) = a(i) + 1
-enddo
-call save_all(a, due)
-end subroutine
-subroutine save_all(a, due)
-real(8), contiguous, intent(in) :: a(:)
-logical, intent(in) :: due
-integer :: i
-do i = 1, size(planes)
-call planes(i)%save(a, due)
-enddo
-end subroutine
-subroutine frame_save(self, a, due)
-class(frame), intent(inout) :: self
-real(8), contiguous, intent(in) :: a(:)
-logical, intent(in) :: due
-if (due) then
-self%number = self%number + 1
-call self%fill(a)
-end if
-end subroutine
-subroutine plane_fill(self, a)
-class(plane), intent(inout) :: self
-real(8), contiguous, intent(in) :: a(:)
-self%kept = a(1)
-end subroutine
-subroutine record_save(self, a, due)
-class(record), intent(inout) :: self
-real(8), contiguous, intent(inout) :: a(:)
-logical, intent(in) :: due
-if (due) a(1) = 0
-end subroutine
-subroutine record_fill(self, a)
-class(record), intent(inout) :: self
-real(8), contiguous, intent(inout) :: a(:)
-a(1) = 0
-end subroutine
-end module
-"""
+    logical, intent(in) :: due
+    if (due) then
+    self%number = self%number + 1
+    call self%fill(a)
+    end if
+    end subroutine
+    subroutine plane_fill(self, a)
+    class(plane), intent(inout) :: self
+    real(8), contiguous, intent(in) :: a(:)
+    self%kept = a(1)
+    end subroutine
+    subroutine record_save(self, a, due)
+    class(record), intent(inout) :: self
+    real(8), contiguous, intent(inout) :: a(:)
+    logical, intent(in) :: due
+    if (due) a(1) = 0
+    end subroutine
+    subroutine record_fill(self, a)
+    class(record), intent(inout) :: self
+    real(8), contiguous, intent(inout) :: a(:)
+    a(1) = 0
+    end subroutine
+    end module
+    """)
 
 
 def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
@@ -1692,47 +1720,50 @@ def test_a_call_through_a_component_is_bound_in_the_type_the_component_is_declar
     tmp_path,
 ):
     source = tmp_path / "stores.f90"
-    source.write_text("""module stores
-type :: profile
-  real(8) :: mean = 0
-contains
-  procedure :: save => profile_save
-end type
-type :: frame
-contains
-  procedure :: save => frame_save
-end type
-type :: store
-  type(profile) :: profiles
-end type
-type :: output
-  type(store) :: kept
-end type
-contains
-subroutine step(self, a)
-class(output), intent(inout) :: self
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-a(i) = a(i) + 1
-enddo
-call self%kept%profiles%save(a)
-end subroutine
-subroutine profile_save(self, a)
-class(profile), intent(inout) :: self
-real(8), contiguous, intent(in) :: a(:)
-self%mean = sum(a) / size(a)
-end subroutine
-subroutine frame_save(self, a)
-class(frame), intent(inout) :: self
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-a(i) = 0
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module stores
+            type :: profile
+              real(8) :: mean = 0
+            contains
+              procedure :: save => profile_save
+            end type
+            type :: frame
+            contains
+              procedure :: save => frame_save
+            end type
+            type :: store
+              type(profile) :: profiles
+            end type
+            type :: output
+              type(store) :: kept
+            end type
+            contains
+            subroutine step(self, a)
+            class(output), intent(inout) :: self
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = a(i) + 1
+            enddo
+            call self%kept%profiles%save(a)
+            end subroutine
+            subroutine profile_save(self, a)
+            class(profile), intent(inout) :: self
+            real(8), contiguous, intent(in) :: a(:)
+            self%mean = sum(a) / size(a)
+            end subroutine
+            subroutine frame_save(self, a)
+            class(frame), intent(inout) :: self
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = 0
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject(
             (source,),
@@ -1763,30 +1794,33 @@ def test_nests_left_to_the_host_together_get_their_arrays_only_where_one_of_them
     tmp_path,
 ):
     source = tmp_path / "lists.f90"
-    source.write_text("""module lists
-integer :: n, m
-integer, allocatable :: counts(:)
-contains
-subroutine sweep(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, size(a)
-a(i) = a(i) + b(i)
-enddo
-m = m + 1
-do i = 2, n
-a(i) = a(i-1) + 1
-enddo
-do i = 2, m
-b(i) = b(i-1) + 1
-enddo
-m = m + 1
-do i = 2, counts(1)
-b(i) = b(i-1) + a(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module lists
+            integer :: n, m
+            integer, allocatable :: counts(:)
+            contains
+            subroutine sweep(a, b)
+            real(8), contiguous, intent(inout) :: a(:), b(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = a(i) + b(i)
+            enddo
+            m = m + 1
+            do i = 2, n
+            a(i) = a(i-1) + 1
+            enddo
+            do i = 2, m
+            b(i) = b(i-1) + 1
+            enddo
+            m = m + 1
+            do i = 2, counts(1)
+            b(i) = b(i-1) + a(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         sources=(source,), selection=Selection(("lists::sweep",))
     )
@@ -1817,24 +1851,27 @@ def test_a_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
     tmp_path,
 ):
     source = tmp_path / "apart.f90"
-    source.write_text("""module apart
-contains
-subroutine scale(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-a(i) = 2 * a(i)
-enddo
-end subroutine
-subroutine accumulate(b)
-real(8), contiguous, intent(inout) :: b(:)
-integer :: i
-do i = 2, size(b)
-b(i) = b(i-1) + b(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module apart
+            contains
+            subroutine scale(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = 2 * a(i)
+            enddo
+            end subroutine
+            subroutine accumulate(b)
+            real(8), contiguous, intent(inout) :: b(:)
+            integer :: i
+            do i = 2, size(b)
+            b(i) = b(i-1) + b(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         sources=(source,), selection=Selection(("apart::*",))
     )
@@ -1859,46 +1896,49 @@ def test_a_loop_around_calls_is_run_by_the_host_and_what_it_calls_is_followed(
     tmp_path,
 ):
     source = tmp_path / "reach.f90"
-    source.write_text("""module reach
-contains
-subroutine scale(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-a(i) = 2 * a(i)
-enddo
-end subroutine
-subroutine helper(a, k)
-real(8), contiguous, intent(inout) :: a(:)
-integer, intent(in) :: k
-a(k) = 0
-call scale(a)
-end subroutine
-subroutine outer(a, steps)
-real(8), contiguous, intent(inout) :: a(:)
-integer, intent(in) :: steps
-integer :: i
-do i = 1, steps
-call helper(a, i)
-enddo
-end subroutine
-subroutine twice(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, 2
-call scale(a)
-enddo
-end subroutine
-subroutine both(a, b)
-real(8), contiguous, intent(inout) :: a(:), b(:)
-integer :: i
-do i = 1, 2
-call scale(a)
-call scale(b)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module reach
+            contains
+            subroutine scale(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = 2 * a(i)
+            enddo
+            end subroutine
+            subroutine helper(a, k)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer, intent(in) :: k
+            a(k) = 0
+            call scale(a)
+            end subroutine
+            subroutine outer(a, steps)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer, intent(in) :: steps
+            integer :: i
+            do i = 1, steps
+            call helper(a, i)
+            enddo
+            end subroutine
+            subroutine twice(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, 2
+            call scale(a)
+            enddo
+            end subroutine
+            subroutine both(a, b)
+            real(8), contiguous, intent(inout) :: a(:), b(:)
+            integer :: i
+            do i = 1, 2
+            call scale(a)
+            call scale(b)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         sources=(source,),
         selection=Selection(
@@ -1958,29 +1998,30 @@ end module
     assert twice.count("call resident_require(fort_device_run(") == 1
 
 
-STAGES = """module stages
-integer :: n
-contains
-subroutine advance(a, b, rho, stage, dt)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), contiguous, intent(in) :: b(:)
-real(8), intent(in) :: rho(3), dt
-integer, intent(in) :: stage
-integer :: i
-do i = 1, n
-a(i) = a(i) + b(i) * rho(stage) * dt + rho(stage) * rho(1)
-enddo
-n = n + 0
-do i = 1, n
-if (b(i) > 0) a(i) = a(i) * rho(stage + 1)
-enddo
-n = n + 0
-do i = 1, 3
-a(i) = a(i) + rho(i) * rho(stage)
-enddo
-end subroutine
-end module
-"""
+STAGES = dedent("""\
+    module stages
+    integer :: n
+    contains
+    subroutine advance(a, b, rho, stage, dt)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), contiguous, intent(in) :: b(:)
+    real(8), intent(in) :: rho(3), dt
+    integer, intent(in) :: stage
+    integer :: i
+    do i = 1, n
+    a(i) = a(i) + b(i) * rho(stage) * dt + rho(stage) * rho(1)
+    enddo
+    n = n + 0
+    do i = 1, n
+    if (b(i) > 0) a(i) = a(i) * rho(stage + 1)
+    enddo
+    n = n + 0
+    do i = 1, 3
+    a(i) = a(i) + rho(i) * rho(stage)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(
@@ -2026,24 +2067,27 @@ def test_nests_that_share_an_entry_with_one_that_does_not_compile_are_entries_of
     tmp_path,
 ):
     source = tmp_path / "three.f90"
-    source.write_text("""module three
-integer :: n
-contains
-subroutine all(a, b, c)
-real(8), contiguous, intent(inout) :: a(:), b(:), c(:)
-integer :: i
-do i = 1, n
-a(i) = a(i) + 1
-enddo
-do i = 2, n
-b(i) = b(i-1) + a(i)
-enddo
-do i = 1, n
-c(i) = 2 * c(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module three
+            integer :: n
+            contains
+            subroutine all(a, b, c)
+            real(8), contiguous, intent(inout) :: a(:), b(:), c(:)
+            integer :: i
+            do i = 1, n
+            a(i) = a(i) + 1
+            enddo
+            do i = 2, n
+            b(i) = b(i-1) + a(i)
+            enddo
+            do i = 1, n
+            c(i) = 2 * c(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("three::all",), minimum_nests=2)),
         tmp_path / "prepared",
@@ -2074,49 +2118,50 @@ end module
     )
 
 
-GIVEN = """module sweeps
-implicit none
-abstract interface
-subroutine ends(a)
-real(8), contiguous, intent(inout) :: a(:)
-end subroutine
-end interface
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-call smooth(a, halo)
-{more}end subroutine
-subroutine smooth(a, boundary)
-real(8), contiguous, intent(inout) :: a(:)
-procedure(ends) :: boundary
-call relax(a)
-call boundary(a)
-end subroutine
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i)
-enddo
-end subroutine
-subroutine halo(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, 1
-a(i) = a(i + 1)
-enddo
-end subroutine
-subroutine fixed(a)
-real(8), contiguous, intent(inout) :: a(:)
-a(1) = 0
-end subroutine
-subroutine apply(a, work)
-real(8), contiguous, intent(inout) :: a(:)
-external :: work
-call work(a, halo)
-end subroutine
-end module
-"""
+GIVEN = dedent("""\
+    module sweeps
+    implicit none
+    abstract interface
+    subroutine ends(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    end subroutine
+    end interface
+    contains
+    subroutine step(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    call smooth(a, halo)
+    {more}end subroutine
+    subroutine smooth(a, boundary)
+    real(8), contiguous, intent(inout) :: a(:)
+    procedure(ends) :: boundary
+    call relax(a)
+    call boundary(a)
+    end subroutine
+    subroutine relax(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    a(i) = 0.5d0 * a(i)
+    enddo
+    end subroutine
+    subroutine halo(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 1, 1
+    a(i) = a(i + 1)
+    enddo
+    end subroutine
+    subroutine fixed(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    a(1) = 0
+    end subroutine
+    subroutine apply(a, work)
+    real(8), contiguous, intent(inout) :: a(:)
+    external :: work
+    call work(a, halo)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_give_it(
@@ -2165,29 +2210,30 @@ def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_giv
     )
 
 
-WEIGHTED = """module sweeps
-implicit none
-contains
-subroutine step(a, w)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), contiguous, intent(in) :: w(:)
-call smooth(a)
-{more}end subroutine
-subroutine smooth(a, w)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), contiguous, intent(in), optional :: w(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i)
-enddo
-if (present(w)) then
-do i = 2, size(a) - 1
-a(i) = a(i) * w(i)
-enddo
-endif
-end subroutine
-end module
-"""
+WEIGHTED = dedent("""\
+    module sweeps
+    implicit none
+    contains
+    subroutine step(a, w)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), contiguous, intent(in) :: w(:)
+    call smooth(a)
+    {more}end subroutine
+    subroutine smooth(a, w)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), contiguous, intent(in), optional :: w(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    a(i) = 0.5d0 * a(i)
+    enddo
+    if (present(w)) then
+    do i = 2, size(a) - 1
+    a(i) = a(i) * w(i)
+    enddo
+    endif
+    end subroutine
+    end module
+    """)
 
 
 def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_selected_too(
@@ -2226,57 +2272,58 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
     assert (summary["nests"], summary["rejected"]) == (3, [])
 
 
-FOLLOWED = """module sweeps
-implicit none
-integer :: kind_of_sweep = 1
-real(8) :: total
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-call relax(a)
-call sweep(a)
-end subroutine
-subroutine sweep(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: d
-if (kind_of_sweep == 1) then
-  do d = 1, 3
+FOLLOWED = dedent("""\
+    module sweeps
+    implicit none
+    integer :: kind_of_sweep = 1
+    real(8) :: total
+    contains
+    subroutine step(a)
+    real(8), contiguous, intent(inout) :: a(:)
     call relax(a)
-    call ends(a)
-  end do
-else
-  call old(a)
-end if
-call report(d)
-end subroutine
-subroutine ends(a)
-real(8), contiguous, intent(inout) :: a(:)
-call relax(a)
-end subroutine
-subroutine old(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-total = 0
-!$omp parallel do reduction(+: total)
-do i = 1, size(a)
-total = total + a(i)
-enddo
-!$omp end parallel do
-a(1) = total
-end subroutine
-subroutine report(d)
-integer, intent(in) :: d
-print *, d
-end subroutine
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i)
-enddo
-end subroutine
-end module
-"""
+    call sweep(a)
+    end subroutine
+    subroutine sweep(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: d
+    if (kind_of_sweep == 1) then
+      do d = 1, 3
+        call relax(a)
+        call ends(a)
+      end do
+    else
+      call old(a)
+    end if
+    call report(d)
+    end subroutine
+    subroutine ends(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    call relax(a)
+    end subroutine
+    subroutine old(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    total = 0
+    !$omp parallel do reduction(+: total)
+    do i = 1, size(a)
+    total = total + a(i)
+    enddo
+    !$omp end parallel do
+    a(1) = total
+    end subroutine
+    subroutine report(d)
+    integer, intent(in) :: d
+    print *, d
+    end subroutine
+    subroutine relax(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    a(i) = 0.5d0 * a(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def test_what_selected_procedures_call_is_followed_and_given_access_where_it_stands(
@@ -2349,45 +2396,46 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
     assert "!$omp parallel do" in text
 
 
-CALLED = """module sweeps
-implicit none
-real(8), allocatable :: weights(:)
-real(8) :: total
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-call relax(a)
-call clear(a(1:2))
-call edge(a)
-SERIAL
-do i = 1, size(a)
-a(i) = a(i) + weight(i)
-enddo
-END
-end subroutine
-subroutine clear(part)
-real(8), intent(out) :: part(:)
-part = 0
-end subroutine
-subroutine edge(a)
-real(8), contiguous, intent(inout) :: a(:)
-a(1) = a(1) + weight(1)
-call relax(a)
-end subroutine
-real(8) function weight(i)
-integer, intent(in) :: i
-weight = weights(i)
-end function
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i) + weights(i)
-enddo
-end subroutine
-end module
-"""
+CALLED = dedent("""\
+    module sweeps
+    implicit none
+    real(8), allocatable :: weights(:)
+    real(8) :: total
+    contains
+    subroutine step(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    call relax(a)
+    call clear(a(1:2))
+    call edge(a)
+    SERIAL
+    do i = 1, size(a)
+    a(i) = a(i) + weight(i)
+    enddo
+    END
+    end subroutine
+    subroutine clear(part)
+    real(8), intent(out) :: part(:)
+    part = 0
+    end subroutine
+    subroutine edge(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    a(1) = a(1) + weight(1)
+    call relax(a)
+    end subroutine
+    real(8) function weight(i)
+    integer, intent(in) :: i
+    weight = weights(i)
+    end function
+    subroutine relax(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    a(i) = 0.5d0 * a(i) + weights(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize("threads", [False, True])
@@ -2450,34 +2498,37 @@ def test_a_nest_of_a_followed_procedure_gets_its_arrays_once_around_all_its_loop
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
-    source.write_text("""module planes
-implicit none
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:,:)
-call relax(a)
-call carry(a)
-end subroutine
-subroutine carry(a)
-real(8), contiguous, intent(inout) :: a(:,:)
-integer :: i, k
-do k = 2, size(a, 2)
-do i = 1, size(a, 1)
-a(i,k) = a(i,k) + a(i,k-1)
-enddo
-enddo
-end subroutine
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:,:)
-integer :: i, k
-do k = 1, size(a, 2)
-do i = 1, size(a, 1)
-a(i,k) = 0.5d0 * a(i,k)
-enddo
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module planes
+            implicit none
+            contains
+            subroutine step(a)
+            real(8), contiguous, intent(inout) :: a(:,:)
+            call relax(a)
+            call carry(a)
+            end subroutine
+            subroutine carry(a)
+            real(8), contiguous, intent(inout) :: a(:,:)
+            integer :: i, k
+            do k = 2, size(a, 2)
+            do i = 1, size(a, 1)
+            a(i,k) = a(i,k) + a(i,k-1)
+            enddo
+            enddo
+            end subroutine
+            subroutine relax(a)
+            real(8), contiguous, intent(inout) :: a(:,:)
+            integer :: i, k
+            do k = 1, size(a, 2)
+            do i = 1, size(a, 1)
+            a(i,k) = 0.5d0 * a(i,k)
+            enddo
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("planes::step", "planes::relax"))
     )
@@ -2504,39 +2555,42 @@ def test_a_construct_of_a_followed_procedure_whose_loops_do_not_run_takes_no_arr
     tmp_path,
 ):
     source = tmp_path / "fills.f90"
-    source.write_text("""module fills
-implicit none
-integer, allocatable :: cells(:)
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-a(i) = 0.5d0 * a(i)
-enddo
-call fill(a)
-end subroutine
-subroutine fill(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: l
-!$omp parallel do private(l)
-do l = 1, size(cells)
-a(cells(l)) = a(cells(l) - 1)
-enddo
-!$omp end parallel do
-!$omp parallel private(l)
-!$omp do
-do l = 1, size(cells)
-a(cells(l)) = a(cells(l)) + 1
-enddo
-!$omp end do
-!$omp single
-a(1) = 0
-!$omp end single
-!$omp end parallel
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module fills
+            implicit none
+            integer, allocatable :: cells(:)
+            contains
+            subroutine step(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 1, size(a)
+            a(i) = 0.5d0 * a(i)
+            enddo
+            call fill(a)
+            end subroutine
+            subroutine fill(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: l
+            !$omp parallel do private(l)
+            do l = 1, size(cells)
+            a(cells(l)) = a(cells(l) - 1)
+            enddo
+            !$omp end parallel do
+            !$omp parallel private(l)
+            !$omp do
+            do l = 1, size(cells)
+            a(cells(l)) = a(cells(l)) + 1
+            enddo
+            !$omp end do
+            !$omp single
+            a(1) = 0
+            !$omp end single
+            !$omp end parallel
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject((source,), Selection(("fills::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=require_fortran())
     assert result["followed"] == ["fills::fill"]
@@ -2563,33 +2617,36 @@ def test_a_loop_in_which_nothing_becomes_an_entry_is_host_code_as_a_whole(
     tmp_path,
 ):
     source = tmp_path / "strain.f90"
-    source.write_text("""module strain
-implicit none
-contains
-subroutine norms(u, v)
-real(8), contiguous, intent(in) :: u(:,:)
-real(8), contiguous, intent(inout) :: v(:,:)
-real(8) :: a(2,2), s
-integer :: i, j, ii, jj
-do j = 2, size(u, 2) - 1
-do i = 2, size(u, 1) - 1
-a(1,1) = u(i+1,j) - u(i-1,j)
-a(2,1) = u(i,j+1) - u(i,j-1)
-a(1,2) = u(i+1,j+1) - u(i-1,j-1)
-a(2,2) = u(i-1,j+1) - u(i+1,j-1)
-s = 0
-do jj = 1, 2
-do ii = 1, 2
-s = s + a(ii,jj)**2
-end do
-end do
-if (s < 0) stop 'a negative norm'
-v(i,j) = s
-end do
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module strain
+            implicit none
+            contains
+            subroutine norms(u, v)
+            real(8), contiguous, intent(in) :: u(:,:)
+            real(8), contiguous, intent(inout) :: v(:,:)
+            real(8) :: a(2,2), s
+            integer :: i, j, ii, jj
+            do j = 2, size(u, 2) - 1
+            do i = 2, size(u, 1) - 1
+            a(1,1) = u(i+1,j) - u(i-1,j)
+            a(2,1) = u(i,j+1) - u(i,j-1)
+            a(1,2) = u(i+1,j+1) - u(i-1,j-1)
+            a(2,2) = u(i-1,j+1) - u(i+1,j-1)
+            s = 0
+            do jj = 1, 2
+            do ii = 1, 2
+            s = s + a(ii,jj)**2
+            end do
+            end do
+            if (s < 0) stop 'a negative norm'
+            v(i,j) = s
+            end do
+            end do
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("strain::norms",), minimum_nests=0)
     )
@@ -2626,58 +2683,61 @@ def test_a_branch_that_only_the_host_can_run_is_left_out_of_the_entry_and_guards
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
-    source.write_text("""module walls
-implicit none
-real(8) :: viscosity = 1
-integer :: model = 1
-contains
-subroutine fail(text)
-character(*), intent(in) :: text
-print *, text
-stop 1
-end subroutine
-pure recursive subroutine gradient(g, depth)
-real(8), intent(out) :: g
-integer, intent(in) :: depth
-g = depth
-if (depth > 0) call gradient(g, depth - 1)
-end subroutine
-subroutine stress(u, v, rough)
-real(8), contiguous, intent(in) :: u(:), rough(:)
-real(8), contiguous, intent(inout) :: v(:)
-real(8) :: g
-integer :: i
-do i = 1, size(u)
-if (rough(i) > 0) then
-v(i) = u(i) / rough(i)
-else
-if (viscosity <= 0) then
-call fail('The wall needs a viscosity or a roughness.')
-end if
-if (model == 2) then
-call gradient(g, 2)
-v(i) = u(i) * viscosity + g
-else if (model == 3) then
-print *, 'model three'
-v(i) = 0
-else
-v(i) = u(i) * viscosity
-end if
-end if
-if (model < 0) stop 'no such model'
-end do
-end subroutine
-subroutine checked(u, v)
-real(8), contiguous, intent(in) :: u(:)
-real(8), contiguous, intent(inout) :: v(:)
-integer :: i
-do i = 1, size(u)
-if (u(i) < 0) call fail('A negative value.')
-v(i) = sqrt(u(i))
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module walls
+            implicit none
+            real(8) :: viscosity = 1
+            integer :: model = 1
+            contains
+            subroutine fail(text)
+            character(*), intent(in) :: text
+            print *, text
+            stop 1
+            end subroutine
+            pure recursive subroutine gradient(g, depth)
+            real(8), intent(out) :: g
+            integer, intent(in) :: depth
+            g = depth
+            if (depth > 0) call gradient(g, depth - 1)
+            end subroutine
+            subroutine stress(u, v, rough)
+            real(8), contiguous, intent(in) :: u(:), rough(:)
+            real(8), contiguous, intent(inout) :: v(:)
+            real(8) :: g
+            integer :: i
+            do i = 1, size(u)
+            if (rough(i) > 0) then
+            v(i) = u(i) / rough(i)
+            else
+            if (viscosity <= 0) then
+            call fail('The wall needs a viscosity or a roughness.')
+            end if
+            if (model == 2) then
+            call gradient(g, 2)
+            v(i) = u(i) * viscosity + g
+            else if (model == 3) then
+            print *, 'model three'
+            v(i) = 0
+            else
+            v(i) = u(i) * viscosity
+            end if
+            end if
+            if (model < 0) stop 'no such model'
+            end do
+            end subroutine
+            subroutine checked(u, v)
+            real(8), contiguous, intent(in) :: u(:)
+            real(8), contiguous, intent(inout) :: v(:)
+            integer :: i
+            do i = 1, size(u)
+            if (u(i) < 0) call fail('A negative value.')
+            v(i) = sqrt(u(i))
+            end do
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,),
         Selection(("walls::stress", "walls::checked"), minimum_nests=0),
@@ -2730,34 +2790,37 @@ def test_nests_that_cannot_be_exported_are_tried_without_each_branch_that_scalar
     tmp_path,
 ):
     source = tmp_path / "laws.f90"
-    source.write_text("""module laws
-implicit none
-integer :: model = 1
-logical :: damped = .false.
-contains
-pure subroutine halved(v, u)
-real(8), intent(out) :: v
-real(8), intent(in) :: u
-v = u
-do while (v > 1)
-v = v / 2
-end do
-end subroutine
-subroutine apply(u, v)
-real(8), contiguous, intent(in) :: u(:)
-real(8), contiguous, intent(inout) :: v(:)
-integer :: i
-do i = 1, size(u)
-if (damped) v(i) = 0.5d0 * v(i)
-if (model == 2) then
-call halved(v(i), u(i))
-else
-v(i) = v(i) + 2 * u(i)
-end if
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module laws
+            implicit none
+            integer :: model = 1
+            logical :: damped = .false.
+            contains
+            pure subroutine halved(v, u)
+            real(8), intent(out) :: v
+            real(8), intent(in) :: u
+            v = u
+            do while (v > 1)
+            v = v / 2
+            end do
+            end subroutine
+            subroutine apply(u, v)
+            real(8), contiguous, intent(in) :: u(:)
+            real(8), contiguous, intent(inout) :: v(:)
+            integer :: i
+            do i = 1, size(u)
+            if (damped) v(i) = 0.5d0 * v(i)
+            if (model == 2) then
+            call halved(v(i), u(i))
+            else
+            v(i) = v(i) + 2 * u(i)
+            end if
+            end do
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject((source,), Selection(("laws::apply",)))
     prepared = prepare(
         project, tmp_path / "prepared", fortran=require_fortran()
@@ -2784,45 +2847,48 @@ def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermo
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"
-    source.write_text("""module sgs
-implicit none
-integer :: tn = 8
-contains
-subroutine model(u, nu, n)
-integer, intent(in) :: n
-real(8), contiguous, intent(in) :: u(0:,0:)
-real(8), contiguous, intent(inout) :: nu(:,:)
-real(8) :: a(2,2), b(2,2), aa
-integer :: i, j, bi, bj, ii, jj
-!$omp parallel do private(a,b,aa,i,j,bi,bj,ii,jj) collapse(2)
-do bj = 1, n, tn
-do bi = 1, n, tn
-do j = bj, min(bj+tn-1, n)
-do i = bi, min(bi+tn-1, n)
-a(1,1) = u(i+1,j) - u(i-1,j)
-a(2,1) = u(i,j+1) - u(i,j-1)
-a(1,2) = u(i+1,j+1) - u(i,j)
-a(2,2) = u(i,j) - u(i-1,j-1)
-do jj = 1, 2
-  do ii = 1, 2
-    b(ii,jj) = a(1,ii) * a(1,jj) + a(2,ii) * a(2,jj)
-  end do
-end do
-aa = 0
-do jj = 1, 2
-  do ii = 1, 2
-    aa = aa + a(ii,jj)**2
-  end do
-end do
-nu(i,j) = sqrt(max(b(1,1) * b(2,2) - b(1,2)**2, 0d0) / max(aa, 1d-30))
-end do
-end do
-end do
-end do
-!$omp end parallel do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module sgs
+            implicit none
+            integer :: tn = 8
+            contains
+            subroutine model(u, nu, n)
+            integer, intent(in) :: n
+            real(8), contiguous, intent(in) :: u(0:,0:)
+            real(8), contiguous, intent(inout) :: nu(:,:)
+            real(8) :: a(2,2), b(2,2), aa
+            integer :: i, j, bi, bj, ii, jj
+            !$omp parallel do private(a,b,aa,i,j,bi,bj,ii,jj) collapse(2)
+            do bj = 1, n, tn
+            do bi = 1, n, tn
+            do j = bj, min(bj+tn-1, n)
+            do i = bi, min(bi+tn-1, n)
+            a(1,1) = u(i+1,j) - u(i-1,j)
+            a(2,1) = u(i,j+1) - u(i,j-1)
+            a(1,2) = u(i+1,j+1) - u(i,j)
+            a(2,2) = u(i,j) - u(i-1,j-1)
+            do jj = 1, 2
+              do ii = 1, 2
+                b(ii,jj) = a(1,ii) * a(1,jj) + a(2,ii) * a(2,jj)
+              end do
+            end do
+            aa = 0
+            do jj = 1, 2
+              do ii = 1, 2
+                aa = aa + a(ii,jj)**2
+              end do
+            end do
+            nu(i,j) = sqrt(max(b(1,1) * b(2,2) - b(1,2)**2, 0d0) / max(aa, 1d-30))
+            end do
+            end do
+            end do
+            end do
+            !$omp end parallel do
+            end subroutine
+            end module
+            """)
+    )
     result = prepare(
         ResidentProject((source,), Selection(("sgs::model",))),
         tmp_path / "prepared",
@@ -2861,57 +2927,60 @@ end module
 
 def test_only_a_loop_in_which_entries_run_is_entered(tmp_path):
     source = tmp_path / "passes.f90"
-    source.write_text("""module passes
-implicit none
-real(8), allocatable :: w(:)
-contains
-subroutine step(a, n, s)
-real(8), contiguous, intent(inout) :: a(:)
-integer, intent(in) :: n
-real(8), intent(out) :: s
-integer :: i
-call relax(a)
-call smooth(a, n)
-call around(a, n)
-s = 0
-do i = 1, size(a)
-s = 0.5d0 * s + at(i, a)
-enddo
-end subroutine
-subroutine smooth(a, n)
-real(8), contiguous, intent(inout) :: a(:)
-integer, intent(in) :: n
-integer :: d, i
-do d = 1, n
-do i = 2, size(a)
-a(i) = a(i) + a(i-1)
-enddo
-a(1) = a(size(a))
-enddo
-end subroutine
-subroutine around(a, n)
-real(8), contiguous, intent(inout) :: a(:)
-integer, intent(in) :: n
-integer :: d
-do d = 1, n
-a(1) = a(size(a))
-call relax(a)
-enddo
-end subroutine
-real(8) function at(i, a)
-integer, intent(in) :: i
-real(8), contiguous, intent(in) :: a(:)
-at = a(i) * w(i)
-end function
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i) + w(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module passes
+            implicit none
+            real(8), allocatable :: w(:)
+            contains
+            subroutine step(a, n, s)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real(8), intent(out) :: s
+            integer :: i
+            call relax(a)
+            call smooth(a, n)
+            call around(a, n)
+            s = 0
+            do i = 1, size(a)
+            s = 0.5d0 * s + at(i, a)
+            enddo
+            end subroutine
+            subroutine smooth(a, n)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: d, i
+            do d = 1, n
+            do i = 2, size(a)
+            a(i) = a(i) + a(i-1)
+            enddo
+            a(1) = a(size(a))
+            enddo
+            end subroutine
+            subroutine around(a, n)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: d
+            do d = 1, n
+            a(1) = a(size(a))
+            call relax(a)
+            enddo
+            end subroutine
+            real(8) function at(i, a)
+            integer, intent(in) :: i
+            real(8), contiguous, intent(in) :: a(:)
+            at = a(i) * w(i)
+            end function
+            subroutine relax(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i) + w(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("passes::step", "passes::relax"))
     )
@@ -2983,26 +3052,29 @@ def test_moving_an_allocation_moves_what_is_kept_of_it_and_needs_no_values(
     tmp_path,
 ):
     source = tmp_path / "swaps.f90"
-    source.write_text("""module swaps
-implicit none
-real(8), allocatable :: now(:), next(:)
-contains
-subroutine step()
-integer :: i
-do i = 2, size(now) - 1
-next(i) = 0.5d0 * (now(i-1) + now(i+1))
-enddo
-call exchange(now, next)
-end subroutine
-subroutine exchange(a, b)
-real(8), allocatable, intent(inout) :: a(:), b(:)
-real(8), allocatable :: tmp(:)
-call move_alloc(a, tmp)
-call move_alloc(b, a)
-call move_alloc(from=tmp, to=b)
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module swaps
+            implicit none
+            real(8), allocatable :: now(:), next(:)
+            contains
+            subroutine step()
+            integer :: i
+            do i = 2, size(now) - 1
+            next(i) = 0.5d0 * (now(i-1) + now(i+1))
+            enddo
+            call exchange(now, next)
+            end subroutine
+            subroutine exchange(a, b)
+            real(8), allocatable, intent(inout) :: a(:), b(:)
+            real(8), allocatable :: tmp(:)
+            call move_alloc(a, tmp)
+            call move_alloc(b, a)
+            call move_alloc(from=tmp, to=b)
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject((source,), Selection(("swaps::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=require_fortran())
     text = (tmp_path / "prepared/sources/swaps.f90").read_text()
@@ -3033,28 +3105,31 @@ def test_the_cases_of_a_select_construct_are_looked_at_each_for_itself(
     tmp_path,
 ):
     source = tmp_path / "kinds.f90"
-    source.write_text("""module kinds
-implicit none
-integer :: mode = 0
-real(8), allocatable :: w(:)
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i) + w(i)
-enddo
-select case (mode + 1)
-case (1)
-a(1) = a(2)
-case (2)
-print *, a(1)
-case default
-mode = 0
-end select
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module kinds
+            implicit none
+            integer :: mode = 0
+            real(8), allocatable :: w(:)
+            contains
+            subroutine step(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i) + w(i)
+            enddo
+            select case (mode + 1)
+            case (1)
+            a(1) = a(2)
+            case (2)
+            print *, a(1)
+            case default
+            mode = 0
+            end select
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject((source,), Selection(("kinds::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=require_fortran())
     text = (tmp_path / "prepared/sources/kinds.f90").read_text()
@@ -3092,34 +3167,37 @@ def test_a_loop_through_a_table_or_through_the_fields_it_hands_on_is_run_by_the_
     tmp_path,
 ):
     source = tmp_path / "stages.f90"
-    source.write_text("""module stages
-implicit none
-real(8), parameter :: alpha(3) = [0.5d0, 0.25d0, 0.25d0]
-contains
-subroutine march(fields)
-real(8), contiguous, intent(inout) :: fields(:,:)
-integer :: l, s
-do l = 1, 3
-do s = 1, size(fields, 2)
-call start(fields(:, s), alpha(l))
-call relax(fields(:, s))
-enddo
-enddo
-end subroutine
-subroutine start(a, weight)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), intent(in) :: weight
-a(1) = weight * a(2)
-end subroutine
-subroutine relax(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i)
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module stages
+            implicit none
+            real(8), parameter :: alpha(3) = [0.5d0, 0.25d0, 0.25d0]
+            contains
+            subroutine march(fields)
+            real(8), contiguous, intent(inout) :: fields(:,:)
+            integer :: l, s
+            do l = 1, 3
+            do s = 1, size(fields, 2)
+            call start(fields(:, s), alpha(l))
+            call relax(fields(:, s))
+            enddo
+            enddo
+            end subroutine
+            subroutine start(a, weight)
+            real(8), contiguous, intent(inout) :: a(:)
+            real(8), intent(in) :: weight
+            a(1) = weight * a(2)
+            end subroutine
+            subroutine relax(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i)
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("stages::march", "stages::relax"))
     )
@@ -3155,26 +3233,29 @@ def test_the_conditions_of_a_construct_do_not_take_what_its_branches_use(
     tmp_path,
 ):
     source = tmp_path / "sides.f90"
-    source.write_text("""module sides
-implicit none
-integer, allocatable :: side(:)
-contains
-subroutine step(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-a(i) = 0.5d0 * a(i) + side(1)
-enddo
-if (side(1) == 1) then
-a(1) = a(2)
-else if (side(2) == 2) then
-a(1) = 0
-else
-print *, side(2)
-end if
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module sides
+            implicit none
+            integer, allocatable :: side(:)
+            contains
+            subroutine step(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            integer :: i
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i) + side(1)
+            enddo
+            if (side(1) == 1) then
+            a(1) = a(2)
+            else if (side(2) == 2) then
+            a(1) = 0
+            else
+            print *, side(2)
+            end if
+            end subroutine
+            end module
+            """)
+    )
     project = ResidentProject((source,), Selection(("sides::step",)))
     prepare(project, tmp_path / "prepared", fortran=require_fortran())
     text = (tmp_path / "prepared/sources/sides.f90").read_text()
@@ -3198,44 +3279,47 @@ def test_a_field_read_through_the_lists_of_a_table_is_brought_up_to_date(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
-    source.write_text("""module walls
-implicit none
-type point
-integer :: zk
-real(8) :: ustar
-end type
-type list
-type(point), pointer :: points(:) => null()
-end type
-type(point), allocatable, target :: lower(:), upper(:)
-type(list) :: faces(2)
-contains
-subroutine fluxes()
-integer :: k
-do k = 1, size(lower)
-lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
-enddo
-do k = 1, size(upper)
-upper(k)%ustar = 3 * upper(k)%ustar
-enddo
-end subroutine
-real(8) function mean() result(res)
-integer :: i, k, n
-res = 0
-n = 0
-if (.not. any(lower%zk == 1)) return
-do i = 1, 2
-do k = 1, size(faces(i)%points)
-if (faces(i)%points(k)%zk == 1) then
-res = res + faces(i)%points(k)%ustar
-n = n + 1
-endif
-enddo
-enddo
-res = res / max(n, 1)
-end function
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module walls
+            implicit none
+            type point
+            integer :: zk
+            real(8) :: ustar
+            end type
+            type list
+            type(point), pointer :: points(:) => null()
+            end type
+            type(point), allocatable, target :: lower(:), upper(:)
+            type(list) :: faces(2)
+            contains
+            subroutine fluxes()
+            integer :: k
+            do k = 1, size(lower)
+            lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
+            enddo
+            do k = 1, size(upper)
+            upper(k)%ustar = 3 * upper(k)%ustar
+            enddo
+            end subroutine
+            real(8) function mean() result(res)
+            integer :: i, k, n
+            res = 0
+            n = 0
+            if (.not. any(lower%zk == 1)) return
+            do i = 1, 2
+            do k = 1, size(faces(i)%points)
+            if (faces(i)%points(k)%zk == 1) then
+            res = res + faces(i)%points(k)%ustar
+            n = n + 1
+            endif
+            enddo
+            enddo
+            res = res / max(n, 1)
+            end function
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("walls::fluxes", "walls::mean"))
     )
@@ -3282,36 +3366,39 @@ def test_a_field_of_every_element_of_the_lists_of_a_table_is_brought_up_to_date(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
-    source.write_text("""module walls
-implicit none
-type point
-integer :: zk
-real(8) :: ustar
-end type
-type list
-type(point), pointer :: points(:) => null()
-end type
-type(point), allocatable, target :: lower(:)
-type(list) :: faces(2)
-contains
-subroutine fluxes()
-integer :: k
-do k = 1, size(lower)
-lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
-enddo
-end subroutine
-real(8) function mean() result(res)
-integer :: i, n
-res = 0
-n = 0
-do i = 1, 2
-n = n + count(faces(i)%points%zk == 1)
-res = res + sum(faces(i)%points%ustar, mask = (faces(i)%points%zk == 1))
-enddo
-res = res / max(n, 1)
-end function
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module walls
+            implicit none
+            type point
+            integer :: zk
+            real(8) :: ustar
+            end type
+            type list
+            type(point), pointer :: points(:) => null()
+            end type
+            type(point), allocatable, target :: lower(:)
+            type(list) :: faces(2)
+            contains
+            subroutine fluxes()
+            integer :: k
+            do k = 1, size(lower)
+            lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
+            enddo
+            end subroutine
+            real(8) function mean() result(res)
+            integer :: i, n
+            res = 0
+            n = 0
+            do i = 1, 2
+            n = n + count(faces(i)%points%zk == 1)
+            res = res + sum(faces(i)%points%ustar, mask = (faces(i)%points%zk == 1))
+            enddo
+            res = res / max(n, 1)
+            end function
+            end module
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("walls::fluxes", "walls::mean"))
     )
@@ -3331,32 +3418,33 @@ end module
 
 
 # An optional array that a nest reads only where an IF asks that it is there.
-GHOSTS = """module ghosts
-implicit none
-integer :: kind_of_side = 1
-contains
-subroutine bound(a, side, inflow)
-real(8), contiguous, intent(inout) :: a(0:,0:)
-real(8), intent(in) :: side
-real(8), contiguous, intent(in), optional :: inflow(0:)
-integer :: j
-if (present(inflow) .and. kind_of_side == 2) then
-do j = 1, ubound(a, 2) - 1
-a(0, j) = 2 * inflow(j) - a(1, j)
-end do
-else
-do j = 1, ubound(a, 2) - 1
-a(0, j) = 2 * side - a(1, j)
-end do
-end if
-if (kind_of_side == 3) then
-do j = 1, ubound(a, 2) - 1
-a(0, j) = inflow(j)
-end do
-end if
-end subroutine
-end module
-"""
+GHOSTS = dedent("""\
+    module ghosts
+    implicit none
+    integer :: kind_of_side = 1
+    contains
+    subroutine bound(a, side, inflow)
+    real(8), contiguous, intent(inout) :: a(0:,0:)
+    real(8), intent(in) :: side
+    real(8), contiguous, intent(in), optional :: inflow(0:)
+    integer :: j
+    if (present(inflow) .and. kind_of_side == 2) then
+    do j = 1, ubound(a, 2) - 1
+    a(0, j) = 2 * inflow(j) - a(1, j)
+    end do
+    else
+    do j = 1, ubound(a, 2) - 1
+    a(0, j) = 2 * side - a(1, j)
+    end do
+    end if
+    if (kind_of_side == 3) then
+    do j = 1, ubound(a, 2) - 1
+    a(0, j) = inflow(j)
+    end do
+    end if
+    end subroutine
+    end module
+    """)
 
 
 def test_an_optional_array_is_an_entrys_where_an_if_around_the_nest_asks_that_it_is_present(

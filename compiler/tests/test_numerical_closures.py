@@ -1,5 +1,7 @@
 """Bounded numerical helper closures lower into the existing scalar IR."""
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.analysis import build_execution_plan
@@ -26,42 +28,42 @@ end module
     return path
 
 
-CLOSURE = """
-subroutine advance(a,b,n,shift)
-real(8),intent(in)::a(:),shift
-real(8),intent(out)::b(:)
-integer,intent(in)::n
-integer::i
-real(8)::p(-1:1,2),q
-do i=1,n
-call tensor(p,i)
-call measure(q,p)
-b(i)=q
-enddo
-contains
-pure subroutine tensor(g,k)
-real(8),intent(out)::g(0:2,2)
-integer,intent(in)::k
-g(0,1)=a(k)+shift
-g(1,1)=a(k)-shift
-g(2,1)=a(k)*shift
-g(0,2)=2.0_8
-g(1,2)=3.0_8
-g(2,2)=4.0_8
-end subroutine
-pure subroutine measure(value,g)
-real(8),intent(out)::value
-real(8),intent(in)::g(-1:1,2)
-real(8),parameter::factor=1.0_8/2
-value=dot_product(g(:,1),g(:,2))*factor+determinant(g)
-end subroutine
-pure function determinant(g) result(value)
-real(8),intent(in)::g(3,2)
-real(8)::value
-value=g(1,1)**2-g(2,1)*g(3,1)
-end function
-end subroutine
-"""
+CLOSURE = dedent("""
+    subroutine advance(a,b,n,shift)
+    real(8),intent(in)::a(:),shift
+    real(8),intent(out)::b(:)
+    integer,intent(in)::n
+    integer::i
+    real(8)::p(-1:1,2),q
+    do i=1,n
+    call tensor(p,i)
+    call measure(q,p)
+    b(i)=q
+    enddo
+    contains
+    pure subroutine tensor(g,k)
+    real(8),intent(out)::g(0:2,2)
+    integer,intent(in)::k
+    g(0,1)=a(k)+shift
+    g(1,1)=a(k)-shift
+    g(2,1)=a(k)*shift
+    g(0,2)=2.0_8
+    g(1,2)=3.0_8
+    g(2,2)=4.0_8
+    end subroutine
+    pure subroutine measure(value,g)
+    real(8),intent(out)::value
+    real(8),intent(in)::g(-1:1,2)
+    real(8),parameter::factor=1.0_8/2
+    value=dot_product(g(:,1),g(:,2))*factor+determinant(g)
+    end subroutine
+    pure function determinant(g) result(value)
+    real(8),intent(in)::g(3,2)
+    real(8)::value
+    value=g(1,1)**2-g(2,1)*g(3,1)
+    end function
+    end subroutine
+    """)
 
 
 def test_internal_closure_private_arrays_and_dummy_argument_rebasing(tmp_path):
@@ -91,20 +93,20 @@ def test_pure_module_functions_return_values_and_scalar_expression_actual_argume
 ):
     path = write_source(
         tmp_path,
-        """
-pure real(8) function square(x)
-real(8),intent(in)::x
-square=x*x
-end function
-subroutine advance(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-a(i)=square(a(i)+1.0_8)+square(a(i)-1.0_8)
-enddo
-end subroutine
-""",
+        dedent("""
+            pure real(8) function square(x)
+            real(8),intent(in)::x
+            square=x*x
+            end function
+            subroutine advance(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            do i=1,n
+            a(i)=square(a(i)+1.0_8)+square(a(i)-1.0_8)
+            enddo
+            end subroutine
+            """),
     )
     function = lower_file(path, "advance")
     assert len(build_execution_plan(function).regions) == 1
@@ -120,22 +122,22 @@ end subroutine
 def test_function_preludes_remain_inside_protected_else_branch(tmp_path):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-if(n<0)then
-a(1)=0.0_8
-else if(positive(a(1)))then
-a(1)=1.0_8
-endif
-contains
-pure logical function positive(x)
-real(8),intent(in)::x
-positive=x>0.0_8
-end function
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            if(n<0)then
+            a(1)=0.0_8
+            else if(positive(a(1)))then
+            a(1)=1.0_8
+            endif
+            contains
+            pure logical function positive(x)
+            real(8),intent(in)::x
+            positive=x>0.0_8
+            end function
+            end subroutine
+            """),
     )
     function = lower_file(path, "advance")
     (outer,) = function.body.statements
@@ -150,21 +152,21 @@ def test_negative_private_bounds_inquiries_and_strided_vector_sections(
 ):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a,n)
-real(8),intent(out)::a(:)
-integer,intent(in)::n
-integer::i
-real(8)::g(-2:1)
-do i=1,n
-g(-2)=1.0_8
-g(-1)=2.0_8
-g(0)=3.0_8
-g(1)=4.0_8
-a(i)=dot_product(g(-2:1:2),g(1:-2:-2))+lbound(g,1)+ubound(g,1)+size(g)
-enddo
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a,n)
+            real(8),intent(out)::a(:)
+            integer,intent(in)::n
+            integer::i
+            real(8)::g(-2:1)
+            do i=1,n
+            g(-2)=1.0_8
+            g(-1)=2.0_8
+            g(0)=3.0_8
+            g(1)=4.0_8
+            a(i)=dot_product(g(-2:1:2),g(1:-2:-2))+lbound(g,1)+ubound(g,1)+size(g)
+            enddo
+            end subroutine
+            """),
     )
     function = lower_file(path, "advance")
     value = function.body.statements[0].body.statements[-1].value
@@ -221,25 +223,25 @@ def test_unsafe_or_unproved_helper_closures_are_rejected(
 def test_pure_writable_arguments_cannot_alias(tmp_path):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a,n)
-real(8),intent(out)::a(:)
-integer,intent(in)::n
-integer::i
-real(8)::t
-do i=1,n
-t=1.0_8
-call mutate(t,t)
-a(i)=t
-enddo
-contains
-pure subroutine mutate(x,y)
-real(8),intent(inout)::x,y
-x=y+1.0_8
-y=x+1.0_8
-end subroutine
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a,n)
+            real(8),intent(out)::a(:)
+            integer,intent(in)::n
+            integer::i
+            real(8)::t
+            do i=1,n
+            t=1.0_8
+            call mutate(t,t)
+            a(i)=t
+            enddo
+            contains
+            pure subroutine mutate(x,y)
+            real(8),intent(inout)::x,y
+            x=y+1.0_8
+            y=x+1.0_8
+            end subroutine
+            end subroutine
+            """),
     )
     with pytest.raises(CompilationError, match="overlapping writable storage"):
         lower_file(path, "advance")
@@ -248,13 +250,13 @@ end subroutine
 def test_private_array_budget_is_bounded(tmp_path):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a)
-real(8),intent(out)::a(:)
-real(8)::huge(257)
-a(1)=0.0_8
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a)
+            real(8),intent(out)::a(:)
+            real(8)::huge(257)
+            a(1)=0.0_8
+            end subroutine
+            """),
     )
     with pytest.raises(CompilationError, match="256-element"):
         lower_file(path, "advance")
@@ -263,22 +265,22 @@ end subroutine
 def test_bounded_private_index_loops_scalarize_in_fortran_order(tmp_path):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a,n)
-real(8),intent(out)::a(:)
-integer,intent(in)::n
-integer::i,j,k
-real(8)::g(-1:1,2)
-do i=1,n
-do k=2,1,-1
-do j=-1,1
-g(j,k)=real(j+3*k,8)
-enddo
-enddo
-a(i)=dot_product(g(:,1),g(:,2))+j+k
-enddo
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a,n)
+            real(8),intent(out)::a(:)
+            integer,intent(in)::n
+            integer::i,j,k
+            real(8)::g(-1:1,2)
+            do i=1,n
+            do k=2,1,-1
+            do j=-1,1
+            g(j,k)=real(j+3*k,8)
+            enddo
+            enddo
+            a(i)=dot_product(g(:,1),g(:,2))+j+k
+            enddo
+            end subroutine
+            """),
     )
     function = lower_file(path, "advance")
     (loop,) = function.body.statements
@@ -291,13 +293,13 @@ end subroutine
 def test_empty_private_vector_dot_product_is_zero(tmp_path):
     path = write_source(
         tmp_path,
-        """
-subroutine advance(a)
-real(8),intent(out)::a(:)
-real(8)::empty(-2:-3)
-a(1)=dot_product(empty,empty)+lbound(empty,1)+ubound(empty,1)+size(empty)
-end subroutine
-""",
+        dedent("""
+            subroutine advance(a)
+            real(8),intent(out)::a(:)
+            real(8)::empty(-2:-3)
+            a(1)=dot_product(empty,empty)+lbound(empty,1)+ubound(empty,1)+size(empty)
+            end subroutine
+            """),
     )
     function = lower_file(path, "advance")
     value = function.body.statements[0].value
@@ -305,70 +307,70 @@ end subroutine
     build_execution_plan(function)
 
 
-SPECTRAL = """
-subroutine advance(a,b,n)
-real(WP),intent(in)::a(:,:)
-real(WP),intent(out)::b(:,:)
-integer,intent(in)::n
-integer::i
-real(WP)::g(-1:1,-1:1),x,y,z,d
-do i=1,n
-call gradient(g,i)
-call spectrum(x,y,z,g)
-d=z*(x-y)*(y-z)/(x*x)
-b(1,i)=x
-b(2,i)=y
-b(3,i)=z
-b(4,i)=max(0.0_WP,d)
-enddo
-contains
-pure subroutine gradient(g,k)
-real(WP),intent(out)::g(0:2,0:2)
-integer,intent(in)::k
-g(0,0)=a(1,k)
-g(1,0)=a(2,k)
-g(2,0)=a(3,k)
-g(0,1)=a(4,k)
-g(1,1)=a(5,k)
-g(2,1)=a(6,k)
-g(0,2)=a(7,k)
-g(1,2)=a(8,k)
-g(2,2)=a(9,k)
-end subroutine
-pure subroutine spectrum(x,y,z,t)
-real(WP),intent(out)::x,y,z
-real(WP),intent(in)::t(3,3)
-real(WP)::h(-1:1,-1:1),trace,trace2,c1,c2,c3,p,q,angle,c
-real(WP),parameter::pi=3.1415926535897932384626433832795_WP
-h(-1,-1)=dot_product(t(:,1),t(:,1))
-h(-1,0)=dot_product(t(:,1),t(:,2))
-h(-1,1)=dot_product(t(:,1),t(:,3))
-h(0,-1)=h(-1,0)
-h(0,0)=dot_product(t(:,2),t(:,2))
-h(0,1)=dot_product(t(:,2),t(:,3))
-h(1,-1)=h(-1,1)
-h(1,0)=h(0,1)
-h(1,1)=dot_product(t(:,3),t(:,3))
-trace=h(-1,-1)+h(0,0)+h(1,1)
-trace2=dot_product(h(:,-1),h(:,-1))+dot_product(h(:,0),h(:,0))+dot_product(h(:,1),h(:,1))
-c1=trace
-c2=(trace**2-trace2)/2
-c3=det(h)
-p=max((c1**2)/9-c2/3,0.0_WP)
-q=(c1**3)/27-c1*c2/6+c3/2
-c=q/sqrt(p**3)
-c=max(-1.0_WP,min(1.0_WP,c))
-angle=acos(c)/3
-c=2*sqrt(p)
-x=sqrt(c1/3+c*cos(angle))
-y=sqrt(max(c1/3-c*cos(pi/3+angle),0.0_WP))
-z=sqrt(max(c1/3-c*cos(pi/3-angle),0.0_WP))
-end subroutine
-pure function det(t) result(value)
-real(WP),intent(in)::t(3,3)
-real(WP)::value
-value=t(1,1)*t(2,2)*t(3,3)-t(1,1)*t(2,3)*t(3,2)-t(1,2)*t(2,1)*t(3,3)&
-      +t(1,2)*t(2,3)*t(3,1)+t(1,3)*t(2,1)*t(3,2)-t(1,3)*t(2,2)*t(3,1)
-end function
-end subroutine
-"""
+SPECTRAL = dedent("""
+    subroutine advance(a,b,n)
+    real(WP),intent(in)::a(:,:)
+    real(WP),intent(out)::b(:,:)
+    integer,intent(in)::n
+    integer::i
+    real(WP)::g(-1:1,-1:1),x,y,z,d
+    do i=1,n
+    call gradient(g,i)
+    call spectrum(x,y,z,g)
+    d=z*(x-y)*(y-z)/(x*x)
+    b(1,i)=x
+    b(2,i)=y
+    b(3,i)=z
+    b(4,i)=max(0.0_WP,d)
+    enddo
+    contains
+    pure subroutine gradient(g,k)
+    real(WP),intent(out)::g(0:2,0:2)
+    integer,intent(in)::k
+    g(0,0)=a(1,k)
+    g(1,0)=a(2,k)
+    g(2,0)=a(3,k)
+    g(0,1)=a(4,k)
+    g(1,1)=a(5,k)
+    g(2,1)=a(6,k)
+    g(0,2)=a(7,k)
+    g(1,2)=a(8,k)
+    g(2,2)=a(9,k)
+    end subroutine
+    pure subroutine spectrum(x,y,z,t)
+    real(WP),intent(out)::x,y,z
+    real(WP),intent(in)::t(3,3)
+    real(WP)::h(-1:1,-1:1),trace,trace2,c1,c2,c3,p,q,angle,c
+    real(WP),parameter::pi=3.1415926535897932384626433832795_WP
+    h(-1,-1)=dot_product(t(:,1),t(:,1))
+    h(-1,0)=dot_product(t(:,1),t(:,2))
+    h(-1,1)=dot_product(t(:,1),t(:,3))
+    h(0,-1)=h(-1,0)
+    h(0,0)=dot_product(t(:,2),t(:,2))
+    h(0,1)=dot_product(t(:,2),t(:,3))
+    h(1,-1)=h(-1,1)
+    h(1,0)=h(0,1)
+    h(1,1)=dot_product(t(:,3),t(:,3))
+    trace=h(-1,-1)+h(0,0)+h(1,1)
+    trace2=dot_product(h(:,-1),h(:,-1))+dot_product(h(:,0),h(:,0))+dot_product(h(:,1),h(:,1))
+    c1=trace
+    c2=(trace**2-trace2)/2
+    c3=det(h)
+    p=max((c1**2)/9-c2/3,0.0_WP)
+    q=(c1**3)/27-c1*c2/6+c3/2
+    c=q/sqrt(p**3)
+    c=max(-1.0_WP,min(1.0_WP,c))
+    angle=acos(c)/3
+    c=2*sqrt(p)
+    x=sqrt(c1/3+c*cos(angle))
+    y=sqrt(max(c1/3-c*cos(pi/3+angle),0.0_WP))
+    z=sqrt(max(c1/3-c*cos(pi/3-angle),0.0_WP))
+    end subroutine
+    pure function det(t) result(value)
+    real(WP),intent(in)::t(3,3)
+    real(WP)::value
+    value=t(1,1)*t(2,2)*t(3,3)-t(1,1)*t(2,3)*t(3,2)-t(1,2)*t(2,1)*t(3,3)&
+          +t(1,2)*t(2,3)*t(3,1)+t(1,3)*t(2,1)*t(3,2)-t(1,3)*t(2,2)*t(3,1)
+    end function
+    end subroutine
+    """)
