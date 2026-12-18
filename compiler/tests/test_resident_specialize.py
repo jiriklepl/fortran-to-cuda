@@ -183,10 +183,6 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         # module that passes its names on.
         "use outside",
         "use passing",
-        # So may an intrinsic module: the standard's names, and the
-        # compiler's own.
-        "use iso_fortran_env",
-        "use ieee_exceptions",
         # An included file may declare any name, and in a module make any name
         # public.
         "include 'names.inc'",
@@ -212,17 +208,37 @@ end module
         fold_step(modules + config)
 
 
-def test_a_use_statement_with_intrinsic_uses_no_module_that_a_source_holds():
-    # The intrinsic module, not this one, may bring any name.
+@pytest.mark.parametrize(
+    "statement",
+    ["use iso_fortran_env", "use ieee_exceptions", "use iso_c_binding"],
+)
+def test_intrinsic_module_brings_only_its_own_names(statement):
+    # `flag` is no name of an intrinsic module.
+    config = write_config("integer, parameter :: flag = 2", statement)
+    assert fold_step(config).endswith("then\n      v = 2\n")
+
+
+def test_name_of_intrinsic_module_hides_outer_constant():
+    # `int32` is a name of `iso_fortran_env`.
+    config = write_config(
+        "integer, parameter :: int32 = 1", "use iso_fortran_env"
+    ).replace("mode == flag", "mode == int32")
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(config)
+
+
+def test_use_statement_with_intrinsic_uses_no_module_that_source_holds():
+    # The intrinsic module, not this one, would bring `int32`.
     environment = """module iso_fortran_env
-  integer, parameter :: flag = 1
+  integer, parameter :: flag = 1, int32 = 1
 end module
 """
     config = write_config(
         "integer, parameter :: flag = 2", "use, intrinsic :: iso_fortran_env"
     )
+    assert fold_step(environment + config).endswith("then\n      v = 2\n")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        fold_step(environment + config)
+        fold_step(environment + config.replace("mode == flag", "mode == int32"))
 
 
 @pytest.mark.parametrize(

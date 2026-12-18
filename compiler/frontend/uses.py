@@ -26,12 +26,30 @@ def is_intrinsic_module(module: str, nature: str) -> bool:
 
     It does where it names one of ``INTRINSIC_MODULES`` and does not say
     NON_INTRINSIC; ``nature`` is that of ``UseStatement``.
-    Such a module may bring any name: those that the standard fixes, and the
-    compiler's own.
+    Such a module brings the names that the standard fixes, and the
+    compiler's own (see ``may_bring_intrinsic_name``).
     None of them is a variable, and its functions and operators are pure.
     Another intrinsic module, such as ``omp_lib``, promises neither.
     """
     return module in INTRINSIC_MODULES and nature != "non_intrinsic"
+
+
+def may_bring_intrinsic_name(module: str, name: str) -> bool:
+    """
+    Tell whether one of ``INTRINSIC_MODULES`` may bring the lower-case
+    ``name``.
+
+    It may bring a name that the standard gives it, and one of the
+    compiler's own, which begins as the standard's names of the module do:
+    ``c_float128`` of ``iso_c_binding``, or ``ieee_`` names of the IEEE
+    modules.
+    ``iso_fortran_env`` brings the names of ``ISO_FORTRAN_ENV_NAMES``.
+    """
+    if module == "iso_fortran_env":
+        return name in ISO_FORTRAN_ENV_NAMES
+    if module == "iso_c_binding":
+        return name.startswith("c_") or name == "f_c_string"
+    return name.startswith("ieee_")
 
 
 def may_mean_source(nature: str) -> bool:
@@ -44,6 +62,55 @@ def may_mean_source(nature: str) -> bool:
     """
     return nature != "intrinsic"
 
+
+# The public names of the intrinsic module ``iso_fortran_env`` (Fortran 2023,
+# 16.10.2).
+ISO_FORTRAN_ENV_NAMES = frozenset(
+    {
+        "atomic_int_kind",
+        "atomic_logical_kind",
+        "character_kinds",
+        "character_storage_size",
+        "compiler_options",
+        "compiler_version",
+        "current_team",
+        "error_unit",
+        "event_type",
+        "file_storage_size",
+        "initial_team",
+        "input_unit",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "integer_kinds",
+        "iostat_end",
+        "iostat_eor",
+        "iostat_inquire_internal_unit",
+        "lock_type",
+        "logical8",
+        "logical16",
+        "logical32",
+        "logical64",
+        "logical_kinds",
+        "notify_type",
+        "numeric_storage_size",
+        "output_unit",
+        "parent_team",
+        "real16",
+        "real32",
+        "real64",
+        "real128",
+        "real_kinds",
+        "stat_failed_image",
+        "stat_locked",
+        "stat_locked_other_image",
+        "stat_stopped_image",
+        "stat_unlocked",
+        "stat_unlocked_failed_image",
+        "team_type",
+    }
+)
 
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
 # 17.11), which a USE of a module brings.
