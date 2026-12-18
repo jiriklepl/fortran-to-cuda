@@ -775,7 +775,11 @@ def _specialize_procedures(
         sources.update(
             original,
             specialize(
-                sources.texts[original], names, assumption.conditions, constants
+                sources.texts[original],
+                names,
+                assumption.conditions,
+                constants,
+                sources.list_others(original),
             ),
         )
 

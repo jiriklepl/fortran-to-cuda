@@ -32,10 +32,20 @@ from compiler.frontend.syntax import (
     kind_of,
     parse_alone,
     parse_fortran,
+    read_argument_list,
     read_item_span,
+    read_keyword_argument,
+    read_pointer_target,
     walk_ancestors,
 )
-from compiler.resident.associations import list_changed_names, list_given_names
+from compiler.resident.associations import (
+    ChangedReference,
+    Scopes,
+    calls_function,
+    list_changed_names,
+    list_changed_references,
+    list_given_names,
+)
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -44,9 +54,17 @@ from compiler.resident.editing import (
     shares_lines,
 )
 from compiler.resident.named_constants import IntegerConstants
+from compiler.resident.names import (
+    DEFINED_OPERATIONS,
+    Modules,
+    Names,
+    list_path_parts,
+    read_path,
+)
 from compiler.resident.procedures import (
     LOOP,
     collapse_blanks,
+    list_names_in,
     list_procedures,
     normalize,
 )
@@ -161,6 +179,10 @@ class Conditions(Decider):
         # The names in what the conditions test, in lower case.
         self.names: set[str] = set()
 
+        # The variable paths in what the conditions test, each in lower case:
+        # ``["cfg", "mode"]`` for ``cfg%mode``.
+        self.paths: list[list[str]] = []
+
         # The value of each LOGICAL variable that a condition states or negates.
         self.truths: dict[str, bool] = {}
 
@@ -179,6 +201,7 @@ class Conditions(Decider):
                     str(name).lower()
                     for name in walk(variable, Fortran2003.Name)
                 }
+                self.paths += _collect_tested_paths(variable)
                 continue
 
             relation = (
@@ -212,6 +235,7 @@ class Conditions(Decider):
                 str(name).lower()
                 for name in walk(node.items[0], Fortran2003.Name)
             }
+            self.paths += _collect_tested_paths(node.items[0])
 
     def _decide_from_bounds(
         self, key: str, relation: str, value: int
@@ -578,6 +602,7 @@ def specialize(
     procedures: Iterable[str],
     conditions: Sequence[str],
     constants: IntegerConstants,
+    sources: Sequence[str] = (),
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case
@@ -589,20 +614,27 @@ def specialize(
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a routine reads
-    those that it sees. An IF branch is folded when the conditions decide it. A
-    routine tests the conditions once at entry and runs the original body when
-    they do not hold, so nothing it calls may change what they test: that is not
-    checked where a callee reaches a tested variable as a module variable.
+    those that it sees. ``sources`` are the texts of the project's other
+    sources, used to resolve cross-module arrays and TARGET, POINTER and
+    EQUIVALENCE declarations. An IF branch is folded when the conditions decide
+    it. A routine tests the conditions once at entry and runs the original body
+    when they do not hold, so nothing it calls may change what they test: that
+    is not checked where a callee reaches a tested variable as a module
+    variable or through COMMON.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
-    ``associations.list_changed_names``) or gives its name to an index or to
-    an associate name of another variable, or when its body cannot be written
-    twice.
+    ``associations.list_changed_names``), passes it or an active associate
+    alias to a function reference or defined operation (see
+    ``associations.calls_function``), targets it with a pointer assignment,
+    changes a variable that may alias it through TARGET, POINTER or
+    EQUIVALENCE, or gives its name to an index or to an associate name of
+    another variable, or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
+    modules = Modules(text, sources)
     lines = text.splitlines(keepends=True)
     edits: list[Edit] = []
     for name in procedures:
@@ -612,10 +644,182 @@ def specialize(
 
         known = Conditions(conditions, constants.find_values(scope))
         edits.append(
-            _specialize_procedure(scope.node, name, lines, conditions, known)
+            _specialize_procedure(
+                scope.node,
+                name,
+                lines,
+                conditions,
+                known,
+                Scopes(scope, Names(scope, modules)),
+            )
         )
 
     return "".join(apply_edits(lines, edits, ties_by_text=True))
+
+
+# AST kinds of variable references that may designate storage.
+_REFERENCE_KINDS = frozenset({"Name", "Part_Ref", "Data_Ref", "Substring"})
+
+
+class _Aliasing(NamedTuple):
+    """Whether any tested variable is a TARGET, a POINTER, or in EQUIVALENCE."""
+
+    target: bool
+    pointer: bool
+    equivalence: bool
+
+
+def _collect_tested_paths(node: Base) -> list[list[str]]:
+    """
+    Collect the variable paths that a tested expression reads:
+    ``[["cfg", "mode"]]`` for ``cfg%mode``, ``[["bc"], ["west"]]`` for
+    ``bc(west)``.
+    """
+    kind = kind_of(node)
+    if kind == "Data_Ref":
+        path = read_path(node)
+        nested = [
+            sub
+            for part in node.items
+            if kind_of(part) == "Part_Ref"
+            for sub in _collect_tested_paths(part.items[1])
+        ]
+        return ([path] if path is not None else []) + nested
+    if kind == "Part_Ref":
+        path = read_path(node)
+        return ([path] if path is not None else []) + _collect_tested_paths(
+            node.items[1]
+        )
+    if kind == "Name":
+        return [[str(node).lower()]]
+    children = getattr(node, "items", None)
+    if children is None:
+        children = getattr(node, "content", ())
+    if isinstance(children, str):
+        return []
+    return [
+        path
+        for child in children
+        if child is not None and not isinstance(child, str)
+        for path in _collect_tested_paths(child)
+    ]
+
+
+def _read_tested_aliasing(
+    paths: Iterable[Sequence[str]], names: Names
+) -> _Aliasing:
+    """
+    Tell whether any tested variable has the TARGET or POINTER attribute or
+    appears in an EQUIVALENCE statement.
+    """
+    has_target = False
+    has_pointer = False
+    has_equivalence = False
+    for path in paths:
+        found = names.find_named(path[0])
+        if found is None:
+            continue
+
+        has_target = has_target or found.is_target
+        has_pointer = has_pointer or found.is_pointer
+        has_equivalence = has_equivalence or found.is_equivalenced
+        if len(path) > 1 and found.located is not None:
+            for end in range(1, len(path)):
+                component = names.find_component_of(found, path[1 : end + 1])
+                if component is not None:
+                    has_pointer = has_pointer or component.is_pointer
+                    has_target = has_target or component.is_target
+    return _Aliasing(has_target, has_pointer, has_equivalence)
+
+
+def _list_call_argument_references(expr: Base) -> list[ChangedReference]:
+    """
+    List the variable references passed to a function reference or defined
+    operation ``expr``.
+    """
+    kind = kind_of(expr)
+    if kind in DEFINED_OPERATIONS:
+        return [
+            ChangedReference(item, True)
+            for item in expr.items
+            if isinstance(item, Base) and kind_of(item) in _REFERENCE_KINDS
+        ]
+
+    found: list[ChangedReference] = []
+    if kind == "Data_Ref":
+        parts = list_path_parts(expr)
+        if kind_of(parts[0]) != "Part_Ref":
+            found.append(ChangedReference(parts[0], True))
+        call_nodes = [part for part in parts if kind_of(part) == "Part_Ref"]
+    else:
+        call_nodes = [expr]
+
+    for call in call_nodes:
+        listed = read_argument_list(call)
+        if listed is None:
+            continue
+
+        arguments = getattr(listed, "items", (listed,))
+        for argument in arguments:
+            keyword = read_keyword_argument(argument)
+            value = argument if keyword is None else keyword.value
+            if isinstance(value, Base) and kind_of(value) in _REFERENCE_KINDS:
+                found.append(ChangedReference(value, True))
+    return found
+
+
+def _may_alias_tested(
+    statement: Base,
+    calls: Sequence[Base],
+    aliasing: _Aliasing,
+    scopes: Scopes,
+) -> bool:
+    """
+    Tell whether ``statement`` may change a tested variable through pre-existing
+    TARGET, POINTER or EQUIVALENCE aliasing.
+    """
+    if not (aliasing.target or aliasing.pointer or aliasing.equivalence):
+        return False
+
+    references = [
+        *list_changed_references(statement),
+        *(
+            ref
+            for call in calls
+            for ref in _list_call_argument_references(call)
+        ),
+    ]
+    for ref in references:
+        if (aliasing.target or aliasing.pointer) and (
+            scopes.may_alias_pointer(ref.node, ref.node)
+            or (
+                ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node)
+            )
+        ):
+            return True
+        if aliasing.pointer and scopes.may_alias_target(ref.node, ref.node):
+            return True
+        if aliasing.equivalence and scopes.may_alias_equivalenced(
+            ref.node, ref.node
+        ):
+            return True
+    return False
+
+
+def _list_targeted_names(statement: Base) -> set[str]:
+    """
+    List the lower-case base names that pointer assignments in ``statement``
+    target: ``mode`` for ``p => mode`` or ``p => mode(1)``.
+    """
+    targeted: set[str] = set()
+    for item in walk(statement, Fortran2003.Pointer_Assignment_Stmt):
+        target = read_pointer_target(item)
+        path = read_path(target)
+        if path is not None:
+            targeted.add(path[0])
+        elif kind_of(target) == "Substring":
+            targeted.update(list_names_in(target.items[0]))
+    return targeted
 
 
 def _specialize_procedure(
@@ -624,6 +828,7 @@ def _specialize_procedure(
     lines: Sequence[str],
     conditions: Iterable[str],
     known: Conditions,
+    scopes: Scopes,
 ) -> Edit:
     """
     Give one routine its specialization for the case that ``known`` holds.
@@ -635,6 +840,8 @@ def _specialize_procedure(
     execution = find_part(procedure, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
+
+    aliasing = _read_tested_aliasing(known.paths, scopes.names)
 
     # Each associate name of a tested variable, with the construct in which it
     # is that variable under another name.
@@ -664,7 +871,21 @@ def _specialize_procedure(
         }
         given = list_given_names(node)
         hiding = {item.name for item in given if not item.whole}
-        if (list_changed_names(node) | hiding) & tested:
+        calls = [
+            expr for expr in walk(node) if calls_function(expr, expr, scopes)
+        ]
+        called = {
+            called_name for expr in calls for called_name in list_names_in(expr)
+        }
+        if (
+            (
+                list_changed_names(node)
+                | _list_targeted_names(node)
+                | called
+                | hiding
+            )
+            & tested
+        ) or _may_alias_tested(node, calls, aliasing, scopes):
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
                 + collapse_blanks(node)
