@@ -1,5 +1,7 @@
 """Procedures outside modules are selected under prefixes of their own."""
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
@@ -19,25 +21,28 @@ pytestmark = pytest.mark.skipif(
 
 def test_an_external_procedure_is_prepared_like_a_module_procedure(tmp_path):
     source = tmp_path / "legacy.f90"
-    source.write_text("""subroutine relax(a, b, n, total)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-real(8), intent(in) :: b(n)
-real(8), intent(out) :: total
-integer :: i
-!$omp parallel do
-do i = 2, n - 1
-  a(i) = 0.5d0 * (b(i-1) + b(i+1))
-end do
-!$omp end parallel do
-total = 0
-!$omp parallel do reduction(+: total)
-do i = 1, n
-  total = total + a(i)
-end do
-!$omp end parallel do
-end subroutine
-""")
+    source.write_text(
+        dedent("""\
+            subroutine relax(a, b, n, total)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n)
+            real(8), intent(in) :: b(n)
+            real(8), intent(out) :: total
+            integer :: i
+            !$omp parallel do
+            do i = 2, n - 1
+              a(i) = 0.5d0 * (b(i-1) + b(i+1))
+            end do
+            !$omp end parallel do
+            total = 0
+            !$omp parallel do reduction(+: total)
+            do i = 1, n
+              total = total + a(i)
+            end do
+            !$omp end parallel do
+            end subroutine
+            """)
+    )
     project = ResidentProject(
         (source,), Selection(("$external::relax",), minimum_nests=4)
     )
@@ -57,34 +62,35 @@ end subroutine
 
 
 def test_the_passes_find_external_procedures_and_named_main_programs():
-    source = """program drive
-  implicit none
-  real(8) :: a(10), total
-  integer :: i
-  a = 1
-  total = 0
-  !$fort reduction(+: total)
-  do i = 1, 10
-    total = total + a(i)
-  end do
-  print *, total
-contains
-  subroutine inside()
-    do i = 1, 10
-      total = max(total, a(i))
-    end do
-  end subroutine
-end program
-subroutine apart(a, n, top)
-  integer, intent(in) :: n
-  real(8), intent(in) :: a(n)
-  real(8), intent(inout) :: top
-  integer :: i
-  do i = 1, n
-    top = max(top, a(i))
-  end do
-end subroutine
-"""
+    source = dedent("""\
+        program drive
+          implicit none
+          real(8) :: a(10), total
+          integer :: i
+          a = 1
+          total = 0
+          !$fort reduction(+: total)
+          do i = 1, 10
+            total = total + a(i)
+          end do
+          print *, total
+        contains
+          subroutine inside()
+            do i = 1, 10
+              total = max(total, a(i))
+            end do
+          end subroutine
+        end program
+        subroutine apart(a, n, top)
+          integer, intent(in) :: n
+          real(8), intent(in) :: a(n)
+          real(8), intent(inout) :: top
+          integer :: i
+          do i = 1, n
+            top = max(top, a(i))
+          end do
+        end subroutine
+        """)
 
     def list_procedures_found(*patterns):
         return [
@@ -159,33 +165,36 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
 
 def test_a_call_in_a_main_program_finds_its_procedure(tmp_path):
     source = tmp_path / "drive.f90"
-    source.write_text("""module helpers
-contains
-subroutine show(a, n)
-integer, intent(in) :: n
-real(8), intent(in) :: a(n)
-print *, sum(a)
-end subroutine
-end module
-program drive
-use helpers
-implicit none
-integer, parameter :: n = 100
-real(8) :: a(n), b(n)
-integer :: i, step
-a = 1
-b = 0
-do step = 1, 3
-  do i = 2, n - 1
-    b(i) = 0.5d0 * (a(i-1) + a(i+1))
-  end do
-  call show(b, n)
-  do i = 2, n - 1
-    a(i) = b(i)
-  end do
-end do
-end program
-""")
+    source.write_text(
+        dedent("""\
+            module helpers
+            contains
+            subroutine show(a, n)
+            integer, intent(in) :: n
+            real(8), intent(in) :: a(n)
+            print *, sum(a)
+            end subroutine
+            end module
+            program drive
+            use helpers
+            implicit none
+            integer, parameter :: n = 100
+            real(8) :: a(n), b(n)
+            integer :: i, step
+            a = 1
+            b = 0
+            do step = 1, 3
+              do i = 2, n - 1
+                b(i) = 0.5d0 * (a(i-1) + a(i+1))
+              end do
+              call show(b, n)
+              do i = 2, n - 1
+                a(i) = b(i)
+              end do
+            end do
+            end program
+            """)
+    )
     exported = export_resident_entries(
         [source], ["$program::drive"], tmp_path / "exported"
     )
@@ -204,29 +213,30 @@ end program
 
 
 def test_an_accumulation_inside_a_loop_is_rewritten_only_where_its_order_is_stated():
-    source = """module sums
-contains
-subroutine rows(a, b, n, total)
-real(8), intent(in) :: a(:,:)
-real(8), intent(inout) :: b(:)
-integer, intent(in) :: n
-integer, intent(out) :: total
-integer :: i, j, count
-total = 0
-do j = 1, n
-  count = 0
-  do i = 1, n
-    if (a(i,j) > 0) count = count + 1
-  end do
-  b(j) = count
-  {marker}
-  do i = 1, n
-    if (a(i,j) < 0) total = total + 1
-  end do
-end do
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module sums
+        contains
+        subroutine rows(a, b, n, total)
+        real(8), intent(in) :: a(:,:)
+        real(8), intent(inout) :: b(:)
+        integer, intent(in) :: n
+        integer, intent(out) :: total
+        integer :: i, j, count
+        total = 0
+        do j = 1, n
+          count = 0
+          do i = 1, n
+            if (a(i,j) > 0) count = count + 1
+          end do
+          b(j) = count
+          {marker}
+          do i = 1, n
+            if (a(i,j) < 0) total = total + 1
+          end do
+        end do
+        end subroutine
+        end module
+        """)
 
     # Without a word from the source the outer loop may be a nest whose
     # iterations each count for themselves.
