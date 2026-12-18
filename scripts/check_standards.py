@@ -8,14 +8,25 @@ import re
 import subprocess
 import sys
 import tokenize
+import tomllib
 from collections import Counter
 from collections.abc import Iterator
+from pathlib import Path
 from typing import NamedTuple
+
+RUFF = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["ruff"]
+LIMIT = RUFF["lint"]["pycodestyle"]["max-doc-length"]
 
 
 class Finding(NamedTuple):
     line: int
     correction: str
+    # The offending line of prose or the expression without line numbers.
+    evidence: str
+
+    def make_key(self) -> tuple[str, str]:
+        """Match a finding wherever it moved in the module."""
+        return self.correction, self.evidence
 
 
 def find_long_lines(source: str, tree: ast.Module) -> set[int]:
@@ -39,7 +50,20 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
     reported = {item["location"]["row"] for item in json.loads(result.stdout)}
 
     # Ruff allows long URLs and single words even in docstrings.
-    lines = source.split("\n")
+    reported.update(
+        number
+        for number, line in enumerate(source.split("\n"), 1)
+        if len(line) > LIMIT
+    )
+    if not reported:
+        return set()
+
+    # W505 also reports standalone strings that are not docstrings.
+    prose = {
+        token.start[0]
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT
+    }
     for node in ast.walk(tree):
         if (
             isinstance(
@@ -52,14 +76,8 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
             and ast.get_docstring(node, clean=False) is not None
         ):
             doc = node.body[0]
-            for line in range(doc.lineno, (doc.end_lineno or doc.lineno) + 1):
-                if len(lines[line - 1]) > 80:
-                    reported.add(line)
-
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type == tokenize.COMMENT and token.end[1] > 80:
-            reported.add(token.start[0])
-    return reported
+            prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+    return reported & prose
 
 
 # Only suggest getters that return the field itself.
@@ -83,10 +101,10 @@ def name_of(node: ast.expr | None) -> str:
     return ""
 
 
-def get_fields(argument: ast.arg) -> dict[int, str]:
+def get_fields(argument: ast.arg, base_names: set[str]) -> dict[int, str]:
     """Recognize the compiler's call and entity parameters typed as Base."""
     kind = name_of(argument.annotation)
-    if kind == "Base":
+    if kind in base_names:
         return {"call": CALL, "entity": ENTITY}.get(argument.arg, {})
     return GETTERS.get(kind, {})
 
@@ -109,18 +127,27 @@ def get_loop_fields(values: ast.expr) -> dict[int, str]:
 
 
 def find_reads(
-    node: ast.AST, known: dict[str, dict[int, str]], owner: str
+    node: ast.AST,
+    known: dict[str, dict[int, str]],
+    owner: str,
+    base_names: set[str],
 ) -> Iterator[Finding]:
     """Suggest getters only within the scope that identifies the node."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         owner = node.name
         args = node.args
         known = {
-            arg.arg: get_fields(arg)
+            arg.arg: get_fields(arg, base_names)
             for arg in args.posonlyargs + args.args + args.kwonlyargs
         }
-    elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-        known = known | {node.target.id: get_loop_fields(node.iter)}
+    elif isinstance(
+        node,
+        ast.For | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    ):
+        loops = [node] if isinstance(node, ast.For) else node.generators
+        for loop in loops:
+            if isinstance(loop.target, ast.Name):
+                known = known | {loop.target.id: get_loop_fields(loop.iter)}
     elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
         items = node.value
         index = node.slice
@@ -134,18 +161,33 @@ def find_reads(
             name = items.value.id
             getter = known.get(name, {}).get(index.value)
             if getter and getter != owner:
-                yield Finding(node.lineno, f"use {getter}({name})")
+                yield Finding(
+                    node.lineno, f"use {getter}({name})", ast.dump(node)
+                )
     for child in ast.iter_child_nodes(node):
-        yield from find_reads(child, known, owner)
+        yield from find_reads(child, known, owner, base_names)
 
 
-# A keyword alone could be part of a diagnostic. Require a whole unit.
+# Require matching statements at the start and end of a unit.
 FORTRAN = re.compile(
-    r"^[ \t]*(?:(?:pure|recursive|elemental|real|integer|logical)[ \t]+)*"
-    r"(subroutine|function|program|module)[ \t]+\w+[ \t]*(?:\(|!|$)"
-    r".*?^[ \t]*end[ \t]*\1(?:[ \t]+\w+)?[ \t]*(?:!|$)",
-    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    r"^[ \t]*(?:(?:pure|recursive|elemental|"
+    r"(?:real|integer|logical)(?:\([^()\n]+\))?)[ \t]+)*"
+    r"(?P<unit>subroutine|function|program|module)[ \t]+(?P<name>\w+)"
+    r"[ \t]*(?:\(|!|$).*?^[ \t]*end[ \t]*(?P=unit)"
+    r"(?:[ \t]+(?P<end_name>\w+))?[ \t]*(?:!|$)",
+    re.MULTILINE | re.DOTALL,
 )
+
+
+def contains_fortran(text: str) -> bool:
+    """Distinguish source from messages such as Program failed / End program."""
+    for match in FORTRAN.finditer(text.lower()):
+        if match["end_name"]:
+            if match["name"] == match["end_name"]:
+                return True
+        elif match["unit"] in {"subroutine", "function"} or "::" in match[0]:
+            return True
+    return False
 
 
 def read_text(node: ast.expr) -> str:
@@ -180,16 +222,29 @@ def find_fortran(node: ast.AST) -> Iterator[Finding]:
         for child in ast.iter_child_nodes(node):
             yield from find_fortran(child)
         return
-    if FORTRAN.search(text):
-        yield Finding(node.lineno, 'use a multiline dedent(f"""...""") string')
+    if contains_fortran(text):
+        yield Finding(
+            node.lineno,
+            'use a multiline dedent(f"""...""") string',
+            ast.dump(node),
+        )
 
 
 def check_source(source: str) -> Iterator[Finding]:
     tree = ast.parse(source)
-    yield from find_reads(tree, {}, "")
+    base_names = {
+        alias.asname or alias.name
+        for statement in tree.body
+        if isinstance(statement, ast.ImportFrom)
+        and statement.module == "fparser.two.utils"
+        for alias in statement.names
+        if alias.name == "Base"
+    }
+    yield from find_reads(tree, {}, "", base_names)
     yield from find_fortran(tree)
+    lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):
-        yield Finding(line, "wrap at 80 columns")
+        yield Finding(line, f"wrap at {LIMIT} columns", lines[line - 1])
 
 
 def run_git(*args: str) -> str:
@@ -199,7 +254,8 @@ def run_git(*args: str) -> str:
 def list_changes() -> Iterator[tuple[str, str]]:
     """Pair each staged module with its previous blob, following renames."""
     # Git compares the index to HEAD by default, or the empty tree before
-    # the first commit. CI checks the whole change against its base instead.
+    # the first commit.
+    # CI checks the whole change against its base instead.
     base = os.environ.get("STANDARDS_BASE")
     changes = run_git(
         "diff",
@@ -224,19 +280,17 @@ def list_changes() -> Iterator[tuple[str, str]]:
 
 
 def find_new(source: str, previous: str) -> Iterator[Finding]:
-    """Match findings by correction and source line, wherever they moved."""
-    old_lines = previous.split("\n")
+    """Report each finding that has no counterpart in the previous module."""
+    current = sorted(check_source(source))
+    if not current:
+        return
     existing = (
-        Counter(
-            (correction, old_lines[line - 1])
-            for line, correction in check_source(previous)
-        )
+        Counter(finding.make_key() for finding in check_source(previous))
         if previous
         else Counter()
     )
-    lines = source.split("\n")
-    for finding in check_source(source):
-        key = finding.correction, lines[finding.line - 1]
+    for finding in current:
+        key = finding.make_key()
         if existing[key]:
             existing[key] -= 1
         else:
@@ -250,8 +304,8 @@ def main() -> int:
             run_git("cat-file", "blob", before) if before.strip("0") else ""
         )
         source = run_git("show", f":{path}")
-        for line, correction in find_new(source, previous):
-            print(f"{path}:{line}: {correction}")
+        for finding in find_new(source, previous):
+            print(f"{path}:{finding.line}: {finding.correction}")
             status = 1
     return status
 
