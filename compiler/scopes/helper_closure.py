@@ -303,9 +303,9 @@ def resolve_helper_actuals(
 
     positional = 0
     for value in list_children(arguments):
-        keyword = read_keyword_argument(value)
-        if keyword is not None:
-            dummy, value = keyword.name, keyword.value
+        keyword_argument = read_keyword_argument(value)
+        if keyword_argument is not None:
+            dummy, value = keyword_argument.name, keyword_argument.value
         else:
             if seen or positional >= len(helper.arguments):
                 raise CompilationError(
@@ -321,7 +321,7 @@ def resolve_helper_actuals(
             )
 
         actuals[dummy] = value
-        if keyword is not None:
+        if keyword_argument is not None:
             seen.add(dummy)
 
     missing = set(helper.arguments) - set(actuals)
