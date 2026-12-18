@@ -37,6 +37,7 @@ from compiler.ir import (
     Unary,
 )
 from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN
+from compiler.tests.ir_support import narrow
 
 INTEGER = ScalarType.INTEGER
 ITERATOR = Symbol(0, "i", INTEGER)
@@ -376,7 +377,8 @@ def test_planner_mixes_source_and_wide_subscripts_without_changing_ir():
     assert result.schedule is original.schedule
     assert original.addressing is None
     with pytest.raises(FrozenInstanceError):
-        result.addressing.wide_iterators = ()
+        # The assignment to a read-only field is what the test makes fail.
+        result.addressing.wide_iterators = ()  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_reports_count_repeated_occurrences_with_source_symbol_names():
@@ -508,7 +510,8 @@ def test_host_steps_remain_unchanged_while_branch_regions_are_planned():
     result = plan_addressing(
         ExecutionPlan((branch,)), options=CompilerOptions()
     )
-    assert result.steps[0].then_plan.steps[0] is host
+    step = narrow(result.steps[0], ConditionalRegion)
+    assert step.then_plan.steps[0] is host
     assert all(
         item.addressing.wide_iterators == (ITERATOR,) for item in result.regions
     )

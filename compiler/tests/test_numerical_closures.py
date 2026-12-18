@@ -5,6 +5,7 @@ import pytest
 from compiler.analysis import build_execution_plan
 from compiler.frontend import discover_file, lower_file
 from compiler.ir import (
+    Assignment,
     CompilationError,
     If,
     Literal,
@@ -12,6 +13,7 @@ from compiler.ir import (
     Reference,
     walk_expr,
 )
+from compiler.tests.ir_support import narrow
 
 
 def write_source(tmp_path, routines, module="renamed_math"):
@@ -108,9 +110,10 @@ end subroutine
     )
     function = lower_file(path, "advance")
     assert len(build_execution_plan(function).regions) == 1
+    loop = narrow(function.body.statements[0], Loop)
     calls = [
-        statement
-        for statement in function.body.statements[0].body.statements
+        narrow(statement, Assignment)
+        for statement in loop.body.statements
         if statement.location.inlined_through_chain
     ]
     assert len(calls) == 2
@@ -167,7 +170,8 @@ end subroutine
 """,
     )
     function = lower_file(path, "advance")
-    value = function.body.statements[0].body.statements[-1].value
+    loop = narrow(function.body.statements[0], Loop)
+    value = narrow(loop.body.statements[-1], Assignment).value
     assert all(
         not getattr(getattr(node, "symbol", None), "rank", 0)
         for node in walk_expr(value)
@@ -283,7 +287,8 @@ end subroutine
     function = lower_file(path, "advance")
     (loop,) = function.body.statements
     assert not any(
-        isinstance(statement, Loop) for statement in loop.body.statements
+        isinstance(statement, Loop)
+        for statement in narrow(loop, Loop).body.statements
     )
     assert len(build_execution_plan(function).regions) == 1
 
@@ -300,7 +305,7 @@ end subroutine
 """,
     )
     function = lower_file(path, "advance")
-    value = function.body.statements[0].value
+    value = narrow(function.body.statements[0], Assignment).value
     assert not any(isinstance(node, Reference) for node in walk_expr(value))
     build_execution_plan(function)
 

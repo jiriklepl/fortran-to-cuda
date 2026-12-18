@@ -24,6 +24,7 @@ from compiler.ir import (
     Size,
     Unary,
 )
+from compiler.tests.ir_support import narrow
 
 
 def write_source_file(
@@ -153,7 +154,9 @@ end subroutine entry""",
     assert first_t.target.symbol != second_t.target.symbol
     assert isinstance(first_t.value, Binary)
     assert isinstance(first_t.value.left, ArrayAccess)
-    assert first_t.value.left.symbol is first_out.target.symbol
+    assert (
+        first_t.value.left.symbol is narrow(first_out, Assignment).target.symbol
+    )
     (first_call,) = first_t.location.inlined_through_chain
     assert first_call.caller == "entry"
     assert first_call.callee == "helper"
@@ -255,11 +258,12 @@ def test_size_dimensions_parentheses_and_literal_normalization(
     )
     function = lower_file(path, "entry")
     assignment, loop = function.body.statements
+    assert isinstance(assignment, Assignment)
     assert isinstance(assignment.value, Size)
     assert assignment.value.dimension == 2
     assert isinstance(loop, Loop)
     assert isinstance(loop.upper, Size)
-    value = loop.body.statements[0].value
+    value = narrow(loop.body.statements[0], Assignment).value
     assert isinstance(value, Binary)
     assert value.operator == "/"
     assert isinstance(value.left, Unary)
@@ -303,20 +307,22 @@ def test_real_literal_precision_is_preserved(tmp_path: Path) -> None:
         ),
     )
     function = lower_file(path, "entry")
-    literals = [statement.value for statement in function.body.statements[:4]]
-    assert all(isinstance(value, Literal) for value in literals)
+    literals = [
+        narrow(narrow(statement, Assignment).value, Literal)
+        for statement in function.body.statements[:4]
+    ]
     assert [value.dtype for value in literals] == [
         ScalarType.REAL32,
         ScalarType.REAL32,
         ScalarType.REAL,
         ScalarType.REAL,
     ]
-    expression = function.body.statements[4].value
+    expression = narrow(function.body.statements[4], Assignment).value
     assert isinstance(expression, Binary)
     assert isinstance(expression.left, Binary)
-    assert expression.left.left.dtype == ScalarType.REAL32
-    assert expression.left.right.dtype == ScalarType.REAL32
-    assert expression.right.dtype == ScalarType.REAL
+    assert narrow(expression.left.left, Literal).dtype == ScalarType.REAL32
+    assert narrow(expression.left.right, Literal).dtype == ScalarType.REAL32
+    assert narrow(expression.right, Literal).dtype == ScalarType.REAL
 
 
 class Unsupported(NamedTuple):
@@ -641,7 +647,7 @@ def test_repository_stencils_lower_to_four_ordered_loop_regions(
         if isinstance(statement, Loop):
             assert statement.location.inlined_through_chain
         else:
-            assert isinstance(statement.target, Reference)
+            assert isinstance(narrow(statement, Assignment).target, Reference)
 
 
 @pytest.mark.parametrize("rank", [1, 3, 4, 8])
@@ -677,7 +683,8 @@ def test_assumed_shape_arrays_support_declared_ranks(
     array = function.parameters[0]
     assert array.rank == rank
     assert array.dtype == dtype
-    target = function.body.statements[0].body.statements[0].target
+    loop = narrow(function.body.statements[0], Loop)
+    target = narrow(loop.body.statements[0], Assignment).target
     assert isinstance(target, ArrayAccess)
     assert len(target.indices) == rank
     assert target.symbol is array
@@ -791,10 +798,12 @@ def test_target_attribute_does_not_change_storage_identity(
         ),
     )
     function = lower_file(path, "entry")
-    assignment = function.body.statements[0].body.statements[0]
+    loop = narrow(function.body.statements[0], Loop)
+    assignment = narrow(loop.body.statements[0], Assignment)
     assert assignment.target.symbol is function.parameters[0]
-    assert isinstance(assignment.value.left, ArrayAccess)
-    assert assignment.value.left.symbol is assignment.target.symbol
+    value = narrow(assignment.value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is assignment.target.symbol
 
 
 @pytest.mark.parametrize(
@@ -875,12 +884,14 @@ def test_default_real_local_and_dummy_types_survive_inlining(
         + write_one_routine("real :: a(:)\ninteger :: n", "call helper(a,n)"),
     )
     function = lower_file(path, "entry")
-    loop = function.body.statements[0]
-    temporary = loop.body.statements[0].target.symbol
+    loop = narrow(function.body.statements[0], Loop)
+    assignment = narrow(loop.body.statements[0], Assignment)
+    temporary = assignment.target.symbol
     assert temporary.dtype == ScalarType.REAL32
     assert not temporary.parameter
-    assert isinstance(loop.body.statements[0].value.left, ArrayAccess)
-    assert loop.body.statements[0].value.left.symbol is function.parameters[0]
+    value = narrow(assignment.value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is function.parameters[0]
 
 
 @pytest.mark.parametrize("rank", [1, 2, 4, 8])
@@ -895,7 +906,7 @@ def test_size_without_dimension_lowers_to_total_extent_product(
         ),
     )
     function = lower_file(path, "entry")
-    value = function.body.statements[0].value
+    value = narrow(function.body.statements[0], Assignment).value
     dimensions = []
     while isinstance(value, Binary):
         assert value.operator == "*"
@@ -952,10 +963,11 @@ def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
         ),
     )
     function = lower_file(path, "entry")
-    assignment = function.body.statements[0].body.statements[0]
-    assert isinstance(assignment.value.left, ArrayAccess)
-    assert assignment.value.left.symbol is function.parameters[1]
-    assert assignment.value.left.symbol.intent == "in"
+    loop = narrow(function.body.statements[0], Loop)
+    value = narrow(narrow(loop.body.statements[0], Assignment).value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is function.parameters[1]
+    assert value.left.symbol.intent == "in"
 
 
 def test_helper_without_intent_cannot_write_through_readonly_actual(
@@ -1146,8 +1158,8 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
         location = failure.value.location
     else:
         function = lower_file(path, "entry")
-        entry_if = function.body.statements[0]
-        helper_if = entry_if.then_body.statements[0]
+        entry_if = narrow(function.body.statements[0], If)
+        helper_if = narrow(entry_if.then_body.statements[0], If)
         location = helper_if.then_body.statements[0].location
     source = path.read_text().splitlines()
     assert location.file_line.path == str(path)

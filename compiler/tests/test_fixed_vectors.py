@@ -12,13 +12,16 @@ from compiler.frontend import lower_file
 from compiler.ir import (
     ArrayAccess,
     Assignment,
+    Binary,
     CompilationError,
     IntrinsicCall,
     Literal,
+    Loop,
     Reference,
     ScalarType,
     walk_expr,
 )
+from compiler.tests.ir_support import narrow
 
 
 def write_source(tmp_path, declarations, body, *, helpers="", precision=8):
@@ -118,8 +121,9 @@ def test_typed_constructor_converts_after_original_kind_arithmetic(tmp_path):
     ]
     assert any(
         value.dtype is ScalarType.REAL
-        and getattr(value.arguments[0], "operator", None) == "/"
-        and value.arguments[0].left.dtype is ScalarType.REAL32
+        and isinstance(value.arguments[0], Binary)
+        and value.arguments[0].operator == "/"
+        and narrow(value.arguments[0].left, Literal).dtype is ScalarType.REAL32
         for value in conversions
     )
     assert any(
@@ -145,9 +149,12 @@ enddo""",
         "evaluate",
     )
     (loop,) = function.body.statements
+    assignments = [
+        narrow(item, Assignment) for item in narrow(loop, Loop).body.statements
+    ]
     writes = [
         (index, item)
-        for index, item in enumerate(loop.body.statements)
+        for index, item in enumerate(assignments)
         if isinstance(item.target, Reference)
         and item.target.symbol.private_array_origin
     ]
@@ -155,11 +162,11 @@ enddo""",
     # The three overlapping RHS elements are all snapshotted before their
     # original private destinations are modified.
     shifted = writes[4:7]
-    snapshot_ids = {item.value.symbol for _, item in shifted}
+    snapshot_ids = {narrow(item.value, Reference).symbol for _, item in shifted}
     assert len(snapshot_ids) == 3
     snapshot_positions = [
         index
-        for index, item in enumerate(loop.body.statements)
+        for index, item in enumerate(assignments)
         if isinstance(item.target, Reference)
         and item.target.symbol in snapshot_ids
     ]
@@ -464,8 +471,9 @@ def test_existing_scalar_real_varargs_behavior_is_unchanged(tmp_path):
     function = lower_file(
         write_source(tmp_path, "", "b(1)=max(a(1),a(2),a(3))"), "evaluate"
     )
-    assert isinstance(function.body.statements[0].value, IntrinsicCall)
-    assert len(function.body.statements[0].value.arguments) == 3
+    value = narrow(function.body.statements[0], Assignment).value
+    assert isinstance(value, IntrinsicCall)
+    assert len(value.arguments) == 3
 
 
 @pytest.mark.parametrize(
@@ -515,7 +523,7 @@ def test_empty_typed_vectors_and_sum_keep_positive_zero_seed(tmp_path):
         ),
         "evaluate",
     )
-    value = function.body.statements[0].value
+    value = narrow(function.body.statements[0], Assignment).value
     assert value == Literal("0.0", ScalarType.REAL)
 
 
@@ -526,7 +534,8 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
         write_source(tmp_path, "real(8)::g(-2:1)", "b(1)=sum(g(::-1))"),
         "evaluate",
     )
-    assert function.body.statements[0].value == Literal("0.0", ScalarType.REAL)
+    first = narrow(function.body.statements[0], Assignment)
+    assert first.value == Literal("0.0", ScalarType.REAL)
     function = lower_file(
         write_source(
             tmp_path,
@@ -535,7 +544,7 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
         ),
         "evaluate",
     )
-    last = function.body.statements[-1]
+    last = narrow(function.body.statements[-1], Assignment)
     used = [
         value.symbol.private_array_origin.element_offset
         for value in walk_expr(last.value)
@@ -565,11 +574,11 @@ enddo""",
 
     # Wherever the point is, the loop has three iterations: none is left, and
     # each names its weight.
-    assert not any(hasattr(item, "body") for item in loop.body.statements)
+    assignments = [
+        narrow(item, Assignment) for item in narrow(loop, Loop).body.statements
+    ]
     sums = [
-        item
-        for item in loop.body.statements
-        if isinstance(item.target, ArrayAccess)
+        item for item in assignments if isinstance(item.target, ArrayAccess)
     ][1:]
     assert [
         literal.value
@@ -581,7 +590,7 @@ enddo""",
     # Its variable is the point and a constant.
     steps = [
         item
-        for item in loop.body.statements
+        for item in assignments
         if isinstance(item.target, Reference)
         and item.target.symbol.name == "ii"
     ]
@@ -610,7 +619,9 @@ enddo""",
         "evaluate",
     )
     (loop,) = function.body.statements
-    assert not any(hasattr(item, "body") for item in loop.body.statements)
+    assert not any(
+        isinstance(item, Loop) for item in narrow(loop, Loop).body.statements
+    )
 
     # A loop from a point to a bound has no such number of iterations, nor has
     # one around a variable that is no loop's.
