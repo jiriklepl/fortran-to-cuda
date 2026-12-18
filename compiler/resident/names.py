@@ -267,7 +267,7 @@ class Variable(NamedTuple):
     """
 
     # The lower-case name of the module that declares the variable, or the
-    # **Routine key** of the routine or main program, as
+    # qualified name of the routine or main program, as
     # ``Procedure.qualified`` writes it: ``settings``, ``config::step`` or
     # ``$program::main``.
     scope: str
@@ -1014,8 +1014,8 @@ class Names:
     def read_scope_key(self, found: Declared) -> str:
         """
         Read the key of the scope that names a name the resolver found in the
-        routine: the name of a module, or the **Routine key** of the routine
-        or of a host (see ``Variable``).
+        routine: the name of a module, or the qualified name of the routine or
+        of a host (see ``Variable``).
 
         ``config::step`` for a local of ``step`` found in its internal routine
         ``config::step::inner``.

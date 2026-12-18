@@ -21,16 +21,17 @@ the summaries of ``settings::set`` and ``settings::reset`` both name
 **Specialization** asks them whether a call may change what its conditions
 test.
 
-The summary counts a change wherever the routine's body has it, whichever
-branch it is in. Where the routine may change what the summary cannot name,
-the summary gives a reason and is unknown.
+The summary counts a change wherever the routine's body has it.
+Where the routine may change what the summary cannot name, the summary gives a
+reason and is unknown.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -39,19 +40,17 @@ from compiler.frontend.arguments import (
     MisplacedArgument,
     match_actuals_to_dummies,
 )
-from compiler.frontend.resolver import (
-    UNKNOWN,
-    Declared,
-    Resolution,
-    Resolver,
-    Unknown,
-)
+from compiler.frontend.resolver import Declared, Resolver, Unknown
 from compiler.frontend.syntax import (
     find_part,
     get_designator,
+    get_generic_name,
+    get_result_name,
+    get_routine_name,
     kind_of,
     list_actual_arguments,
     list_children,
+    list_declared_names,
     parse_fortran,
     walk_ancestors,
 )
@@ -61,29 +60,27 @@ from compiler.resident.associations import (
     list_changed_references,
     list_changes,
 )
+from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Modules,
     Names,
     Variable,
+    list_subscripts,
 )
 from compiler.resident.procedures import (
-    Procedure,
     collapse_blanks,
     collect_escaping_names,
     list_dummy_names,
     list_names_in,
     list_procedures,
     normalize,
+    read_heading,
     read_routine_name,
 )
 
 # The statements that the summary recognizes: those whose changes
 # ``associations.list_changes`` lists, and those that change nothing.
-# The statements that open, divide and close a construct change nothing; the
-# statements of its body count for themselves.
-# A BLOCK construct's declarations give it variables of its own, which no one
-# outside the construct sees.
 _KNOWN_STATEMENTS = frozenset(
     {
         # Changing.
@@ -110,11 +107,16 @@ _KNOWN_STATEMENTS = frozenset(
         "Cycle_Stmt",
         "Error_Stop_Stmt",
         "Exit_Stmt",
-        "If_Stmt",
         "Print_Stmt",
         "Return_Stmt",
         "Stop_Stmt",
-        # Opening, dividing and closing constructs.
+        # Holding another statement, which counts for itself (see
+        # ``_HOLDING``).
+        "Forall_Stmt",
+        "If_Stmt",
+        "Where_Stmt",
+        # Opening, dividing and closing a construct, whose body counts for
+        # itself.
         "Associate_Stmt",
         "Block_Stmt",
         "Case_Stmt",
@@ -130,23 +132,29 @@ _KNOWN_STATEMENTS = frozenset(
         "End_Select_Type_Stmt",
         "End_Where_Stmt",
         "Forall_Construct_Stmt",
-        "Forall_Stmt",
         "If_Then_Stmt",
         "Masked_Elsewhere_Stmt",
         "Select_Case_Stmt",
         "Select_Type_Stmt",
         "Type_Guard_Stmt",
         "Where_Construct_Stmt",
-        "Where_Stmt",
-        # The specifications of a BLOCK construct.
+        # The specifications of a BLOCK construct, whose variables are its own.
         "Type_Declaration_Stmt",
         "Use_Stmt",
     }
 )
 
 # The statements that hold another statement, which counts for itself:
-# ``if (k > 0) call set()``.
+# ``if (k > 0) call set()`` makes the calls of ``k > 0`` alone.
 _HOLDING = frozenset({"If_Stmt", "Where_Stmt", "Forall_Stmt"})
+
+# The statements that may run a routine of defined input or output.
+_TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
+
+# What gives a derived type a routine of defined input or output:
+# ``generic :: write(formatted) => write_point`` or
+# ``interface read(unformatted)``.
+_DEFINED_IO = re.compile(r"(?i)\b(?:read|write)\s*\(\s*(?:un)?formatted\s*\)")
 
 # The INTENT that an attribute or an INTENT statement gives, in normalized
 # text: ``intent(inout)``.
@@ -154,17 +162,75 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 
+# The kinds of an **Actual argument** that may designate a variable.
+_DESIGNATING = frozenset(
+    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
+)
+
+# The routines of a scope's own.
+_ROUTINES = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
+
+
+class ReasonKind(Enum):
+    """Why a summary may not name all that its routine may change."""
+
+    # A call that resolves to no routine of the sources by its name, such as
+    # one of a generic interface, of an intrinsic subroutine or of outside
+    # code.
+    UNRESOLVED_CALL = "unresolved call"
+
+    # A statement, or a line that a compiler may read as one, that the summary
+    # does not recognize.
+    UNRECOGNIZED_STATEMENT = "unrecognized statement"
+
+    # A change of a variable that the sources do not show.
+    UNSEEN_VARIABLE = "unseen variable"
+
+    # A call whose **Actual arguments** match no **Dummy arguments**.
+    UNMATCHED_ARGUMENTS = "unmatched arguments"
+
+
+class Reason(NamedTuple):
+    """
+    Why a summary may not name all that its routine may change.
+
+    ``Reason("config::step", UNRESOLVED_CALL, "calls move_alloc, which no
+    source defines")``.
+    """
+
+    # The routine whose body has what the reason is about, as
+    # ``Procedure.qualified`` writes it.
+    # A caller's summary keeps the reasons of its callees as they are.
+    routine: str
+
+    kind: ReasonKind
+    text: str
+
+    def describe(self) -> str:
+        """
+        Describe the reason: ``config::step calls move_alloc, which no source
+        defines``.
+        """
+        return f"{self.routine} {self.text}"
+
 
 class ChangeSummary(NamedTuple):
-    """What a **Routine** may change, following its calls."""
+    """
+    What a **Routine** may change, following its calls.
+
+    A variable in COMMON or EQUIVALENCE is named only by the name that the
+    change uses: another name of its storage is not.
+    **Specialization** never assumes a condition on such a variable (#154).
+    """
 
     # The variables that it may change and that outlive its call.
     # Its own one-call locals, its function result and its **Dummy
     # arguments** are not among them.
     variables: frozenset[Variable]
 
-    # The lower-case names of its **Dummy arguments** that it may change:
-    # the **Actual arguments** of a call to them change.
+    # The lower-case names of its **Dummy arguments** through which a call
+    # may change its **Actual arguments**: all but those that are VALUE, or
+    # INTENT(IN) and no pointer.
     dummies: frozenset[str]
 
     # Whether it may store through a pointer, which may change any variable
@@ -172,10 +238,7 @@ class ChangeSummary(NamedTuple):
     # The variables are those that ``Names.read_aliasing`` tells.
     stores_through_pointer: bool
 
-    # Why it may change what the summary cannot name.
-    # Each reason starts with the **Routine key** of the routine it is about:
-    # ``config::step calls move_alloc, which no source defines``.
-    reasons: frozenset[str]
+    reasons: frozenset[Reason]
 
     def is_known(self) -> bool:
         """Tell whether the summary names all that the routine may change."""
@@ -195,12 +258,29 @@ class ChangeSummary(NamedTuple):
         )
 
 
+class SourceRoutines(NamedTuple):
+    """What a call needs to know of the routines of the sources."""
+
+    # The lower-case names of the **Dummy arguments** of each routine, in
+    # order, by its key as ``Procedure.qualified`` writes it.
+    dummies: Mapping[str, tuple[str, ...]]
+
+    # The keys of the functions whose result is a pointer.
+    pointer_results: frozenset[str]
+
+    # Whether a source gives a derived type a routine of defined input or
+    # output, which a READ, WRITE or PRINT statement may run.
+    defines_io: bool
+
+
 class Callees(NamedTuple):
     """The routines that a call may run, or why it may run another."""
 
-    # Their **Routine keys**.
+    # Their keys, as ``Procedure.qualified`` writes them.
     routines: tuple[str, ...]
 
+    # Why the call may run a routine besides ``routines``, such as ``calls
+    # move_alloc, which no source defines``.
     # None where ``routines`` are all.
     reason: str | None = None
 
@@ -217,12 +297,13 @@ class _Actual(NamedTuple):
 
     # Why a change of it changes what the summary cannot name: it designates
     # a variable that the sources do not show.
-    unknown: str | None = None
+    unseen: Reason | None = None
 
 
 class _Call(NamedTuple):
     """A call of a routine's body, by the routine it runs."""
 
+    # The key of the routine, as ``Procedure.qualified`` writes it.
     callee: str
 
     # Each **Actual argument**, by the **Dummy argument** it is for.
@@ -233,9 +314,12 @@ class _Call(NamedTuple):
 class StatementChanges:
     """What statements may change by themselves, and the calls they make."""
 
+    # Each variable that they may change, those of their routine's own among
+    # them.
     variables: set[Variable] = field(default_factory=set)
+
     stores_through_pointer: bool = False
-    reasons: set[str] = field(default_factory=set)
+    reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
     def add(self, other: StatementChanges) -> None:
@@ -246,37 +330,28 @@ class StatementChanges:
         self.calls += other.calls
 
 
-class _Passing(NamedTuple):
-    """What the **Dummy arguments** of a routine say of their changes."""
-
-    # In order.
-    dummies: tuple[str, ...]
-
-    # Those that a call changes whatever its body does: INTENT(OUT) ones, and
-    # those whose attributes a statement besides the type declaration gives.
-    changed: frozenset[str]
-
-    # Those through which a call never changes its **Actual argument**:
-    # VALUE ones, and INTENT(IN) ones that are no pointers.
-    kept: frozenset[str]
-
-
 class _Routine(NamedTuple):
     """A routine of the sources, with what its own body changes."""
 
-    names: Names
-    passing: _Passing
+    # As ``Procedure.qualified`` writes it.
+    key: str
 
-    # Its own variables that end with its call: its one-call locals and its
-    # function result.
-    ending: frozenset[str]
+    # Its **Dummy arguments** through which a call may change its **Actual
+    # arguments** (see ``ChangeSummary.dummies``).
+    changed_dummies: frozenset[str]
 
+    # Its own variables that no caller sees: its **Dummy arguments**, which
+    # ``ChangeSummary.dummies`` tells of, its one-call locals and its function
+    # result.
+    unseen: frozenset[str]
+
+    # What its own statements may change, before its calls are followed.
     direct: StatementChanges
 
 
 class ChangeSummaries(Mapping[str, ChangeSummary]):
     """
-    The summary of each routine of the sources, by its **Routine key** as
+    The summary of each routine of the sources, by its key as
     ``Procedure.qualified`` writes it.
     """
 
@@ -286,33 +361,38 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # What the modules of the sources declare: what ``Names`` of their
         # routines read.
         self.modules = Modules(Resolver.read(texts))
-        procedures = [
-            procedure
+
+        named = [
+            (procedure, Names(procedure, self.modules))
             for text in texts
             for procedure in list_procedures(parse_fortran(text))
         ]
+        self.routines = SourceRoutines(
+            {
+                procedure.qualified: list_dummy_names(procedure.node)
+                for procedure, _ in named
+            },
+            frozenset(
+                procedure.qualified
+                for procedure, names in named
+                if _has_pointer_result(names)
+            ),
+            any(_DEFINED_IO.search(text) for text in texts),
+        )
 
-        # The **Dummy arguments** of each routine, by its key.
-        self._dummies = {
-            procedure.qualified: list_dummy_names(procedure.node)
-            for procedure in procedures
-        }
-
-        routines: dict[str, _Routine] = {}
-        for procedure in procedures:
-            names = Names(procedure, self.modules)
-            routines[procedure.qualified] = _Routine(
-                names,
-                _read_passing(names),
-                _list_ending(names),
-                _collect_direct(procedure, names, self._dummies),
+        routines = [
+            _Routine(
+                procedure.qualified,
+                _list_changed_dummies(names),
+                _list_unseen(names),
+                _collect_direct(Scopes(procedure, names), self.routines),
             )
+            for procedure, names in named
+        ]
         self._summaries = _follow_calls(routines)
-
-        # The routines that each routine's body calls, by its key.
         self._callees = {
-            key: frozenset(call.callee for call in routine.direct.calls)
-            for key, routine in routines.items()
+            routine.key: frozenset(call.callee for call in routine.direct.calls)
+            for routine in routines
         }
 
     def __getitem__(self, key: str) -> ChangeSummary:
@@ -326,24 +406,25 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def list_callees(self, key: str) -> frozenset[str]:
         """
-        List the **Routine keys** of the routines of the sources that the
-        body of the routine of ``key`` calls.
+        List the keys of the routines of the sources that the body of the
+        routine of ``key`` calls.
         """
         return self._callees[key]
 
     def list_statement_changes(
-        self, statement: Base, procedure: Procedure, names: Names
+        self, statement: Base, scopes: Scopes
     ) -> StatementChanges:
         """
-        List what a statement of ``procedure`` may change, following its calls
-        to the routines of the sources.
+        List what a statement of the routine of ``scopes`` may change,
+        following its calls to the routines of the sources.
 
         The variables are all that it may change, those of the routine's own
         among them; its calls are followed already.
-        A statement that holds another, as ``if (k > 0) call set()`` does,
-        counts only its own parts: ask about each statement of a body.
+        A statement that holds another counts only its own parts (see
+        ``_HOLDING``): ask about each statement of a body, and about each
+        comment, which may be a line that only OpenMP compiles.
         """
-        changes = _read_statement(statement, procedure, names, self._dummies)
+        changes = _read_statement(statement, scopes, self.routines)
         return _apply_calls(changes, self._summaries)
 
 
@@ -355,113 +436,137 @@ def summarize_changes(texts: Iterable[str]) -> ChangeSummaries:
     return ChangeSummaries(texts)
 
 
-def _read_passing(names: Names) -> _Passing:
-    """
-    Read what a routine's **Dummy arguments** say of their changes (see
-    ``_Passing``).
-    """
-    dummies = list_dummy_names(names.node)
-    intents: dict[str, str] = {}
-    values: set[str] = set()
-    for dummy in dummies:
-        declared = names.own.get(dummy)
-        attributes = "" if declared is None else normalize(declared.attributes)
-        intent = _INTENT.search(attributes)
-        if intent is not None:
-            intents[dummy] = intent[1]
-        if _VALUE.search(attributes):
-            values.add(dummy)
-
-    attributed = names.scopes[0].attributed
-    pointers = names.scopes[0].pointers
-    return _Passing(
-        dummies,
-        frozenset(
-            dummy
-            for dummy in dummies
-            if intents.get(dummy) == "out" or dummy in attributed
-        ),
-        frozenset(
-            dummy
-            for dummy in dummies
-            if dummy not in attributed
-            and (
-                dummy in values
-                or (intents.get(dummy) == "in" and dummy not in pointers)
-            )
-        ),
+def _has_pointer_result(names: Names) -> bool:
+    """Tell whether a routine is a function whose result is a pointer."""
+    heading = read_heading(names.node)
+    return (
+        kind_of(heading) == "Function_Stmt"
+        and get_result_name(heading) in names.scopes[0].pointers
     )
 
 
-def _list_ending(names: Names) -> frozenset[str]:
+def _list_changed_dummies(names: Names) -> frozenset[str]:
     """
-    List a routine's own variables that end with its call: its function
-    result, and the variables that its type declarations show and that keep
-    no value from one call to the next.
+    List a routine's **Dummy arguments** through which a call may change its
+    **Actual arguments** (see ``ChangeSummary.dummies``).
+
+    A dummy argument whose attributes a statement besides its type declaration
+    gives, such as ``intent(in) :: x``, is among them.
     """
-    result = collect_escaping_names(names.node) - names.dummies
+    kept: set[str] = set()
+    for dummy in names.dummies:
+        declared = names.own.get(dummy)
+        if declared is None or dummy in names.scopes[0].attributed:
+            continue
+
+        attributes = normalize(declared.attributes)
+        intent = _INTENT.search(attributes)
+        if _VALUE.search(attributes) or (
+            intent is not None
+            and intent[1] == "in"
+            and dummy not in names.scopes[0].pointers
+        ):
+            kept.add(dummy)
+    return frozenset(names.dummies - kept)
+
+
+def _list_unseen(names: Names) -> frozenset[str]:
+    """
+    List a routine's own variables that no caller sees: its **Dummy
+    arguments** and function result, and the variables that its type
+    declarations show and that keep no value from one call to the next.
+    """
     return frozenset(
-        result
+        collect_escaping_names(names.node)
         | {
             name
             for name, declared in names.own.items()
-            if name not in names.dummies
-            and name not in names.scopes[0].attributed
+            if name not in names.scopes[0].attributed
             and not names.keeps_value(declared)
         }
     )
 
 
 def _collect_direct(
-    procedure: Procedure,
-    names: Names,
-    routines: Mapping[str, Sequence[str]],
+    scopes: Scopes, routines: SourceRoutines
 ) -> StatementChanges:
     """
     Collect what a routine's own statements may change, and the calls they
     make.
     """
+    procedure = scopes.routine
     direct = StatementChanges()
-    if names.modules.may_redefine(procedure):
+    if scopes.names.modules.may_redefine(procedure):
         direct.reasons.add(
-            f"{procedure.qualified} may run a defined assignment, a defined"
-            " operator or a FINAL binding"
+            Reason(
+                procedure.qualified,
+                ReasonKind.UNRESOLVED_CALL,
+                "may run a defined assignment, a defined operator or a FINAL"
+                " binding",
+            )
         )
 
-    execution = find_part(procedure.node, "Execution_Part")
-    if execution is None:
-        return direct
+    # The statements of its execution part, and its comments anywhere but in
+    # its internal routines.
+    for part in list_children(procedure.node):
+        kind = kind_of(part)
+        if kind == "Internal_Subprogram_Part":
+            continue
 
-    for node in walk(execution):
-        if kind_of(node).endswith("_Stmt"):
-            direct.add(_read_statement(node, procedure, names, routines))
+        for node in walk(part):
+            if kind_of(node) == "Comment" or (
+                kind == "Execution_Part" and kind_of(node).endswith("_Stmt")
+            ):
+                direct.add(_read_statement(node, scopes, routines))
     return direct
 
 
 def _read_statement(
-    statement: Base,
-    procedure: Procedure,
-    names: Names,
-    routines: Mapping[str, Sequence[str]],
+    statement: Base, scopes: Scopes, routines: SourceRoutines
 ) -> StatementChanges:
     """
-    Read what a statement may change by itself, and the calls it makes.
+    Read what a statement, or a comment, may change by itself, and the calls
+    it makes.
 
-    A statement that holds another, as ``if (k > 0) call set()`` does, makes
-    only the calls of its own parts: the statement it holds counts for
-    itself.
+    A comment changes nothing, unless it is a line that only OpenMP compiles,
+    ``!$ n = 1``, which the summary does not recognize.
     """
     changes = StatementChanges()
-    routine = procedure.qualified
+    routine = scopes.routine.qualified
     kind = kind_of(statement)
+    if kind == "Comment":
+        if OPENMP_ONLY_LINE.match(str(statement)):
+            changes.reasons.add(
+                Reason(
+                    routine,
+                    ReasonKind.UNRECOGNIZED_STATEMENT,
+                    "has a line that only OpenMP compiles: "
+                    + collapse_blanks(statement),
+                )
+            )
+        return changes
+
     if kind not in _KNOWN_STATEMENTS:
         changes.reasons.add(
-            f"{routine} has a statement that the summary does not recognize: "
-            + collapse_blanks(statement)
+            Reason(
+                routine,
+                ReasonKind.UNRECOGNIZED_STATEMENT,
+                "has a statement that the summary does not recognize: "
+                + collapse_blanks(statement),
+            )
         )
         return changes
 
-    scopes = Scopes(procedure, names)
+    if routines.defines_io and kind in _TRANSFERRING:
+        changes.reasons.add(
+            Reason(
+                routine,
+                ReasonKind.UNRESOLVED_CALL,
+                "may run a routine of defined input or output: "
+                + collapse_blanks(statement),
+            )
+        )
+
     parts = (
         [
             part
@@ -476,14 +581,16 @@ def _read_statement(
             if kind_of(node) == "Call_Stmt" or calls_function(
                 node, node, scopes
             ):
-                _read_call(node, procedure, scopes, routines, changes)
+                _read_call(node, scopes, routines, changes)
     if kind in _HOLDING:
         return changes
 
-    found = list_changes(statement, procedure, names)
+    found = list_changes(statement, scopes.routine, scopes.names)
     unknown = found.describe_unknown_groups()
     if unknown is not None:
-        changes.reasons.add(f"{routine} {unknown}")
+        changes.reasons.add(
+            Reason(routine, ReasonKind.UNSEEN_VARIABLE, unknown)
+        )
 
     changed = [
         scopes.find_standing_for(change.name, change.at)
@@ -495,12 +602,9 @@ def _read_statement(
         *changed,
         *(scopes.find_standing_for(name, statement) for name in found.objects),
     ]:
-        variable = _find_variable_at(change.name, change.at, procedure, names)
-        if variable is UNKNOWN:
-            changes.reasons.add(
-                f"{routine} changes {change.name}, which the sources do not"
-                " show"
-            )
+        variable = _find_variable_at(change.name, change.at, scopes)
+        if isinstance(variable, Reason):
+            changes.reasons.add(variable)
         elif variable is not None:
             changes.variables.add(variable)
 
@@ -514,28 +618,34 @@ def _read_statement(
 
 def _read_call(
     call: Base,
-    procedure: Procedure,
     scopes: Scopes,
-    routines: Mapping[str, Sequence[str]],
+    routines: SourceRoutines,
     changes: StatementChanges,
 ) -> None:
     """
     Add a call to what a statement changes: the routines it runs, with what
     their **Actual arguments** designate, or why it may run another.
     """
-    callees = resolve_call(call, procedure, scopes.names, routines)
+    routine = scopes.routine.qualified
+    callees = resolve_call(call, scopes, routines)
     if callees.reason is not None:
-        changes.reasons.add(f"{procedure.qualified} {callees.reason}")
+        changes.reasons.add(
+            Reason(routine, ReasonKind.UNRESOLVED_CALL, callees.reason)
+        )
 
     for callee in callees.routines:
         try:
             matched = match_actuals_to_dummies(
-                routines[callee], list_actual_arguments(call)
+                routines.dummies[callee], list_actual_arguments(call)
             )
         except MisplacedArgument:
             changes.reasons.add(
-                f"{procedure.qualified} calls {callee} with arguments that"
-                " match no dummy argument: " + collapse_blanks(call)
+                Reason(
+                    routine,
+                    ReasonKind.UNMATCHED_ARGUMENTS,
+                    f"calls {callee} with arguments that match no dummy"
+                    " argument: " + collapse_blanks(call),
+                )
             )
             continue
 
@@ -543,7 +653,7 @@ def _read_call(
             _Call(
                 callee,
                 {
-                    dummy: _read_actual(actual, procedure, scopes)
+                    dummy: _read_actual(actual, scopes, routines)
                     for dummy, actual in matched.items()
                 },
             )
@@ -551,27 +661,25 @@ def _read_call(
 
 
 def resolve_call(
-    call: Base,
-    procedure: Procedure,
-    names: Names,
-    routines: Mapping[str, Sequence[str]],
+    call: Base, scopes: Scopes, routines: SourceRoutines
 ) -> Callees:
     """
-    Resolve a call of a routine's body to the routines of the sources that it
-    may run.
+    Resolve a call of the body of the routine of ``scopes`` to the routines
+    of the sources that it may run.
 
     The call is a CALL statement, a reference that may call a function (see
     ``associations.calls_function``), or a defined operation.
     It resolves to the routine that the sources define under the name it
-    calls; ``routines`` are their **Dummy arguments**, by **Routine key**.
-    A structure constructor of a derived type runs none.
+    calls: one that a scope writes, or an external routine, where no scope
+    names the name or one declares it external.
+    A structure constructor of a derived type and a substring run none.
     Any other call gives a reason.
     """
     kind = kind_of(call)
     if kind in DEFINED_OPERATIONS:
         return Callees((), "runs a defined operation: " + collapse_blanks(call))
 
-    designator = get_designator(call) if kind != "Data_Ref" else call
+    designator = call if kind == "Data_Ref" else get_designator(call)
     if kind_of(designator) not in {"Name", "Type_Name", "Intrinsic_Name"}:
         return Callees(
             (),
@@ -580,32 +688,33 @@ def resolve_call(
         )
 
     name = str(designator).lower()
-    found = _find_meaning_at(name, call, procedure, names)
+    names = scopes.names
+    found = _find_meaning_at(name, call, scopes)
     if found is None:
         key = f"$external::{name}"
     elif not isinstance(found, Declared):
         return Callees(
             (), f"calls {name}, whose meaning the sources do not show"
         )
-    elif _is_derived_type(found, names) or _is_substring(found, names):
-        return Callees(())
     elif names.resolver.is_generic(found):
         return Callees((), f"calls the generic interface {name}")
+    elif _is_derived_type(found, names) or _is_substring(found, names, call):
+        return Callees(())
     else:
         key = _read_routine_key(found, names)
-        if key is None:
-            return Callees((), f"calls {name}, which no source defines")
+        if key not in routines.dummies and _declares_external(found, names):
+            key = f"$external::{name}"
 
-    if key in routines:
+    if key in routines.dummies:
         return Callees((key,))
     return Callees((), f"calls {name}, which no source defines")
 
 
 def _read_routine_key(found: Declared, names: Names) -> str | None:
     """
-    Read the **Routine key** of the routine that a name found in a routine's
-    scopes would be: one that the scope that names it writes, or that scope
-    itself, where it is the routine of that name.
+    Read the key of the routine that a name found in a routine's scopes would
+    be, as ``Procedure.qualified`` writes it: one that the scope that names it
+    writes, or that scope itself, where it is the routine of that name.
 
     Returns None for a name that a BLOCK construct names.
     """
@@ -616,11 +725,49 @@ def _read_routine_key(found: Declared, names: Names) -> str | None:
     scope = names.read_scope_key(found)
     if (
         found.module is None
-        and kind_of(node) in {"Subroutine_Subprogram", "Function_Subprogram"}
+        and kind_of(node) in _ROUTINES
         and read_routine_name(node) == found.name
     ):
         return scope
     return f"{scope}::{found.name}"
+
+
+def _declares_external(found: Declared, names: Names) -> bool:
+    """
+    Tell whether the scope that names a name found in a routine's scopes
+    declares it an external routine: by an EXTERNAL statement or attribute,
+    by an interface body, or by a type declaration of what is no array.
+
+    A **Dummy argument** of that scope is none: the routine is the caller's.
+    """
+    node = names.resolver.find_declaring_node(found)
+    if kind_of(node) in _ROUTINES and found.name in list_dummy_names(node):
+        return False
+
+    declared = names.modules.read_declaring(found).variables.get(found.name)
+    if declared is not None and declared.bounds is None:
+        return True
+
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "External_Stmt" and found.name in list_declared_names(
+            statement
+        ):
+            return True
+        if (
+            kind == "Interface_Block"
+            and get_generic_name(statement) is None
+            and not str(list_children(statement)[0])
+            .lower()
+            .startswith("abstract")
+            and any(
+                kind_of(body) in {"Subroutine_Stmt", "Function_Stmt"}
+                and get_routine_name(body) == found.name
+                for body in walk(statement)
+            )
+        ):
+            return True
+    return False
 
 
 def _is_derived_type(found: Declared, names: Names) -> bool:
@@ -631,88 +778,144 @@ def _is_derived_type(found: Declared, names: Names) -> bool:
     return found.name in names.modules.read_declaring(found).types
 
 
-def _is_substring(found: Declared, names: Names) -> bool:
+def _is_substring(found: Declared, names: Names, call: Base) -> bool:
     """
-    Tell whether a name found in a routine's scopes is a CHARACTER variable,
-    whose reference with a range, ``text(1:4)``, is a substring.
+    Tell whether a reference is a substring: ``text(1:4)`` of a CHARACTER
+    variable ``text``.
+
+    ``text(1)`` is none: it calls an external function ``text``.
     """
     declared = names.modules.read_declaring(found).variables.get(found.name)
+    if (
+        kind_of(call) != "Part_Ref"
+        or declared is None
+        or not normalize(declared.dtype).startswith("character")
+    ):
+        return False
+
+    subscripts = list_subscripts(call)
     return (
-        declared is not None
-        and normalize(declared.dtype).startswith("character")
-        and "external" not in declared.attributes
+        len(subscripts) == 1 and kind_of(subscripts[0]) == "Subscript_Triplet"
     )
 
 
-# The kinds of an **Actual argument** that may designate a variable.
-_DESIGNATING = frozenset(
-    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
-)
-
-
-def _read_actual(actual: Base, procedure: Procedure, scopes: Scopes) -> _Actual:
+def _read_actual(
+    actual: Base, scopes: Scopes, routines: SourceRoutines
+) -> _Actual:
     """
     Read what an **Actual argument** designates: the variable it starts from,
     and whether it may go through a pointer.
 
     ``a`` for ``a(i)%b``; nothing for ``k + 1`` or ``f(k)``.
+    A reference to a function whose result is a pointer designates its
+    target: it goes through a pointer.
     """
-    if kind_of(actual) not in _DESIGNATING or calls_function(
-        actual, actual, scopes
-    ):
-        return _Actual(None, False)
-
-    standing = scopes.find_standing_for(list_names_in(actual)[0], actual)
-    variable = _find_variable_at(
-        standing.name, standing.at, procedure, scopes.names
-    )
-    through_pointer = scopes.may_designate_pointer(actual, actual)
-    if variable is UNKNOWN:
+    kind = kind_of(actual)
+    if calls_function(actual, actual, scopes):
         return _Actual(
             None,
-            through_pointer,
-            f"{procedure.qualified} passes {collapse_blanks(actual)}, which"
-            " the sources do not show, to a dummy argument that may change",
+            kind not in DEFINED_OPERATIONS | {"Data_Ref"}
+            and any(
+                callee in routines.pointer_results
+                for callee in resolve_call(actual, scopes, routines).routines
+            ),
         )
+    if kind not in _DESIGNATING:
+        return _Actual(None, False)
+
+    # The variable that the reference starts from comes first:
+    # ``a`` of ``a(i)%b``.
+    standing = scopes.find_standing_for(list_names_in(actual)[0], actual)
+    variable = _find_variable_at(standing.name, standing.at, scopes)
+    through_pointer = scopes.may_designate_pointer(actual, actual)
+    if isinstance(variable, Reason):
+        return _Actual(None, through_pointer, variable)
     return _Actual(variable, through_pointer)
 
 
+def _list_blocks_around(at: Base, scopes: Scopes) -> Iterator[Base]:
+    """
+    List the BLOCK constructs of the routine of ``scopes`` around the node
+    ``at``, innermost first.
+    """
+    for node in walk_ancestors(at):
+        if node is scopes.routine.node:
+            return
+        if kind_of(node) == "Block_Construct":
+            yield node
+
+
 def _find_meaning_at(
-    name: str, at: Base, procedure: Procedure, names: Names
-) -> Resolution:
+    name: str, at: Base, scopes: Scopes
+) -> Declared | Unknown | None:
     """
     Find what ``name`` means at the node ``at`` of a routine: what the BLOCK
     constructs around it make it, else what the routine's scopes make it.
     """
-    for node in walk_ancestors(at):
-        if node is procedure.node:
-            break
-        if kind_of(node) == "Block_Construct":
-            found = names.resolver.find_in_scope(node, name)
-            if found is not None:
-                return found
-    return names.resolver.find_meaning(procedure.chain, name)
+    resolver = scopes.names.resolver
+    for block in _list_blocks_around(at, scopes):
+        found = resolver.find_in_scope(block, name)
+        if found is not None:
+            return found
+    return resolver.find_meaning(scopes.routine.chain, name)
 
 
 def _find_variable_at(
-    name: str, at: Base, procedure: Procedure, names: Names
-) -> Variable | Unknown | None:
+    name: str, at: Base, scopes: Scopes
+) -> Variable | Reason | None:
     """
     Find the variable that ``name`` stands for at the node ``at`` of a
     routine.
 
+    A variable of a BLOCK construct that keeps its value counts as one of the
+    routine's own.
     A name that no scope names is an implicit variable of the routine.
-    Returns UNKNOWN where the sources do not show what the name means, and
-    None for a variable of a BLOCK construct, which no one outside it sees.
+    Returns a reason where the sources do not show what the name means, and
+    where it may be an implicit variable of a host.
+    Returns None for a variable of a BLOCK construct that ends with it.
     """
-    found = _find_meaning_at(name, at, procedure, names)
+    procedure = scopes.routine
+    found = _find_meaning_at(name, at, scopes)
+    unseen = Reason(
+        procedure.qualified,
+        ReasonKind.UNSEEN_VARIABLE,
+        f"changes {name}, which the sources do not show",
+    )
     if found is None:
-        return Variable(procedure.qualified, name)
+        return (
+            unseen
+            if procedure.is_internal()
+            else Variable(procedure.qualified, name)
+        )
     if not isinstance(found, Declared):
-        return found
+        return unseen
     if found.module is None and kind_of(found.node) == "Block_Construct":
+        if _keeps_block_value(found, scopes.names):
+            return Variable(procedure.qualified, name)
         return None
-    return Variable(names.read_scope_key(found), found.name)
+    return Variable(scopes.names.read_scope_key(found), found.name)
+
+
+def _keeps_block_value(found: Declared, names: Names) -> bool:
+    """
+    Tell whether a variable that a BLOCK construct declares keeps its value
+    from one run of the construct to the next: by SAVE, an initial value, or
+    a statement besides its type declaration.
+    """
+    scope = names.modules.read_declaring(found)
+    declared = scope.variables.get(found.name)
+    return (
+        declared is None
+        or declared.initialized
+        or "save" in declared.attributes
+        or found.name in scope.attributed
+        or any(
+            kind_of(statement) == "Save_Stmt"
+            for statement in list_children(
+                find_part(found.node, "Specification_Part")
+            )
+        )
+    )
 
 
 def _apply_calls(
@@ -723,7 +926,7 @@ def _apply_calls(
     the summaries of their callees tell.
 
     A call changes what its callee changes, and each **Actual argument** for
-    a **Dummy argument** that the callee changes.
+    a **Dummy argument** through which the callee may change it.
     """
     applied = StatementChanges(
         set(changes.variables),
@@ -742,8 +945,8 @@ def _apply_calls(
             applied.stores_through_pointer |= actual.through_pointer
             if actual.variable is not None:
                 applied.variables.add(actual.variable)
-            if actual.unknown is not None:
-                applied.reasons.add(actual.unknown)
+            if actual.unseen is not None:
+                applied.reasons.add(actual.unseen)
     return applied
 
 
@@ -752,47 +955,41 @@ def _summarize(changes: StatementChanges, routine: _Routine) -> ChangeSummary:
     Summarize what a routine changes from what its statements and their calls
     change.
 
-    Its own variables become changed **Dummy arguments**, or are left out
-    where they end with its call.
+    Its own variables that no caller sees are left out.
     """
-    own = routine.names.qualified
-    passing = routine.passing
-    variables: set[Variable] = set()
-    dummies = set(passing.changed)
-    for variable in changes.variables:
-        if variable.scope != own:
-            variables.add(variable)
-        elif variable.name in passing.dummies:
-            dummies.add(variable.name)
-        elif variable.name not in routine.ending:
-            variables.add(variable)
     return ChangeSummary(
-        frozenset(variables),
-        frozenset(dummies - passing.kept),
+        frozenset(
+            variable
+            for variable in changes.variables
+            if variable.scope != routine.key
+            or variable.name not in routine.unseen
+        ),
+        routine.changed_dummies,
         changes.stores_through_pointer,
         frozenset(changes.reasons),
     )
 
 
-def _follow_calls(routines: Mapping[str, _Routine]) -> dict[str, ChangeSummary]:
+def _follow_calls(routines: Iterable[_Routine]) -> dict[str, ChangeSummary]:
     """
     Summarize each routine, following its calls.
 
     Routines that call each other are summarized together: each summary
     grows from what the routine changes by itself until no summary grows.
     """
+    routines = list(routines)
     summaries = {
-        key: _summarize(StatementChanges(), routine)
-        for key, routine in routines.items()
+        routine.key: _summarize(StatementChanges(), routine)
+        for routine in routines
     }
     growing = True
     while growing:
         growing = False
-        for key, routine in routines.items():
+        for routine in routines:
             summary = _summarize(
                 _apply_calls(routine.direct, summaries), routine
             )
-            if summary != summaries[key]:
-                summaries[key] = summary
+            if summary != summaries[routine.key]:
+                summaries[routine.key] = summary
                 growing = True
     return summaries

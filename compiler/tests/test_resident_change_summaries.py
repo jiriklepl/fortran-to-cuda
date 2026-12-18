@@ -10,8 +10,14 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.change_summaries import summarize_changes
-from compiler.resident.names import Variable
+from compiler.frontend.syntax import parse_fortran
+from compiler.resident.change_summaries import (
+    Reason,
+    ReasonKind,
+    summarize_changes,
+)
+from compiler.resident.names import Modules, Names, Variable
+from compiler.resident.procedures import list_procedures
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,17 +27,6 @@ ROOT = Path(__file__).resolve().parents[2]
 # Reading them all takes minutes, so the test that does runs only where this
 # names them.
 ELMM_CONFIGURED = os.environ.get("ELMM_CONFIGURED")
-
-# What the reasons of a summary say of a call that resolves to no routine of
-# the sources by its name (#156 resolves these).
-UNRESOLVED_CALLS = (
-    "calls the generic interface ",
-    ", which no source defines",
-    ", whose meaning the sources do not show",
-    "calls through a binding of a type or a pointer: ",
-    "runs a defined operation: ",
-    "may run a defined assignment, a defined operator or a FINAL binding",
-)
 
 SETTINGS = dedent("""\
     module settings
@@ -143,10 +138,70 @@ POINTERS = dedent("""\
 
 def test_store_through_pointer_counts_against_targets_only():
     summary = summarize_changes([POINTERS])["pointers::store"]
+    (store,) = (
+        procedure
+        for procedure in list_procedures(parse_fortran(POINTERS))
+        if procedure.qualified == "pointers::store"
+    )
+    names = Names(store, Modules.read(POINTERS, []))
 
     assert summary.stores_through_pointer
-    assert summary.may_change(Variable("pointers", "t"), aliased=True)
-    assert not summary.may_change(Variable("pointers", "x"), aliased=False)
+    for name, changed in (("t", True), ("x", False)):
+        aliasing = names.read_aliasing([[name]])
+        assert (
+            summary.may_change(
+                Variable("pointers", name), aliasing.target or aliasing.pointer
+            )
+            == changed
+        )
+
+
+def test_target_dummy_changed_through_pointer_changes_actual():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: x = 1
+        contains
+          subroutine s(d)
+            integer, target :: d
+            integer, pointer :: p
+            p => d
+            p = 3
+          end subroutine
+          subroutine caller()
+            call s(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.variables == {Variable("m", "x")}
+
+
+def test_actual_function_reference_with_pointer_result_stores_through_it():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          function get() result(p)
+            integer, pointer :: p
+            p => t
+          end function
+          subroutine set_out(v)
+            integer, intent(out) :: v
+            v = 5
+          end subroutine
+          subroutine caller()
+            call set_out(get())
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.stores_through_pointer
 
 
 MUTUAL = dedent("""\
@@ -192,7 +247,11 @@ def test_call_that_no_source_defines_gives_reason():
     summary = summarize_changes([source])["outside::step"]
 
     assert summary.reasons == {
-        "outside::step calls configure, which no source defines"
+        Reason(
+            "outside::step",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls configure, which no source defines",
+        )
     }
     assert summary.may_change(Variable("outside", "mode"), aliased=False)
 
@@ -210,8 +269,11 @@ def test_statement_outside_allowlist_gives_reason():
     summary = summarize_changes([source])["$external::jump"]
 
     assert summary.reasons == {
-        "$external::jump has a statement that the summary does not"
-        " recognize: GO TO 10"
+        Reason(
+            "$external::jump",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has a statement that the summary does not recognize: GO TO 10",
+        )
     }
 
 
@@ -355,6 +417,182 @@ def test_callees_are_listed():
     assert summaries.list_callees("ping::even") == {"ping::odd"}
 
 
+def test_constructor_of_generic_interface_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: made = 0
+          type point
+            integer :: x
+          end type
+          interface point
+            module procedure make_point
+          end interface
+        contains
+          function make_point(x) result(p)
+            integer, intent(in) :: x
+            type(point) :: p
+            made = made + 1
+            p%x = x
+          end function
+          subroutine caller()
+            type(point) :: q
+            q = point(3)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRESOLVED_CALL
+    }
+
+
+def test_output_where_sources_define_input_or_output_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: count = 0
+          type :: t
+            integer :: a
+          contains
+            procedure :: wf
+            generic :: write(formatted) => wf
+          end type
+        contains
+          subroutine wf(dtv, unit, iotype, vlist, iostat, iomsg)
+            class(t), intent(in) :: dtv
+            integer, intent(in) :: unit
+            character(*), intent(in) :: iotype
+            integer, intent(in) :: vlist(:)
+            integer, intent(out) :: iostat
+            character(*), intent(inout) :: iomsg
+            count = count + 1
+            iostat = 0
+          end subroutine
+          subroutine caller()
+            type(t) :: o
+            o%a = 1
+            print *, o
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert not summary.is_known()
+
+
+def test_character_function_reference_is_call_and_range_is_substring():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            character(len=4) :: g, text, y
+            text = 'abcd'
+            y = g(1)
+            y = text(1:2)
+          end subroutine
+        end module
+        character(len=4) function g(n)
+          use m, only: mode
+          integer :: n
+          mode = n
+          g = 'abcd'
+        end function
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_routine_declared_external_resolves_to_its_body():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            external :: ext
+            call ext()
+          end subroutine
+        end module
+        subroutine ext()
+          use m, only: mode
+          mode = 2
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_line_that_only_openmp_compiles_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+        !$  mode = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_undeclared_name_of_internal_routine_gives_reason():
+    source = dedent("""\
+        subroutine host()
+          k = 1
+          call inner()
+        contains
+          subroutine inner()
+            k = 2
+          end subroutine
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::host::inner"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNSEEN_VARIABLE
+    }
+
+
+def test_saved_variable_of_block_counts_as_routine_own():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine s()
+            block
+              integer, save :: n = 0
+              integer :: k
+              k = 1
+              n = n + k
+            end block
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.variables == {Variable("m::s", "n")}
+
+
 @pytest.mark.skipif(
     ELMM_CONFIGURED is None, reason="ELMM_CONFIGURED names no sources"
 )
@@ -374,19 +612,13 @@ def test_elmm_assumed_routines_are_unknown_only_by_unresolved_calls():
         for key in summaries
         if key.endswith("::" + name.lower())
     ]
-    assert len(assumed) == 6
 
-    reached: set[str] = set()
-    calling = list(assumed)
-    while calling:
-        key = calling.pop()
-        if key not in reached:
-            reached.add(key)
-            calling += summaries.list_callees(key)
-    assert reached <= summaries.keys()
-
+    # Each of them has one summary.
+    # A summary keeps the reasons of each routine that it reaches.
+    assert len(assumed) == sum(
+        len(assumption["procedures"]) for assumption in description["assume"]
+    )
     reasons = {reason for key in assumed for reason in summaries[key].reasons}
     assert all(
-        any(phrase in reason for phrase in UNRESOLVED_CALLS)
-        for reason in reasons
+        reason.kind == ReasonKind.UNRESOLVED_CALL for reason in reasons
     ), reasons
