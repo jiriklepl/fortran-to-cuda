@@ -637,6 +637,9 @@ def run_program(directory, *texts):
     ("buffer", "statement"),
     [
         ("2", "read (buf, *) mode"),
+        ("x", "read (buf, *, iostat=mode) k"),
+        ("", "allocate (a(2), stat=mode)"),
+        ("", "write (buf, *) (w(mode), mode = 1, 2)"),
     ],
 )
 def test_body_changing_tested_variable_without_assignment_is_refused(
