@@ -31,7 +31,6 @@ from compiler.frontend.syntax import (
 from compiler.scopes.numerical import ARRAY_INQUIRIES
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
-    EntryRegion,
     IndexRequirement,
     RegionRecord,
     ResourceRecord,
@@ -173,17 +172,20 @@ def list_indirect_writes(
     Nor does it get any where:
 
     - the nests, or what they call, may write what the check of a tuple that
-      they write it through reads: an index array, or an array or a field that
-      the condition or a DO statement of the check reads. The check runs before
-      the nests, so it would certify the index values from before them (see
-      ``_may_change``);
+      they write or read it through reads: an index array, or an array or a
+      field that the condition or a DO statement of the check reads. The check
+      runs before the nests, so it would certify the index values from before
+      them (see ``_may_change``). A write by another entry, by host code or
+      through the runtime's device access the check notices: its answer is
+      kept on the write versions of the arrays it reads;
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
-      reaches it (see ``_find_reach``).
-
-    ``refuse_stale_read_checks`` refuses more of them across the preparation.
+      reaches it (see ``_find_reach``);
+    - the nests read it through index values, and the check reads an array
+      or a field that a pointer may be associated with: host code that
+      changes it through the pointer makes no host access.
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
@@ -213,9 +215,9 @@ def list_indirect_writes(
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
 
-    # The arrays and fields that the check of the tuples that the nests write an
-    # array through reads, by the array.
-    read_by_writes: dict[str, set[str]] = {}
+    # The arrays and fields that the check of the tuples of an array reads, by
+    # the array.
+    read_by_checks: dict[str, set[str]] = {}
 
     # The arrays and fields that the entry binds.
     bound = {record["resource"] for record in region["resources"]}
@@ -236,6 +238,7 @@ def list_indirect_writes(
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
         set_otherwise = _list_names_set_otherwise(loop)
+        arrays_set = _list_arrays_set(loop)
 
         # The forwarded scalars that a condition may stand for: those that no
         # CALL statement may change after their assignment.
@@ -411,7 +414,7 @@ def list_indirect_writes(
 
                 evaluated = (*read, *conditions)
                 passed = _list_passed_elements(
-                    analysis, routine, evaluated, enclosing, bound
+                    analysis, routine, evaluated, enclosing, bound, arrays_set
                 )
                 if (
                     passed is None
@@ -433,10 +436,9 @@ def list_indirect_writes(
                 beside = _collect_index_resources(
                     analysis, routine, (*enclosing, *conditions)
                 )
-                if not read_only:
-                    read_by_writes.setdefault(root, set()).update(
-                        {*indexed, *beside}
-                    )
+                read_by_checks.setdefault(root, set()).update(
+                    {*indexed, *beside}
+                )
 
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
@@ -482,7 +484,7 @@ def list_indirect_writes(
             for root in roots
         }
 
-    refused |= _find_changed_checks(read_by_writes, region)
+    refused |= _find_changed_checks(read_by_checks, region)
 
     # Where the check of an array fails the rules, the array loses its
     # requirements, and so do the arrays that its nest also reads. That takes
@@ -511,77 +513,29 @@ def list_indirect_writes(
 
         refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
-    return [
+    # The entry has one check, whose answer it keeps for all its arrays. Host
+    # code that changes index values through a pointer makes no host access,
+    # so no write version moves: the arrays with reads keep requirements only
+    # where no array or field that the check reads, and that the entry binds,
+    # may be what a pointer is associated with (see ``_Storage.pointed``).
+    kept = [
         requirement
         for root in sorted(found)
         if root not in refused
         for requirement in found[root]
     ]
-
-
-def refuse_stale_read_checks(
-    regions: Iterable[EntryRegion], writers: Iterable[EntryRegion]
-) -> None:
-    """
-    Refuse the requirements of the arrays that entries also read through index
-    values, where their check may keep an answer that no longer holds.
-
-    The entry makes one check for all its arrays, and makes it again after a
-    host access that announces a change of an array or field that the entry
-    binds. So an entry keeps the requirements of the arrays that it also reads
-    only where it binds every array and field that the check reads index
-    values from, and where none of them may be:
-
-    - what an entry of ``writers`` writes (see ``_may_share_storage``);
-    - what a pointer is associated with (see ``_Storage.pointed``): no host
-      access announces a change through a pointer.
-
-    A host statement that changes index values without a host access is not
-    seen here: the check keeps its answer past it.
-    """
-    # What the writers write, as storage.
-    written_storage = [
-        _read_storage(resource, writer["resources"])
-        for writer in writers
-        for resource in writer["written_resources"]
-    ]
-
-    for region in regions:
-        requirements = region["injective"]
-        with_reads = {
-            requirement["resource"]
-            for requirement in requirements
-            if requirement.get("read_only")
-        }
-
-        # The arrays and fields that the entry binds, and those of them whose
-        # every change the check notices.
-        bound = {
-            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
-        }
-        noticed: set[str] = set()
-        for resource in bound:
-            storage = _read_storage(resource, region["resources"])
-            if not storage.pointed and not any(
-                _may_share_storage(storage, other) for other in written_storage
-            ):
-                noticed.add(resource)
-
-        # The entry has one check, whose answer it keeps for all its arrays.
-        refused = (
-            with_reads
-            if any(
-                not noticed.issuperset(requirement["index_resources"])
-                for requirement in requirements
-            )
-            else set()
-        )
-
-        region["injective"] = [
+    if any(
+        resource in bound
+        and _read_storage(resource, region["resources"]).pointed
+        for requirement in kept
+        for resource in requirement["index_resources"]
+    ):
+        return [
             requirement
-            for requirement in requirements
-            if requirement["resource"] not in refused
+            for requirement in kept
+            if requirement["resource"] not in with_reads
         ]
+    return kept
 
 
 class _Storage(NamedTuple):
@@ -1126,6 +1080,7 @@ def _list_passed_elements(
     nodes: Iterable[Base],
     loops: Sequence[Base],
     bound: Collection[str],
+    changed: Collection[str],
 ) -> list[str] | None:
     """
     List the elements, in source text, that a check reads of arrays that its
@@ -1136,8 +1091,10 @@ def _list_passed_elements(
     it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
     resources of what the entry binds, and ``loops`` are the DO statements of
     the check. Returns None where no value keys such an element: it is no
-    integer, its subscripts read a variable of ``loops``, or it is a field,
-    such as ``origin(1) % many``.
+    integer, its subscripts read a variable of ``loops``, it is a field, such
+    as ``origin(1) % many``, or its array is one of ``changed``, the names of
+    the arrays that the nest may set, such as a private array whose element
+    the iteration sets before it reads it.
     """
     variables = _list_loop_variables(loops)
     found: list[str] = []
@@ -1157,9 +1114,13 @@ def _list_passed_elements(
             ):
                 continue
 
-            if binding.dtype != "integer" or any(
-                str(name).lower() in variables
-                for name in walk(list_subscripts_of(reference), Name)
+            if (
+                binding.dtype != "integer"
+                or str(reference.items[0]).lower() in changed
+                or any(
+                    str(name).lower() in variables
+                    for name in walk(list_subscripts_of(reference), Name)
+                )
             ):
                 return None
 
@@ -1295,6 +1256,29 @@ def _list_names_set_otherwise(loop: Base) -> set[str]:
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Name":
                 found.add(str(value).lower())
+    return found
+
+
+def _list_arrays_set(loop: Base) -> set[str]:
+    """
+    List the names, in lower case, of the arrays whose elements a nest may set:
+    those that it assigns an element of, and those that its CALL statements
+    pass an element or a section of.
+
+    For ``idx(1) = k`` and ``call shift(jdx(i))``, they are ``idx`` and
+    ``jdx``.
+    """
+    found = {
+        str(statement.items[0].items[0]).lower()
+        for statement in walk(loop, Assignment_Stmt)
+        if kind_of(statement.items[0]) == "Part_Ref"
+    }
+    for call in walk(loop, Call_Stmt):
+        for argument in list_actual_arguments(call):
+            keyword = read_keyword_argument(argument)
+            value = argument if keyword is None else keyword.value
+            if kind_of(value) == "Part_Ref":
+                found.add(str(value.items[0]).lower())
     return found
 
 

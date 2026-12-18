@@ -179,6 +179,38 @@ def test_nests_of_entry_changing_what_its_check_reads_are_split(tmp_path):
     ]
 
 
+# Each point writes the cell 3 on from its own, through a private array that
+# the iteration sets.
+PRIVATE_OFFSET = """module walls
+implicit none
+type point
+  integer :: xi
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+subroutine fill()
+  integer :: i
+  integer :: offset(1)
+  offset = 0
+  do i = 1, size(points)
+    offset(1) = 3
+    v(points(i)%xi + offset(1)) = 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+
+def test_write_through_element_that_nest_sets_stays_on_host(tmp_path):
+    # The entry is not passed the element, and the check would key the host's
+    # value from before the nest.
+    prepared = prepare_source(tmp_path, PRIVATE_OFFSET, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
 class Kept(NamedTuple):
     """A nest that leaves what its check reads, and the tuple it checks."""
 

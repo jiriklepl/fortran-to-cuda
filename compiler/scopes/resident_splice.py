@@ -995,13 +995,14 @@ def _write_distinct_block(
     checks: Sequence[Mapping[str, Any]], by_resource: Mapping[str, str]
 ) -> _DistinctBlock:
     """
-    Write the check of the arrays that the entry writes through index values,
-    made once per publication.
+    Write the check of the arrays that the entry writes or reads through
+    index values, made again only where what it read may have changed.
 
-    The answer holds until host code may have changed an index array: one
-    that is bound says when that last was, and with none bound any host
-    access may have been it. ``by_resource`` holds the handles of the bound
-    arrays.
+    The answer holds until the runtime accepts a write to a bound index array,
+    by host code, by another entry, queued or launched, or through its device
+    access: the write version of the arrays tells. With none bound, any host
+    access may have been such a write. ``by_resource`` holds the handles of
+    the bound arrays.
     """
     if not checks:
         return _DistinctBlock([], [])
@@ -1051,7 +1052,7 @@ def _write_distinct_block(
         f"      integer(c_size_t) :: {_MASK_BYTES}",
     ]
     since = (
-        "resident%changed([" + ", ".join(indices) + "])"
+        "resident%written([" + ", ".join(indices) + "])"
         if indices
         else "resident%stamp"
     )

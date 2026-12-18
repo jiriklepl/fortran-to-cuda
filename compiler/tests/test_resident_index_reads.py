@@ -625,12 +625,6 @@ class Varied(NamedTuple):
 
 # Offsets that the program makes 0, then 1, and that no check keys.
 UNKEYED_OFFSETS = {
-    "an element passed as a value": Varied(
-        declaration="integer :: offsets(2)",
-        value="offsets(1)",
-        before="offsets = 0",
-        between="offsets(1) = 1",
-    ),
     "a real scalar": Varied(
         declaration="real(8) :: moved",
         value="nint(moved)",
@@ -709,12 +703,6 @@ UNKEYED_FLAGS = {
         before="pick = 1",
         between="pick = 2",
     ),
-    "an element passed as a value in a condition": Varied(
-        declaration="integer :: which(1)",
-        value="which(1)",
-        before="which = 1",
-        between="which = 2",
-    ),
 }
 
 # The same for choices that the check keys.
@@ -729,6 +717,12 @@ KEYED_FLAGS = {
         declaration="integer, allocatable :: which(:)",
         value="which(i)",
         before="allocate(which(n))\nwhich = 1",
+        between="which = 2",
+    ),
+    "an element passed as a value in a condition": Varied(
+        declaration="integer :: which(1)",
+        value="which(1)",
+        before="which = 1",
         between="which = 2",
     ),
 }
@@ -769,8 +763,14 @@ def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
         ("integer :: off", "off"),
         ("real(8), parameter :: half = 0.5d0", "nint(half) - 1"),
         ("", "abs(points(i)%flag)"),
+        ("integer :: offsets(2)", "offsets(1)"),
     ],
-    ids=["an integer scalar", "a real constant", "an intrinsic of a field"],
+    ids=[
+        "an integer scalar",
+        "a real constant",
+        "an intrinsic of a field",
+        "an element passed as a value",
+    ],
 )
 def test_a_read_through_what_the_check_keys_is_checked(
     tmp_path, declaration, value
@@ -792,6 +792,10 @@ KEYS_OF_FLAGS = {
     ),
     "an element of an array in a condition": (
         [],
+        ["walls::points%flags", "walls::points%left", "walls::which"],
+    ),
+    "an element passed as a value in a condition": (
+        ["which(1)"],
         ["walls::points%flags", "walls::points%left", "walls::which"],
     ),
 }
@@ -840,6 +844,10 @@ KEYS_BESIDE = {
     ),
     "an element of an array in a condition": (
         [],
+        ["walls::points%flags", "walls::points%wi", "walls::which"],
+    ),
+    "an element passed as a value in a condition": (
+        ["which(1)"],
         ["walls::points%flags", "walls::points%wi", "walls::which"],
     ),
 }
@@ -994,10 +1002,6 @@ class Moved(NamedTuple):
     calls: str
 
 
-# The shape of which host code misses what the mover's entry wrote (see
-# ``MOVED_AT_RUN_TIME`` of the run-time tests).
-FIELD_OF_MOVED = "through a field of the mover's dummy argument"
-
 # By what the mover's dummy argument stands for, where the reader names the
 # module's arrays.
 MOVED_BY_DUMMY = {
@@ -1021,7 +1025,7 @@ MOVED_BY_DUMMY = {
             call shift(lefts)
             call fill()"""),
     ),
-    FIELD_OF_MOVED: Moved(
+    "through a field of the mover's dummy argument": Moved(
         dedent("""\
             subroutine shift(moved)
               type(point), intent(inout) :: moved(:)
@@ -1088,8 +1092,6 @@ READ_BY_DUMMY = {
     ),
 }
 
-MOVED_THROUGH = {**MOVED_BY_DUMMY, **READ_BY_DUMMY}
-
 
 @pytest.mark.parametrize(
     ("source", "routines"),
@@ -1101,22 +1103,24 @@ MOVED_THROUGH = {**MOVED_BY_DUMMY, **READ_BY_DUMMY}
                 MOVED.format(routines=item.routines),
                 ("walls::shift", "walls::fill"),
             )
-            for item in MOVED_THROUGH.values()
+            for item in MOVED_BY_DUMMY.values()
         ),
     ],
-    ids=["in the routine", "in another routine", *MOVED_THROUGH],
+    ids=["in the routine", "in another routine", *MOVED_BY_DUMMY],
 )
-def test_a_nest_that_moves_the_reads_of_another_keeps_it_on_the_host(
+def test_a_nest_whose_reads_another_entry_moves_keeps_them(
     tmp_path, source, routines
 ):
-    # The check keeps its answer while host code leaves the index values alone,
-    # so it would miss a nest that moves them on the device.
+    # The check runs again after the runtime accepts the other entry's write
+    # to the index values, whatever name it writes them by.
     prepared = prepare_source(tmp_path, source, *routines)
+    assert prepared["selection"]["entries"] == 2
     assert [
-        entry["region"]["injective"] for entry in read_entries(tmp_path)
-    ] == [[]]
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "possible loop-carried conflict" in rejected["reason"]
+        requirement["array"]
+        for entry in read_entries(tmp_path)
+        for requirement in entry["region"]["injective"]
+        if requirement.get("read_only")
+    ] == ["v"]
 
 
 @pytest.mark.parametrize(
@@ -1155,16 +1159,17 @@ end module
 """
 
 
-def test_a_nest_that_moves_the_writes_beside_reads_keeps_them_on_the_host(
+def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     tmp_path,
 ):
-    # The check of the array beside the reads keeps its answer like theirs.
+    # The check of the array beside the reads runs again with theirs.
     prepared = prepare_source(tmp_path, PAIRED, "walls::pair", "walls::fill")
-    assert [
-        entry["region"]["injective"] for entry in read_entries(tmp_path)
-    ] == [[]]
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "possible loop-carried conflict" in rejected["reason"]
+    assert prepared["selection"]["entries"] == 2
+    assert sorted(
+        (requirement["array"], bool(requirement.get("read_only")))
+        for entry in read_entries(tmp_path)
+        for requirement in entry["region"]["injective"]
+    ) == [("v", False), ("v", True), ("w", False)]
 
 
 def test_a_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
@@ -1267,12 +1272,31 @@ POINTED_AT = {
 def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
     tmp_path, pointed
 ):
-    # No host access announces a change through a pointer, so the check would
-    # keep its answer and the device its copy of the index values.
+    # No host access announces a change through a pointer, so no write version
+    # moves: the check would keep its answer and the device its copy of the
+    # index values.
     prepared = prepare_source(
         tmp_path, POINTED.format(routines=pointed.routines), "walls::fill"
     )
     assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    "moved", READ_BY_DUMMY.values(), ids=list(READ_BY_DUMMY)
+)
+def test_a_read_through_a_dummy_argument_stays_on_the_host(tmp_path, moved):
+    # The actual argument may be what a pointer is associated with.
+    prepared = prepare_source(
+        tmp_path,
+        MOVED.format(routines=moved.routines),
+        "walls::shift",
+        "walls::fill",
+    )
+    assert [
+        entry["region"]["injective"] for entry in read_entries(tmp_path)
+    ] == [[]]
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]
 
