@@ -14,6 +14,9 @@ from compiler.tests.test_resident_index_reads import (
     prepare_source,
     read_entries,
 )
+from compiler.tests.test_resident_index_writes import (
+    assert_nest_stays_on_host,
+)
 
 # Only the first two iterations add, through index values of which there are
 # two: the last two would read past the index array.
@@ -319,14 +322,8 @@ UNREACHABLE = {
 def test_nest_whose_check_cannot_test_its_conditions_stays_on_host(
     tmp_path, source
 ):
-    prepared = prepare_source(tmp_path, source, "m::step")
-    selection = prepared["selection"]
-    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
-    assert "possible loop-carried conflict" in refused["reason"]
-
-    # A loop inside the nest may be an entry of its own.
-    assert all(
-        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, source, "m::step"), tmp_path
     )
 
 

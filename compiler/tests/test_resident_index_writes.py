@@ -13,6 +13,22 @@ from compiler.tests.test_resident_index_reads import (
     read_entries,
 )
 
+
+def assert_nest_stays_on_host(prepared, tmp_path):
+    """
+    Assert that the nest prepared in ``tmp_path`` stays on the host, for a
+    possible conflict between its iterations.
+
+    A loop inside the nest may be an entry of its own.
+    """
+    selection = prepared["selection"]
+    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
+    assert "possible loop-carried conflict" in refused["reason"]
+    assert all(
+        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    )
+
+
 # Each iteration adds to the element that its index value names.
 STEP = """module m
 implicit none
@@ -135,15 +151,10 @@ CHANGES = {
 @pytest.mark.parametrize("source", CHANGES.values(), ids=list(CHANGES))
 def test_nest_changing_what_its_check_reads_stays_on_host(tmp_path, source):
     # The check before the nest would certify the values from before it.
-    prepared = prepare_source(tmp_path, source, "m::step")
-    selection = prepared["selection"]
-    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
-    assert "possible loop-carried conflict" in refused["reason"]
-
     # A loop inside the nest may be an entry, which the host calls in each of
     # the nest's iterations, after what the iteration changed.
-    assert all(
-        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, source, "m::step"), tmp_path
     )
 
 
@@ -426,14 +437,8 @@ UNCHECKED = {
 def test_nest_whose_check_of_writes_would_read_other_values_stays_on_host(
     tmp_path, source
 ):
-    prepared = prepare_source(tmp_path, source, "walls::fill")
-    selection = prepared["selection"]
-    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
-    assert "possible loop-carried conflict" in refused["reason"]
-
-    # A loop inside the nest may be an entry of its own.
-    assert all(
-        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, source, "walls::fill"), tmp_path
     )
 
 
