@@ -331,6 +331,9 @@ def _subscripts_bounded_array(
         return any(
             _subscripts_bounded_array(item, iterator, bindings) for item in node
         )
+    if not isinstance(node, Base):
+        return False
+
     kind = kind_of(node)
     if kind == "Block_Nonlabel_Do_Construct":
         header = find_part(node, "Nonlabel_Do_Stmt")
@@ -344,12 +347,8 @@ def _subscripts_bounded_array(
         and _selects(node.items[1], iterator, bindings)
     ):
         return True
-    return (
-        _subscripts_bounded_array(
-            getattr(node, "children", ()), iterator, bindings
-        )
-        if isinstance(node, Base)
-        else False
+    return _subscripts_bounded_array(
+        getattr(node, "children", ()), iterator, bindings
     )
 
 
@@ -365,6 +364,9 @@ def _selects(
     """
     if isinstance(node, (list, tuple)):
         return any(_selects(item, iterator, bindings) for item in node)
+    if not isinstance(node, Base):
+        return False
+
     kind = kind_of(node)
     if kind == "Name":
         return str(node).lower() == iterator
@@ -376,11 +378,7 @@ def _selects(
             and getattr(storage, "rank", 0)
         ):
             return False
-    return (
-        _selects(getattr(node, "children", ()), iterator, bindings)
-        if isinstance(node, Base)
-        else False
-    )
+    return _selects(getattr(node, "children", ()), iterator, bindings)
 
 
 @dataclass(frozen=True)

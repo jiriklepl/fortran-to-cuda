@@ -1240,6 +1240,10 @@ class _Uses:
                 self._visit(item, bound, counted)
             return
 
+        # An object of fparser's tree that is no node names nothing.
+        if not isinstance(node, Base):
+            return
+
         if (
             getattr(node, "item", None) is not None
             and kind not in _PLAIN
@@ -1403,7 +1407,7 @@ def _is_invariant(node: object, names: Names, changed: Collection[str]) -> bool:
         except Unchanged:
             return False
 
-    if kind == "Intrinsic_Function_Reference":
+    if kind == "Intrinsic_Function_Reference" and isinstance(node, Base):
         return str(node.items[0]).lower() == "present"
 
     if kind in {
