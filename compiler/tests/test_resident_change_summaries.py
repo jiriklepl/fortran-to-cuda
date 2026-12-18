@@ -114,7 +114,7 @@ ARGUMENTS = dedent("""\
 def test_actual_argument_changes_through_intent_out_or_inout_dummy():
     summaries = summarize_changes([ARGUMENTS])
 
-    assert summaries["fields::give"].dummies == {"out", "inout"}
+    assert summaries["fields::give"].changed_dummies == {"out", "inout"}
     assert summaries["fields::update"].variables == {
         Variable("fields", "a"),
         Variable("fields", "b"),
@@ -136,7 +136,7 @@ POINTERS = dedent("""\
     """)
 
 
-def test_store_through_pointer_counts_against_targets_only():
+def test_store_aliased_counts_against_targets_only():
     summary = summarize_changes([POINTERS])["pointers::store"]
     (store,) = (
         procedure
@@ -145,7 +145,7 @@ def test_store_through_pointer_counts_against_targets_only():
     )
     names = Names(store, Modules.read(POINTERS, []))
 
-    assert summary.stores_through_pointer
+    assert summary.stores_aliased
     for name, changed in (("t", True), ("x", False)):
         aliasing = names.read_aliasing([[name]])
         assert (
@@ -156,7 +156,7 @@ def test_store_through_pointer_counts_against_targets_only():
         )
 
 
-def test_target_dummy_changed_through_pointer_changes_actual():
+def test_target_dummy_changed_aliased_changes_actual():
     source = dedent("""\
         module m
           implicit none
@@ -201,7 +201,7 @@ def test_actual_function_reference_with_pointer_result_stores_through_it():
 
     summary = summarize_changes([source])["m::caller"]
 
-    assert summary.stores_through_pointer
+    assert summary.stores_aliased
 
 
 MUTUAL = dedent("""\
@@ -256,7 +256,7 @@ def test_call_that_no_source_defines_gives_reason():
     assert summary.may_change(Variable("outside", "mode"), aliased=False)
 
 
-def test_statement_outside_allowlist_gives_reason():
+def test_unrecognized_statement_gives_reason():
     source = dedent("""\
         subroutine jump(k)
           integer, intent(inout) :: k
@@ -343,7 +343,7 @@ def test_function_reference_adds_what_function_changes():
         Variable("settings", "mode")
     }
     assert summaries["config::step"].variables == {Variable("settings", "mode")}
-    assert summaries["config::step"].dummies == {"v"}
+    assert summaries["config::step"].changed_dummies == {"v"}
 
 
 def test_host_dummy_changed_by_internal_routine_is_changed_dummy():
@@ -368,7 +368,7 @@ def test_host_dummy_changed_by_internal_routine_is_changed_dummy():
         Variable("config::step", "mode")
     }
     assert summaries["config::step"].variables == set()
-    assert summaries["config::step"].dummies == {"mode"}
+    assert summaries["config::step"].changed_dummies == {"mode"}
 
 
 def test_associate_name_changes_variable_of_its_selector():
@@ -414,7 +414,7 @@ def test_structure_constructor_calls_nothing():
 def test_callees_are_listed():
     summaries = summarize_changes([MUTUAL])
 
-    assert summaries.list_callees("ping::even") == {"ping::odd"}
+    assert summaries.list_called_routines("ping::even") == {"ping::odd"}
 
 
 def test_constructor_of_generic_interface_gives_reason():
@@ -591,6 +591,125 @@ def test_saved_variable_of_block_counts_as_routine_own():
     summary = summarize_changes([source])["m::s"]
 
     assert summary.variables == {Variable("m::s", "n")}
+
+
+def test_defined_assignment_of_block_gives_reason():
+    source = dedent("""\
+        module ops
+          implicit none
+          integer :: hits = 0
+          type :: w
+            integer :: v = 0
+          end type
+          interface assignment(=)
+            module procedure assign_w
+          end interface
+        contains
+          subroutine assign_w(a, b)
+            type(w), intent(out) :: a
+            type(w), intent(in) :: b
+            hits = hits + 1
+            a%v = b%v
+          end subroutine
+        end module
+        module user
+          implicit none
+        contains
+          subroutine s()
+            block
+              use ops, only: w, assignment(=)
+              type(w) :: x, y
+              x = y
+            end block
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRESOLVED_CALL
+    }
+
+
+def test_reassociation_through_pointer_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          type :: holder
+            integer, pointer :: p => null()
+          end type
+          type(holder), pointer :: through => null()
+          type(holder) :: plain
+          integer, target :: x = 1
+        contains
+          subroutine repoint()
+            through%p => x
+          end subroutine
+          subroutine point()
+            plain%p => x
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["m::repoint"].stores_aliased
+    assert not summaries["m::point"].stores_aliased
+
+
+def test_change_of_target_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine set()
+            t = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::set"]
+
+    # A pointer to ``t`` sees the change under another name.
+    assert summary.may_change(Variable("m", "p"), aliased=True)
+
+
+def test_procedure_pointer_gives_reason():
+    source = dedent("""\
+        subroutine f()
+        end subroutine
+        subroutine g()
+        end subroutine
+        subroutine caller()
+          external :: f, g
+          pointer :: f
+          f => g
+          call f()
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::caller"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRESOLVED_CALL
+    }
+
+
+def test_implicit_locals_are_left_out():
+    source = dedent("""\
+        subroutine count()
+          k = 0
+          do i = 1, 3
+            k = k + i
+          end do
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::count"]
+
+    assert summary.variables == set()
 
 
 @pytest.mark.skipif(

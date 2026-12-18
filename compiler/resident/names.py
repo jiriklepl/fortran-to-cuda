@@ -601,6 +601,14 @@ class Modules:
             )
         return self._redefining[key]
 
+    def may_redefine_in(self, block: Base) -> bool:
+        """
+        Tell whether a routine that no name shows may be called in a BLOCK
+        construct, by what the construct itself declares and brings (see
+        ``may_redefine``).
+        """
+        return self._redefines(block, accessible=True)
+
     def _redefines(self, node: Base, accessible: bool) -> bool:
         """
         Tell whether a scope gives an operator, assignment or finalization a
@@ -1009,13 +1017,14 @@ class Names:
         found = self.resolver.find_meaning(self.chain, name)
         if not isinstance(found, Declared):
             return found
-        return Variable(self.read_scope_key(found), found.name)
+        return Variable(self.read_scope_name(found), found.name)
 
-    def read_scope_key(self, found: Declared) -> str:
+    def read_scope_name(self, found: Declared) -> str:
         """
-        Read the key of the scope that names a name the resolver found in the
-        routine: the name of a module, or the qualified name of the routine or
-        of a host (see ``Variable``).
+        Read the name of the scope where the resolver found a name.
+
+        It is the name of a module, or the qualified name of the routine or of
+        a host (see ``Variable``).
 
         ``config::step`` for a local of ``step`` found in its internal routine
         ``config::step::inner``.
