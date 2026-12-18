@@ -124,7 +124,7 @@ def test_lowering_rejects_helper_with_bind(
     # Line 16: header of `f`.
     assert failure.value.location.line == 16
 
-    assert failure.value.location.call_stack == (
+    assert failure.value.location.inlined_through_chain == (
         f"entry at {path}:6 -> middle",
         f"middle at {path}:10 -> f",
     )

@@ -1812,7 +1812,7 @@ def _collect_certified_tuples(
             symbol.name.lower() in injective
             and coordinates
             and all(
-                not events[access.event].origin.location.call_stack
+                not events[access.event].origin.location.inlined_through_chain
                 and any(value is None for value in access.values)
                 and any(
                     isinstance(node, ArrayAccess)
@@ -2338,7 +2338,7 @@ def _find_promise(
     region's is not.
     """
     promise = promises.get(loop.location.line)
-    if promise is None or loop.location.call_stack:
+    if promise is None or loop.location.inlined_through_chain:
         return None
 
     if any(
@@ -2372,10 +2372,10 @@ def _find_line_in(location: SourceLocation, path: str) -> int:
     That is its own line, or that of the outermost call through which it was
     inlined. Returns 0 where that line is in another source.
     """
-    if not location.call_stack:
+    if not location.inlined_through_chain:
         return location.line if location.path == path else 0
 
-    call = _INLINED_CALL.search(location.call_stack[0])
+    call = _INLINED_CALL.search(location.inlined_through_chain[0])
     return (
         int(call.group("line"))
         if call is not None and call.group("path") == path

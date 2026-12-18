@@ -1713,7 +1713,10 @@ class _Lowerer:
             if host is None:
                 raise CompilationError(
                     "internal helper requires its lexical host activation",
-                    replace(routine.location, call_stack=inlined_through_chain),
+                    replace(
+                        routine.location,
+                        inlined_through_chain=inlined_through_chain,
+                    ),
                 )
 
             bindings = {**host.bindings, **bindings}
@@ -1786,7 +1789,8 @@ class _Lowerer:
                 continue
 
             location = replace(
-                declaration.location, call_stack=frame.inlined_through_chain
+                declaration.location,
+                inlined_through_chain=frame.inlined_through_chain,
             )
 
             previous_constant = self.constant_initialization
@@ -2616,7 +2620,7 @@ class _Lowerer:
         Raises an error if it can call no routine of the module by that name.
         """
         inlined_through_chain = (
-            *location.call_stack,
+            *location.inlined_through_chain,
             f"{routine.name} at {self.path}:{location.line} -> {name}",
         )
         key = self.find_callee_key(name, routine)

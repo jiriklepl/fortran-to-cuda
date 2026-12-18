@@ -69,7 +69,7 @@ def test_calls_nested_8_deep_are_inlined(tmp_path: Path) -> None:
     (assignment,) = function.body.statements
 
     assert assignment.location.line == find_line(path, "a(1) = 1")
-    assert len(assignment.location.call_stack) == 8
+    assert len(assignment.location.inlined_through_chain) == 8
 
 
 def test_calls_nested_9_deep_are_rejected_at_the_last_call(

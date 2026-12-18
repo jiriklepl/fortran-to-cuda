@@ -152,9 +152,12 @@ end subroutine entry""",
     assert isinstance(first_t.value, Binary)
     assert isinstance(first_t.value.left, ArrayAccess)
     assert first_t.value.left.symbol is first_out.target.symbol
-    assert "entry at" in first_t.location.call_stack[0]
-    assert "helper" in first_t.location.call_stack[0]
-    assert first_t.location.call_stack != second_t.location.call_stack
+    assert "entry at" in first_t.location.inlined_through_chain[0]
+    assert "helper" in first_t.location.inlined_through_chain[0]
+    assert (
+        first_t.location.inlined_through_chain
+        != second_t.location.inlined_through_chain
+    )
 
 
 @pytest.mark.parametrize("offset", [0, -1, 1])
@@ -195,7 +198,7 @@ end subroutine entry""",
         return
     with pytest.raises(CompilationError, match="RAW|WAR") as failure:
         build_execution_plan(function)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
     assert "helper" in str(failure.value)
     assert "inlined through entry at" in str(failure.value)
     assert "witness" in str(failure.value)
@@ -498,7 +501,7 @@ end subroutine
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_readonly_actual_cannot_be_passed_to_writable_dummy_argument(
@@ -541,7 +544,7 @@ def test_recursive_inline_cycle(tmp_path: Path) -> None:
         CompilationError, match="recursive kernel call"
     ) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_unused_unsupported_routine_does_not_change_entry(
@@ -584,7 +587,7 @@ def test_unsupported_called_declaration_has_inlined_through_chain(
     )
     with pytest.raises(CompilationError, match="writable scalar") as failure:
         lower_file(path, "entry")
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
     assert "entry at" in str(failure.value)
 
 
@@ -633,7 +636,7 @@ def test_repository_stencils_lower_to_four_ordered_loop_regions(
     )
     for statement in function.body.statements:
         if isinstance(statement, Loop):
-            assert statement.location.call_stack
+            assert statement.location.inlined_through_chain
         else:
             assert isinstance(statement.target, Reference)
 
@@ -975,7 +978,7 @@ def test_helper_without_intent_cannot_write_through_readonly_actual(
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_assignment_to_a_function_reference_is_rejected(
@@ -1107,7 +1110,7 @@ def test_single_line_action_errors_retain_enclosing_source_line(
         failure.value.location.line
         == path.read_text().splitlines().index(statement) + 1
     )
-    assert failure.value.location.call_stack == ()
+    assert failure.value.location.inlined_through_chain == ()
 
 
 @pytest.mark.parametrize(
@@ -1146,7 +1149,7 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
     source = path.read_text().splitlines()
     assert location.path == str(path)
     assert location.line == source.index(statement) + 1
-    assert location.call_stack == (
+    assert location.inlined_through_chain == (
         f"entry at {path}:{source.index(call) + 1} -> helper",
     )
 
