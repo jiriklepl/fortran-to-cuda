@@ -35,6 +35,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     read_argument_list,
     read_item_span,
+    read_left_operand,
     read_pointer_target,
     unwrap_substring,
     walk_ancestors,
@@ -223,7 +224,8 @@ class Conditions(Decider):
                     + text
                 )
 
-            key = normalize(node.items[0])
+            left = read_left_operand(node)
+            key = normalize(left)
             if relation == "==":
                 if self.known.setdefault(key, value) != value:
                     raise ValueError(
@@ -233,10 +235,9 @@ class Conditions(Decider):
                 self.bounds.setdefault(key, []).append((relation, value))
 
             self.names |= {
-                str(name).lower()
-                for name in walk(node.items[0], Fortran2003.Name)
+                str(name).lower() for name in walk(left, Fortran2003.Name)
             }
-            self.paths += _collect_tested_paths(node.items[0])
+            self.paths += _collect_tested_paths(left)
 
     def _decide_from_bounds(
         self, key: str, relation: str, value: int
@@ -665,7 +666,7 @@ def _collect_tested_paths(node: Base) -> list[list[str]]:
     ``bc(west)``.
     """
     kind = kind_of(node)
-    if kind == "Data_Ref":
+    if kind in {"Data_Ref", "Part_Ref"}:
         path = read_path(node)
         nested = [
             sub
@@ -674,13 +675,6 @@ def _collect_tested_paths(node: Base) -> list[list[str]]:
             and (subscripts := read_argument_list(part)) is not None
             for sub in _collect_tested_paths(subscripts)
         ]
-        return ([path] if path is not None else []) + nested
-    if kind == "Part_Ref":
-        path = read_path(node)
-        subscripts = read_argument_list(node)
-        nested = (
-            _collect_tested_paths(subscripts) if subscripts is not None else []
-        )
         return ([path] if path is not None else []) + nested
     if kind == "Name":
         return [[str(node).lower()]]
@@ -714,15 +708,15 @@ def _may_alias_tested(
     ]
     for ref in references:
         if (aliasing.target or aliasing.pointer) and (
-            scopes.may_be_pointer(ref.node, ref.node)
+            scopes.may_designate_pointer(ref.node, ref.node)
             or (
                 ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node)
             )
         ):
             return True
-        if aliasing.pointer and scopes.may_be_target(ref.node, ref.node):
+        if aliasing.pointer and scopes.may_designate_target(ref.node, ref.node):
             return True
-        if aliasing.equivalence and scopes.may_be_equivalenced(
+        if aliasing.equivalence and scopes.may_designate_equivalenced(
             ref.node, ref.node
         ):
             return True

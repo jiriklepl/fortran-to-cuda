@@ -100,17 +100,18 @@ from compiler.frontend.syntax import (
     find_part,
     is_inside,
     kind_of,
-    list_call_arguments,
+    list_actual_arguments,
     list_children,
     parse_fortran,
     read_allocation_object,
     read_assignment_target,
+    read_call_receiver,
     read_counted_variable,
     read_designator,
     read_keyword_argument,
-    read_procedure_receiver,
     read_reference_name,
     require_part,
+    unwrap_parentheses,
     unwrap_substring,
     walk_ancestors,
 )
@@ -848,7 +849,7 @@ class Scopes:
             or self.names.may_hold_pointer(start.named, start.components)
         )
 
-    def may_be_pointer(self, reference: Base, at: Base) -> bool:
+    def may_designate_pointer(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may be or go
         through a pointer, following associate names to their selectors.
@@ -865,7 +866,7 @@ class Scopes:
             for end in range(len(start.components) + 1)
         )
 
-    def may_be_target(self, reference: Base, at: Base) -> bool:
+    def may_designate_target(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may be a target,
         following associate names to their selectors.
@@ -877,7 +878,7 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
-    def may_be_equivalenced(self, reference: Base, at: Base) -> bool:
+    def may_designate_equivalenced(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may appear in an
         EQUIVALENCE statement, following associate names to their selectors.
@@ -1233,27 +1234,48 @@ class ChangedReference(NamedTuple):
     whole_object: bool
 
 
-# AST kinds of variable references that may designate storage.
-_REFERENCE_KINDS = frozenset(
-    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
+# AST kinds of actual arguments that may pass storage, a pointer, or an object
+# holding a pointer to a callee.
+_PASSED_KINDS = (
+    frozenset(
+        {
+            "Name",
+            "Part_Ref",
+            "Data_Ref",
+            "Substring",
+            "Array_Section",
+            "Array_Constructor",
+        }
+    )
+    | ALWAYS_CALLING
 )
+
+
+def _unwrap_passed(value: Base) -> Base | None:
+    """
+    Unwrap parentheses around a passed argument and return it if it may carry
+    storage or a pointer (see ``_PASSED_KINDS``); None otherwise.
+    """
+    unwrapped = unwrap_parentheses(value)
+    return unwrapped if kind_of(unwrapped) in _PASSED_KINDS else None
 
 
 def _list_passed_references(call: Base) -> list[ChangedReference]:
     """
-    List the variable references passed to a single call-like node: any
-    passed-object receiver of its designator, and each variable argument.
+    List the expressions passed to a single call-like node that may carry
+    storage or a pointer: any passed-object receiver of its designator, and
+    each qualifying actual argument.
     """
     found: list[ChangedReference] = []
-    receiver = read_procedure_receiver(read_designator(call))
-    if receiver is not None and kind_of(receiver) in _REFERENCE_KINDS:
-        found.append(ChangedReference(receiver, True))
+    receiver = read_call_receiver(read_designator(call))
+    if receiver is not None and (passed := _unwrap_passed(receiver)):
+        found.append(ChangedReference(passed, True))
 
-    for argument in list_call_arguments(call):
+    for argument in list_actual_arguments(call):
         keyword = read_keyword_argument(argument)
         value = argument if keyword is None else keyword.value
-        if isinstance(value, Base) and kind_of(value) in _REFERENCE_KINDS:
-            found.append(ChangedReference(value, True))
+        if isinstance(value, Base) and (passed := _unwrap_passed(value)):
+            found.append(ChangedReference(passed, True))
     return found
 
 
@@ -1261,8 +1283,8 @@ def list_call_argument_references(
     expr: Base, scopes: Scopes
 ) -> list[ChangedReference]:
     """
-    List the variable references passed to a function reference or defined
-    operation ``expr``.
+    List the expressions passed to a function reference or defined operation
+    ``expr`` that may carry storage or a pointer.
 
     Handles passed-object receivers in ``obj%mutate()``, ``obj%mutate(a=1)``
     and ``objs(1)%mutate(x)``.
@@ -1270,9 +1292,9 @@ def list_call_argument_references(
     kind = kind_of(expr)
     if kind in DEFINED_OPERATIONS:
         return [
-            ChangedReference(item, True)
+            ChangedReference(passed, True)
             for item in list_children(expr)
-            if kind_of(item) in _REFERENCE_KINDS
+            if (passed := _unwrap_passed(item)) is not None
         ]
 
     if kind != "Data_Ref":

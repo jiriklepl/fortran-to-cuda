@@ -536,7 +536,23 @@ def unwrap_substring(node: Base) -> Base:
     return node
 
 
-def read_procedure_receiver(designator: Base) -> Base | None:
+def unwrap_parentheses(node: Base) -> Base:
+    """
+    Read the expression inside any surrounding parentheses: ``x`` for ``((x))``.
+    """
+    while kind_of(node) == "Parenthesis":
+        node = node.items[1]
+    return node
+
+
+def read_left_operand(expression: Base) -> Base:
+    """
+    Read the left operand of a binary expression: ``a`` in ``a == b``.
+    """
+    return expression.items[0]
+
+
+def read_call_receiver(designator: Base) -> Base | None:
     """
     Read the passed-object receiver of a type-bound or procedure-pointer call
     designator: ``obj`` for ``obj%mutate``, ``objs(1)`` for ``objs(1)%mutate``.
@@ -587,28 +603,19 @@ def read_argument_list(reference: Base) -> Base | None:
     return reference.items[1]
 
 
-def list_actual_arguments(reference: Base) -> list[Base]:
-    """
-    List the actual arguments of a reference with arguments.
-
-    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
-    """
-    return list(getattr(read_argument_list(reference), "items", ()))
-
-
 # The list wrapper nodes that hold call arguments or subscripts.
 _ARGUMENT_LISTS = frozenset(
     {"Actual_Arg_Spec_List", "Component_Spec_List", "Section_Subscript_List"}
 )
 
 
-def list_call_arguments(reference: Base) -> list[Base]:
+def list_actual_arguments(reference: Base) -> list[Base]:
     """
-    List the arguments of a call or subscripted reference, handling both list
-    wrappers and single unwrapped argument nodes.
+    List the actual arguments of a reference with arguments, handling both
+    list wrappers and single unwrapped argument nodes.
 
-    ``[a, n=3]`` for ``f(a, n=3)``; ``[obj%x]`` for ``f(obj%x)``; ``[]`` for
-    ``f()``.
+    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[obj%x]`` for ``f(obj%x)``;
+    ``[]`` for ``call step``.
     """
     listed = read_argument_list(reference)
     if listed is None:

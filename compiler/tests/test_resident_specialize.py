@@ -996,7 +996,7 @@ end program
     ):
         specialize_step(separate_target)
 
-    # Writing only known non-pointers, including allocating a local array,
+    # Writing only known non-pointers, including allocating a temporary array,
     # leaves the routine specialized.
     safe = source.replace(
         "    integer, intent(out) :: v\n",
@@ -1015,20 +1015,53 @@ end program
     assert run_program(tmp_path / "safe_spec", text, main) == ["1"]
 
 
-def test_pointer_returning_function_assignment_with_target_is_refused(tmp_path):
-    source = """module config
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "get_ptr(1) = 2",
+        "call mutate_val(get_ptr())",
+        "call mutate_val(get_ptr(k = 1))",
+        "k = bump_val(get_ptr())",
+        "call mutate_holder((obj))",
+    ],
+)
+def test_pointer_returning_function_and_parenthesized_args_with_target_refused(
+    tmp_path, statement
+):
+    source = f"""module config
   implicit none
   integer, target :: mode
+  type holder
+    integer, pointer :: p => null()
+  end type
 contains
   function get_ptr(k) result(res)
-    integer, intent(in) :: k
+    integer, intent(in), optional :: k
     integer, pointer :: res
     res => mode
   end function
 
-  subroutine step(v)
+  subroutine mutate_val(x)
+    integer, intent(inout) :: x
+    x = 2
+  end subroutine
+
+  integer function bump_val(x)
+    integer, intent(inout) :: x
+    x = 2
+    bump_val = 0
+  end function
+
+  subroutine mutate_holder(h)
+    type(holder), intent(in) :: h
+    h%p = 2
+  end subroutine
+
+  subroutine step(obj, v)
+    type(holder), intent(in) :: obj
     integer, intent(out) :: v
-    get_ptr(1) = 2
+    integer :: k
+    {statement}
     if (mode == 1) then
       v = 1
     else
@@ -1040,9 +1073,11 @@ end module
     main = """program check
   use config
   implicit none
+  type(holder) :: obj
   integer :: v
   mode = 1
-  call step(v)
+  obj%p => mode
+  call step(obj, v)
   print *, v
 end program
 """
@@ -1306,6 +1341,27 @@ end program
     text = specialize_step(safe)
     assert run_program(tmp_path / "safe_orig", safe, main) == ["1"]
     assert run_program(tmp_path / "safe_spec", text, main) == ["1"]
+
+    undeclared = """module config
+  use outside
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, pointer, intent(inout) :: mode
+    integer, intent(out) :: v
+    ext = 2
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(undeclared)
 
 
 def test_equivalence_tested_variable_refused_when_equivalence_changes(tmp_path):

@@ -163,7 +163,7 @@ def _read_type_name(located: Located) -> str | None:
 class Named(NamedTuple):
     """
     What the innermost scope that names a name makes it: where its type
-    declaration is, and whether it is an array.
+    declaration is, whether it is an array, and its aliasing attributes.
     """
 
     # The type declaration, and the module that holds it (see ``Located``).
@@ -190,7 +190,8 @@ class Named(NamedTuple):
 
 class Aliasing(NamedTuple):
     """
-    Whether any tested variable is a TARGET, a POINTER, or in EQUIVALENCE.
+    Whether any variable among a set of paths is a TARGET, a POINTER, or in
+    EQUIVALENCE.
     """
 
     target: bool
@@ -888,7 +889,7 @@ class Names:
     def _read_named(self, found: Resolution) -> Named | None:
         """
         Read what a scope makes the name that the resolver found it names: its
-        type declaration, and whether it is an array.
+        type declaration, whether it is an array, and its aliasing attributes.
 
         Returns None where the resolver found no scope.
         """
@@ -1045,9 +1046,8 @@ class Names:
         Tell whether any variable in ``paths`` has the TARGET or POINTER
         attribute, or appears in an EQUIVALENCE statement.
 
-        An undeclared variable (unknown module or no declaration in the
-        sources) is not counted here so standalone calls without ``sources``
-        do not assume aliasing for ordinary imported variables.
+        Variables with no visible declaration in the resolved scopes are
+        ignored rather than treated as aliased.
         """
         has_target = False
         has_pointer = False
@@ -1060,13 +1060,15 @@ class Names:
             has_target = has_target or found.is_target
             has_pointer = has_pointer or found.is_pointer
             has_equivalence = has_equivalence or found.is_equivalenced
-            if found.attributes_known:
-                for end in range(1, len(path)):
-                    prefix = path[1 : end + 1]
+            if len(path) > 1 and (
+                found.located is not None or found.attributes_known
+            ):
+                components = path[1:]
+                has_target = has_target or self.may_be_target(found, components)
+                for end in range(1, len(components) + 1):
                     has_pointer = has_pointer or self.may_be_pointer(
-                        found, prefix
+                        found, components[:end]
                     )
-                    has_target = has_target or self.may_be_target(found, prefix)
         return Aliasing(has_target, has_pointer, has_equivalence)
 
     def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
