@@ -1883,7 +1883,12 @@ class _Lowerer:
         return replace(
             constant,
             elements=tuple(
-                self.convert(expression, declaration.dtype, location)
+                self.convert(
+                    expression,
+                    declaration.dtype,
+                    "constant initialization requires compatible logical or numeric types",
+                    location,
+                )
                 for expression in values
             ),
         )
@@ -3387,16 +3392,24 @@ class _Lowerer:
         return False
 
     def convert(
-        self, expression: Expr, dtype: ScalarType, location: SourceLocation
+        self,
+        expression: Expr,
+        dtype: ScalarType,
+        rejection: str,
+        location: SourceLocation,
     ) -> Expr:
+        """
+        Convert an expression to the type `dtype`.
+
+        For the literal `1` and REAL32, it is `real(1, 4)`.
+        Fortran does not convert between LOGICAL and a number: that raises an
+        error with the message `rejection`.
+        """
         source = self.infer_dtype(expression)
         if source is dtype:
             return expression
         if ScalarType.LOGICAL in {source, dtype}:
-            raise CompilationError(
-                "constant initialization requires compatible logical or numeric types",
-                location,
-            )
+            raise CompilationError(rejection, location)
 
         if dtype is ScalarType.INTEGER:
             return IntrinsicCall("int", (expression,), dtype)
@@ -3824,8 +3837,9 @@ class _Lowerer:
                     location,
                 )
 
+            rejection = "constant initialization requires compatible logical or numeric types"
             elements.extend(
-                self.convert(element, dtype, location)
+                self.convert(element, dtype, rejection, location)
                 for element in (
                     value.elements
                     if isinstance(value, _FixedVector)
