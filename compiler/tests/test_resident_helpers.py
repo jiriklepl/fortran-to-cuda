@@ -1449,6 +1449,21 @@ def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
     assert "= n * x" in read_entry_source(result["entries"][0])
 
 
+# The function of issue #18's example.
+DOUBLED = """pure real(8) function twice(y)
+real(8), intent(in) :: y
+twice = 2 * y
+end function
+"""
+
+
+def test_function_referenced_with_keyword_is_inlined(tmp_path):
+    text = _write_scaling_module("a(i) = twice(y=a(i))", "", DOUBLED)
+    result = _prepare_scaling_module(text, tmp_path)
+    assert _read_selection(result) == (1, [])
+    assert "= 2 * y" in read_entry_source(result["entries"][0])
+
+
 # A function of two arguments, whose order matters.
 SUBTRACT = """pure real(8) function subtract(x, y)
 real(8), intent(in) :: x, y
@@ -1607,6 +1622,25 @@ implicit none
     result = _prepare_scaling_module(text, tmp_path, (library,))
     assert _read_selection(result) == (1, [])
     assert "= x - y" in read_entry_source(result["entries"][0])
+
+
+def test_derived_type_constructor_with_keyword_stays_rejected(tmp_path):
+    text = _write_scaling_module(
+        "p = point(x=a(i))",
+        "",
+        "",
+        specification="""implicit none
+type point
+  real(8) :: x
+end type point
+""",
+        declarations="type(point) :: p\n",
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert _read_selection(result) == (
+        0,
+        ["unsupported inline private scalar type: scaling::step::p"],
+    )
 
 
 # A wall law in a module of its own source, and the forces of a list of points
