@@ -17,6 +17,7 @@ import tomllib
 import traceback
 from collections import Counter
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -402,8 +403,11 @@ def check(everything: bool, summary: bool) -> int:
     affected = {rule: set[str]() for rule in RULES}
     scanned = 0
     failed = False
-    for module in read_working_tree() if everything else read_staged():
-        findings = try_find_new(module)
+    modules = list(read_working_tree() if everything else read_staged())
+    # Threads overlap the Ruff process each module starts.
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(try_find_new, modules))
+    for module, findings in zip(modules, results, strict=True):
         if isinstance(findings, SyntaxError):
             print(
                 f"{findings.filename}:{findings.lineno}: cannot parse: "
