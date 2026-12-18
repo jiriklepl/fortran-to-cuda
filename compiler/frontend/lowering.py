@@ -86,7 +86,13 @@ from compiler.ir.intrinsics import (
     evaluate_model_inquiry,
     infer_intrinsic_type,
 )
-from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES, promote
+from compiler.ir.kinds import (
+    DEFAULT_KIND,
+    KIND_OF,
+    REAL_TYPES,
+    TYPE_SPEC_OF,
+    promote,
+)
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -3837,7 +3843,10 @@ class _Lowerer:
                     location,
                 )
 
-            rejection = "constant initialization requires compatible logical or numeric types"
+            rejection = (
+                f"typed array constructor of type {TYPE_SPEC_OF[dtype]} cannot "
+                f"convert an element of type {TYPE_SPEC_OF[self.infer_dtype(value)]}"
+            )
             elements.extend(
                 self.convert(element, dtype, rejection, location)
                 for element in (

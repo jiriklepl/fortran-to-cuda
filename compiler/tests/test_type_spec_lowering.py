@@ -93,7 +93,7 @@ TYPES = [
         LOGICAL,
         LOGICAL,
         Rejected(
-            "constant initialization requires compatible logical or numeric types"
+            "typed array constructor of type LOGICAL cannot convert an element of type INTEGER"
         ),
     ),
     Row(
@@ -101,7 +101,7 @@ TYPES = [
         LOGICAL,
         LOGICAL,
         Rejected(
-            "constant initialization requires compatible logical or numeric types"
+            "typed array constructor of type LOGICAL cannot convert an element of type INTEGER"
         ),
     ),
     Row("real", REAL32, REAL32, REAL32),
