@@ -1117,7 +1117,7 @@ end program
         "call mutate_holder(merge(obj, obj, .true.))",
     ],
 )
-def test_pointer_returning_function_and_parenthesized_args_with_target_refused(
+def test_pointer_result_or_argument_copy_with_tested_target_is_refused(
     tmp_path, statement
 ):
     source = f"""module config
@@ -1292,7 +1292,7 @@ end program
         specialize_step(source, "cfg%p == 1")
 
 
-def test_cross_module_target_aliasing_via_sources_is_refused(tmp_path):
+def test_pointer_changing_tested_target_of_another_module_is_refused(tmp_path):
     other = """module state
   implicit none
   integer, target :: mode
@@ -1338,7 +1338,7 @@ end program
         )
 
 
-def test_pointer_target_with_tested_variable_only_in_substring_subscript_is_specialized(
+def test_pointer_to_substring_subscripted_by_tested_variable_is_specialized(
     tmp_path,
 ):
     source = """module config
@@ -1763,7 +1763,7 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_prepare_forwards_other_sources_to_specialize_for_cross_module_arrays(
+def test_prepare_specializes_test_of_array_of_another_source(
     tmp_path,
 ):
     kinds = tmp_path / "kinds.f90"
