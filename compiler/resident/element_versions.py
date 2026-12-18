@@ -104,11 +104,8 @@ no version: the two would share the name.
 For a routine of another module, ``helpers`` keeps more calls (see
 ``_make_element_versions_elsewhere``).
 
-One limit is not checked.
-A version takes the index as a default INTEGER, and an index that is no
-variable of that kind goes through ``int``: a call whose index lies beyond
-the default kind, into an array with such bounds, gets its version all the
-same and does not read its element.
+A version takes the index as a default INTEGER. Where the index might
+exceed that kind, the call stays, even in host code that gets no entry.
 """
 
 from __future__ import annotations
@@ -128,10 +125,12 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_result_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran_once,
     read_assignment_target,
     read_generic_name,
+    read_literal_kind,
     read_module_name,
     read_reference_name,
     require_part,
@@ -215,10 +214,6 @@ _KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
 
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
-
-# A line that only OpenMP compiles, ``!$ n = int(x)``, which names ``int`` or
-# is a USE statement.
-_CONDITIONAL_NAMING = re.compile(r"(?i)\s*!\$\s+(?:use\b|.*\bint\b)")
 
 # What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
@@ -306,7 +301,7 @@ def version_element_calls(
     """
     caller = _Caller(scope, read_names(scope))
     edits: dict[int, Edit] = {}
-    for statement, calls in _list_handing(scope, find, read_names, records):
+    for statement, calls in _list_handing(caller, find, read_names, records):
         edit = _version_handing(
             statement, calls.values(), lines, caller, ensure, records
         )
@@ -323,6 +318,11 @@ class _Caller:
     names: Names
 
     @cached_property
+    def has_intrinsic_size(self) -> bool:
+        """Tell whether SIZE is known to be the intrinsic function."""
+        return not self._may_shadow("size")
+
+    @cached_property
     def reason_against_int(self) -> str | None:
         """
         Why ``int`` may not be the intrinsic function in the routine; None
@@ -335,27 +335,70 @@ class _Caller:
         names it or is a USE statement, or where the unit has an INCLUDE line
         or a line of the preprocessor.
         """
+        if self._may_shadow(_CONVERSION):
+            return (
+                "an index would go through int, which may not be the "
+                f"intrinsic function in {self.routine.qualified}"
+            )
+        return None
+
+    def _may_shadow(self, name: str) -> bool:
+        """Tell whether the caller might give an intrinsic another meaning."""
         hosts = self.routine.hosts
         unit = hosts[-1] if hosts else self.routine.node
         named = any(
-            str(item).lower() == _CONVERSION
+            str(item).lower() == name
             if isinstance(item, Name)
-            else _CONDITIONAL_NAMING.match(str(item))
+            else _CONDITIONAL.match(str(item))
+            and re.search(rf"(?i)\b(use|{name})\b", str(item)) is not None
             if isinstance(item, Comment)
             else kind_of(item) == "Include_Stmt"
             or kind_of(item).startswith("Cpp_")
             for item in walk(unit)
         )
         brought = any(
-            self.names.modules.holds(read_imports(node), _CONVERSION)
+            self.names.modules.holds(read_imports(node), name)
             for node in (self.routine.node, *hosts)
         )
-        if named or brought:
-            return (
-                "an index would go through int, which may not be the "
-                f"intrinsic function in {self.routine.qualified}"
-            )
-        return None
+        return named or brought
+
+
+def _fits_default_integer(index: Base, caller: _Caller) -> bool:
+    """Recognize indices that INT can convert without narrowing."""
+    kind = kind_of(index)
+    if kind == "Name":
+        return _is_default_integer(str(index), caller.names)
+    if kind == "Int_Literal_Constant":
+        return read_literal_kind(index) is None
+    if kind == "Part_Ref":
+        name = read_reference_name(index)
+        declared = caller.names.find(name)
+        return (
+            declared is not None
+            and declared.bounds is not None
+            and normalize(declared.dtype) == "integer"
+        )
+    if kind == "Intrinsic_Function_Reference":
+        return (
+            read_reference_name(index) == "size"
+            and len(list_actual_arguments(index)) == 1
+            and caller.has_intrinsic_size
+        )
+    if kind in {
+        "Parenthesis",
+        "Level_2_Unary_Expr",
+        "Level_2_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Array_Constructor",
+        "Ac_Value_List",
+    }:
+        return all(
+            _fits_default_integer(child, caller)
+            for child in list_children(index)
+            if isinstance(child, Base)
+        )
+    return False
 
 
 class _Handing(NamedTuple):
@@ -386,7 +429,7 @@ class _HandingStatement(NamedTuple):
 
 
 def _list_handing(
-    scope: Procedure,
+    caller: _Caller,
     find: Callable[[str], Procedure | None],
     read_names: Callable[[Procedure], Names],
     records: list[ElementVersionRecord],
@@ -399,6 +442,7 @@ def _list_handing(
     Each call that stays gets a record with the reason in ``records`` (see the
     module's description).
     """
+    scope = caller.routine
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, _HandingStatement] = {}
     for call in walk(execution) if execution is not None else ():
@@ -411,7 +455,7 @@ def _list_handing(
         first, _last = read_line_span(statement)
         try:
             handed = _list_handed_elements(
-                call, callee, read_names(scope), read_names(callee)
+                call, callee, caller, read_names(callee)
             )
         except Unchanged as error:
             records.append(_make_record(scope, callee, first, [], str(error)))
@@ -934,15 +978,14 @@ class _ElementArray(NamedTuple):
 def _list_handed_elements(
     call: Base,
     callee: Procedure,
-    caller_names: Names,
+    caller: _Caller,
     callee_names: Names,
 ) -> list[HandedElement]:
     """
     List the elements of arrays of derived type that a call hands to dummy
     arguments of ``callee``.
 
-    ``caller_names`` and ``callee_names`` are the names of the calling
-    routine and of ``callee``.
+    ``caller`` holds the call and ``callee_names`` the names of ``callee``.
     ``[HandedElement("p", "points", "points")]`` for
     ``weighted(points(i), u)``, where ``weighted`` takes ``p`` and ``f``.
     Raises ``Unchanged`` where an element goes to a dummy that a version cannot
@@ -953,6 +996,7 @@ def _list_handed_elements(
     if actuals is None:
         return []
 
+    caller_names = caller.names
     handed: list[HandedElement] = []
     for dummy, actual in actuals.items():
         array = _read_element_array(actual, caller_names)
@@ -993,6 +1037,15 @@ def _list_handed_elements(
             raise Unchanged(
                 f"{callee.qualified} does not see "
                 f"{variable.module}::{variable.name}"
+            )
+        if not callee.hosts:
+            raise Unchanged(
+                f"{callee.qualified} is written in no module or routine, where "
+                "its caller would not see that a version takes an index by value"
+            )
+        if not _fits_default_integer(list_subscripts(actual)[0], caller):
+            raise Unchanged(
+                f"the index of {array.name} may not fit the default INTEGER kind"
             )
         handed.append(HandedElement(dummy, seen, array.name))
     return handed
@@ -1202,11 +1255,6 @@ def _find_reason_in_routine(
     Returns None where the tree of the routine shows no reason.
     """
     node = callee.node
-    if not callee.hosts:
-        return (
-            f"{callee.qualified} is written in no module or routine, where "
-            "its caller would not see that a version takes an index by value"
-        )
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
     if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):

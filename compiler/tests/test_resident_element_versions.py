@@ -153,7 +153,48 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
     } >= {"points%dist", "points%xi", "points%yj", "points%zk"}
 
 
-def test_an_index_that_is_no_default_integer_variable_goes_as_one(tmp_path):
+@pytest.mark.parametrize("index", ["k", "k + 0_8", "low + i"])
+def test_a_large_index_survives_both_rewrites(tmp_path, index):
+    walls = WALLS.replace(
+        "type(point), allocatable :: points(:)",
+        """integer(8), parameter :: low = 3000000000_8
+type(point) :: points(low + 1:low + 3)""",
+    ).replace(
+        """  do i = 1, size(points)
+    w(i) = weighted(points(i), u)""",
+        f"""  integer(8) :: k
+  do k = low + 1, low + 3
+    i = k - low
+    w(i) = weighted(points({index}), u)""",
+    )
+    main = """program check
+use walls
+implicit none
+integer :: n
+allocate(w(3), u(1,1,1))
+u = 1
+do n = 1, 3
+  points(low + n) = point(1, 1, 1, real(n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+    rewritten, records = prepare_helpers_across(
+        {"walls": walls}, ["walls::sample"]
+    )
+    _prepare(tmp_path, {"walls.f90": walls}, "walls::sample")
+    prepared = (tmp_path / "prepared/sources/walls.f90").read_text()
+    for stage, source in [("helpers", rewritten["walls"]), ("gpu", prepared)]:
+        assert _run(
+            tmp_path / stage, [source, main], ["-fcheck=bounds"]
+        ).split() == ["1.0", "2.0", "3.0"]
+    assert _list_reasons(records) == [
+        "the index of points may not fit the default INTEGER kind"
+    ]
+
+
+def test_a_default_integer_expression_goes_as_an_index(tmp_path):
     shifted = WALLS.replace(
         "    w(i) = weighted(points(i), u)",
         "    w(i) = weighted(points(size(points) + 1 - i), u)",
