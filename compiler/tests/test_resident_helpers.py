@@ -2150,6 +2150,36 @@ end function
             ["2.0", "2.0", "2.0"],
             id="lone_bind",
         ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) &
+    bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="continued",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) &
+    & bind(c, name='x') &
+    & result(r)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="continued_before_result",
+        ),
     ],
 )
 def test_pruned_copy_leaves_c_name_to_original(

@@ -454,7 +454,9 @@ def _drop_binding(suffix: str) -> str:
     )
     if binding is None or closing is None:
         return suffix
-    return suffix[: binding.start()] + suffix[closing + 1 :]
+
+    # A line that the clause went on to goes on where the clause ends.
+    return suffix[: binding.start()].rstrip(" \t\n&") + suffix[closing + 1 :]
 
 
 def _count_returns(node: Base) -> int:
