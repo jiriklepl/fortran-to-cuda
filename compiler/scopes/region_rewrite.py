@@ -1037,12 +1037,16 @@ class Rewriter:
             offset = 1 if is_vector else 0
             if intrinsic == "size" and len(arguments) == 1:
                 if not is_vector:
-                    expression = f"SIZE({name})"
-                elif original_array.rank == 1:
-                    expression = f"SIZE({name},2)"
-                else:
-                    expression = f"(SIZE({name}) / SIZE({name},1))"
-                return parse_alone(F.Intrinsic_Function_Reference, expression)
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name})"
+                    )
+                if original_array.rank == 1:
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name},2)"
+                    )
+                return parse_alone(
+                    F.Parenthesis, f"(SIZE({name}) / SIZE({name},1))"
+                )
 
             axis = offset + int(str(arguments[1]).strip())
             if intrinsic == "size":

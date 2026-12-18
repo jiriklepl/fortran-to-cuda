@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
+    Allocation,
     Assignment_Stmt,
     Call_Stmt,
     Data_Ref,
@@ -888,8 +889,12 @@ class _ArrayUses:
             self.released.update(self.collect_named_arrays(statement))
 
         for statement in walk(node, Allocate_Stmt):
-            for allocation in walk(statement, Data_Ref):
-                root: Base = allocation
+            for allocation in walk(statement, Allocation):
+                target = allocation.items[0]
+                if kind_of(target) != "Data_Ref":
+                    continue
+
+                root: Base = target
                 while kind_of(root) in {"Part_Ref", "Data_Ref"}:
                     root = root.items[0]
                 self.written.update(self.collect_named_arrays(root))
@@ -1470,7 +1475,7 @@ def _find_whole_field(
     """
     Find what ``objects%field`` accesses.
 
-    ``objects`` is a rank-one array of derived type and ``field`` a field of its
+    ``objects`` is an array of derived type and ``field`` a field of its
     elements. None for any other reference.
     """
     if kind_of(reference) != "Data_Ref" or [
@@ -1481,6 +1486,7 @@ def _find_whole_field(
     binding = analysis._find_binding(routine.scope, reference.items[0])
     if binding is None or binding.rank < 1:
         return None
+
     subscripts = ",".join("1" * binding.rank)
     return find_known_access(
         analysis,

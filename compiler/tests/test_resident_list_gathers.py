@@ -1205,3 +1205,103 @@ end module
         local_source, ["walls::interpolate"]
     )
     assert guard_list_gathers(changed_local, records_local) == changed_local
+
+
+def test_guard_list_gathers_does_not_cache_unallocated_module_table():
+    from compiler.resident.list_gathers import guard_list_gathers
+
+    changed, records = gather_lists(WALLS, ["walls::interpolate"])
+    guarded = guard_list_gathers(changed, records)
+    assert "if (.not. allocated(points)) fort_gath1_cacheable = .false." in (
+        guarded
+    )
+
+
+def test_refuses_helper_whose_field_kind_differs_from_defining_module():
+    types = dedent("""\
+        module types
+        implicit none
+        integer, parameter :: wp = 8
+        type stencil_point
+          integer :: xi
+          real(wp) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        end module
+        """)
+    source = dedent("""\
+        module walls
+        use types, only: point, wp
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        contains
+        pure real(8) function interp(p) result(s)
+          integer, parameter :: wp = 4
+          integer, intent(in) :: p
+          integer :: j
+          s = 0
+          do j = 1, points(p)%n
+            s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = interp(i)
+          end do
+        end subroutine
+        end module
+        """)
+    changed, records = gather_lists(source, ["walls::interpolate"], [types])
+    assert changed == source
+    assert "another constant in walls::interp than in types" in records[0].get(
+        "reason", ""
+    )
+
+
+def test_gathers_helper_whose_table_is_use_renamed():
+    source = dedent("""\
+        module table_mod
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        end module
+        module walls
+        use table_mod, only: points, u, w
+        implicit none
+        contains
+        pure real(8) function interp(p) result(s)
+          use table_mod, only: pts => points
+          integer, intent(in) :: p
+          integer :: j
+          s = 0
+          do j = 1, pts(p)%n
+            s = s + pts(p)%ip(j)%coef * u(pts(p)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = interp(i)
+          end do
+        end subroutine
+        end module
+        """)
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
+        " + (j))"
+    ) in changed

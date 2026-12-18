@@ -1887,6 +1887,7 @@ def _build_final_texts(
     for record in gathered:
         if record.get("compiled"):
             gathers_by_source.setdefault(record["source"], []).append(record)
+
     for source_path, records in gathers_by_source.items():
         updated = guard_list_gathers(texts[source_path], records)
         if updated != texts[source_path]:
