@@ -114,6 +114,9 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_header_binding,
+    get_result_name,
+    has_result_clause,
     kind_of,
     list_children,
     parse_alone,
@@ -129,8 +132,6 @@ from compiler.resident.editing import (
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
-    find_closing_parenthesis,
-    mask_literals,
     read_code,
     read_comment,
     read_indent,
@@ -181,10 +182,6 @@ from .versions import (
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
-
-# The BIND clause of a **Header**, up to its opening parenthesis: `` bind(``
-# of ``function f(x) bind(c, name='f_c')``.
-_BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
 
 # Each rewrite takes one step per round; a procedure has few of them.
 _ROUNDS = 64
@@ -342,6 +339,16 @@ def _copy(
         for item in match.group(3).replace("&", " ").split(",")
         if item.strip() and item.strip().lower() not in absent
     ]
+    suffix = text[match.end() :]
+    if get_header_binding(heading) is not None:
+        # Only rewritten Fortran calls call a **Pruned copy**: the original
+        # keeps its BIND clause and C name for its C callers.
+        suffix = (
+            f" result({get_result_name(heading)})\n"
+            if kind_of(heading) == "Function_Stmt"
+            and has_result_clause(heading)
+            else "\n"
+        )
     header = (
         text[: match.start()]
         + match.group(1)
@@ -349,7 +356,7 @@ def _copy(
         + match.group(2)
         + ", ".join(kept)
         + match.group(4)
-        + _drop_binding(text[match.end() :])
+        + suffix
     )
     output = [header if header.endswith("\n") else header + "\n"]
 
@@ -447,27 +454,6 @@ def _copy(
             f"a copy of {scope.qualified} would not parse"
         ) from None
     return output
-
-
-def _drop_binding(suffix: str) -> str:
-    """
-    Write the rest of a **Header**, after its dummy arguments, without its
-    BIND clause: `` result(r)`` for `` result(r) bind(c, name='x')``.
-
-    Only the rewritten Fortran calls call a **Pruned copy**: the original
-    keeps its C name for its C callers, which the copy would share.
-    """
-    masked = mask_literals(suffix)
-    binding = _BINDING.search(masked)
-    if binding is None:
-        return suffix
-
-    closing = find_closing_parenthesis(masked, binding.end() - 1)
-    if closing is None:
-        return suffix
-
-    # The ``&`` of a line that goes on to the clause goes with it.
-    return suffix[: binding.start()].rstrip(" \t\n&") + suffix[closing + 1 :]
 
 
 def _count_returns(node: Base) -> int:

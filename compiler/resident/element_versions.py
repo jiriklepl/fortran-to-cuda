@@ -119,6 +119,7 @@ from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_header_binding,
     get_result_name,
     is_declared_pure,
     kind_of,
@@ -172,10 +173,6 @@ from compiler.resident.versions import (
 _NOT_READ_ONLY = re.compile(
     r"\b(pointer|allocatable|optional|target|value|volatile|asynchronous|save)\b"
 )
-
-# The C name that the header of a routine may give it: ``bind(c, name=`` of
-# ``bind(c, name='weighted_c')``.
-_C_NAME = re.compile(r"(?i)\bbind\s*\(\s*c\s*,\s*name\s*=")
 
 # The keyword that an actual argument may begin with: ``p=`` of ``p=q``.
 _KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
@@ -1105,7 +1102,8 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
-    if _C_NAME.search(Code(lines[header_first - 1 : header_last]).read_plain()):
+    binding = get_header_binding(header)
+    if binding is not None and binding.name is not None:
         raise Unchanged(
             f"the header of {callee.qualified} gives it a C name that a "
             "version would share"

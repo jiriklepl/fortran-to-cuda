@@ -36,8 +36,10 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    get_header_binding,
     kind_of,
     list_children,
+    read_header_prefix,
     read_intrinsic_type_spec,
     read_keyword,
     require_part,
@@ -206,10 +208,10 @@ def _find_external_interface_reason(routine: Routine) -> str | None:
     conventions must wait for a proof of that original interface.
     """
     statement = require_part(routine.scope.node, "Subroutine_Stmt")
-    prefix, _name, _arguments, suffix = statement.items
     reason: str | None = None
-    if suffix is not None or any(
-        str(item).lower() == "elemental" for item in list_children(prefix)
+    if get_header_binding(statement) is not None or any(
+        str(item).lower() == "elemental"
+        for item in list_children(read_header_prefix(statement))
     ):
         reason = (
             "external calling convention requires a proven explicit interface"

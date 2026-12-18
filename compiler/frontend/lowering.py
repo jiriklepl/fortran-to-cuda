@@ -34,7 +34,7 @@ from compiler.frontend.kinds import (
 from compiler.frontend.syntax import (
     find_part,
     get_first_line,
-    get_header_suffix,
+    get_header_binding,
     get_result_name,
     kind_of,
     list_children,
@@ -1084,7 +1084,7 @@ class _Lowerer:
         Reject a subroutine's suffix, such as `bind(c)` in
         `subroutine scale(x) bind(c)`.
         """
-        if get_header_suffix(statement) is not None:
+        if get_header_binding(statement) is not None:
             raise self.make_error(
                 "BIND and other subroutine suffixes are unsupported", statement
             )
@@ -1096,11 +1096,7 @@ class _Lowerer:
 
         `result(y)` is accepted, but not `result(y) bind(c)`.
         """
-        # `bind(c)` is the whole suffix, or a part of it beside RESULT.
-        if any(
-            kind_of(node) == "Language_Binding_Spec"
-            for node in _walk_nodes(get_header_suffix(statement))
-        ):
+        if get_header_binding(statement) is not None:
             raise self.make_error(
                 "BIND function suffixes are unsupported", statement
             )
