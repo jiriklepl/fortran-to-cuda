@@ -404,10 +404,10 @@ def is_handed_on(
     goes on as it came, and the helper that is handed it addresses the same
     elements as in the source.
     """
+    # The call holds the argument in its list, after a keyword or without one.
     above = name.parent
-    if kind_of(above) == "Component_Spec":
-        above = above.parent
-    if kind_of(above) in {
+    while kind_of(above) in {
+        "Component_Spec",
         "Actual_Arg_Spec_List",
         "Component_Spec_List",
         "Section_Subscript_List",
