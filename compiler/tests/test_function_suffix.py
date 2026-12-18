@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -327,8 +328,13 @@ def test_pruned_copy_assigns_to_own_result(
     result_name = suffix.get_result_name_in("f_fort_1")
 
     # `present(factor)` line is gone, since `factor` is never passed.
+    # The copy keeps a RESULT clause, and leaves the BIND clause to `f` for its
+    # C callers.
+    header = re.sub(
+        r" bind\([^)]*\)", "", f"function f_fort_1(x) {suffix.text}"
+    )
     pruned_copy = dedent(f"""\
-        pure real(8) function f_fort_1(x) {suffix.text}
+        pure real(8) {header}
             real(8), intent(in) :: x
             {result_name} = x
         end function
