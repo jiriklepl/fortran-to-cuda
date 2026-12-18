@@ -10,13 +10,18 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.resident_element_sums_support import MAIN, SUMS
 
 pytestmark = pytest.mark.cuda
 
 
-def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
+def test_a_profile_summed_through_partial_sums_is_the_native_one(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"
     module.write_text(SUMS)
@@ -36,7 +41,8 @@ def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

@@ -273,6 +273,7 @@ MAIN = dedent("""\
 @pytest.mark.cuda
 def test_the_device_fills_the_masked_cells_as_the_source_does(
     tmp_path: Path,
+    build_cache,
 ) -> None:
     import os
     import subprocess
@@ -280,6 +281,7 @@ def test_the_device_fills_the_masked_cells_as_the_source_does(
     from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
     from compiler.tests.resident_application_support import (
+        count_build_jobs,
         require_cuda_toolchain,
     )
 
@@ -304,7 +306,8 @@ def test_the_device_fills_the_masked_cells_as_the_source_does(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value

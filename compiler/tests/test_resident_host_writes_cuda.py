@@ -3,14 +3,16 @@ A host statement that changes data that entries keep on the device, between
 two calls of an entry: the values are the native program's.
 """
 
-import os
 from textwrap import dedent
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
@@ -209,6 +211,7 @@ VERSIONED = {
 
 def test_field_read_through_element_version_of_other_module_is_current(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     sources = []
@@ -231,7 +234,8 @@ def test_field_read_through_element_version_of_other_module_is_current(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     # Before the nest of ``sample`` the host reads the field the entry wrote.

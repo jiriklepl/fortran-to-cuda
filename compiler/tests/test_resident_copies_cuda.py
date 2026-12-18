@@ -21,7 +21,10 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -94,7 +97,7 @@ MAIN = dedent("""\
     "compiler_name", [None, "gfortran-11"], ids=["default", "gfortran-11"]
 )
 def test_arrays_handed_through_copies_get_the_native_results(
-    tmp_path, compiler_name
+    tmp_path, compiler_name, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     if compiler_name is not None:
@@ -126,7 +129,8 @@ def test_arrays_handed_through_copies_get_the_native_results(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value

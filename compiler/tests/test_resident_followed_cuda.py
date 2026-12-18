@@ -11,7 +11,10 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -68,6 +71,7 @@ MAIN = dedent("""\
 
 def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for_the_call(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sweeps.f90", tmp_path / "sweeping.f90"
@@ -102,7 +106,8 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -213,6 +218,7 @@ FIELDS = dedent("""\
 
 def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "components.f90", tmp_path / "fields.f90"
@@ -236,7 +242,8 @@ def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_l
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -402,6 +409,7 @@ BUOYANT = dedent("""\
 
 def test_host_code_finds_the_kept_element_fields_that_the_routines_it_calls_reach(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "forces.f90", tmp_path / "buoyant.f90"
@@ -432,7 +440,8 @@ def test_host_code_finds_the_kept_element_fields_that_the_routines_it_calls_reac
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

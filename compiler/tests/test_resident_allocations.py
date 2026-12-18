@@ -12,6 +12,7 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     require_cuda_toolchain,
     require_fortran,
 )
@@ -73,6 +74,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
 @pytest.mark.cuda
 def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
     tmp_path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "molds.f90", tmp_path / "main.f90"
@@ -91,7 +93,8 @@ def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
