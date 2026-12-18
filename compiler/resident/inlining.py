@@ -884,17 +884,17 @@ def _keeps_nest_on_host(
     return False
 
 
-def _find_capture(
-    callee: _Callee, caller: Procedure, resolver: Resolver
-) -> str | None:
+def _check_names_keep_meaning(
+    callee: _Callee, call: Base, caller: Procedure, resolver: Resolver
+) -> None:
     """
-    Find why a name that the callee's statements take from where the callee
-    stands would mean something else in the caller.
+    Check that each name that the callee takes from where it stands means the
+    same where the call stands (see ``_Callee.free``).
 
-    The scopes of the caller that the callee does not stand in, the caller and
-    a host routine of it, may name the name: declare it, have it in their
-    **Header**, write a routine of it, or bring it by a USE statement (see
-    ``resolver.Resolver.find_meaning``).
+    The scopes around the call that the callee does not stand in, BLOCK
+    constructs, the caller and a host routine of it, may name the name:
+    declare it, have it in their **Header**, write a routine of it, or bring it
+    by a USE statement (see ``resolver.Resolver.find_meaning``).
     Only a USE statement that brings the entity that the callee means leaves
     the name as it is.
     In::
@@ -912,28 +912,36 @@ def _find_capture(
 
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
-    Returns None where each such name means in the caller what it means in the
-    callee.
+    Raises ``Unchanged`` where a name means something else at the call.
     """
-    # The callee's hosts are its module, or a host routine and its module.
-    own = [
+    blocks = [
         node
-        for node in caller.chain
+        for node in walk_ancestors(call)
+        if kind_of(node) == "Block_Construct"
+    ]
+
+    # The callee's hosts are its module, or a host routine and its module.
+    around = [
+        node
+        for node in (*blocks, *caller.chain)
         if all(node is not host for host in callee.scope.hosts)
     ]
     for name in sorted(callee.free):
-        found = resolver.find_meaning(own, name)
+        found = resolver.find_meaning(around, name)
         if found is None:
             continue
         if found is UNKNOWN:
-            return f"the sources do not show what {name} means in the caller"
+            raise Unchanged(
+                f"the sources do not show what {name} means in the caller"
+            )
         if found.node is caller.node:
-            return f"the caller declares {name} itself"
+            raise Unchanged(f"the caller names {name} itself")
+        if any(found.node is block for block in blocks):
+            raise Unchanged(f"a BLOCK construct around the call names {name}")
         if found.module is None:
-            return f"the caller's host declares {name} itself"
+            raise Unchanged(f"the caller's host names {name} itself")
         if found != resolver.find_meaning(callee.scope.chain, name):
-            return f"the caller brings {name} from {found.module}"
-    return None
+            raise Unchanged(f"the caller brings {name} from {found.module}")
 
 
 def inline_calls(
@@ -1029,9 +1037,7 @@ def inline_calls(
 
                 given = _bind_arguments(arguments, callee, declared)
 
-                captured = _find_capture(callee, scope, modules.resolver)
-                if captured is not None:
-                    raise Unchanged(captured)
+                _check_names_keep_meaning(callee, call, scope, modules.resolver)
 
                 taken = _write_statements(
                     callee,

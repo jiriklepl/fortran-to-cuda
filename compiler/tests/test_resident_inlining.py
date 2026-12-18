@@ -264,7 +264,7 @@ def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_ca
     )
     assert shadowed != CAPTURED
     text, records = inline_calls(shadowed, ["m::caller"], ["m::callee"])
-    assert records[0]["reason"] == "the caller declares n itself"
+    assert records[0]["reason"] == "the caller names n itself"
     assert "call callee(y, 1)" in text
 
 
@@ -461,62 +461,67 @@ def test_helper_name_that_caller_gives_another_meaning_keeps_call(
     ]
 
 
-NAMED_BY_CALLER = """module m
-implicit none
-integer :: n = 3
-contains
-subroutine callee(a)
-real, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-  a(i) = 0
-end do
-end subroutine
-subroutine host(y)
-real :: y(10)
-call caller(y, 2)
-contains
-subroutine caller(y, lo)
-real :: y(10)
-integer :: lo
-call callee(y)
-end subroutine
-end subroutine
-end module
-"""
+def write_named_by_caller(
+    dummy="j", host_local="h", block_local="b", written="other"
+):
+    """
+    Write a module whose routine `caller` calls `callee`, which reads the
+    module's `n`, in a BLOCK construct.
+
+    The names that `caller`, its host and the construct give are the
+    arguments.
+    """
+    return dedent(f"""\
+        module m
+        implicit none
+        integer :: n = 3
+        contains
+        subroutine callee(a)
+        real, intent(inout) :: a(:)
+        integer :: i
+        do i = 1, n
+          a(i) = 0
+        end do
+        end subroutine
+        subroutine host(y)
+        real :: y(10)
+        integer :: {host_local}
+        call caller(y, 2)
+        contains
+        subroutine caller(y, {dummy})
+        real :: y(10)
+        integer :: {dummy}
+        block
+          integer :: {block_local}
+          call callee(y)
+        end block
+        contains
+        subroutine {written}()
+        end subroutine
+        end subroutine
+        end subroutine
+        end module
+        """)
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "reason"),
+    ("names", "reason"),
     [
-        # A **Dummy argument** of the caller.
-        (
-            "subroutine caller(y, lo)\nreal :: y(10)\ninteger :: lo\n",
-            "subroutine caller(y, n)\nreal :: y(10)\ninteger :: n\n",
-            "the caller declares n itself",
-        ),
-        # A routine that the caller writes.
-        (
-            "call callee(y)\nend subroutine\n",
-            "call callee(y)\ncontains\nsubroutine n()\nend subroutine\n"
-            "end subroutine\n",
-            "the caller declares n itself",
-        ),
-        # A variable of the caller's host.
-        (
-            "subroutine host(y)\nreal :: y(10)\n",
-            "subroutine host(y)\nreal :: y(10)\ninteger :: n\n",
-            "the caller's host declares n itself",
-        ),
+        ({"dummy": "n"}, "the caller names n itself"),
+        ({"written": "n"}, "the caller names n itself"),
+        ({"host_local": "n"}, "the caller's host names n itself"),
+        ({"block_local": "n"}, "a BLOCK construct around the call names n"),
     ],
 )
-def test_helper_name_that_caller_scopes_name_keeps_call(old, new, reason):
-    assert old in NAMED_BY_CALLER
-    source = NAMED_BY_CALLER.replace(old, new)
-    assert inline_calls(NAMED_BY_CALLER, ["m::host::caller"], ["m::callee"])[1][
-        0
-    ].get("inlined")
-    text, records = inline_calls(source, ["m::host::caller"], ["m::callee"])
+def test_helper_name_that_caller_scopes_name_keeps_call(names, reason):
+    _text, records = inline_calls(
+        write_named_by_caller(), ["m::host::caller"], ["m::callee"]
+    )
+    assert records[0].get("inlined")
+
+    text, records = inline_calls(
+        write_named_by_caller(**names), ["m::host::caller"], ["m::callee"]
+    )
     assert records[0].get("reason") == reason
     assert "call callee(y)" in text
 
