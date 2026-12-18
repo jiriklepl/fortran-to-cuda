@@ -672,6 +672,7 @@ def test_body_changing_tested_variable_without_assigning_its_name_is_refused(
     # The statement changes `mode` before the IF tests it: called with mode 1,
     # the routine takes the ELSE branch.
     assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+
     with pytest.raises(
         ValueError, match="may change what an assumed condition tests"
     ):
@@ -693,6 +694,9 @@ def test_body_changing_tested_variable_without_assigning_its_name_is_refused(
                 end do"""),
         dedent("""\
             associate (m => mode)
+                  w(m) = m
+                end associate
+                associate (m => mode)
                   w(m) = m
                 end associate"""),
     ],
@@ -774,6 +778,7 @@ end program
 
     # Inside the loop `mode` is its index, which the condition does not decide.
     assert run_program(tmp_path / "original", source, main) == ["10", "20"]
+
     with pytest.raises(
         ValueError, match="may change what an assumed condition tests"
     ):

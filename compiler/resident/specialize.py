@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     read_item_span,
+    walk_ancestors,
 )
 from compiler.resident.associations import list_changed_names, list_given_names
 from compiler.resident.editing import (
@@ -635,7 +636,9 @@ def _specialize_procedure(
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
-    tested = set(known.names)
+    # Each associate name of a tested variable, with the construct in which it
+    # is that variable under another name.
+    aliases: list[tuple[str, Base | None]] = []
     for node in walk(execution):
         item = getattr(node, "item", None)
         if item is not None and (
@@ -654,6 +657,11 @@ def _specialize_procedure(
         # change them.
         # Where the body gives a tested variable's name to another variable,
         # an IF on that name could be decided as if it tested the variable.
+        tested = known.names | {
+            alias
+            for alias, construct in aliases
+            if any(above is construct for above in walk_ancestors(node))
+        }
         given = list_given_names(node)
         hiding = {item.name for item in given if not item.whole}
         if (list_changed_names(node) | hiding) & tested:
@@ -662,9 +670,9 @@ def _specialize_procedure(
                 + collapse_blanks(node)
             )
 
-        # An associate name of a tested variable is that variable under another
-        # name.
-        tested |= {item.name for item in given if item.base in tested}
+        aliases += [
+            (item.name, node.parent) for item in given if item.base in tested
+        ]
 
     first, last = read_statement_span(execution)
     folder = Folder(lines, known)
