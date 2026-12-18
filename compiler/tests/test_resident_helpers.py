@@ -1646,6 +1646,23 @@ implicit none
     assert "= x - y" in read_entry_source(result["entries"][0])
 
 
+@pytest.mark.parametrize(
+    "reference", ["ieee_is_nan(a(i))", "ieee_is_nan(x=a(i))"]
+)
+def test_nan_test_of_intrinsic_module_is_comparison(reference, tmp_path):
+    text = _write_scaling_module(
+        f"if ({reference}) a(i) = 0",
+        "",
+        "",
+        specification="""use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+implicit none
+""",
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert _read_selection(result) == (1, [])
+    assert "/=" in read_entry_source(result["entries"][0])
+
+
 def test_derived_type_constructor_with_keyword_stays_rejected(tmp_path):
     text = _write_scaling_module(
         "p = point(x=a(i))",
