@@ -540,15 +540,19 @@ class KeywordArgument(NamedTuple):
     value: Base
 
 
+# The nodes of an actual argument given by keyword, such as `n=3`.
+# fparser reads `f(n=3)` as a structure constructor where it does not know `f`:
+# its name is then a `Type_Name`, and the argument a `Component_Spec`.
+KEYWORD_ARGUMENTS = frozenset({"Actual_Arg_Spec", "Component_Spec"})
+
+
 def read_keyword(argument: Base) -> str | None:
     """
     Read the keyword of an actual argument as it is written.
 
     ``N`` for ``N=3``; None for one given by position.
     """
-    # fparser reads ``f(N=3)`` as a structure constructor where it does not
-    # know ``f``.
-    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+    if kind_of(argument) not in KEYWORD_ARGUMENTS:
         return None
     return str(argument.items[0])
 

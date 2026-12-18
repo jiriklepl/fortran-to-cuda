@@ -1509,6 +1509,28 @@ real(8), parameter :: y = 1d0
     assert _read_selection(result) == (1, [])
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param("real(8), intent(in) :: y(*)\n", id="assumed_size"),
+        pytest.param("real(8), intent(in) :: y(:)\n", id="assumed_shape"),
+    ],
+)
+def test_keyword_named_like_variable_is_no_use_of_it(declaration, tmp_path):
+    text = _write_scaling_module(
+        "a(i) = subtract(a(i), y=1d0)",
+        "",
+        SUBTRACT,
+        arguments="a, y",
+        declarations=declaration,
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert _read_selection(result) == (1, [])
+
+    # The entry is not handed the array `y`.
+    assert "fort_region_lb_y_1" not in read_entry_source(result["entries"][0])
+
+
 # A function that changes its argument, and `h`, which hands it a module
 # variable as `{argument}`.
 BUMP = """real(8) function bump(x)
