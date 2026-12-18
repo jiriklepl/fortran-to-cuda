@@ -902,7 +902,7 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
     assert "fort_distinct" not in sense
 
 
-def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
+def test_write_through_indices_is_checked_per_write_version_and_falls_back(
     box,
 ):
     directory, _prepared = box
