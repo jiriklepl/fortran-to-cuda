@@ -15,6 +15,7 @@ from compiler.driver.pipeline import prepare_function
 from compiler.emission import read_common_header
 from compiler.ir import (
     CompilationError,
+    FileLine,
     IntrinsicCall,
     Literal,
     ScalarType,
@@ -130,11 +131,11 @@ def test_invalid_intrinsics_are_rejected(tmp_path, call, message):
         prepare_function(
             lower(tmp_path, "a(1)=" + call), options=CompilerOptions()
         )
-    assert failure.value.location.path.endswith("language.f90")
+    assert failure.value.location.file_line.path.endswith("language.f90")
 
 
 def test_ir_validation_checks_conversion_kind_and_result_type():
-    location = SourceLocation("intrinsics.f90", 10)
+    location = SourceLocation(FileLine("intrinsics.f90", 10), ())
     args = (Literal("1", ScalarType.INTEGER), Literal("8", ScalarType.INTEGER))
     assert (
         check_expression_type(

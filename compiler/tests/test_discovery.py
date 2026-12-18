@@ -50,7 +50,7 @@ end subroutine
     )
     function, plan = prepare_function(lower_file(source, "advance"))
     assert len(plan.regions) == 1
-    assert function.body.statements[0].location.call_stack
+    assert function.body.statements[0].location.inlined_through_chain
     records = {item.name: item for item in discover_file(source)}
     assert records["helper"].lowerable
     assert records["advance"].lowerable

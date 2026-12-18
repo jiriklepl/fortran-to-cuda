@@ -52,6 +52,9 @@ selector reads, and uses that selector's associate name.
 A construct is written out by whole lines. It stays as it is where another
 statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
+
+What a statement may change, and which names it gives anew, is read here for
+**Specialization** too (``list_changed_names``, ``list_given_names``).
 """
 
 from __future__ import annotations
@@ -308,7 +311,7 @@ def expand_associations(
                     {
                         "procedure": routine.qualified,
                         "line": line,
-                        "names": _list_associate_names(construct),
+                        "names": list_associate_names(construct),
                     }
                 )
                 break
@@ -418,7 +421,14 @@ def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
     and ``(w, a(j))``. ``select type (shape)`` gives the name of its selector
     anew: its pair is ``(shape, shape)``.
     """
-    opening = _read_opening(construct)
+    return _pair_associations(_read_opening(construct))
+
+
+def _pair_associations(opening: Base) -> list[tuple[Base, Base]]:
+    """
+    List the ``(associate name, selector)`` pairs of an ASSOCIATE or a SELECT
+    TYPE statement, as ``_list_associations`` does for its construct.
+    """
     if kind_of(opening) == "Select_Type_Stmt":
         name, selector = opening.items
         return [(selector if name is None else name, selector)]
@@ -428,7 +438,7 @@ def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
     ]
 
 
-def _list_associate_names(construct: Base) -> list[str]:
+def list_associate_names(construct: Base) -> list[str]:
     """
     List the lower-case associate names of a construct: ``p`` and ``w`` for
     ``associate(p => points(j), w => a(j))``.
@@ -557,7 +567,7 @@ def _find_reason_to_keep(
 
         # Only the names of an inner ASSOCIATE construct stay where the outer
         # ones are written out (see ``_map_inner_names``).
-        reused = inner.names & set(_list_associate_names(construct))
+        reused = inner.names & set(list_associate_names(construct))
         if reused and kind_of(inner.node) != "Associate_Construct":
             return f"an inner scope hides {', '.join(sorted(reused))}"
 
@@ -646,7 +656,7 @@ def _list_inner_scopes(
     names and the names its selectors read are listed.
     """
     asked = {
-        *_list_associate_names(construct),
+        *list_associate_names(construct),
         *(
             name
             for _name, selector in _list_associations(construct)
@@ -657,7 +667,7 @@ def _list_inner_scopes(
         kind = kind_of(node)
         if kind in _OPENINGS:
             yield _InnerScope(
-                node, set(_list_associate_names(node)), _list_body(node)
+                node, set(list_associate_names(node)), _list_body(node)
             )
         elif kind == "Block_Construct":
             yield _InnerScope(
@@ -676,10 +686,7 @@ def _list_inner_scopes(
             )
             yield _InnerScope(
                 indexed,
-                {
-                    _read_counted_name(index)
-                    for index in walk(node, Forall_Triplet_Spec)
-                },
+                _list_indices(node),
                 [indexed],
             )
         elif kind == "Ac_Implied_Do":
@@ -703,6 +710,16 @@ def _list_loop_variables(construct: Base, routine: Base) -> set[str]:
         if kind_of(outer).endswith("Do_Construct") and opening is not None:
             found |= _collect_changed_names(opening)
     return found
+
+
+def _list_indices(node: Base) -> set[str]:
+    """
+    List the lower-case indices of the DO CONCURRENT and FORALL headers in
+    ``node``: ``m`` and ``k`` for ``forall (m = 1:n, k = 1:n)``.
+    """
+    return {
+        _read_counted_name(index) for index in walk(node, Forall_Triplet_Spec)
+    }
 
 
 def _read_counted_name(control: Base) -> str:
@@ -1218,7 +1235,9 @@ def _collect_changed_names(node: Base) -> set[str]:
     A specifier changes the variable it assigns: ``k`` of ``stat=k`` or
     ``iostat=k``, or of any specifier of an INQUIRE statement but those that
     say what it asks about.
-    Of every other statement, such as a call or an input statement, each name
+    An input statement changes the variables it reads into: ``w`` for ``read
+    (buf, *) w(k)``.
+    Of every other statement, such as a call or a namelist read, each name
     counts.
     """
     kind = kind_of(node)
@@ -1239,6 +1258,12 @@ def _collect_changed_names(node: Base) -> set[str]:
             _read_base(item)
             for item in list_children(require_part(node, _OBJECTS[kind]))
         }
+    # The parser reads the items of ``read *, k`` as an output list.
+    if kind == "Read_Stmt" and (
+        items := find_part(node, "Input_Item_List")
+        or find_part(node, "Output_Item_List")
+    ):
+        return _list_read_bases(items)
     if kind in {"Write_Stmt", "Inquire_Stmt"}:
         assigned = _find_assigned_unit(node)
         return {_read_base(assigned)} if assigned is not None else set()
@@ -1249,6 +1274,27 @@ def _collect_changed_names(node: Base) -> set[str]:
         )
         return {_read_base(value)} if assigns else set()
     return {str(item).lower() for item in walk(node, Name)}
+
+
+def _list_read_bases(items: Base) -> set[str]:
+    """
+    List the variables that the items of an input statement read into, in
+    lower case.
+
+    Those in an implied DO count too: ``w`` and ``n`` for ``(w(k), k = 1, m),
+    n``.
+    """
+    item_lists = [items] + [
+        node
+        for node in walk(items)
+        if kind_of(node) == "Io_Implied_Do_Object_List"
+    ]
+    return {
+        _read_base(item)
+        for item_list in item_lists
+        for item in list_children(item_list)
+        if kind_of(item) != "Io_Implied_Do"
+    }
 
 
 class _ReadGroups(NamedTuple):
@@ -1328,6 +1374,62 @@ def _find_assigned_unit(statement: Base) -> Base | None:
         if keyword in {None, "UNIT"}
     )
     return unit if kind_of(unit) in {"Name", "Part_Ref", "Data_Ref"} else None
+
+
+class GivenName(NamedTuple):
+    """
+    A name that a statement gives anew to the construct it opens, or to
+    itself.
+    """
+
+    # In lower case.
+    name: str
+
+    # The name of the variable that an associate name stands for, in lower
+    # case: ``a`` for ``p => a(j)``.
+    # None for an index of a DO CONCURRENT or a FORALL, and for an associate
+    # name of an expression that is no variable, such as ``n + 1``.
+    base: str | None
+
+    # Whether the associate name stands for the whole of ``base``, which it
+    # names: ``select type (shape)`` or ``associate (mode => mode)``.
+    whole: bool
+
+
+def list_given_names(statement: Base) -> list[GivenName]:
+    """
+    List the names that a statement gives anew.
+
+    These are ``k`` for ``do concurrent (k = 1:n)`` or ``forall (k = 1:n)``,
+    and ``p`` standing for ``a`` for ``associate (p => a(j))`` or ``select
+    type (p => a(j))``.
+    """
+    given = [GivenName(name, None, False) for name in _list_indices(statement)]
+    if kind_of(statement) in _OPENINGS.values():
+        for name, selector in _pair_associations(statement):
+            base = (
+                _read_base(selector)
+                if kind_of(selector) in {"Name", "Part_Ref", "Data_Ref"}
+                else None
+            )
+            name = str(name).lower()
+            given.append(GivenName(name, base, str(selector).lower() == name))
+    return given
+
+
+def list_changed_names(statement: Base) -> set[str]:
+    """
+    List the names that a statement may change, in lower case, by the rule of
+    ``_collect_changed_names``.
+
+    The statement's parts count too: ``mode`` for ``allocate (w(2),
+    stat=mode)``, ``i`` for ``write (buf, *) (w(i), i = 1, 2)``.
+    """
+    return {
+        name
+        for item in walk(statement, _CHANGING)
+        for name in _collect_changed_names(item)
+    }
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
@@ -1441,7 +1543,7 @@ def _map_inner_names(construct: Base) -> dict[int, set[str]]:
     names: dict[int, set[str]] = {}
     for inner in walk(_list_body(construct), Associate_Construct):
         first, last = _read_body_span(inner)
-        hiding = _list_associate_names(inner)
+        hiding = list_associate_names(inner)
         for line in range(first, last + 1):
             names.setdefault(line, set()).update(hiding)
     return names

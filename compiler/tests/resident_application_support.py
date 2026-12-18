@@ -12,7 +12,11 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection
+from compiler.resident.project import (
+    PreparedProject,
+    ResidentProject,
+    Selection,
+)
 
 BOX = Path(__file__).resolve().parent / "apps/box"
 UNITS = (
@@ -100,6 +104,21 @@ def read_compiler_report(directory: str | Path) -> dict[str, Any]:
     `directory` is one that the preparation's result lists under `entries`.
     """
     return json.loads((Path(directory) / "compiler-report.json").read_text())
+
+
+def read_compiler_reports(prepared: PreparedProject) -> list[dict[str, Any]]:
+    """
+    Read the compiler report of each **Entry** of a preparation, in the order of
+    its result's `entries`.
+    """
+    return [read_compiler_report(entry) for entry in prepared["entries"]]
+
+
+def read_execution_plans(prepared: PreparedProject) -> list[str]:
+    """Read the execution plan of each **Entry** from its compiler report."""
+    return [
+        report["execution_plan"] for report in read_compiler_reports(prepared)
+    ]
 
 
 def read_entry_source(directory: str | Path) -> str:

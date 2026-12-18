@@ -23,22 +23,64 @@ class ScalarType(Enum):
 
 
 @dataclass(frozen=True)
-class SourceLocation:
+class FileLine:
+    """
+    A line of a source file.
+    """
+
     path: str
     line: int = 1
 
-    # The inlined-through chain of the line, the outermost call first, such as
-    # ``("CDU at cdu.f90:128 -> CDUadv",)``.
-    # Empty for a line of the entry itself.
-    call_stack: tuple[str, ...] = ()
+
+@dataclass(frozen=True)
+class InlinedThroughCall:
+    """
+    One call of an inlined-through chain.
+
+    For example ``CDU at cdu.f90:128 -> CDUadv``: caller ``CDU``, callee
+    ``CDUadv``.
+    """
+
+    caller: str
+    call_file_line: FileLine
+    callee: str
 
     def __str__(self) -> str:
-        origin = f"{self.path}:{self.line}"
-        return origin + (
-            f" (inlined through {' -> '.join(self.call_stack)})"
-            if self.call_stack
-            else ""
+        file_line = self.call_file_line
+        return (
+            f"{self.caller} at {file_line.path}:{file_line.line}"
+            f" -> {self.callee}"
         )
+
+
+@dataclass(frozen=True)
+class SourceLocation:
+    file_line: FileLine
+
+    # The inlined-through chain of the line, the outermost call first.
+    # Empty for a line of the entry itself.
+    inlined_through_chain: tuple[InlinedThroughCall, ...]
+
+    def __str__(self) -> str:
+        origin = f"{self.file_line.path}:{self.file_line.line}"
+        if not self.inlined_through_chain:
+            return origin
+
+        calls = " -> ".join(str(call) for call in self.inlined_through_chain)
+        return f"{origin} (inlined through {calls})"
+
+    def get_entry_file_line(self) -> FileLine:
+        """
+        Get the line of the entry that leads to this location.
+
+        For ``cdu.f90:40 (inlined through CDU at cdu.f90:128 -> CDUadv)``, that
+        is ``cdu.f90:128``.
+        """
+        if not self.inlined_through_chain:
+            return self.file_line
+
+        outermost_call = self.inlined_through_chain[0]
+        return outermost_call.call_file_line
 
 
 class CompilationError(Exception):

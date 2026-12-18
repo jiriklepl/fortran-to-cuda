@@ -123,7 +123,7 @@ from compiler.frontend.syntax import (
     read_module_name,
     read_reference_name,
 )
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
 from compiler.resident.editing import (
     Code,
@@ -819,8 +819,10 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
     """
     Evaluate the name of a kind as ``kinds`` give it; None where they do not.
     """
+    # The error is dropped, so the routine's name can stand for its file.
+    location = SourceLocation(FileLine(scope.qualified), ())
     try:
-        return kinds.evaluate_constant(name, SourceLocation(scope.qualified))
+        return kinds.evaluate_constant(name, location)
     except CompilationError:
         return None
 
@@ -831,10 +833,10 @@ def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
     constants ``kinds`` of the selected routine give its kind (see the module's
     description).
     """
+    # The error is dropped, so the routine's name can stand for its file.
+    location = SourceLocation(FileLine(scope.qualified), ())
     try:
-        type_and_kind = read_intrinsic_type_spec(
-            spec, kinds, SourceLocation(scope.qualified)
-        )
+        type_and_kind = read_intrinsic_type_spec(spec, kinds, location)
     except CompilationError:
         return True
     return type_and_kind in NUMERIC_TYPES

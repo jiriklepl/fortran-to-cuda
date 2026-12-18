@@ -50,11 +50,9 @@ the one the call names:
 - the routine names it in its statements only, in no other declaration and
   for no other entity of its own, never as a keyword, nor as an argument of a
   statement function;
-- a function whose result goes by the function's name names itself as no
-  keyword: a version names itself wherever its routine does;
-- the routine has no routines written inside it, no ENTRY statement, no
-  FORMAT statement, no directive and no line that no check reads (see
-  ``_find_unread_line``), and it keeps no values between calls;
+- a copy of the routine computes what it computes (see ``versions``);
+- the routine has no routines written inside it, no FORMAT statement, no
+  directive and no line that no check reads (see ``_find_unread_line``);
 - neither the dummy's name nor the routine's stands right before a quote, as
   ``b`` does in ``b'0101'``, and the version parses: the dummy's name may be
   a word that a statement has as no name, as ``then`` is;
@@ -74,15 +72,8 @@ the one the call names:
   array, by any name it has there, or makes variables private by default;
 - neither that routine nor a routine that holds it has a line that no check
   reads;
-- they give ``weighted`` no meaning of their own either: no dummy argument,
-  interface, declaration or statement function of the name, no other routine
-  of the name written inside them, nor a USE statement that brings it where
-  ``weighted`` is of their own module;
-- where ``weighted`` is of another module, one of them or their module
-  brings the name, and the nearest that does brings ``weighted`` with each
-  USE statement that brings the name;
-- ``weighted`` is no generic name, of its module or of the module of the
-  call;
+- the name of the call means ``weighted`` where the call stands (see
+  ``versions``);
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
@@ -121,7 +112,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Association, Comment, Name
+from fparser.two.Fortran2003 import Comment, Name
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import read_imports
@@ -135,13 +126,11 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran_once,
     read_assignment_target,
-    read_generic_name,
     read_literal_kind,
-    read_module_name,
     read_reference_name,
-    require_part,
     walk_ancestors,
 )
+from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -153,8 +142,6 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import (
-    Entity,
-    Modules,
     Names,
     Unchanged,
     list_path_parts,
@@ -167,14 +154,16 @@ from compiler.resident.procedures import (
     find_line_span,
     is_derived_array_of_rank_one,
     list_dummy_names,
-    list_written_in,
     map_actual_arguments,
     normalize,
     read_called_name,
-    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
+)
+from compiler.resident.versions import (
+    find_reason_against_version,
+    find_reason_in_caller,
     rename_in_copy,
 )
 
@@ -214,10 +203,6 @@ _SENTINEL = re.compile(r"\s*!\$")
 
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
-
-# What the declaration of a pointer at a routine keeps it by: SAVE, or the
-# ``=>`` of ``procedure(step), pointer :: taken => null()``.
-_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
 
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
@@ -500,17 +485,20 @@ def _list_handing(
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
         reason = (
-            _find_reason_in_caller(
-                scope, written.lower(), callee, read_names(scope).modules
+            _find_reason_around(
+                statement,
+                sorted({str(name).lower() for name in walk(call, Name)}),
             )
-            or _find_reason_in_interfaces(scope, written.lower(), callee)
+            or find_reason_in_caller(
+                scope,
+                statement,
+                written.lower(),
+                callee,
+                read_names(scope).modules.resolver,
+            )
             or _find_reason_in_names(scope, [item.given for item in handed])
             or _find_reason_in_directives(
                 scope, _list_names_of_arrays(handed, read_names(scope))
-            )
-            or _find_reason_around(
-                statement,
-                sorted({str(name).lower() for name in walk(call, Name)}),
             )
             or _find_reason_in_assignments(
                 call, callee, handed, read_names(scope), read_names(callee)
@@ -542,110 +530,6 @@ def _list_handing(
             # calls: the inner one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
-
-
-def _find_reason_in_caller(
-    scope: Procedure, name: str, callee: Procedure, modules: Modules
-) -> str | None:
-    """
-    Find why the routine ``scope``, or a routine that holds it, may give the
-    name of the routine ``callee`` a meaning of its own.
-
-    One may where ``name`` is one of its dummy arguments, where its
-    specification part names it (an interface, a PROCEDURE statement, a
-    declaration), where its statements define a statement function of the
-    name, or where another routine of the name is written inside it.
-    A USE statement that brings the name, as ``modules`` show, hides
-    ``callee`` where it is of the module of ``scope``.
-    Where it is of another module, the nearest scope that brings the name
-    must bring ``callee`` with each USE statement that brings the name, and
-    some scope must bring it: its module may keep it PRIVATE.
-    Returns None where none may.
-    """
-    reason = f"{scope.qualified} gives {name} a meaning of its own"
-    module, _separator, routine = callee.qualified.partition("::")
-    own = module == scope.qualified.split("::")[0]
-    for node in (scope.node, *scope.hosts):
-        imports = read_imports(node)
-        brought = any(name in item.names for item in imports) or modules.holds(
-            imports, name
-        )
-        if kind_of(node) != "Module":
-            named = {
-                str(item).lower()
-                for statement in list_children(
-                    find_part(node, "Specification_Part")
-                )
-                if kind_of(statement) != "Use_Stmt"
-                for item in walk(statement, Name)
-            } | _list_statement_functions(node)
-            named |= {
-                read_routine_name(written)
-                for written in list_written_in(node)
-                if written is not callee.node
-            }
-            if (
-                name in named
-                or name in list_dummy_names(node)
-                or (own and brought)
-            ):
-                return reason
-
-        if brought and not own:
-            origins = {modules.find_origin([item], name) for item in imports}
-            return (
-                None
-                if origins - {None} == {Entity(module, routine)}
-                else reason
-            )
-    return None if own else f"{scope.qualified} does not see {callee.qualified}"
-
-
-def _list_statement_functions(node: Base) -> set[str]:
-    """
-    List the lower-case names that the statements of a routine may define as
-    statement functions: ``{"f"}`` for ``f(x) = 2 * x``.
-
-    The parser reads such a statement as an assignment to an element.
-    """
-    return {
-        read_reference_name(target)
-        for statement in list_children(find_part(node, "Execution_Part"))
-        if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
-    }
-
-
-def _find_reason_in_interfaces(
-    scope: Procedure, name: str, callee: Procedure
-) -> str | None:
-    """
-    Find why a call of the routine ``callee`` by ``name``, in the routine
-    ``scope``, may be of another routine.
-
-    It may where the module of ``scope`` gives ``name`` to an interface block,
-    or the module of ``callee`` the name of ``callee``: the arguments of the
-    call then choose among the routines of the block.
-    Returns None where neither does.
-    """
-    for routine, generic in (
-        (scope, name),
-        (callee, read_routine_name(callee.node)),
-    ):
-        for module in routine.hosts[-1:]:
-            if kind_of(module) == "Module" and any(
-                kind_of(block) == "Interface_Block"
-                and read_generic_name(block) == generic
-                for block in list_children(
-                    find_part(module, "Specification_Part")
-                )
-            ):
-                return (
-                    f"{generic} is a generic name of "
-                    f"{read_module_name(module)}, which may mean another "
-                    "routine"
-                )
-    return None
 
 
 def _list_names_of_arrays(
@@ -765,7 +649,7 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
             return None
 
         if kind == "Associate_Construct":
-            associated = _list_associate_names(construct)
+            associated = list_associate_names(construct)
             rebound = next((name for name in names if name in associated), None)
             if rebound is not None:
                 return f"an ASSOCIATE around the call rebinds {rebound}"
@@ -776,20 +660,6 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
         elif kind not in _PLAIN_CONSTRUCTS:
             return "a construct around the call may rebind its names"
     return None
-
-
-def _list_associate_names(construct: Base) -> set[str]:
-    """
-    List the lower-case names that an ASSOCIATE construct associates.
-
-    ``{"q"}`` for ``associate (q => points(i))``.
-    """
-    names: set[str] = set()
-    opening = require_part(construct, "Associate_Stmt")
-    for association in walk(opening, Association):
-        name, _arrow, _selector = association.items
-        names.add(str(name).lower())
-    return names
 
 
 def _find_reason_in_block(
@@ -872,7 +742,7 @@ def _find_reason_in_assignments(
             name
             for construct in walk_ancestors(holder)
             if kind_of(construct) == "Associate_Construct"
-            for name in sorted(_list_associate_names(construct))
+            for name in sorted(list_associate_names(construct))
         ),
     ]
     array = next((name for name in names if name in assigned), None)
@@ -1235,9 +1105,7 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
-    if _C_NAME.search(
-        _read_plain_code(Code(lines[header_first - 1 : header_last]))
-    ):
+    if _C_NAME.search(Code(lines[header_first - 1 : header_last]).read_plain()):
         raise Unchanged(
             f"the header of {callee.qualified} gives it a C name that a "
             "version would share"
@@ -1322,7 +1190,7 @@ def write_element_version(
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
-        statements = _read_plain_code(Code(body))
+        statements = Code(body).read_plain()
 
         # A dummy before ``=``, but for ``==`` and ``=>``, is a keyword or is
         # assigned.
@@ -1363,15 +1231,7 @@ def write_element_version(
             *lines[stop:routine_last],
         ]
 
-    version = rename_in_copy([*output, *rest], node, name)
-
-    # No source has the version's name: it stands where the routine names
-    # itself, and before ``=`` in a list it is a keyword.
-    if re.search(
-        rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])",
-        _read_plain_code(Code(version[1:])),
-    ):
-        raise Unchanged(f"{callee.qualified} names itself as a keyword")
+    version = rename_in_copy([*output, *rest], callee, name)
 
     # A word that the code has as no name, ``then`` or ``do``, may be the
     # dummy's name all the same: the version writes an element there.
@@ -1396,17 +1256,13 @@ def _find_reason_in_routine(
     node = callee.node
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
-        return f"{callee.qualified} has an ENTRY statement"
+    reason = find_reason_against_version(callee)
+    if reason is not None:
+        return reason
 
     # The letters of a format are no names: ``p`` of ``1p, e12.4``.
     if any(kind_of(item) == "Format_Stmt" for item in walk(node)):
         return f"{callee.qualified} has a FORMAT statement"
-
-    # A version has variables of its own: what the routine keeps between
-    # calls, the two would keep apart.
-    if _keeps_values(node):
-        return f"{callee.qualified} keeps values between calls"
 
     # A directive may give each thread a copy of the array, or name the dummy,
     # which is an index in a version.
@@ -1487,34 +1343,6 @@ def _list_names_given(routine: Procedure) -> set[str]:
     return given
 
 
-def _keeps_values(node: Base) -> bool:
-    """
-    Tell whether a routine keeps values of its own between calls.
-
-    It does where a variable of its, or of a BLOCK of its, has SAVE or a
-    declaration that gives it a value, and where it holds a SAVE or a DATA
-    statement.
-    A pointer at a routine counts as a variable.
-    """
-    scopes = [node]
-    for item in walk(node):
-        kind = kind_of(item)
-        if kind in {"Save_Stmt", "Data_Stmt"} or (
-            kind == "Procedure_Declaration_Stmt"
-            and _KEPT_POINTER.search(str(item))
-        ):
-            return True
-        if kind == "Block_Construct":
-            scopes.append(item)
-
-    return any(
-        re.search(r"\bsave\b", declared.attributes)
-        or (declared.initialized and "parameter" not in declared.attributes)
-        for scope in scopes
-        for declared in read_declarations(scope).values()
-    )
-
-
 def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     """
     Find one of ``names`` that a routine's statements rebind.
@@ -1522,7 +1350,7 @@ def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     A statement rebinds a name in an association such as
     ``associate (points => f)``, in a pointer assignment such as
     ``points => spare``, and as the name of a construct, ``points: do``.
-    ``statements`` is their code as one text (see ``_read_plain_code``).
+    ``statements`` is their code as one text (see ``Code.read_plain``).
     Returns None where they rebind none of them.
     """
     return next(
@@ -1550,18 +1378,6 @@ def _check_blocks(
         reason = _find_reason_in_block(block, names, f"of {callee.qualified}")
         if reason is not None:
             raise Unchanged(reason)
-
-
-def _read_plain_code(code: Code) -> str:
-    """
-    Read the code of some lines as one text, with each character constant and
-    each ``&`` blanked.
-
-    Outside character constants, an ``&`` only says that a line goes on: as a
-    blank, a statement reads the same on one line as over several, where it
-    splits no token over lines (see ``_may_split_a_token``).
-    """
-    return code.masked.replace("&", " ")
 
 
 def _may_split_a_token(code: Code) -> bool:
@@ -1624,7 +1440,7 @@ def _write_calls_of_version(
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
     arrays = {item.dummy: item.given for item in handing.handed}
-    plain = _read_plain_code(code)
+    plain = code.read_plain()
     cursor = 0
     rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):

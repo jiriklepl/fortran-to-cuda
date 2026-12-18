@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -119,14 +120,11 @@ def test_lowering_rejects_helper_with_bind(
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
 
-    assert failure.value.message == "BIND function suffixes are unsupported"
-
     # Line 16: header of `f`.
-    assert failure.value.location.line == 16
-
-    assert failure.value.location.call_stack == (
-        f"entry at {path}:6 -> middle",
-        f"middle at {path}:10 -> f",
+    assert str(failure.value) == (
+        f"{path}:16 (inlined through entry at {path}:6 -> middle"
+        f" -> middle at {path}:10 -> f):"
+        " BIND function suffixes are unsupported"
     )
 
 
@@ -327,8 +325,13 @@ def test_pruned_copy_assigns_to_own_result(
     result_name = suffix.get_result_name_in("f_fort_1")
 
     # `present(factor)` line is gone, since `factor` is never passed.
+    # The copy keeps a RESULT clause, and leaves the BIND clause to `f` for its
+    # C callers.
+    header = re.sub(
+        r" bind\([^)]*\)", "", f"function f_fort_1(x) {suffix.text}"
+    )
     pruned_copy = dedent(f"""\
-        pure real(8) function f_fort_1(x) {suffix.text}
+        pure real(8) {header}
             real(8), intent(in) :: x
             {result_name} = x
         end function

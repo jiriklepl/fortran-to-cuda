@@ -23,6 +23,7 @@ from compiler.ir import (
     Binary,
     Block,
     CompilationError,
+    FileLine,
     FunctionIR,
     IntegerRange,
     IntrinsicCall,
@@ -41,7 +42,7 @@ from compiler.ir.integers import (
 )
 
 INTEGER = ScalarType.INTEGER
-LOCATION = SourceLocation("integer_case.f90", 17)
+LOCATION = SourceLocation(FileLine("integer_case.f90", 17), ())
 N = Symbol(0, "n", INTEGER, intent="in", parameter=True)
 T = Symbol(1, "t", INTEGER)
 A = Symbol(2, "a", INTEGER, intent="inout", rank=1, parameter=True)
@@ -78,7 +79,7 @@ def build_function(expression):
         (A, N),
         (A, N, T),
         Block((Assignment(Reference(T), expression, LOCATION),)),
-        LOCATION.path,
+        LOCATION.file_line.path,
     )
 
 
@@ -112,7 +113,7 @@ def test_source_literal_tokens_must_fit_before_unary_signs(
         CompilationError, match="default INTEGER literal is out of range"
     ) as error:
         lower_file(path, "entry")
-    assert error.value.location == SourceLocation(str(path), 9)
+    assert error.value.location == SourceLocation(FileLine(str(path), 9), ())
 
 
 @pytest.mark.parametrize(
@@ -144,7 +145,7 @@ def test_invalid_constant_subexpressions_are_rejected(tmp_path, expression):
         build_execution_plan(
             lower_file(path, "entry"), options=CompilerOptions()
         )
-    assert error.value.location == SourceLocation(str(path), 9)
+    assert error.value.location == SourceLocation(FileLine(str(path), 9), ())
 
 
 @pytest.mark.parametrize(

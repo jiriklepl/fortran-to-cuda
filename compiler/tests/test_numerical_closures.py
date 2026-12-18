@@ -76,8 +76,9 @@ def test_internal_closure_private_arrays_and_dummy_argument_rebasing(tmp_path):
     assert {symbol.name for symbol in plan.regions[0].write_symbols} == {"b"}
     assert {symbol.name for symbol in plan.regions[0].read_symbols} == {"a"}
     assert any(
-        "determinant" in " ".join(statement.location.call_stack)
+        call.callee == "determinant"
         for statement in loop.body.statements
+        for call in statement.location.inlined_through_chain
     )
     records = discover_file(write_source(tmp_path, CLOSURE))
     assert [(item.name, item.lowerable) for item in records] == [
@@ -110,7 +111,7 @@ end subroutine
     calls = [
         statement
         for statement in function.body.statements[0].body.statements
-        if statement.location.call_stack
+        if statement.location.inlined_through_chain
     ]
     assert len(calls) == 2
     assert calls[0].target.symbol != calls[1].target.symbol
