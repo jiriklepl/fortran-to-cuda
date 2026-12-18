@@ -20,7 +20,9 @@ prepared source and only there:
   calls ``wmflatstress_fort_1``, which has no ``tan_vect`` and in which
   ``if (present(tan_vect)) tan_vect = tan_vect_loc`` is gone. The copy stands
   right after the procedure. It is made only where nothing names an absent
-  dummy once the branches are folded.
+  dummy once the branches are folded, and where the copy computes what the
+  procedure computes (see ``versions``). It has no BIND suffix: the original
+  keeps its C name.
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -121,12 +123,14 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.editing import (
+    CHARACTER_LITERAL,
     INDENT,
     Edit,
     Prefix,
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
+    find_closing_parenthesis,
     read_code,
     read_comment,
     read_indent,
@@ -175,6 +179,10 @@ from .versions import (
 )
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
+
+# The BIND suffix of a **Header**, up to its opening parenthesis: `` bind(``
+# of ``function f(x) bind(c, name='f_c')``.
+_BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
 _INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a procedure has few of them.
@@ -336,7 +344,7 @@ def _copy(
         + match.group(2)
         + ", ".join(kept)
         + match.group(4)
-        + text[match.end() :]
+        + _drop_binding(text[match.end() :])
     )
     output = [header if header.endswith("\n") else header + "\n"]
 
@@ -425,6 +433,28 @@ def _copy(
     if any(used.search(read_code(line)) for line in output[1:]):
         return None
     return output
+
+
+def _drop_binding(suffix: str) -> str:
+    """
+    Write the rest of a **Header**, after its dummy arguments, without its
+    BIND suffix: `` result(r)`` for `` result(r) bind(c, name='x')``.
+
+    Only the rewritten Fortran calls call a **Pruned copy**: the original
+    keeps its C name for its C callers, which the copy would share.
+    """
+    masked = CHARACTER_LITERAL.sub(
+        lambda found: " " * len(found.group(0)), suffix
+    )
+    binding = _BINDING.search(masked)
+    closing = (
+        find_closing_parenthesis(masked, binding.end() - 1)
+        if binding is not None
+        else None
+    )
+    if binding is None or closing is None:
+        return suffix
+    return suffix[: binding.start()] + suffix[closing + 1 :]
 
 
 def _count_returns(node: Base) -> int:

@@ -2092,3 +2092,80 @@ def test_pruned_copy_keeps_its_name_in_character_constant(tmp_path):
             "2.0",
             "2.0",
         ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "scaled", "printed"),
+    [
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="function",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) result(r) bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="result",
+        ),
+        pytest.param(
+            "    call scaled(a(i))\n",
+            """\
+pure subroutine scaled(r, factor) bind(c, name='x')
+  real(8), intent(inout) :: r
+  real(8), intent(in), optional :: factor
+  r = r + 2
+  if (present(factor)) r = r * factor
+end subroutine
+""",
+            ["3.0", "3.0", "3.0"],
+            id="subroutine",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) bind(c)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="lone_bind",
+        ),
+    ],
+)
+def test_pruned_copy_leaves_c_name_to_original(
+    tmp_path, statement, scaled, printed
+):
+    text = _write_scaled_module(statement, scaled)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+
+    # Only the original has the BIND suffix: its C callers call it.
+    original = scaled.splitlines()[0]
+    assert prepared.count(original) == 1
+    assert prepared.count("bind(c") == 1
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert (
+            _run_with_main(tmp_path / directory, [built], SCALED_MAIN)
+            == printed
+        )
