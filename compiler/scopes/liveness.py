@@ -1,5 +1,5 @@
 """
-What the statements of a procedure may read of the variables a region sets.
+What the statements of a routine may read of the variables a region sets.
 
 A region keeps the scalars and the private arrays it sets to itself. That holds
 only where nothing reads them afterwards, and where each iteration sets them
@@ -7,7 +7,7 @@ before it reads them. The answers here are on the safe side: a statement that
 cannot be followed counts as reading everything it names.
 
 A variable is named by its root (``Binding.root``), such as ``chain::work::i``
-for the variable ``i`` of the procedure ``work`` in the module ``chain``.
+for the variable ``i`` of the routine ``work`` in the module ``chain``.
 """
 
 from __future__ import annotations
@@ -65,11 +65,11 @@ def _collect_reads(
     """
     Collect the roots of the variables that ``node`` may read.
 
-    It may read them itself or through a procedure of the host that it names.
+    It may read them itself or through a routine of the host that it names.
     """
     result = _collect_named(analysis, routine, node)
 
-    # Passing a lexical procedure to a native call may expose its captures even
+    # Passing an internal routine to a native call may expose its captures even
     # though no variable occurs in the actual argument text.
     for name in walk(node, F.Name):
         helper = find_helper_of(analysis, routine, name)
@@ -89,19 +89,19 @@ def _collect_host_associated_reads(
     """
     Collect the roots of the variables of ``routine`` that ``helper`` may use.
 
-    ``helper`` is a procedure written inside ``routine``, which sees the
-    variables of ``routine`` without being passed them; the result is empty
-    for any other procedure. Counted is what its declarations name (the
-    bounds of its arrays, which are read when it is entered), what its
-    statements name, and what the procedures inside ``routine`` that it names
-    use in turn: it may call them or pass them on as callbacks. ``active``
-    holds the procedures that are being looked at.
+    ``helper`` is a routine written inside ``routine``, which sees the variables
+    of ``routine`` without being passed them; the result is empty for any other
+    routine. Counted is what its declarations name (the bounds of its arrays,
+    which are read when it is entered), what its statements name, and what the
+    routines inside ``routine`` that it names use in turn: it may call them or
+    pass them on as callbacks. ``active`` holds the routines that are being
+    looked at.
 
     This is liveness only. It neither executes a callee nor grants an effect or
     numerical proof. Potential hidden writes are conservatively live too.
 
-    Raises where the procedures name each other in a cycle, or deeper than
-    the depth limit of the analysis.
+    Raises where the routines name each other in a cycle, or deeper than the
+    depth limit of the analysis.
     """
     owner = helper.scope.parent
     while owner is not None and owner is not routine.scope:

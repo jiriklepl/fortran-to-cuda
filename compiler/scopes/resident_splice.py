@@ -1126,9 +1126,9 @@ def write_entry_call_block(
     """
     Write the block that replaces one compiled span.
 
-    ``@ORIGINAL@`` marks the native statements. For a nest of the procedure
-    ``reach::twice`` that writes the dummy argument ``a``, with the entry in
-    the module ``fort_twice``:
+    ``@ORIGINAL@`` marks the native statements. For a nest of the routine
+    ``reach::twice`` that writes the dummy argument ``a``, with the entry in the
+    module ``fort_twice``:
 
             block
               use, intrinsic :: iso_c_binding
@@ -1238,7 +1238,7 @@ def write_entry_call_block(
       use fort_scoped_memory, only: {constants}
       use fort_resident_application, only: resident, resident_require
       use {entry["fortran_module"]}, only: {_RUN} => run""",
-        # Variables of the modules of procedures that the nests call, which have
+        # Variables of the modules of routines that the nests call, which have
         # no name here.
         *(
             f"      use {module}, only: {alias} => {name}"
@@ -1584,14 +1584,14 @@ def _write_precise_block(
     has nothing on the device and cannot be bound. Whether it exists is
     asked once, before the statements, which may allocate it.
 
-    Arrays that may change are taken: their values come up to date on the
-    host, and their device copies are outdated from then on. Nothing is held
-    while the statements run, so nothing needs to be handed back after them:
-    not where control leaves them early, not after the opening statement of a
-    construct, and not where procedures they call ask for the arrays in turn.
-    Of an array of derived type, and of a field of its elements that is
-    changed or is a vector, the domain's copies of the fields that stand in
-    its elements come back, and with a change they are forgotten.
+    Arrays that may change are taken: their values come up to date on the host,
+    and their device copies are outdated from then on. Nothing is held while the
+    statements run, so nothing needs to be handed back after them: not where
+    control leaves them early, not after the opening statement of a construct,
+    and not where routines they call ask for the arrays in turn. Of an array of
+    derived type, and of a field of its elements that is changed or is a vector,
+    the domain's copies of the fields that stand in its elements come back, and
+    with a change they are forgotten.
 
     ``bound`` holds the resources entries bind. ``touched`` holds ``arrays``
     by what the statements do with them, and ``through`` the fields that they
@@ -1695,8 +1695,8 @@ def _write_precise_block(
             else []
         ),
         f"{margin}  use fort_resident_application, only: resident",
-        # Module arrays that host procedures called from here use, under names
-        # of their own.
+        # Module arrays that host routines called from here use, under names of
+        # their own.
         *(
             f"{margin}  use {item['use'][0]}, only: {item['name'].split('%', 1)[0]} => {item['use'][1]}"
             for item in arrays
@@ -2191,15 +2191,14 @@ def splice_resident_entries(
     Write each source with its compiled spans replaced by entry calls.
 
     ``packages`` are records from ``compile_resident_entries``. A rejected span
-    gets the host access its arrays need (see ``write_host_access_block``),
-    also in a procedure where no span compiled: its arrays may be ones that
-    entries of other procedures keep on the device. ``native(region,
-    original)`` may return the complete replacement for a rejected span, or
-    None for the default. ``host`` lists host statements, as the export
-    records them, that get the same access around them; those that share
-    source lines get it together. ``kept`` names arrays that entries may keep
-    under other names than the ones they bind, besides dummy arguments (see
-    ``may_be_kept``).
+    gets the host access its arrays need (see ``write_host_access_block``), also
+    in a routine where no span compiled: its arrays may be ones that entries of
+    other routines keep on the device. ``native(region, original)`` may return
+    the complete replacement for a rejected span, or None for the default.
+    ``host`` lists host statements, as the export records them, that get the
+    same access around them; those that share source lines get it together.
+    ``kept`` names arrays that entries may keep under other names than the ones
+    they bind, besides dummy arguments (see ``may_be_kept``).
 
     The sources are written to ``directory``, which must not exist yet. They
     are checked against the hashes the export recorded: a source that changed

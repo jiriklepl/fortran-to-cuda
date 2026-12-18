@@ -185,12 +185,12 @@ def replace_with_scalars(
     """
     Put a scalar in place of each of the ``elements`` in the parse tree.
 
-    The tree changes through ``edits``. The scalars are local to the procedure
-    for as long as they stand in the tree: an entry exported meanwhile takes
-    them as inputs. Returns the scalars: each maps, by resource, to the element
-    it stands for as the source writes it.
+    The tree changes through ``edits``. The scalars are local to the routine for
+    as long as they stand in the tree: an entry exported meanwhile takes them as
+    inputs. Returns the scalars: each maps, by resource, to the element it
+    stands for as the source writes it.
 
-    For the element ``v(2)`` in the procedure ``m::step``:
+    For the element ``v(2)`` in the routine ``m::step``:
     ``{"m::step::fort_fixed_1": "v(2)"}``.
     """
     values: dict[str, str] = {}
@@ -287,7 +287,7 @@ class DecidedBranches:
         """
         Tell whether a condition reads only scalars that the nests leave alone.
 
-        They are scalars of the procedure. The stand-in of an element that the
+        They are scalars of the routine. The stand-in of an element that the
         entry is given as a value is no such scalar: the caller has no variable
         of that name to ask.
         """
@@ -526,8 +526,8 @@ def is_readable_scalar(
     an undefined variable early is still only a load of a value nothing uses, as
     long as the variable is there. An allocatable scalar may not be; pointers
     and optional arguments are no inputs of a nest at all. A component is not
-    looked into. A variable of a module that the procedure does not name, which
-    a procedure it calls reads, is asked of that module.
+    looked into. A variable of a module that the routine does not name, which a
+    routine it calls reads, is asked of that module.
     """
     if (
         argument.rank

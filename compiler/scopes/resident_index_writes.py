@@ -1470,8 +1470,9 @@ def _list_names_set_otherwise(
 
     For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
     ``k``. A dummy argument with INTENT(IN) changes no variable of the caller:
-    ``call weigh(k, x)`` with such a dummy for ``k`` sets ``x`` alone. Where the procedure of a call is not known, nor is
-    which dummy argument a variable is for, the variable counts as set.
+    ``call weigh(k, x)`` with such a dummy for ``k`` sets ``x`` alone. Where the
+    routine of a call is not known, nor is which dummy argument a variable is
+    for, the variable counts as set.
     """
     found = _list_loop_variables(
         node for node in walk(loop) if kind_of(node) == DO_CONSTRUCT
@@ -1504,10 +1505,10 @@ def _find_callee(
     analysis: SourceEffects, routine: Routine, call: Base
 ) -> Routine | None:
     """
-    Find the procedure that a CALL statement of ``routine`` calls by its name.
+    Find the routine that a CALL statement of ``routine`` calls by its name.
 
-    None where the statement calls through a component, or where its
-    arguments do not decide one procedure.
+    None where the statement calls through a component, or where its arguments
+    do not decide one routine.
     """
     if kind_of(call.items[0]) != "Name":
         return None
@@ -1555,7 +1556,7 @@ def _list_integer_scalars(
     loops: Sequence[Base],
 ) -> list[str]:
     """
-    List the integer scalars of the procedure that ``nodes`` read.
+    List the integer scalars of the routine that ``nodes`` read.
 
     The variables of ``loops``, which are DO constructs, are left out.
     Returns the names, sorted.
