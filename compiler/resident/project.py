@@ -157,6 +157,10 @@ class AuditFinding(TypedDict):
     text: str
     access: str
 
+    # The test of a call that hands the array over only where it holds (see
+    # ``compiler.resident.copies``).
+    unless: NotRequired[str]
+
 
 class PreparedProject(TypedDict):
     """What ``prepare`` returns and writes as ``prepared.json``."""
