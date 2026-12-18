@@ -522,12 +522,7 @@ def report(comparison: Comparison, modules: int, base: Base) -> None:
 
 
 def check(base: str, *, exact: bool = False) -> int:
-    """
-    Compare the working folder with `base`; return the exit status.
-
-    It compares with the merge base of `base` and `HEAD`,
-    or with `exact`, with `base` itself.
-    """
+    """Compare the working folder with `base`; return the exit status."""
     root = find_root()
     resolved = resolve_base(root, base, exact=exact)
     check_requirements(root)
@@ -552,7 +547,7 @@ def check(base: str, *, exact: bool = False) -> int:
         base_errors = run_pyright(
             base_folder,
             [change.base_path for change in checked if change.base_path],
-            f"base, {resolved.label},",
+            f"base {resolved.label}",
         )
         errors = run_pyright(
             working_folder,
@@ -579,9 +574,10 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     base: str = arguments.base
+    exact: bool = arguments.exact
 
     try:
-        return check(base, exact=arguments.exact)
+        return check(base, exact=exact)
     except SetupError as error:
         print(
             f"check_pyright: could not compare with {base}: {error}",
