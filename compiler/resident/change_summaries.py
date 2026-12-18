@@ -771,7 +771,7 @@ def resolve_call(
     names = scopes.names
     found = _find_meaning_at(name, call, scopes)
     if found is None:
-        qualified = f"$external::{name}"
+        qualified: str | None = f"$external::{name}"
     elif not isinstance(found, Declared):
         return Callees(
             (), f"calls {name}, whose meaning the sources do not show"
@@ -787,7 +787,7 @@ def resolve_call(
         ):
             qualified = f"$external::{name}"
 
-    if qualified in routines.dummy_names:
+    if qualified is not None and qualified in routines.dummy_names:
         return Callees((qualified,))
     return Callees((), f"calls {name}, which no source defines")
 
@@ -806,7 +806,8 @@ def _read_qualified_name(found: Declared, names: Names) -> str | None:
 
     scope = names.read_scope_name(found)
     if (
-        found.module is None
+        found.node is not None
+        and found.module is None
         and kind_of(found.node) in _ROUTINES
         and read_routine_name(found.node) == found.name
     ):
