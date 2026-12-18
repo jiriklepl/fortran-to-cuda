@@ -3401,21 +3401,21 @@ class _Lowerer:
         self,
         expression: Expr,
         dtype: ScalarType,
-        rejection: str,
+        message: str,
         location: SourceLocation,
     ) -> Expr:
         """
-        Convert an expression to the type `dtype`.
+        Convert `expression` to `dtype`.
 
-        For the literal `1` and REAL32, it is `real(1, 4)`.
-        Fortran does not convert between LOGICAL and a number: that raises an
-        error with the message `rejection`.
+        For `1` and REAL32: `real(1, 4)`.
+        `message` is the error message for a conversion between LOGICAL and a
+        number, which Fortran does not have.
         """
         source = self.infer_dtype(expression)
         if source is dtype:
             return expression
         if ScalarType.LOGICAL in {source, dtype}:
-            raise CompilationError(rejection, location)
+            raise CompilationError(message, location)
 
         if dtype is ScalarType.INTEGER:
             return IntrinsicCall("int", (expression,), dtype)
@@ -3843,12 +3843,12 @@ class _Lowerer:
                     location,
                 )
 
-            rejection = (
+            message = (
                 f"typed array constructor of type {TYPE_SPEC_OF[dtype]} cannot "
                 f"convert an element of type {TYPE_SPEC_OF[self.infer_dtype(value)]}"
             )
             elements.extend(
-                self.convert(element, dtype, rejection, location)
+                self.convert(element, dtype, message, location)
                 for element in (
                     value.elements
                     if isinstance(value, _FixedVector)
