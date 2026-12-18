@@ -1486,10 +1486,11 @@ def _list_arrays_set(loop: Base) -> set[str]:
     statements pass an element or a section of. For ``idx(1) = k`` and
     ``call shift(jdx(i))``, they are ``idx`` and ``jdx``.
     """
+    targets = map(read_assignment_target, walk(loop, Assignment_Stmt))
     found = {
-        read_reference_name(read_assignment_target(statement))
-        for statement in walk(loop, Assignment_Stmt)
-        if kind_of(read_assignment_target(statement)) == "Part_Ref"
+        read_reference_name(target)
+        for target in targets
+        if kind_of(target) == "Part_Ref"
     }
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
