@@ -4,13 +4,20 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
-from fparser.two.Fortran2003 import Function_Stmt, Function_Subprogram
+from fparser.two.Fortran2003 import (
+    Function_Stmt,
+    Function_Subprogram,
+    Subroutine_Stmt,
+)
 from fparser.two.utils import walk
 
 from compiler.frontend import discover_file, lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    HeaderBinding,
+    get_header_binding,
     get_result_name,
+    kind_of,
     parse_fortran,
     require_part,
 )
@@ -81,6 +88,98 @@ def test_header_gives_result_name(
     )
     (statement,) = walk(tree, Function_Stmt)
     assert get_result_name(statement) == suffix.result_name
+
+
+class BindingCase(NamedTuple):
+    """A routine source, and what `get_header_binding` returns for its header."""
+
+    source: str
+    has_binding: bool
+
+    # Expected text of `HeaderBinding.name`, or None without a C name.
+    name_text: str | None = None
+
+    # Expected syntax class of `HeaderBinding.name`, or None without a C name.
+    name_kind: str | None = None
+
+
+BINDING_CASES = (
+    BindingCase("function f(i)\nend function\n", False),
+    BindingCase("function f(i) result(r)\nend function\n", False),
+    BindingCase("subroutine s(i)\nend subroutine\n", False),
+    BindingCase("function f(i) bind(c)\nend function\n", True),
+    BindingCase("subroutine s(i) bind(c)\nend subroutine\n", True),
+    BindingCase(
+        "function f(i) bind(c, name='x')\nend function\n",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+    ),
+    BindingCase(
+        'function f(i) BIND(C,NAME="x")\nend function\n',
+        True,
+        '"x"',
+        "Char_Literal_Constant",
+    ),
+    BindingCase(
+        "function f(i) bind(c, name=label)\nend function\n",
+        True,
+        "label",
+        "Name",
+    ),
+    BindingCase(
+        "function f(i) result(r) bind(c, name='x')\nend function\n",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+    ),
+    BindingCase(
+        "function f(i) bind(c, name='x') result(r)\nend function\n",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+    ),
+    BindingCase(
+        "subroutine s(i) bind(c, name='x')\nend subroutine\n",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+    ),
+    BindingCase(
+        dedent("""\
+            function f(i) &
+                & result(r) &
+                & bind(c, &
+                & name='x')
+            end function
+            """),
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    BINDING_CASES,
+    ids=[case.source.splitlines()[0] for case in BINDING_CASES],
+)
+def test_header_gives_binding(case: BindingCase) -> None:
+    tree = parse_fortran(case.source)
+    (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
+    binding = get_header_binding(statement)
+    if not case.has_binding:
+        assert binding is None
+        return
+
+    assert isinstance(binding, HeaderBinding)
+    if case.name_text is None:
+        assert binding.name is None
+    else:
+        assert binding.name is not None
+        assert str(binding.name) == case.name_text
+        assert kind_of(binding.name) == case.name_kind
 
 
 def write_called_function(tmp_path: Path, suffix: FunctionSuffix) -> Path:

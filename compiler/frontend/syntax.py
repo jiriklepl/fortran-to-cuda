@@ -923,6 +923,38 @@ def has_result_clause(statement: Base) -> bool:
     return get_result_name(statement) != get_routine_name(statement)
 
 
+class HeaderBinding(NamedTuple):
+    """The BIND clause of a **Header**, such as ``bind(c, name='x')``."""
+
+    # Expression after ``name=``, such as ``'x'`` or ``label``;
+    # None for ``bind(c)`` alone.
+    name: Base | None
+
+
+def get_header_binding(statement: Base) -> HeaderBinding | None:
+    """
+    Get the BIND clause of a ``Subroutine_Stmt`` or ``Function_Stmt``.
+
+    For ``function f(x) bind(c)``: ``HeaderBinding(None)``.
+    For ``function f(x) result(r) bind(c, name='x')``:
+    ``HeaderBinding`` whose ``name`` is the expression ``'x'``.
+    None where the header has no BIND clause.
+    """
+    suffix = get_header_suffix(statement)
+    if suffix is None:
+        return None
+
+    binding = (
+        suffix
+        if kind_of(suffix) == "Language_Binding_Spec"
+        else find_part(suffix, "Language_Binding_Spec")
+    )
+    if binding is None:
+        return None
+
+    return HeaderBinding(binding.items[0])
+
+
 def read_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.
