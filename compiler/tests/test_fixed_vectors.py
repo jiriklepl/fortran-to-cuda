@@ -125,7 +125,8 @@ def test_typed_constructor_converts_after_original_kind_arithmetic(tmp_path):
         value.dtype is ScalarType.REAL
         and isinstance(value.arguments[0], Binary)
         and value.arguments[0].operator == "/"
-        and narrow(value.arguments[0].left, Literal).dtype is ScalarType.REAL32
+        and isinstance(value.arguments[0].left, Literal)
+        and value.arguments[0].left.dtype is ScalarType.REAL32
         for value in conversions
     )
     assert any(
