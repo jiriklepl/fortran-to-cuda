@@ -3518,7 +3518,7 @@ class _Lowerer:
     @staticmethod
     def collect_integer_terms(
         expression: Expr, location: SourceLocation
-    ) -> LinearTerms:
+    ) -> LinearTerms[Expr]:
         """
         Collect the terms of an INTEGER expression and its constant, so that
         equal terms of two expressions cancel.
@@ -3532,7 +3532,7 @@ class _Lowerer:
         # has it.
         evaluate_integer(expression, location)
 
-        def convert_leaf(node: Expr) -> LinearTerms:
+        def convert_leaf(node: Expr) -> LinearTerms[Expr]:
             value = evaluate_integer(node, location)
             return (
                 LinearTerms({node: 1}, 0)
