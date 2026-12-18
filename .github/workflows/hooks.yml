@@ -24,13 +24,17 @@ concurrency:
 
 jobs:
   pre-commit:
-    name: pre-commit (ruff, glossary)
+    name: pre-commit (ruff, glossary, compiler standards)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/hooks-environment
       - name: Run the pre-commit hook
+        env:
+          STANDARDS_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
         run: scripts/pre-commit
 
   pre-push:
@@ -73,9 +77,4 @@ jobs:
       - name: Compare the pyright errors with the merge base
         env:
           BASE_BRANCH: ${{ github.base_ref }}
-        run: |
-          # The base branch may have moved on since the pull request left it;
-          # its new commits are not the pull request's to check.
-          base=$(git merge-base "origin/$BASE_BRANCH" HEAD)
-          echo "Merge base with $BASE_BRANCH: $base"
-          .venv/bin/python scripts/check_pyright.py "$base"
+        run: .venv/bin/python scripts/check_pyright.py "origin/$BASE_BRANCH"

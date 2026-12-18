@@ -144,6 +144,7 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     collect_escaping_names,
     declare,
+    find_entity_bounds,
     find_line_span,
     find_local_candidate,
     has_entry_statement,
@@ -1945,7 +1946,7 @@ def _replace_element_pointer(
             pointers |= {
                 name
                 for entity in declaration.entities
-                if entity.items[1] is None
+                if find_entity_bounds(entity) is None
                 and (name := read_entity_name(entity)) not in dummies
             }
 

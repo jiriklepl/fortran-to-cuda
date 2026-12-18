@@ -59,33 +59,34 @@ def write_fill_source(
 """
         for element, condition in NEIGHBOURS
     )
-    return f"""module fill
-contains
-subroutine entry(a, mask, nx, ny, nz)
-  real(8), intent(inout) :: a(:,:,:)
-  integer, intent(inout) :: mask(:,:,:)
-  integer, intent(in) :: nx, ny, nz
-  integer :: i, j, k, n
-  real(8) :: t
-  do k = 2, nz
-    do j = 2, ny
-      do i = 2, nx
-        if (mask(i,j,k)>0) then
-{extra}          t = 0
-          n = 0
-{free}          if (n>0) then
-            a(i,j,k) = t / n
-          else
-            t = 0
-            n = 0
-{every}          end if
-        end if
-      end do
-    end do
-  end do
-end subroutine
-end module
-"""
+    return dedent("""\
+        module fill
+        contains
+        subroutine entry(a, mask, nx, ny, nz)
+          real(8), intent(inout) :: a(:,:,:)
+          integer, intent(inout) :: mask(:,:,:)
+          integer, intent(in) :: nx, ny, nz
+          integer :: i, j, k, n
+          real(8) :: t
+          do k = 2, nz
+            do j = 2, ny
+              do i = 2, nx
+                if (mask(i,j,k)>0) then
+        {extra}          t = 0
+                  n = 0
+        {free}          if (n>0) then
+                    a(i,j,k) = t / n
+                  else
+                    t = 0
+                    n = 0
+        {every}          end if
+                end if
+              end do
+            end do
+          end do
+        end subroutine
+        end module
+        """).format(extra=extra, free=free, every=every)
 
 
 def lower_source(tmp_path: Path, source: str):
@@ -194,77 +195,79 @@ def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
     assert len(plan.regions) == 1
 
 
-MODULE = """module cells
-implicit none
-real(8), allocatable :: a(:,:,:)
-integer, allocatable :: mask(:,:,:)
-contains
-subroutine smooth()
-integer :: i, j, k, n
-real(8) :: t
-do k = 2, size(a, 3) - 1
-  do j = 2, size(a, 2) - 1
-    do i = 1, size(a, 1) - 2
-      if (mask(i,j,k) > 0) then
-        t = 0
-        n = 0
-        if (mask(i-1,j,k) <= 0) then
-          t = t + a(i-1,j,k)
-          n = n + 1
-        end if
-        if (mask(i+1,j,k) <= 0) then
-          t = t + a(i+1,j,k)
-          n = n + 1
-        end if
-        if (mask(i,j-1,k) <= 0) then
-          t = t + a(i,j-1,k)
-          n = n + 1
-        end if
-        if (mask(i,j+1,k) <= 0) then
-          t = t + a(i,j+1,k)
-          n = n + 1
-        end if
-        if (mask(i,j,k-1) <= 0) then
-          t = t + a(i,j,k-1)
-          n = n + 1
-        end if
-        if (mask(i,j,k+1) <= 0) then
-          t = t + a(i,j,k+1)
-          n = n + 1
-        end if
-        if (n > 0) then
-          a(i,j,k) = t / n
-        else
-          t = a(i-1,j,k) + a(i+1,j,k)
-        end if
-      end if
+MODULE = dedent("""\
+    module cells
+    implicit none
+    real(8), allocatable :: a(:,:,:)
+    integer, allocatable :: mask(:,:,:)
+    contains
+    subroutine smooth()
+    integer :: i, j, k, n
+    real(8) :: t
+    do k = 2, size(a, 3) - 1
+      do j = 2, size(a, 2) - 1
+        do i = 1, size(a, 1) - 2
+          if (mask(i,j,k) > 0) then
+            t = 0
+            n = 0
+            if (mask(i-1,j,k) <= 0) then
+              t = t + a(i-1,j,k)
+              n = n + 1
+            end if
+            if (mask(i+1,j,k) <= 0) then
+              t = t + a(i+1,j,k)
+              n = n + 1
+            end if
+            if (mask(i,j-1,k) <= 0) then
+              t = t + a(i,j-1,k)
+              n = n + 1
+            end if
+            if (mask(i,j+1,k) <= 0) then
+              t = t + a(i,j+1,k)
+              n = n + 1
+            end if
+            if (mask(i,j,k-1) <= 0) then
+              t = t + a(i,j,k-1)
+              n = n + 1
+            end if
+            if (mask(i,j,k+1) <= 0) then
+              t = t + a(i,j,k+1)
+              n = n + 1
+            end if
+            if (n > 0) then
+              a(i,j,k) = t / n
+            else
+              t = a(i-1,j,k) + a(i+1,j,k)
+            end if
+          end if
+        end do
+      end do
     end do
-  end do
-end do
-end subroutine
-end module
-"""
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use cells
-implicit none
-integer :: i, j, k
-allocate(a(0:11, 9, 8), mask(0:11, 9, 8))  ! the first axis starts at 0
-do k = 1, 8
-  do j = 1, 9
-    do i = 0, 11
-      a(i, j, k) = sin(0.3d0 * i + 0.7d0 * j + 1.1d0 * k)
-      mask(i, j, k) = mod(i * i + 3 * j + 5 * k, 4) - 1
+MAIN = dedent("""\
+    program main
+    use cells
+    implicit none
+    integer :: i, j, k
+    allocate(a(0:11, 9, 8), mask(0:11, 9, 8))  ! the first axis starts at 0
+    do k = 1, 8
+      do j = 1, 9
+        do i = 0, 11
+          a(i, j, k) = sin(0.3d0 * i + 0.7d0 * j + 1.1d0 * k)
+          mask(i, j, k) = mod(i * i + 3 * j + 5 * k, 4) - 1
+        end do
+      end do
     end do
-  end do
-end do
-!$fort enter
-call smooth()
-!$fort leave
-print '(es25.17)', sum(a), sum(a * a)
-!$fort close
-end program
-"""
+    !$fort enter
+    call smooth()
+    !$fort leave
+    print '(es25.17)', sum(a), sum(a * a)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda

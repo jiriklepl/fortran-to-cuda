@@ -9,6 +9,7 @@ import itertools
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -191,28 +192,31 @@ def test_fusion_and_schedule_match_brute_force_source_execution(
 ) -> None:
     source = tmp_path / "small_domain.f90"
     lower, upper = ("1", "n") if stride > 0 else ("n", "1")
-    source.write_text(f"""! kernels
-module small_domain
-contains
-  ! kernel
-  subroutine entry(a,b,n)
-    integer, intent(inout) :: a(:,:), b(:,:)
-    integer, intent(in) :: n
-    integer :: i,j,scale
-    do i={lower},{upper},{stride}
-      do j=1,n
-        a(i,j)=a(i,j)+i-j
-      end do
-    end do
-    scale=3
-    do i={lower},{upper},{stride}
-      do j=1,n
-        b(i,j)=a(i,j)*scale+b(i,j)
-      end do
-    end do
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent(f"""\
+            ! kernels
+            module small_domain
+            contains
+              ! kernel
+              subroutine entry(a,b,n)
+                integer, intent(inout) :: a(:,:), b(:,:)
+                integer, intent(in) :: n
+                integer :: i,j,scale
+                do i={lower},{upper},{stride}
+                  do j=1,n
+                    a(i,j)=a(i,j)+i-j
+                  end do
+                end do
+                scale=3
+                do i={lower},{upper},{stride}
+                  do j=1,n
+                    b(i,j)=a(i,j)*scale+b(i,j)
+                  end do
+                end do
+              end subroutine
+            end module
+            """)
+    )
     function = lower_file(source, "entry")
     optimized, plan = prepare_function(function, options=CompilerOptions())
     assert len(plan.regions) == 1

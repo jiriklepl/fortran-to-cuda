@@ -472,7 +472,8 @@ def _write_numbered_index_check(
         fort_count = fort_count + 1
         if (any([left(i)] < lbound(q)) .or. any([left(i)] > ubound(q))) then
           fort_answer = .false.
-        else if (fort_seen_1(left(i)) /= 0 .and. fort_seen_1(left(i)) /= fort_count) then
+        else if (fort_seen_1(left(i)) /= 0 .and. &
+                 fort_seen_1(left(i)) /= fort_count) then
           fort_answer = .false.
         endif
         END DO

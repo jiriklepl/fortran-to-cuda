@@ -4,6 +4,7 @@ makes the index check, only where the nest leaves what the check reads as it
 is: the check runs before the nest.
 """
 
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -31,38 +32,39 @@ def assert_nest_stays_on_host(prepared, tmp_path):
 
 
 # Each iteration adds to the element that its index value names.
-STEP = """module m
-implicit none
-type point
-  integer :: xi, many, flags(2)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-integer, allocatable :: sel(:)
-integer :: counts(2)
-contains
-pure subroutine reset(k)
-  integer, intent(inout) :: k
-  k = 1
-end subroutine
-pure subroutine reset_at(k, i)
-  integer, intent(inout) :: k(:)
-  integer, intent(in) :: i
-  k(i) = 1
-end subroutine
-pure subroutine weigh(k, x)
-  integer, intent(in) :: k
-  real(8), intent(out) :: x
-  x = k
-end subroutine
-subroutine step(a, idx, jdx)
-  real(8), intent(inout) :: a(:)
-  integer, intent(inout){target} :: idx(:), jdx(:)
-  integer :: i, j, k
-  real(8) :: x
-{body}end subroutine
-end module
-"""
+STEP = dedent("""\
+    module m
+    implicit none
+    type point
+      integer :: xi, many, flags(2)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    integer, allocatable :: sel(:)
+    integer :: counts(2)
+    contains
+    pure subroutine reset(k)
+      integer, intent(inout) :: k
+      k = 1
+    end subroutine
+    pure subroutine reset_at(k, i)
+      integer, intent(inout) :: k(:)
+      integer, intent(in) :: i
+      k(i) = 1
+    end subroutine
+    pure subroutine weigh(k, x)
+      integer, intent(in) :: k
+      real(8), intent(out) :: x
+      x = k
+    end subroutine
+    subroutine step(a, idx, jdx)
+      real(8), intent(inout) :: a(:)
+      integer, intent(inout){target} :: idx(:), jdx(:)
+      integer :: i, j, k
+      real(8) :: x
+    {body}end subroutine
+    end module
+    """)
 
 
 def write_step(body, target=""):
@@ -199,25 +201,26 @@ def test_nests_of_entry_changing_what_its_check_reads_are_split(tmp_path):
 
 # Each point writes the cell 3 on from its own, through a private array that
 # the iteration sets.
-PRIVATE_OFFSET = """module walls
-implicit none
-type point
-  integer :: xi
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-subroutine fill()
-  integer :: i
-  integer :: offset(1)
-  offset = 0
-  do i = 1, size(points)
-    offset(1) = 3
-    v(points(i)%xi + offset(1)) = 1.0d0
-  end do
-end subroutine
-end module
-"""
+PRIVATE_OFFSET = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i
+      integer :: offset(1)
+      offset = 0
+      do i = 1, size(points)
+        offset(1) = 3
+        v(points(i)%xi + offset(1)) = 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_write_through_element_that_nest_sets_stays_on_host(tmp_path):
@@ -305,27 +308,28 @@ def test_nest_leaving_what_its_check_reads_is_checked(tmp_path, kept):
 
 # Each point adds to the cells that its fields name, where the nest only writes
 # through index values.
-WALLS = """module walls
-implicit none
-type point
-  integer :: xi, left, many
-  integer :: flags(2)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-real(8), parameter :: half = 0.5d0
-integer :: sel, counts(2)
-real(8) :: reach, reaches(2)
-contains
-pure subroutine halve(k)
-  integer, intent(inout) :: k
-  k = (k + 1) / 2
-end subroutine
-subroutine fill()
-  integer :: i, j, k
-{body}end subroutine
-end module
-"""
+WALLS = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, many
+      integer :: flags(2)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    real(8), parameter :: half = 0.5d0
+    integer :: sel, counts(2)
+    real(8) :: reach, reaches(2)
+    contains
+    pure subroutine halve(k)
+      integer, intent(inout) :: k
+      k = (k + 1) / 2
+    end subroutine
+    subroutine fill()
+      integer :: i, j, k
+    {body}end subroutine
+    end module
+    """)
 
 
 def write_walls(body):

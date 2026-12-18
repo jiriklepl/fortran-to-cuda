@@ -26,18 +26,21 @@ def read_reason(tmp_path, module: str, local: str, body: str) -> str:
     of its module, ``local`` its own.
     """
     source = tmp_path / "input.f90"
-    source.write_text(f"""module m
-{module}
-contains
-subroutine step(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-integer :: i
-{local}
-{body}
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            {module}
+            contains
+            subroutine step(a, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n)
+            integer :: i
+            {local}
+            {body}
+            end subroutine
+            end module
+            """).format(module=module, local=local, body=body)
+    )
     (rejected,) = export_resident_entries(
         [source], ["m::step"], tmp_path / "entries"
     )["rejected"]
@@ -82,27 +85,30 @@ def test_an_element_under_a_condition_counts_as_such_beside_an_equal_nest(
     # what makes a reference conditional is where it stands, not what an equal
     # piece of source elsewhere is.
     source = tmp_path / "input.f90"
-    source.write_text("""module m
-contains
-subroutine step(a, v, n, flag)
-integer, intent(in) :: n
-logical, intent(in) :: flag
-real(8), intent(inout) :: a(n)
-real(8), intent(in) :: v(3)
-integer :: i, k
-do k = 1, 2
-if (flag) then
-do i = 1, n
-a(i) = v(2)
-end do
-end if
-end do
-do i = 1, n
-a(i) = v(2)
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            contains
+            subroutine step(a, v, n, flag)
+            integer, intent(in) :: n
+            logical, intent(in) :: flag
+            real(8), intent(inout) :: a(n)
+            real(8), intent(in) :: v(3)
+            integer :: i, k
+            do k = 1, 2
+            if (flag) then
+            do i = 1, n
+            a(i) = v(2)
+            end do
+            end if
+            end do
+            do i = 1, n
+            a(i) = v(2)
+            end do
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     routine = analysis.routines["m::step"]
     assert routine.execution is not None
@@ -140,20 +146,23 @@ end do
 call observe(k)
 end do"""
     source = tmp_path / "input.f90"
-    source.write_text(f"""module m
-contains
-subroutine step(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-integer :: i, k, {bound}
-{body}
-end subroutine
-subroutine observe(k)
-integer, intent(in) :: k
-print *, k
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            contains
+            subroutine step(a, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n)
+            integer :: i, k, {bound}
+            {body}
+            end subroutine
+            subroutine observe(k)
+            integer, intent(in) :: k
+            print *, k
+            end subroutine
+            end module
+            """).format(bound=bound, body=body)
+    )
     exported = export_resident_entries(
         [source], ["m::step"], tmp_path / "entries"
     )
@@ -163,29 +172,32 @@ end module
 
 def test_a_do_while_around_a_nest_asks_its_condition_again(tmp_path):
     source = tmp_path / "input.f90"
-    source.write_text("""module m
-contains
-subroutine step(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-integer :: i, k, limit
-limit = 3
-k = 0
-do while (k < limit)
-k = k + 1
-do i = 1, n
-limit = i
-a(i) = a(i) + limit
-end do
-call observe(k)
-end do
-end subroutine
-subroutine observe(k)
-integer, intent(in) :: k
-print *, k
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            contains
+            subroutine step(a, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n)
+            integer :: i, k, limit
+            limit = 3
+            k = 0
+            do while (k < limit)
+            k = k + 1
+            do i = 1, n
+            limit = i
+            a(i) = a(i) + limit
+            end do
+            call observe(k)
+            end do
+            end subroutine
+            subroutine observe(k)
+            integer, intent(in) :: k
+            print *, k
+            end subroutine
+            end module
+            """)
+    )
 
     # The nest sets the limit that the loop around it asks for again: it stays
     # on the host with the loop.
@@ -200,31 +212,32 @@ end module
 
 # A nest that keeps two arrays of the procedure, tmp and perm, to itself: what
 # follows must not read them.
-PRIVATE_ARRAYS = """module m
-contains
-subroutine apply(f)
-interface
-subroutine f()
-end subroutine
-end interface
-call f()
-end subroutine
-subroutine step(a, n{dummies})
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-{declarations}
-integer :: i
-real(8) :: tmp(2)
-integer :: perm(3)
-do i = 1, n
-tmp(1) = a(i)
-perm(1) = 1
-a(i) = tmp(1) * 2 + perm(1)
-end do
-{after}
-end subroutine
-end module
-"""
+PRIVATE_ARRAYS = dedent("""\
+    module m
+    contains
+    subroutine apply(f)
+    interface
+    subroutine f()
+    end subroutine
+    end interface
+    call f()
+    end subroutine
+    subroutine step(a, n{dummies})
+    integer, intent(in) :: n
+    real(8), intent(inout) :: a(n)
+    {declarations}
+    integer :: i
+    real(8) :: tmp(2)
+    integer :: perm(3)
+    do i = 1, n
+    tmp(1) = a(i)
+    perm(1) = 1
+    a(i) = tmp(1) * 2 + perm(1)
+    end do
+    {after}
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -300,25 +313,28 @@ def test_function_writes_array_it_is_handed_for_writable_dummy(
     tmp_path, reference
 ):
     source = tmp_path / "input.f90"
-    source.write_text(f"""module m
-implicit none
-contains
-real(8) function bump(x, y)
-real(8), intent(inout) :: x
-real(8), intent(in) :: y
-x = x + y
-bump = x
-end function
-subroutine step(a, b, c, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n), b(n), c(n)
-integer :: i
-do i = 1, n
-c(i) = {reference}
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent(f"""\
+            module m
+            implicit none
+            contains
+            real(8) function bump(x, y)
+            real(8), intent(inout) :: x
+            real(8), intent(in) :: y
+            x = x + y
+            bump = x
+            end function
+            subroutine step(a, b, c, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n), b(n), c(n)
+            integer :: i
+            do i = 1, n
+            c(i) = {reference}
+            end do
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     routine = analysis.routines["m::step"]
     nests = tuple(

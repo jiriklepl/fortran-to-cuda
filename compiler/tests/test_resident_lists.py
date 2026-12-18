@@ -12,33 +12,34 @@ from compiler.tests.resident_lists_support import LISTS, MAIN
 # list.
 # firsts goes from list to list in a loop that is no nest.
 # normals reads a vector field of a list.
-RULES = """module rules
-use lists
-implicit none
-contains
-subroutine both(scale)
-real(8), intent(in) :: scale
-integer :: k
-do k = 1, size(lower)
-  lower(k)%ustar = scale * table(2,1)%points(k)%ustar
-end do
-end subroutine
-subroutine firsts(u)
-real(8), intent(inout) :: u(:)
-integer :: i
-do i = 1, 3
-  u(i) = table(i,1)%points(1)%ustar
-end do
-end subroutine
-subroutine normals(u)
-real(8), intent(inout) :: u(:)
-integer :: k
-do k = 1, size(u)
-  u(k) = table(1,1)%points(k)%pad(2)
-end do
-end subroutine
-end module
-"""
+RULES = dedent("""\
+    module rules
+    use lists
+    implicit none
+    contains
+    subroutine both(scale)
+    real(8), intent(in) :: scale
+    integer :: k
+    do k = 1, size(lower)
+      lower(k)%ustar = scale * table(2,1)%points(k)%ustar
+    end do
+    end subroutine
+    subroutine firsts(u)
+    real(8), intent(inout) :: u(:)
+    integer :: i
+    do i = 1, 3
+      u(i) = table(i,1)%points(1)%ustar
+    end do
+    end subroutine
+    subroutine normals(u)
+    real(8), intent(inout) :: u(:)
+    integer :: k
+    do k = 1, size(u)
+      u(k) = table(1,1)%points(k)%pad(2)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def _find_procedure(text, name):
@@ -258,40 +259,41 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
 
 # interpolate reads the list of the point it is handed: the call of apply's
 # loop hands it another point in every iteration.
-CHOSEN_BY_HELPER = """module interpolation
-implicit none
-type ipoint
-  integer :: xi = 0
-  real(8) :: coef = 0
-end type
-type ibpoint
-  integer :: xi = 0
-  integer :: interp = 0
-  type(ipoint), allocatable :: ip(:)
-end type
-type(ibpoint), allocatable, target :: points(:)
-contains
-pure function interpolate(p, u) result(r)
-real(8) :: r
-type(ibpoint), intent(in) :: p
-real(8), intent(in) :: u(:)
-integer :: i
-r = 0
-do i = 1, p%interp
-  r = r + p%ip(i)%coef * u(p%ip(i)%xi)
-end do
-end function
-subroutine apply(u)
-real(8), contiguous :: u(:)
-integer :: i
-!$omp parallel do
-do i = 1, size(points)
-  u(points(i)%xi) = interpolate(points(i), u)
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+CHOSEN_BY_HELPER = dedent("""\
+    module interpolation
+    implicit none
+    type ipoint
+      integer :: xi = 0
+      real(8) :: coef = 0
+    end type
+    type ibpoint
+      integer :: xi = 0
+      integer :: interp = 0
+      type(ipoint), allocatable :: ip(:)
+    end type
+    type(ibpoint), allocatable, target :: points(:)
+    contains
+    pure function interpolate(p, u) result(r)
+    real(8) :: r
+    type(ibpoint), intent(in) :: p
+    real(8), intent(in) :: u(:)
+    integer :: i
+    r = 0
+    do i = 1, p%interp
+      r = r + p%ip(i)%coef * u(p%ip(i)%xi)
+    end do
+    end function
+    subroutine apply(u)
+    real(8), contiguous :: u(:)
+    integer :: i
+    !$omp parallel do
+    do i = 1, size(points)
+      u(points(i)%xi) = interpolate(points(i), u)
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 
 def test_list_helper_chooses_stays_with_host(tmp_path):

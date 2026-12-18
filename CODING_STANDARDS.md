@@ -15,7 +15,13 @@ place of an explanation.
 The pre-commit hook `scripts/pre-commit` runs them.
 The rules ruff checks are not repeated here.
 
-Comments and docstrings wrap at 80 columns, which ruff does not check.
+Comments and docstrings wrap at 80 columns.
+
+The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/`, including tests.
+It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
+It also flags some positional reads of known fparser fields and multiline Fortran built without `dedent`.
+Existing findings in the same file can move to other lines without blocking a commit.
+GitHub runs the same check on the whole change.
 
 ## Names over positions
 

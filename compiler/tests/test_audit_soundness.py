@@ -71,26 +71,27 @@ def _lower(tmp_path: Path, body: str, name: str = "k"):
 def test_stale_definitions_do_not_certify_square_waw_race(tmp_path: Path):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, b, n)
-    real(8), intent(in) :: a(:)
-    real(8), intent(inout) :: b(:)
-    integer, intent(in) :: n
-    integer :: i, k1, m1
-    do i = 1, n
-      if (a(i) > 0.0d0) then
-        k1 = 1
-      else
-        k1 = 2
-      end if
-      m1 = k1
-      k1 = i
-      b(m1 * m1) = 1.0d0
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, b, n)
+                real(8), intent(in) :: a(:)
+                real(8), intent(inout) :: b(:)
+                integer, intent(in) :: n
+                integer :: i, k1, m1
+                do i = 1, n
+                  if (a(i) > 0.0d0) then
+                    k1 = 1
+                  else
+                    k1 = 2
+                  end if
+                  m1 = k1
+                  k1 = i
+                  b(m1 * m1) = 1.0d0
+                end do
+              end subroutine
+            end module
+            """),
     )
     with pytest.raises(ParallelizationError):
         build_execution_plan(fn)
@@ -99,20 +100,21 @@ end module
 def test_guarded_division_is_not_hoisted_into_entry_assumptions(tmp_path: Path):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, n, x, d)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: n, x, d
-    integer :: i
-    do i = 1, n
-      if (d /= 0) then
-        a(i) = a(x / d) + 1.0d0
-      end if
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, n, x, d)
+                real(8), intent(inout) :: a(:)
+                integer, intent(in) :: n, x, d
+                integer :: i
+                do i = 1, n
+                  if (d /= 0) then
+                    a(i) = a(x / d) + 1.0d0
+                  end if
+                end do
+              end subroutine
+            end module
+            """),
     )
     with pytest.raises(ParallelizationError):
         build_execution_plan(fn)
@@ -123,18 +125,19 @@ def test_out_of_range_isl_constraint_does_not_emit_overflowing_literal(
 ):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, step_k)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: step_k
-    integer :: i
-    do i = -10, 2147483647
-      a(i + step_k) = a(i)
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, step_k)
+                real(8), intent(inout) :: a(:)
+                integer, intent(in) :: step_k
+                integer :: i
+                do i = -10, 2147483647
+                  a(i + step_k) = a(i)
+                end do
+              end subroutine
+            end module
+            """),
     )
     with pytest.raises(ParallelizationError):
         build_execution_plan(fn)
@@ -145,22 +148,23 @@ def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(
 ):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, b)
-    real(8), intent(inout) :: a(:), b(:)
-    integer :: i, j, s
-    s = 10
-    do i = s, s + 9
-      s = 999
-      a(i) = dble(s)
-    end do
-    do j = 1, 10
-      b(j) = dble(j)
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, b)
+                real(8), intent(inout) :: a(:), b(:)
+                integer :: i, j, s
+                s = 10
+                do i = s, s + 9
+                  s = 999
+                  a(i) = dble(s)
+                end do
+                do j = 1, 10
+                  b(j) = dble(j)
+                end do
+              end subroutine
+            end module
+            """),
     )
     _opt, plan = optimize_function(fn)
     assert len(plan.regions) == 2
@@ -175,21 +179,22 @@ def test_pure_copy_back_goes_to_the_element_passed_when_the_call_changes_its_sub
 ):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  pure subroutine mutate_and_set(x, idx)
-    real(8), intent(out) :: x
-    integer, intent(inout) :: idx(:)
-    idx(1) = 2
-    x = 42.0d0
-  end subroutine
-  subroutine k(a, idx)
-    real(8), intent(inout) :: a(:)
-    integer, intent(inout) :: idx(:)
-    call mutate_and_set(a(idx(1)), idx)
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              pure subroutine mutate_and_set(x, idx)
+                real(8), intent(out) :: x
+                integer, intent(inout) :: idx(:)
+                idx(1) = 2
+                x = 42.0d0
+              end subroutine
+              subroutine k(a, idx)
+                real(8), intent(inout) :: a(:)
+                integer, intent(inout) :: idx(:)
+                call mutate_and_set(a(idx(1)), idx)
+              end subroutine
+            end module
+            """),
     )
 
     # The element is the one idx(1) selected when the call began, as in Fortran.
@@ -204,14 +209,15 @@ def test_lhs_vector_section_snapshots_self_referencing_subscripts(
 ):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(idx)
-    integer, intent(inout) :: idx(:)
-    idx(idx(1):idx(1)+2) = [10, 20, 30]
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(idx)
+                integer, intent(inout) :: idx(:)
+                idx(idx(1):idx(1)+2) = [10, 20, 30]
+              end subroutine
+            end module
+            """),
     )
     assigns = [s for s in fn.body.statements if isinstance(s, Assignment)]
     idx_snaps = [
@@ -231,25 +237,26 @@ def test_pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in(
     ):
         _lower(
             tmp_path,
-            """module m
-contains
-  subroutine mutate(x)
-    real(8) :: x(3)
-    x(1) = 99.0d0
-  end subroutine
-  pure subroutine middle(p)
-    real(8), intent(in) :: p(3)
-    call mutate(p)
-  end subroutine
-  subroutine k(a)
-    real(8), intent(inout) :: a(:)
-    real(8) :: v(3)
-    v = [1.0d0, 2.0d0, 3.0d0]
-    call middle(v)
-    a(1) = v(1)
-  end subroutine
-end module
-""",
+            dedent("""\
+                module m
+                contains
+                  subroutine mutate(x)
+                    real(8) :: x(3)
+                    x(1) = 99.0d0
+                  end subroutine
+                  pure subroutine middle(p)
+                    real(8), intent(in) :: p(3)
+                    call mutate(p)
+                  end subroutine
+                  subroutine k(a)
+                    real(8), intent(inout) :: a(:)
+                    real(8) :: v(3)
+                    v = [1.0d0, 2.0d0, 3.0d0]
+                    call middle(v)
+                    a(1) = v(1)
+                  end subroutine
+                end module
+                """),
         )
 
 
@@ -257,15 +264,16 @@ def test_array_inquiry_rejects_vector_dim(tmp_path: Path):
     with pytest.raises(CompilationError, match="dimension must be INTEGER"):
         _lower(
             tmp_path,
-            """module m
-contains
-  subroutine k(a, out)
-    real(8), intent(in) :: a(:)
-    integer, intent(out) :: out(:)
-    out(1) = size(a, [1])
-  end subroutine
-end module
-""",
+            dedent("""\
+                module m
+                contains
+                  subroutine k(a, out)
+                    real(8), intent(in) :: a(:)
+                    integer, intent(out) :: out(:)
+                    out(1) = size(a, [1])
+                  end subroutine
+                end module
+                """),
         )
 
 
@@ -275,37 +283,39 @@ def test_positional_after_keyword_argument_rejected(tmp_path: Path):
     ):
         _lower(
             tmp_path,
-            """module m
-contains
-  pure subroutine h(x, y)
-    real(8), intent(out) :: x
-    real(8), intent(in) :: y
-    x = y + 1.0d0
-  end subroutine
-  subroutine k(a, b)
-    real(8), intent(out) :: a(:)
-    real(8), intent(in) :: b(:)
-    call h(y=b(1), a(1))
-  end subroutine
-end module
-""",
+            dedent("""\
+                module m
+                contains
+                  pure subroutine h(x, y)
+                    real(8), intent(out) :: x
+                    real(8), intent(in) :: y
+                    x = y + 1.0d0
+                  end subroutine
+                  subroutine k(a, b)
+                    real(8), intent(out) :: a(:)
+                    real(8), intent(in) :: b(:)
+                    call h(y=b(1), a(1))
+                  end subroutine
+                end module
+                """),
         )
 
 
 def test_empty_use_only_is_not_wildcard(tmp_path: Path):
     p = tmp_path / "u.f90"
     p.write_text(
-        """module m1
-  integer :: g
-end module
-module m2
-  use m1, only:
-  use, intrinsic :: ieee_exceptions, only:
-contains
-  subroutine s()
-  end subroutine
-end module
-"""
+        dedent("""\
+            module m1
+              integer :: g
+            end module
+            module m2
+              use m1, only:
+              use, intrinsic :: ieee_exceptions, only:
+            contains
+              subroutine s()
+              end subroutine
+            end module
+            """)
     )
     se = SourceEffects([p])
     mod = se.modules["m2"]
@@ -316,16 +326,17 @@ end module
 def test_unsupported_associate_does_not_leak_enclosing_scope(tmp_path: Path):
     p = tmp_path / "assoc.f90"
     p.write_text(
-        """module m
-contains
-  subroutine s(x, y)
-    real(8), intent(inout) :: x, y
-    associate (x => y + 1.0d0)
-      y = x
-    end associate
-  end subroutine
-end module
-"""
+        dedent("""\
+            module m
+            contains
+              subroutine s(x, y)
+                real(8), intent(inout) :: x, y
+                associate (x => y + 1.0d0)
+                  y = x
+                end associate
+              end subroutine
+            end module
+            """)
     )
     se = SourceEffects([p])
     routine = se.routines["m::s"]
@@ -349,18 +360,19 @@ def test_an_unsupported_associate_alias_hides_a_procedure_of_its_name(
 ):
     p = tmp_path / "assoc.f90"
     p.write_text(
-        """module m
-contains
-  subroutine take()
-  end subroutine
-  subroutine s(y)
-    real(8), intent(inout) :: y
-    associate (take => y + 1.0d0)
-      y = take
-    end associate
-  end subroutine
-end module
-"""
+        dedent("""\
+            module m
+            contains
+              subroutine take()
+              end subroutine
+              subroutine s(y)
+                real(8), intent(inout) :: y
+                associate (take => y + 1.0d0)
+                  y = take
+                end associate
+              end subroutine
+            end module
+            """)
     )
     se = SourceEffects([p])
     routine = se.routines["m::s"]
@@ -388,25 +400,26 @@ def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
     """
     p = tmp_path / "assoc.f90"
     p.write_text(
-        """module m
-  type :: t
-    real(8) :: v
-  end type
-contains
-  subroutine take(a)
-    real(8), intent(inout) :: a
-    a = a + 1.0d0
-  end subroutine
-  subroutine s(o, y)
-    type(t), intent(inout) :: o
-    real(8), intent(inout) :: y
-    associate (c => o%v, n => y)
-      call take(c)
-      call take(n)
-    end associate
-  end subroutine
-end module
-"""
+        dedent("""\
+            module m
+              type :: t
+                real(8) :: v
+              end type
+            contains
+              subroutine take(a)
+                real(8), intent(inout) :: a
+                a = a + 1.0d0
+              end subroutine
+              subroutine s(o, y)
+                type(t), intent(inout) :: o
+                real(8), intent(inout) :: y
+                associate (c => o%v, n => y)
+                  call take(c)
+                  call take(n)
+                end associate
+              end subroutine
+            end module
+            """)
     )
     se = SourceEffects([p])
     for call in walk(se.routines["m::s"].execution, Call_Stmt):
@@ -422,19 +435,22 @@ def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(
 ):
     # The host procedure's n hides the module's for its internal procedure.
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-integer, parameter :: n = 4
-contains
-subroutine s()
-integer, parameter :: n = 8
-contains
-subroutine inner()
-real(n) :: y
-y = 1
-end subroutine
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            integer, parameter :: n = 4
+            contains
+            subroutine s()
+            integer, parameter :: n = 8
+            contains
+            subroutine inner()
+            real(n) :: y
+            y = 1
+            end subroutine
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     inner = (
         analysis.routines.get("m::s::inner")
@@ -447,18 +463,21 @@ def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(
     tmp_path: Path,
 ):
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-use ieee_arithmetic
-real :: ieee_scale(4)
-contains
-subroutine ieee_helper()
-end subroutine
-subroutine s()
-ieee_scale(1) = 0
-call ieee_helper()
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            use ieee_arithmetic
+            real :: ieee_scale(4)
+            contains
+            subroutine ieee_helper()
+            end subroutine
+            subroutine s()
+            ieee_scale(1) = 0
+            call ieee_helper()
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     scope = analysis.routines["m::s"].scope
     assert analysis._find_binding(scope, "ieee_scale").root == "m::ieee_scale"
@@ -474,15 +493,18 @@ def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     from compiler.frontend.component_bindings import find_member
 
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-type t
-  real :: w(max(2,3))
-  real, dimension(2, 3) :: v
-  real, allocatable :: a(:,:,:)
-  real :: s
-end type
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            type t
+              real :: w(max(2,3))
+              real, dimension(2, 3) :: v
+              real, allocatable :: a(:,:,:)
+              real :: s
+            end type
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     assert [
         find_member(analysis, analysis.modules["m"], "type(t)", name).rank
@@ -494,18 +516,19 @@ end module
 
 
 def test_specialize_fold_does_not_duplicate_inline_comments_or_semicolons():
-    src = """module m
-contains
-  subroutine s(flag, x)
-    integer, intent(in) :: flag
-    real, intent(inout) :: x
-    if (flag == 1) then ! comment on if
-      x = x + 1.0 ! increment x
-    end if
-    x = x + 2.0; x = x + 3.0
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(flag, x)
+            integer, intent(in) :: flag
+            real, intent(inout) :: x
+            if (flag == 1) then ! comment on if
+              x = x + 1.0 ! increment x
+            end if
+            x = x + 2.0; x = x + 3.0
+          end subroutine
+        end module
+        """)
     out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
@@ -514,24 +537,25 @@ end module
 
 
 def test_specialize_does_not_fold_runtime_dummy_shadowing_global_parameter():
-    src = """module m1
-  integer, parameter :: mode = 1
-end module
-module m2
-contains
-  subroutine step(flag, mode, x)
-    integer, intent(in) :: flag, mode
-    real, intent(inout) :: x
-    if (flag == 1) then
-      if (mode == 1) then
-        x = 1.0
-      else
-        x = 2.0
-      end if
-    end if
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m1
+          integer, parameter :: mode = 1
+        end module
+        module m2
+        contains
+          subroutine step(flag, mode, x)
+            integer, intent(in) :: flag, mode
+            real, intent(inout) :: x
+            if (flag == 1) then
+              if (mode == 1) then
+                x = 1.0
+              else
+                x = 2.0
+              end if
+            end if
+          end subroutine
+        end module
+        """)
     constants = collect_integer_constants([src])
     out = specialize(src, ["m2::step"], ("flag == 1",), constants)
     then_part = out[
@@ -542,14 +566,15 @@ end module
 
 
 def test_read_declarations_preserves_attributes_after_dimension_and_rename_in_lines_keeps_dot_ops():
-    src = """module m
-contains
-  subroutine s(a, p)
-    real, dimension(:), allocatable, intent(inout) :: a
-    real, dimension(:), pointer, intent(inout) :: p
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(a, p)
+            real, dimension(:), allocatable, intent(inout) :: a
+            real, dimension(:), pointer, intent(inout) :: p
+          end subroutine
+        end module
+        """)
     scope = next(list_procedures(parse_fortran(src)))
     decls = read_declarations(scope.node)
     assert "allocatable" in decls["a"][1]
@@ -576,34 +601,36 @@ def test_rename_in_lines_renames_names_next_to_dotted_operators_and_keeps_number
 
 
 def test_an_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
-    src = """module m
-contains
-  subroutine callee(a, n)
-    real, intent(inout) :: a(:)
-    integer, intent(in) :: n
-    if (n.gt.0) a(1) = 1.0
-  end subroutine
-  subroutine caller(a, nx, n)
-    real, intent(inout) :: a(:)
-    integer, intent(in) :: nx, n
-    call callee(a, nx)
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine callee(a, n)
+            real, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            if (n.gt.0) a(1) = 1.0
+          end subroutine
+          subroutine caller(a, nx, n)
+            real, intent(inout) :: a(:)
+            integer, intent(in) :: nx, n
+            call callee(a, nx)
+          end subroutine
+        end module
+        """)
     out, records = inline_calls(src, ["m::caller"], ["m::callee"])
     assert [record.get("inlined") for record in records] == [True]
     assert "if (nx.gt.0) a(1) = 1.0" in out
 
 
 def test_lower_array_statements_rejects_scalar_element_self_aliasing():
-    src = """module m
-contains
-  subroutine s(a)
-    real, intent(inout) :: a(:)
-    a = a / a(1)
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(a)
+            real, intent(inout) :: a(:)
+            a = a / a(1)
+          end subroutine
+        end module
+        """)
     out, records = lower_array_statements(src, ["m::s"])
     assert out == src
     assert records
@@ -612,54 +639,57 @@ end module
 
 
 def test_inlining_preserves_real_conversion_and_one_line_if_and_external_callers():
-    src = """module m
-contains
-  subroutine callee(a, n)
-    real, intent(inout) :: a(:)
-    integer, intent(in) :: n
-    real :: x
-    integer :: m
-    x = n
-    m = 1
-    if (n > 0) m = 2
-    a(m) = x / 2
-  end subroutine
-  subroutine caller(a, n)
-    real, intent(inout) :: a(:)
-    integer, intent(in) :: n
-    call callee(a, n)
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine callee(a, n)
+            real, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real :: x
+            integer :: m
+            x = n
+            m = 1
+            if (n > 0) m = 2
+            a(m) = x / 2
+          end subroutine
+          subroutine caller(a, n)
+            real, intent(inout) :: a(:)
+            integer, intent(in) :: n
+            call callee(a, n)
+          end subroutine
+        end module
+        """)
     out, _records = inline_calls(src, ["m::caller"], ["m::callee"])
     assert "1 = 2" not in out
     assert "n / 2" not in out
 
     # External caller has empty scope.hosts and must not raise IndexError.
-    ext = """subroutine ext(a)
-  real, intent(inout) :: a(:)
-  a(1) = 1.0
-end subroutine
-"""
+    ext = dedent("""\
+        subroutine ext(a)
+          real, intent(inout) :: a(:)
+          a(1) = 1.0
+        end subroutine
+        """)
     assert inline_calls(ext, ["$external::ext"], ["m::callee"]) == (ext, [])
 
 
 def test_reductions_do_not_drop_intent_out_dummy():
-    src = """module m
-contains
-  subroutine calc(a, n, s, last_val)
-    real, intent(in) :: a(:)
-    integer, intent(in) :: n
-    real, intent(inout) :: s
-    real, intent(out) :: last_val
-    integer :: i
-    do i = 1, n
-      last_val = a(i)
-      s = max(s, last_val)
-    end do
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine calc(a, n, s, last_val)
+            real, intent(in) :: a(:)
+            integer, intent(in) :: n
+            real, intent(inout) :: s
+            real, intent(out) :: last_val
+            integer :: i
+            do i = 1, n
+              last_val = a(i)
+              s = max(s, last_val)
+            end do
+          end subroutine
+        end module
+        """)
     out, records = lower_reductions(src, ["m::calc"])
     assert out == src
     assert records
@@ -668,32 +698,33 @@ end module
 
 
 def test_element_pointer_skips_nested_reuse_and_select_case_deduplicates_semicolons():
-    src = """module m
-  type :: pt
-    real :: v
-  end type
-contains
-  subroutine s(a, b, res, n, sel)
-    type(pt), target, intent(in) :: a(:), b(:)
-    real, intent(inout) :: res(:)
-    integer, intent(in) :: n, sel
-    type(pt), pointer :: p
-    integer :: i, j
-    do i = 1, n
-      p => a(i)
-      res(i) = p%v
-      do j = 1, n
-        p => b(j)
-        res(i) = res(i) + p%v
-      end do
-    end do
-    select case (sel)
-    case (1)
-      res(1) = 1.0; res(2) = 2.0
-    end select
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+          type :: pt
+            real :: v
+          end type
+        contains
+          subroutine s(a, b, res, n, sel)
+            type(pt), target, intent(in) :: a(:), b(:)
+            real, intent(inout) :: res(:)
+            integer, intent(in) :: n, sel
+            type(pt), pointer :: p
+            integer :: i, j
+            do i = 1, n
+              p => a(i)
+              res(i) = p%v
+              do j = 1, n
+                p => b(j)
+                res(i) = res(i) + p%v
+              end do
+            end do
+            select case (sel)
+            case (1)
+              res(1) = 1.0; res(2) = 2.0
+            end select
+          end subroutine
+        end module
+        """)
     lines = src.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran(src)))
     assert _replace_element_pointer(scope, lines) is None
@@ -704,14 +735,15 @@ end module
 def test_declared_pure_rejects_impure_elemental(tmp_path: Path):
     p = tmp_path / "imp.f90"
     p.write_text(
-        """module m
-contains
-  impure elemental subroutine f(x)
-    real(8), intent(inout) :: x
-    x = x + 1.0d0
-  end subroutine
-end module
-"""
+        dedent("""\
+            module m
+            contains
+              impure elemental subroutine f(x)
+                real(8), intent(inout) :: x
+                x = x + 1.0d0
+              end subroutine
+            end module
+            """)
     )
     se = SourceEffects([p])
     assert is_declared_pure(se.routines["m::f"].scope.node) is False
@@ -733,19 +765,20 @@ def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptio
     # rather than rejecting with FORT_SCOPE_ARGUMENT.
     fn_guard = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, b, n)
-    real(8), intent(in) :: a(:)
-    real(8), intent(out) :: b(:)
-    integer, intent(in) :: n
-    integer :: i
-    do i = 1, n
-      if (i > 1) b(i) = a(i - 1)
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, b, n)
+                real(8), intent(in) :: a(:)
+                real(8), intent(out) :: b(:)
+                integer, intent(in) :: n
+                integer :: i
+                do i = 1, n
+                  if (i > 1) b(i) = a(i - 1)
+                end do
+              end subroutine
+            end module
+            """),
     )
     plan_guard = build_execution_plan(fn_guard)
     entry = generate_scoped(fn_guard, plan_guard, OffloadConfig(), "common.cuh")
@@ -764,21 +797,22 @@ end module
     # ParallelRegion is not treated as invariant.
     fn_inv = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, b, idx, n)
-    real(8), intent(in) :: a(:)
-    real(8), intent(out) :: b(:)
-    integer, intent(in) :: idx(:), n
-    integer :: i, k1
-    k1 = 1
-    do i = 1, n
-      k1 = idx(i)
-      b(i) = a(k1)
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, b, idx, n)
+                real(8), intent(in) :: a(:)
+                real(8), intent(out) :: b(:)
+                integer, intent(in) :: idx(:), n
+                integer :: i, k1
+                k1 = 1
+                do i = 1, n
+                  k1 = idx(i)
+                  b(i) = a(k1)
+                end do
+              end subroutine
+            end module
+            """),
     )
     plan_inv = build_execution_plan(fn_inv)
     entry_inv = generate_scoped(fn_inv, plan_inv, OffloadConfig(), "common.cuh")
@@ -788,18 +822,19 @@ end module
     # to the full footprint without crashing.
     fn_abs = _lower(
         tmp_path,
-        """module m
-contains
-  subroutine k(a, n)
-    real(8), intent(out) :: a(:)
-    integer, intent(in) :: n
-    integer :: i
-    do i = 1, abs(n)
-      a(i) = 1.0d0
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              subroutine k(a, n)
+                real(8), intent(out) :: a(:)
+                integer, intent(in) :: n
+                integer :: i
+                do i = 1, abs(n)
+                  a(i) = 1.0d0
+                end do
+              end subroutine
+            end module
+            """),
     )
     plan_abs = build_execution_plan(fn_abs)
     unit_abs = _build_unit(plan_abs.regions[0], frozenset(fn_abs.parameters))
@@ -832,28 +867,29 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
 
 
 def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_one():
-    src = """module m
-contains
-  subroutine s(flag, x, y, n)
-    integer, intent(in) :: flag, n
-    real, intent(inout) :: x, y
-    integer :: i
-    do i = 1, n
-      if (flag == 1) then
-        y = y + 1.0
-      end if
-      x = x + 2.0; y = y * 3.0
-    end do
-    if (flag == 1) then
-      x = x + 1.0
-    else
-      x = x - 1.0
-    end if ! done
-    x = x + &
-        1.0 ! continued
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(flag, x, y, n)
+            integer, intent(in) :: flag, n
+            real, intent(inout) :: x, y
+            integer :: i
+            do i = 1, n
+              if (flag == 1) then
+                y = y + 1.0
+              end if
+              x = x + 2.0; y = y * 3.0
+            end do
+            if (flag == 1) then
+              x = x + 1.0
+            else
+              x = x - 1.0
+            end if ! done
+            x = x + &
+                1.0 ! continued
+          end subroutine
+        end module
+        """)
     out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
@@ -879,21 +915,22 @@ end module
 
 
 def test_select_case_writes_a_continued_statement_once_and_leaves_a_case_that_shares_its_line():
-    src = """module m
-contains
-  subroutine s(k, x)
-    integer, intent(in) :: k
-    real, intent(inout) :: x
-    select case (k)
-    case (1)
-      x = x + &
-          1.0 ! continued
-    case default
-      x = 0.0
-    end select
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(k, x)
+            integer, intent(in) :: k
+            real, intent(inout) :: x
+            select case (k)
+            case (1)
+              x = x + &
+                  1.0 ! continued
+            case default
+              x = 0.0
+            end select
+          end subroutine
+        end module
+        """)
     _first, _last, out = _rewrite_select_case(
         next(list_procedures(parse_fortran(src))), src.splitlines(keepends=True)
     )
@@ -911,27 +948,28 @@ end module
 
 
 def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant():
-    src = """module m2
-  integer, parameter :: mode = 1
-contains
-  subroutine outer(x)
-    real, intent(inout) :: x
-    integer :: mode
-    mode = 0
-    call step(1, x)
-  contains
-    subroutine step(flag, x)
-      integer, intent(in) :: flag
-      real, intent(inout) :: x
-      if (flag == 1) then
-        if (mode == 1) then
-          x = 2.0
-        end if
-      end if
-    end subroutine
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m2
+          integer, parameter :: mode = 1
+        contains
+          subroutine outer(x)
+            real, intent(inout) :: x
+            integer :: mode
+            mode = 0
+            call step(1, x)
+          contains
+            subroutine step(flag, x)
+              integer, intent(in) :: flag
+              real, intent(inout) :: x
+              if (flag == 1) then
+                if (mode == 1) then
+                  x = 2.0
+                end if
+              end if
+            end subroutine
+          end subroutine
+        end module
+        """)
     out = specialize(
         src,
         ["m2::outer::step"],
@@ -945,22 +983,23 @@ end module
 
 
 def test_inlining_keeps_an_integer_local_whose_value_the_assignment_converts():
-    src = """module m
-contains
-  subroutine callee(a, x)
-    real, intent(inout) :: a(:)
-    real, intent(in) :: x
-    integer :: k
-    k = x * 2
-    a(1) = k * 0.5
-  end subroutine
-  subroutine caller(a, x)
-    real, intent(inout) :: a(:)
-    real, intent(in) :: x
-    call callee(a, x)
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine callee(a, x)
+            real, intent(inout) :: a(:)
+            real, intent(in) :: x
+            integer :: k
+            k = x * 2
+            a(1) = k * 0.5
+          end subroutine
+          subroutine caller(a, x)
+            real, intent(inout) :: a(:)
+            real, intent(in) :: x
+            call callee(a, x)
+          end subroutine
+        end module
+        """)
     out, records = inline_calls(src, ["m::caller"], ["m::callee"])
     assert [record.get("inlined") for record in records] == [True]
 
@@ -969,15 +1008,16 @@ end module
 
 
 def test_lower_array_statements_rejects_an_element_of_the_target_inside_a_subscript():
-    src = """module m
-contains
-  subroutine s(x, y, c)
-    real, intent(inout) :: x(:)
-    real, intent(in) :: y(:), c(:)
-    x = y * c(nint(x(1)))
-  end subroutine
-end module
-"""
+    src = dedent("""\
+        module m
+        contains
+          subroutine s(x, y, c)
+            real, intent(inout) :: x(:)
+            real, intent(in) :: y(:), c(:)
+            x = y * c(nint(x(1)))
+          end subroutine
+        end module
+        """)
     out, records = lower_array_statements(src, ["m::s"])
     assert out == src
     assert "reason" in records[0]
@@ -985,23 +1025,24 @@ end module
 
 
 def test_element_pointer_leaves_a_pointer_that_is_the_function_result():
-    src = """module m
-  type :: pt
-    real :: v
-  end type
-contains
-  function first_pos(a, n) result(p)
-    type(pt), target, intent(in) :: a(:)
-    integer, intent(in) :: n
-    type(pt), pointer :: p
-    integer :: i
-    do i = 1, n
-      p => a(i)
-      if (p%v > 0) exit
-    end do
-  end function
-end module
-"""
+    src = dedent("""\
+        module m
+          type :: pt
+            real :: v
+          end type
+        contains
+          function first_pos(a, n) result(p)
+            type(pt), target, intent(in) :: a(:)
+            integer, intent(in) :: n
+            type(pt), pointer :: p
+            integer :: i
+            do i = 1, n
+              p => a(i)
+              if (p%v > 0) exit
+            end do
+          end function
+        end module
+        """)
     assert (
         _replace_element_pointer(
             next(list_procedures(parse_fortran(src))),
@@ -1014,34 +1055,35 @@ end module
 def test_a_dummy_without_intent_that_only_reads_a_read_only_private_array_keeps_its_nest_parallel(
     tmp_path: Path,
 ):
-    source = """module m
-contains
-  subroutine reader(x, y, j)
-    real(8) :: x(3)
-    real(8) :: y(:)
-    integer :: j
-    y(j) = x(1) + x(2) + x(3)
-  end subroutine
-  subroutine middle(p, r, j)
-    real(8), intent(in) :: p(3)
-    real(8), intent(inout) :: r(:)
-    integer, intent(in) :: j
-    call reader(p, r, j)
-  end subroutine
-  subroutine k(a, n)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: n
-    real(8) :: v(3)
-    integer :: i
-    do i = 1, n
-      v(1) = a(i)
-      v(2) = 2.0d0
-      v(3) = 3.0d0
-      call middle(v, a, i)
-    end do
-  end subroutine
-end module
-"""
+    source = dedent("""\
+        module m
+        contains
+          subroutine reader(x, y, j)
+            real(8) :: x(3)
+            real(8) :: y(:)
+            integer :: j
+            y(j) = x(1) + x(2) + x(3)
+          end subroutine
+          subroutine middle(p, r, j)
+            real(8), intent(in) :: p(3)
+            real(8), intent(inout) :: r(:)
+            integer, intent(in) :: j
+            call reader(p, r, j)
+          end subroutine
+          subroutine k(a, n)
+            real(8), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real(8) :: v(3)
+            integer :: i
+            do i = 1, n
+              v(1) = a(i)
+              v(2) = 2.0d0
+              v(3) = 3.0d0
+              call middle(v, a, i)
+            end do
+          end subroutine
+        end module
+        """)
     plan = build_execution_plan(_lower(tmp_path, source))
     assert len(plan.regions) == 1
 
@@ -1051,21 +1093,22 @@ def test_a_copied_element_goes_back_to_the_element_the_call_was_given(
 ):
     fn = _lower(
         tmp_path,
-        """module m
-contains
-  pure subroutine set2(j, x)
-    integer, intent(inout) :: j
-    real(8), intent(out) :: x
-    j = 2
-    x = 42.0d0
-  end subroutine
-  subroutine k(a, idx)
-    real(8), intent(inout) :: a(:)
-    integer, intent(inout) :: idx(:)
-    call set2(idx(1), a(idx(1)))
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+            contains
+              pure subroutine set2(j, x)
+                integer, intent(inout) :: j
+                real(8), intent(out) :: x
+                j = 2
+                x = 42.0d0
+              end subroutine
+              subroutine k(a, idx)
+                real(8), intent(inout) :: a(:)
+                integer, intent(inout) :: idx(:)
+                call set2(idx(1), a(idx(1)))
+              end subroutine
+            end module
+            """),
     )
     ir = format_ir(fn)
 
@@ -1081,22 +1124,23 @@ def test_scoped_footprints_do_not_take_a_loop_variable_from_before_the_loop(
 ):
     fn = _lower(
         tmp_path,
-        """module m
-  integer, parameter :: knd = kind(1.0d0)
-contains
-  subroutine k(a, b, n)
-    real(knd), contiguous, intent(in) :: a(:)
-    real(knd), contiguous, intent(inout) :: b(:)
-    integer, intent(in) :: n
-    integer :: i
-    i = 3
-    b(1) = a(i)
-    do i = 1, n
-      b(i) = a(i)
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              integer, parameter :: knd = kind(1.0d0)
+            contains
+              subroutine k(a, b, n)
+                real(knd), contiguous, intent(in) :: a(:)
+                real(knd), contiguous, intent(inout) :: b(:)
+                integer, intent(in) :: n
+                integer :: i
+                i = 3
+                b(1) = a(i)
+                do i = 1, n
+                  b(i) = a(i)
+                end do
+              end subroutine
+            end module
+            """),
     )
     entry = generate_scoped(
         fn, build_execution_plan(fn), OffloadConfig(), "common.cuh"
@@ -1113,21 +1157,24 @@ def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_
     tmp_path: Path,
 ):
     source = tmp_path / "assoc.f90"
-    source.write_text("""module m
-contains
-  subroutine s(a, x, n)
-    real(8), intent(inout) :: a(:)
-    real(8), intent(inout) :: x(:)
-    integer, intent(in) :: n
-    integer :: i
-    associate (x => a(1:n))
-      do i = 1, n
-        x(i) = 2.0d0
-      end do
-    end associate
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            contains
+              subroutine s(a, x, n)
+                real(8), intent(inout) :: a(:)
+                real(8), intent(inout) :: x(:)
+                integer, intent(in) :: n
+                integer :: i
+                associate (x => a(1:n))
+                  do i = 1, n
+                    x(i) = 2.0d0
+                  end do
+                end associate
+              end subroutine
+            end module
+            """)
+    )
     exported = export_resident_entries([source], ["m::s"], tmp_path / "out")
     assert not exported["entries"]
     assert len(exported["rejected"]) == 1
@@ -1136,18 +1183,19 @@ end module
 def test_a_subscript_divided_by_a_literal_is_one_value_the_entry_checks(
     tmp_path: Path,
 ):
-    source = """module m
-contains
-  subroutine k(a, n, m)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: n, m
-    integer :: i
-    do i = 1, n
-      a(i) = a(m / 2) + 1.0d0
-    end do
-  end subroutine
-end module
-"""
+    source = dedent("""\
+        module m
+        contains
+          subroutine k(a, n, m)
+            real(8), intent(inout) :: a(:)
+            integer, intent(in) :: n, m
+            integer :: i
+            do i = 1, n
+              a(i) = a(m / 2) + 1.0d0
+            end do
+          end subroutine
+        end module
+        """)
 
     # m / 2 cannot trap: the nest is independent where it reads no element it
     # writes, and checks that.
@@ -1175,29 +1223,32 @@ def test_a_call_that_may_change_a_component_array_is_a_host_write_of_it(
     tmp_path: Path,
 ):
     source = tmp_path / "flows.f90"
-    source.write_text("""module flows
-type state
-  real(8) :: u(100)
-end type
-type(state) :: flow
-integer :: n
-contains
-subroutine fill(u)
-  real(8) :: u(:)
-  u = 1.0d0
-end subroutine
-subroutine step()
-  integer :: i
-  do i = 1, n
-    flow%u(i) = 2 * flow%u(i)
-  end do
-  call fill(flow%u)
-  do i = 1, n
-    flow%u(i) = flow%u(i) + 1
-  end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module flows
+            type state
+              real(8) :: u(100)
+            end type
+            type(state) :: flow
+            integer :: n
+            contains
+            subroutine fill(u)
+              real(8) :: u(:)
+              u = 1.0d0
+            end subroutine
+            subroutine step()
+              integer :: i
+              do i = 1, n
+                flow%u(i) = 2 * flow%u(i)
+              end do
+              call fill(flow%u)
+              do i = 1, n
+                flow%u(i) = flow%u(i) + 1
+              end do
+            end subroutine
+            end module
+            """)
+    )
     exported = export_resident_entries(
         [source], ["flows::step"], tmp_path / "out"
     )
@@ -1220,20 +1271,23 @@ def test_a_character_length_is_no_kind(tmp_path: Path):
     # names one: all of these are of the default kind, as a comparison of the
     # types of two declarations needs.
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-contains
-subroutine s(label, n)
-character(*), intent(in) :: label
-integer, intent(inout) :: n
-character(10) :: name
-character*4 :: short
-character(len=8, kind=1) :: both
-double complex :: z
-n = len(label) + len(name) + len(short) + len(both)
-z = 0
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            contains
+            subroutine s(label, n)
+            character(*), intent(in) :: label
+            integer, intent(inout) :: n
+            character(10) :: name
+            character*4 :: short
+            character(len=8, kind=1) :: both
+            double complex :: z
+            n = len(label) + len(name) + len(short) + len(both)
+            z = 0
+            end subroutine
+            end module
+            """)
+    )
     bindings = SourceEffects([source]).routines["m::s"].scope.bindings
     assert {
         name: (bindings[name].dtype, bindings[name].kind)
@@ -1258,22 +1312,25 @@ def test_a_long_procedure_exports_its_nests_whichever_comes_first(
         for k in range(400)
     )
     source = tmp_path / "big.f90"
-    source.write_text(f"""module big
-contains
-subroutine work(a, b, n, s)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n), b(50), s
-integer :: i
-do i = 1, n
-  a(i) = a(i) * 2
-end do
-{filler}
-do i = 1, n
-  a(i) = a(i) + s
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module big
+            contains
+            subroutine work(a, b, n, s)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n), b(50), s
+            integer :: i
+            do i = 1, n
+              a(i) = a(i) * 2
+            end do
+            {filler}
+            do i = 1, n
+              a(i) = a(i) + s
+            end do
+            end subroutine
+            end module
+            """).format(filler=filler)
+    )
     exported = export_resident_entries(
         [source], ["big::work"], tmp_path / "exported"
     )
@@ -1288,31 +1345,34 @@ def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
     from compiler.scopes.resident_facts import ExportFacts
 
     source = tmp_path / "given.f90"
-    source.write_text("""module work
-real(8) :: a(10), b(10)
-contains
-subroutine touch_a()
-a(1) = 1
-end subroutine
-subroutine touch_b()
-b(1) = 1
-end subroutine
-subroutine apply(f)
-external :: f
-call f()
-end subroutine
-subroutine first()
-call apply(touch_a)
-end subroutine
-end module
-module driver
-use work, only: run => apply, touch_b
-contains
-subroutine s()
-call run(touch_b)
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module work
+            real(8) :: a(10), b(10)
+            contains
+            subroutine touch_a()
+            a(1) = 1
+            end subroutine
+            subroutine touch_b()
+            b(1) = 1
+            end subroutine
+            subroutine apply(f)
+            external :: f
+            call f()
+            end subroutine
+            subroutine first()
+            call apply(touch_a)
+            end subroutine
+            end module
+            module driver
+            use work, only: run => apply, touch_b
+            contains
+            subroutine s()
+            call run(touch_b)
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
 
     # The call under the name a USE gives the procedure hands it touch_b.

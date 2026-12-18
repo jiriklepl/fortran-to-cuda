@@ -17,22 +17,23 @@ from compiler.tests.resident_application_support import (
 )
 
 # Each point writes its cell from the cells of its neighbours.
-FILL = """module walls
-implicit none
-type point
-  integer :: xi, left, right
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = 0.5d0 * (v(points(i)%left) + v(points(i)%right))
-  end do
-end subroutine
-end module
-"""
+FILL = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, right
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = 0.5d0 * (v(points(i)%left) + v(points(i)%right))
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def prepare_source(tmp_path, source, *routines):
@@ -127,16 +128,17 @@ READ_PASS = """\
 """
 
 # The module around the two nests, in either order.
-PASSES = """module passes
-implicit none
-integer, allocatable :: cell(:)
-real(8), allocatable :: a(:), b(:), v(:)
-contains
-subroutine twopass()
-  integer :: i
-{nests}end subroutine
-end module
-"""
+PASSES = dedent("""\
+    module passes
+    implicit none
+    integer, allocatable :: cell(:)
+    real(8), allocatable :: a(:), b(:), v(:)
+    contains
+    subroutine twopass()
+      integer :: i
+    {nests}end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -167,25 +169,26 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
 
 # The first nest reads beside its writes; the second only reads, through other
 # index values.
-FILL_AND_READ = """module walls
-implicit none
-type point
-  integer :: xi, left, right
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left)
-  end do
-  do i = 1, size(points)
-    w(i) = v(points(i)%right)
-  end do
-end subroutine
-end module
-"""
+FILL_AND_READ = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, right
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left)
+      end do
+      do i = 1, size(points)
+        w(i) = v(points(i)%right)
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
@@ -214,28 +217,29 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
 
 
 # Each point writes its cell, and a helper writes another cell by Copy-back.
-PUT = """module walls
-implicit none
-type point
-  integer :: xi, yi
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-pure subroutine put(x, value)
-  real(8), intent(out) :: x
-  real(8), intent(in) :: value
-  x = value
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = 1.0d0
-    call put(v(points(i)%yi), dble(i))
-  end do
-end subroutine
-end module
-"""
+PUT = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yi
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    pure subroutine put(x, value)
+      real(8), intent(out) :: x
+      real(8), intent(in) :: value
+      x = value
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = 1.0d0
+        call put(v(points(i)%yi), dble(i))
+      end do
+    end subroutine
+    end module
+    """)
 
 
 # The same, in a nest of its own.
@@ -268,29 +272,30 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
 
 # Each point writes its cell, and a helper that takes the whole array writes
 # another cell.
-SCATTER = """module walls
-implicit none
-type point
-  integer :: xi, yi
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-pure subroutine scatter(f, k, value)
-  real(8), intent(inout) :: f(:)
-  integer, intent(in) :: k
-  real(8), intent(in) :: value
-  f(k) = value
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = 1.0d0
-    call scatter(v, points(i)%yi, dble(i))
-  end do
-end subroutine
-end module
-"""
+SCATTER = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yi
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    pure subroutine scatter(f, k, value)
+      real(8), intent(inout) :: f(:)
+      integer, intent(in) :: k
+      real(8), intent(in) :: value
+      f(k) = value
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = 1.0d0
+        call scatter(v, points(i)%yi, dble(i))
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_tuple_that_only_a_helper_writes_through_stays_unchecked(tmp_path):
@@ -303,26 +308,27 @@ def test_a_tuple_that_only_a_helper_writes_through_stays_unchecked(tmp_path):
 
 
 # A point without a neighbour on the left, which has 0 there, reads no cell.
-GUARDED = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%left > 0) then
-      v(points(i)%xi) = v(points(i)%left)
-    else
-      v(points(i)%xi) = 0
-    end if
-  end do
-end subroutine
-end module
-"""
+GUARDED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        if (points(i)%left > 0) then
+          v(points(i)%xi) = v(points(i)%left)
+        else
+          v(points(i)%xi) = 0
+        end if
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
@@ -334,29 +340,30 @@ def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
 
 # Each point writes its cell and reads another, through a value that the nest
 # changes before the read.
-CHANGING = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-pure subroutine shift(k)
-  integer, intent(inout) :: k
-  k = k + 3
-end subroutine
-pure integer function flag_of(i)
-  integer, intent(in) :: i
-  flag_of = points(i)%flag
-end function
-subroutine fill()
-  integer :: i, j, k
-  do i = 1, size(points)
-{body}  end do
-end subroutine
-end module
-"""
+CHANGING = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    pure subroutine shift(k)
+      integer, intent(inout) :: k
+      k = k + 3
+    end subroutine
+    pure integer function flag_of(i)
+      integer, intent(in) :: i
+      flag_of = points(i)%flag
+    end function
+    subroutine fill()
+      integer :: i, j, k
+      do i = 1, size(points)
+    {body}  end do
+    end subroutine
+    end module
+    """)
 
 # What the nest changes before the read, and how: then it reads 3 cells on from
 # left, where a check before the nest would not look.
@@ -427,21 +434,22 @@ def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
 
 # Each point sets a scalar that has the name of a field, and names a cell by
 # it.
-NAMESAKE = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine fill()
-  integer :: i, left, xi
-  do i = 1, size(points)
-{body}  end do
-end subroutine
-end module
-"""
+NAMESAKE = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine fill()
+      integer :: i, left, xi
+      do i = 1, size(points)
+    {body}  end do
+    end subroutine
+    end module
+    """)
 
 # The statements of the point, and a tuple of their check that names the field.
 NAMESAKES = {
@@ -480,24 +488,25 @@ def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
 
 # Each point halves its left into a scalar, and reads the cell that twice the
 # scalar names.
-HALVED = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-real(8), parameter :: half = 0.5d0
-contains
-subroutine fill()
-  integer :: i, k
-  do i = 1, size(points)
-    k = points(i)%left * half
-    v(points(i)%xi) = v(2 * k) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+HALVED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    real(8), parameter :: half = 0.5d0
+    contains
+    subroutine fill()
+      integer :: i, k
+      do i = 1, size(points)
+        k = points(i)%left * half
+        v(points(i)%xi) = v(2 * k) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
@@ -509,25 +518,26 @@ def test_a_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
 
 # Each point reads 3 cells on from its left, through a private array that it
 # sets.
-PRIVATE_INDEX = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine fill()
-  integer :: i
-  integer :: idx(1)
-  idx = 1
-  do i = 1, size(points)
-    idx(1) = points(i)%left + 3
-    v(points(i)%xi) = v(idx(1)) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+PRIVATE_INDEX = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine fill()
+      integer :: i
+      integer :: idx(1)
+      idx = 1
+      do i = 1, size(points)
+        idx(1) = points(i)%left + 3
+        v(points(i)%xi) = v(idx(1)) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_read_through_a_private_array_stays_on_the_host(tmp_path):
@@ -540,58 +550,60 @@ def test_a_read_through_a_private_array_stays_on_the_host(tmp_path):
 
 
 # Each point reads its left moved by an offset.
-OFFSET = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type config
-  integer :: off
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-integer, allocatable :: offs(:)
-{declaration}
-contains
-pure integer function offset_of(i)
-  integer, intent(in) :: i
-  offset_of = offs(i)
-end function
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left + {value}) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+OFFSET = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type config
+      integer :: off
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    integer, allocatable :: offs(:)
+    {declaration}
+    contains
+    pure integer function offset_of(i)
+      integer, intent(in) :: i
+      offset_of = offs(i)
+    end function
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left + {value}) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 # Each point writes as many cells after its own as a bound says, and reads as
 # many after its left.
-REACH = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-integer, allocatable :: steps(:), reaches(:)
-{declaration}
-contains
-pure integer function reach_of(i)
-  integer, intent(in) :: i
-  reach_of = reaches(i)
-end function
-subroutine fill()
-  integer :: i, j
-  do i = 1, size(points)
-    do j = 1, {value}
-      v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
-    end do
-  end do
-end subroutine
-end module
-"""
+REACH = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    integer, allocatable :: steps(:), reaches(:)
+    {declaration}
+    contains
+    pure integer function reach_of(i)
+      integer, intent(in) :: i
+      reach_of = reaches(i)
+    end function
+    subroutine fill()
+      integer :: i, j
+      do i = 1, size(points)
+        do j = 1, {value}
+          v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
+        end do
+      end do
+    end subroutine
+    end module
+    """)
 
 
 class Varied(NamedTuple):
@@ -667,26 +679,27 @@ UNKEYED_REACHES = {
 }
 
 # Each point reads its left where the flag that a value chooses is set.
-FLAGGED = """module walls
-implicit none
-type point
-  integer :: xi, left
-  integer :: flags(2)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-{declaration}
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%flags({value}) == 1) then
-      v(points(i)%xi) = v(points(i)%left) + 1.0d0
-    end if
-  end do
-end subroutine
-end module
-"""
+FLAGGED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+      integer :: flags(2)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    {declaration}
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        if (points(i)%flags({value}) == 1) then
+          v(points(i)%xi) = v(points(i)%left) + 1.0d0
+        end if
+      end do
+    end subroutine
+    end module
+    """)
 
 # Choices of the flag that the program makes 1, then 2, and that no check keys.
 UNKEYED_FLAGS = {
@@ -847,27 +860,28 @@ def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
 
 # Each point reads its left, and adds to its cell of another array where the
 # flag that a value chooses is set.
-BESIDE = """module walls
-implicit none
-type point
-  integer :: xi, left, wi
-  integer :: flags(2)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-{declaration}
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%flags({value}) == 1) then
-      w(points(i)%wi) = w(points(i)%wi) + 1.0d0
-    end if
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+BESIDE = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, wi
+      integer :: flags(2)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    {declaration}
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        if (points(i)%flags({value}) == 1) then
+          w(points(i)%wi) = w(points(i)%wi) + 1.0d0
+        end if
+        v(points(i)%xi) = v(points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 # What the check of the other array keys for each choice of ``KEYED_FLAGS``.
 KEYS_BESIDE = {
@@ -933,28 +947,29 @@ def test_a_write_beside_a_read_through_what_no_check_keys_stays_on_the_host(
 
 # Each point reads its left moved by an offset, a REAL that a BLOCK construct
 # declares under the name of an integer outside it.
-SHADOWED = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-integer, allocatable :: offs(:)
-real(8) :: moved
-{in_module}contains
-subroutine fill()
-  integer :: i
-{in_routine}  block
-    real(8) :: k
-    k = moved
-    do i = 1, size(points)
-      v(points(i)%xi) = v(points(i)%left + nint(k)) + 1.0d0
-    end do
-  end block
-end subroutine
-end module
-"""
+SHADOWED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    integer, allocatable :: offs(:)
+    real(8) :: moved
+    {in_module}contains
+    subroutine fill()
+      integer :: i
+    {in_routine}  block
+        real(8) :: k
+        k = moved
+        do i = 1, size(points)
+          v(points(i)%xi) = v(points(i)%left + nint(k)) + 1.0d0
+        end do
+      end block
+    end subroutine
+    end module
+    """)
 
 # Where the integer of the same name is declared.
 SHADOWS = {
@@ -980,49 +995,51 @@ def test_a_read_through_a_name_that_a_construct_declares_stays_on_the_host(
 
 
 # The first nest moves each read 3 cells on, and the second reads.
-CHANGED_BEFORE = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    points(i)%left = points(i)%left + 3
-  end do
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+CHANGED_BEFORE = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        points(i)%left = points(i)%left + 3
+      end do
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 # The same with the first nest in a routine of its own.
-CHANGED_ELSEWHERE = """module walls
-implicit none
-type point
-  integer :: xi, left, flag
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine shift()
-  integer :: i
-  do i = 1, size(points)
-    points(i)%left = points(i)%left + 3
-  end do
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+CHANGED_ELSEWHERE = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine shift()
+      integer :: i
+      do i = 1, size(points)
+        points(i)%left = points(i)%left + 3
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 
 # The first routine moves each read 3 cells on and the second reads, one or both
@@ -1182,26 +1199,27 @@ def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
 
 # The first routine gives each two points one cell of another array, and the
 # second adds to those cells beside its reads.
-PAIRED = """module walls
-implicit none
-integer, allocatable :: xis(:), lefts(:), cells(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine pair()
-  integer :: i
-  do i = 1, size(cells)
-    cells(i) = (i + 1) / 2 + 2
-  end do
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(xis)
-    w(cells(i)) = w(cells(i)) + 1.0d0
-    v(xis(i)) = v(lefts(i)) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+PAIRED = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: xis(:), lefts(:), cells(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine pair()
+      integer :: i
+      do i = 1, size(cells)
+        cells(i) = (i + 1) / 2 + 2
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(xis)
+        w(cells(i)) = w(cells(i)) + 1.0d0
+        v(xis(i)) = v(lefts(i)) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
@@ -1360,74 +1378,77 @@ INNER_BOUND = CHANGING.format(
 
 # Each point reads and writes the cells of the point that its count names, and
 # clears its count.
-PICKED = """module walls
-implicit none
-integer, allocatable :: cells(:), lefts(:), counts(:)
-real(8), allocatable :: v(:)
-contains
-subroutine fill()
-  integer :: i, j, k
-  do i = 1, size(counts)
-    k = counts(i)
-    counts(i) = 0
-    do j = 1, 2
-      v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
-    end do
-  end do
-end subroutine
-end module
-"""
+PICKED = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), counts(:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j, k
+      do i = 1, size(counts)
+        k = counts(i)
+        counts(i) = 0
+        do j = 1, 2
+          v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+        end do
+      end do
+    end subroutine
+    end module
+    """)
 
 
 # The same, with the scalar set by a routine that the outer loop calls.
-PICKED_BY_CALL = """module walls
-implicit none
-integer, allocatable :: cells(:), lefts(:), counts(:)
-real(8), allocatable :: v(:)
-integer :: k
-contains
-subroutine pick(i)
-  integer, intent(in) :: i
-  k = counts(i)
-end subroutine
-subroutine fill()
-  integer :: i, j
-  do i = 1, size(counts)
-    call pick(i)
-    do j = 1, 2
-      v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
-    end do
-  end do
-end subroutine
-end module
-"""
+PICKED_BY_CALL = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), counts(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine pick(i)
+      integer, intent(in) :: i
+      k = counts(i)
+    end subroutine
+    subroutine fill()
+      integer :: i, j
+      do i = 1, size(counts)
+        call pick(i)
+        do j = 1, 2
+          v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+        end do
+      end do
+    end subroutine
+    end module
+    """)
 
 # The host runs the steps: each notes its number and fills the cells.
-STEPPED = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-integer :: count, last
-contains
-subroutine note(step)
-  integer, intent(in) :: step
-  last = step
-end subroutine
-subroutine fill(steps)
-  integer, intent(in) :: steps
-  integer :: i, step
-  do step = 1, steps
-    call note(step)
-    do i = 1, {bound}
-      v(points(i)%xi) = v(points(i)%left) + 1.0d0
-    end do
-  end do
-end subroutine
-end module
-"""
+STEPPED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    integer :: count, last
+    contains
+    subroutine note(step)
+      integer, intent(in) :: step
+      last = step
+    end subroutine
+    subroutine fill(steps)
+      integer, intent(in) :: steps
+      integer :: i, step
+      do step = 1, steps
+        call note(step)
+        do i = 1, {bound}
+          v(points(i)%xi) = v(points(i)%left) + 1.0d0
+        end do
+      end do
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(

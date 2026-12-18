@@ -28,6 +28,7 @@ from compiler.frontend.syntax import (
     find_index_of,
     get_assignment_target,
     get_assignment_value,
+    get_designator,
     get_reference_name,
     kind_of,
     list_children,
@@ -1498,7 +1499,7 @@ def _find_callee(
     None where the statement calls through a component, or where its arguments
     do not decide one routine.
     """
-    if kind_of(call.items[0]) != "Name":
+    if kind_of(get_designator(call)) != "Name":
         return None
 
     try:

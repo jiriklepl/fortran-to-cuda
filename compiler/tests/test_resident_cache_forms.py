@@ -13,48 +13,49 @@ from compiler.resident.configure import serialize_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
-STRIPS = """module tiles
-implicit none
-integer :: strip = 5
-contains
-subroutine diff(v, u, n)
-integer, intent(in) :: n
-real(8), intent(in) :: u(-1:n+2)
-real(8), intent(inout) :: v(n)
-real(8) :: line(0:strip+1), wide(-1:strip+2), sq
-integer :: bi, i, li
-!$omp parallel private(bi, i, li, sq, line, wide)
-!$omp do schedule(runtime)
-do bi = 1, n, strip
-  do i = bi - 1, min(bi + strip - 1, n) + 1
-    li = i - bi + 1
-    sq = u(i) * u(i)
-    line(li) = sq + 1
-  end do
-  do i = bi, min(bi + strip - 1, n)
-    li = i - bi + 1
-    if (u(i) > 0) then
-      v(i) = v(i) + line(li + 1) - line(li - 1)
-    end if
-  end do
-end do
-!$omp end do
-!$omp do
-do bi = 1, n, strip
-  do i = bi - 2, min(bi + strip, n) + 1
-    li = i - bi + 1
-    wide(li) = u(i) + 0.5d0
-  end do
-  do i = bi, min(bi + strip - 1, n)
-    li = i - bi + 1
-    v(i) = v(i) * wide(li + 1) - wide(li - 2)
-  end do
-end do
-!$omp end do
-!$omp end parallel
-end subroutine
-end module
-"""
+STRIPS = dedent("""\
+    module tiles
+    implicit none
+    integer :: strip = 5
+    contains
+    subroutine diff(v, u, n)
+    integer, intent(in) :: n
+    real(8), intent(in) :: u(-1:n+2)
+    real(8), intent(inout) :: v(n)
+    real(8) :: line(0:strip+1), wide(-1:strip+2), sq
+    integer :: bi, i, li
+    !$omp parallel private(bi, i, li, sq, line, wide)
+    !$omp do schedule(runtime)
+    do bi = 1, n, strip
+      do i = bi - 1, min(bi + strip - 1, n) + 1
+        li = i - bi + 1
+        sq = u(i) * u(i)
+        line(li) = sq + 1
+      end do
+      do i = bi, min(bi + strip - 1, n)
+        li = i - bi + 1
+        if (u(i) > 0) then
+          v(i) = v(i) + line(li + 1) - line(li - 1)
+        end if
+      end do
+    end do
+    !$omp end do
+    !$omp do
+    do bi = 1, n, strip
+      do i = bi - 2, min(bi + strip, n) + 1
+        li = i - bi + 1
+        wide(li) = u(i) + 0.5d0
+      end do
+      do i = bi, min(bi + strip - 1, n)
+        li = i - bi + 1
+        v(i) = v(i) * wide(li + 1) - wide(li - 2)
+      end do
+    end do
+    !$omp end do
+    !$omp end parallel
+    end subroutine
+    end module
+    """)
 
 
 def serialize(text):
@@ -262,28 +263,29 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
     )
 
 
-DRIVER = """program check
-use tiles, only: diff, strip
-use joined, only: diff_joined => diff, strip_joined => strip
-implicit none
-integer, parameter :: n = 23
-real(8) :: u(-1:n+2), v(n), w(n)
-integer :: width
-call random_number(u)
-u = u - 0.3d0
-do width = -1, 9
-  if (width == 0) cycle
-  strip = width
-  strip_joined = width
-  call random_number(v)
-  w = v
-  call diff(v, u, n)
-  call diff_joined(w, u, n)
-  if (any(v /= w)) error stop 'differs'
-end do
-print *, 'same'
-end program
-"""
+DRIVER = dedent("""\
+    program check
+    use tiles, only: diff, strip
+    use joined, only: diff_joined => diff, strip_joined => strip
+    implicit none
+    integer, parameter :: n = 23
+    real(8) :: u(-1:n+2), v(n), w(n)
+    integer :: width
+    call random_number(u)
+    u = u - 0.3d0
+    do width = -1, 9
+      if (width == 0) cycle
+      strip = width
+      strip_joined = width
+      call random_number(v)
+      w = v
+      call diff(v, u, n)
+      call diff_joined(w, u, n)
+      if (any(v /= w)) error stop 'differs'
+    end do
+    print *, 'same'
+    end program
+    """)
 
 
 def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):

@@ -5,6 +5,7 @@ each over all iterations.
 """
 
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -291,63 +292,65 @@ def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
         )
 
 
-PRODUCTS = """module products
-implicit none
-real(8), allocatable :: a(:, :), x(:), y(:), tmp(:), r(:), s(:), q(:)
-contains
-subroutine atax()
-integer :: i, j
-do i = 1, size(y)
-  y(i) = 0
-end do
-do i = 1, size(tmp)
-  tmp(i) = 0
-  do j = 1, size(y)
-    tmp(i) = tmp(i) + a(j, i) * x(j)
-  end do
-  do j = 1, size(y)
-    y(j) = y(j) + a(j, i) * tmp(i)
-  end do
-end do
-end subroutine
-subroutine bicg()
-integer :: i, j
-do i = 1, size(s)
-  s(i) = 0
-end do
-do i = 1, size(q)
-  q(i) = 0
-  do j = 1, size(s)
-    s(j) = s(j) + r(i) * a(j, i)
-    q(i) = q(i) + a(j, i) * x(j)
-  end do
-end do
-end subroutine
-end module
-"""
+PRODUCTS = dedent("""\
+    module products
+    implicit none
+    real(8), allocatable :: a(:, :), x(:), y(:), tmp(:), r(:), s(:), q(:)
+    contains
+    subroutine atax()
+    integer :: i, j
+    do i = 1, size(y)
+      y(i) = 0
+    end do
+    do i = 1, size(tmp)
+      tmp(i) = 0
+      do j = 1, size(y)
+        tmp(i) = tmp(i) + a(j, i) * x(j)
+      end do
+      do j = 1, size(y)
+        y(j) = y(j) + a(j, i) * tmp(i)
+      end do
+    end do
+    end subroutine
+    subroutine bicg()
+    integer :: i, j
+    do i = 1, size(s)
+      s(i) = 0
+    end do
+    do i = 1, size(q)
+      q(i) = 0
+      do j = 1, size(s)
+        s(j) = s(j) + r(i) * a(j, i)
+        q(i) = q(i) + a(j, i) * x(j)
+      end do
+    end do
+    end subroutine
+    end module
+    """)
 
-PRODUCTS_MAIN = """program main
-use products
-implicit none
-integer :: i, j
-allocate(a(37, 53), x(37), y(37), tmp(53), r(53), s(37), q(53))
-do i = 1, 53
-  do j = 1, 37
-    a(j, i) = sin(0.1d0 * j + 0.37d0 * i)
-  end do
-  r(i) = cos(0.2d0 * i)
-end do
-do j = 1, 37
-  x(j) = 1d0 / j
-end do
-!$fort enter
-call atax()
-call bicg()
-!$fort leave
-print '(es25.17)', sum(y), sum(tmp), sum(s), sum(q)
-!$fort close
-end program
-"""
+PRODUCTS_MAIN = dedent("""\
+    program main
+    use products
+    implicit none
+    integer :: i, j
+    allocate(a(37, 53), x(37), y(37), tmp(53), r(53), s(37), q(53))
+    do i = 1, 53
+      do j = 1, 37
+        a(j, i) = sin(0.1d0 * j + 0.37d0 * i)
+      end do
+      r(i) = cos(0.2d0 * i)
+    end do
+    do j = 1, 37
+      x(j) = 1d0 / j
+    end do
+    !$fort enter
+    call atax()
+    call bicg()
+    !$fort leave
+    print '(es25.17)', sum(y), sum(tmp), sum(s), sum(q)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda

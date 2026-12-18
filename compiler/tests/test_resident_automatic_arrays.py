@@ -5,6 +5,7 @@ to the next.
 
 import re
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -13,23 +14,24 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.resident_application_support import require_fortran
 
-COLUMNS = """module columns
-implicit none
-integer, parameter :: levels = 8
-contains
-{prefix}subroutine diffuse(u, dz, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: u(0:n+1)
-real(8), intent(in) :: dz(0:n+1)
-{declared}
-integer :: k
-az = 1 / dz
-do k = 1, n  {marker}
-  u(k) = u(k) + az(k) * (u(k+1) - 2 * u(k) + u(k-1))
-end do
-end subroutine
-end module
-"""
+COLUMNS = dedent("""\
+    module columns
+    implicit none
+    integer, parameter :: levels = 8
+    contains
+    {prefix}subroutine diffuse(u, dz, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: u(0:n+1)
+    real(8), intent(in) :: dz(0:n+1)
+    {declared}
+    integer :: k
+    az = 1 / dz
+    do k = 1, n  {marker}
+      u(k) = u(k) + az(k) * (u(k+1) - 2 * u(k) + u(k-1))
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def write_columns(declared="real(8) :: az(0:n+1)", *, prefix="", marker=""):
@@ -112,10 +114,11 @@ def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
 
 
 # Another module's `n` is a constant; that of `diffuse` is its dummy argument.
-SIZES = """module sizes
-integer, parameter :: n = 8
-end module
-"""
+SIZES = dedent("""\
+    module sizes
+    integer, parameter :: n = 8
+    end module
+    """)
 
 
 def test_a_bound_names_a_constant_only_where_the_routine_sees_one():
@@ -137,71 +140,72 @@ def test_a_procedure_that_is_not_selected_keeps_its_arrays():
 # A limited advection step: an automatic array, a function that is left an
 # optional argument out of, a minimum of three values and a default LOGICAL
 # mask.
-TRANSPORT = """module transport
-implicit none
-logical, allocatable :: open_face(:,:)
-real(8), allocatable :: slope(:,:)
-contains
-subroutine advect(s2, s, u, dz)
-real(8), contiguous, intent(inout) :: s2(-1:,-1:)
-real(8), contiguous, intent(in) :: s(-1:,-1:), u(-1:,-1:), dz(0:)
-real(8) :: az(0:ubound(dz, 1))
-real(8) :: sl, sr, flux
-integer :: i, k, n, m
-n = ubound(s, 1) - 2
-m = ubound(s, 2) - 2
-az = 1 / dz
-if (.not. allocated(slope)) allocate(slope(0:n, m))
-do k = 1, m
-do i = 0, n
-if (u(i,k) > 0) then
-sr = s(i+1,k) - s(i,k)
-sl = s(i,k) - s(i-1,k)
-else
-sr = s(i,k) - s(i+1,k)
-sl = s(i+1,k) - s(i+2,k)
-end if
-slope(i,k) = limited(sl, sr)
-end do
-end do
-do k = 1, m
-do i = 0, n
-if (open_face(i,k)) then
-if (u(i,k) > 0) then
-flux = u(i,k) * (s(i,k) + slope(i,k) / 2)
-else
-flux = u(i,k) * (s(i+1,k) + slope(i,k) / 2)
-end if
-s2(i,k) = s2(i,k) - az(k) * flux
-s2(i+1,k) = s2(i+1,k) + az(k) * flux
-end if
-end do
-end do
-end subroutine
-subroutine take(s, s2)
-real(8), contiguous, intent(inout) :: s(-1:,-1:)
-real(8), contiguous, intent(in) :: s2(-1:,-1:)
-integer :: i, k
-do k = lbound(s, 2), ubound(s, 2)
-do i = lbound(s, 1), ubound(s, 1)
-s(i,k) = s(i,k) + 0.1d0 * s2(i,k)
-end do
-end do
-end subroutine
-pure real(8) function limited(sl, sr, delta) result(res)
-real(8), intent(in) :: sl, sr
-real(8), intent(in), optional :: delta
-real(8) :: d
-d = 2
-if (present(delta)) d = delta
-if (sl * sr > 0) then
-res = sign(min(2 * abs(sr), d * abs(sl), (abs(sl) + 2 * abs(sr)) / 3), sl)
-else
-res = 0
-end if
-end function
-end module
-"""
+TRANSPORT = dedent("""\
+    module transport
+    implicit none
+    logical, allocatable :: open_face(:,:)
+    real(8), allocatable :: slope(:,:)
+    contains
+    subroutine advect(s2, s, u, dz)
+    real(8), contiguous, intent(inout) :: s2(-1:,-1:)
+    real(8), contiguous, intent(in) :: s(-1:,-1:), u(-1:,-1:), dz(0:)
+    real(8) :: az(0:ubound(dz, 1))
+    real(8) :: sl, sr, flux
+    integer :: i, k, n, m
+    n = ubound(s, 1) - 2
+    m = ubound(s, 2) - 2
+    az = 1 / dz
+    if (.not. allocated(slope)) allocate(slope(0:n, m))
+    do k = 1, m
+    do i = 0, n
+    if (u(i,k) > 0) then
+    sr = s(i+1,k) - s(i,k)
+    sl = s(i,k) - s(i-1,k)
+    else
+    sr = s(i,k) - s(i+1,k)
+    sl = s(i+1,k) - s(i+2,k)
+    end if
+    slope(i,k) = limited(sl, sr)
+    end do
+    end do
+    do k = 1, m
+    do i = 0, n
+    if (open_face(i,k)) then
+    if (u(i,k) > 0) then
+    flux = u(i,k) * (s(i,k) + slope(i,k) / 2)
+    else
+    flux = u(i,k) * (s(i+1,k) + slope(i,k) / 2)
+    end if
+    s2(i,k) = s2(i,k) - az(k) * flux
+    s2(i+1,k) = s2(i+1,k) + az(k) * flux
+    end if
+    end do
+    end do
+    end subroutine
+    subroutine take(s, s2)
+    real(8), contiguous, intent(inout) :: s(-1:,-1:)
+    real(8), contiguous, intent(in) :: s2(-1:,-1:)
+    integer :: i, k
+    do k = lbound(s, 2), ubound(s, 2)
+    do i = lbound(s, 1), ubound(s, 1)
+    s(i,k) = s(i,k) + 0.1d0 * s2(i,k)
+    end do
+    end do
+    end subroutine
+    pure real(8) function limited(sl, sr, delta) result(res)
+    real(8), intent(in) :: sl, sr
+    real(8), intent(in), optional :: delta
+    real(8) :: d
+    d = 2
+    if (present(delta)) d = delta
+    if (sl * sr > 0) then
+    res = sign(min(2 * abs(sr), d * abs(sl), (abs(sl) + 2 * abs(sr)) / 3), sl)
+    else
+    res = 0
+    end if
+    end function
+    end module
+    """)
 
 
 def prepare_transport(directory, fortran):
@@ -267,25 +271,26 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
 
 
 def test_a_function_result_stays_and_a_product_in_a_bound_is_no_assumed_size():
-    source = """module m
-contains
-function f(a, n) result(r)
-integer :: n, i
-real :: a(n), r(n)
-do i = 1, n
-  r(i) = a(i)
-end do
-end function
-subroutine s(a, n)
-integer :: n, i
-real :: a(n), w(2*n), v(1:2*n)
-do i = 1, n
-  w(i) = a(i)
-  v(i) = a(i)
-end do
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module m
+        contains
+        function f(a, n) result(r)
+        integer :: n, i
+        real :: a(n), r(n)
+        do i = 1, n
+          r(i) = a(i)
+        end do
+        end function
+        subroutine s(a, n)
+        integer :: n, i
+        real :: a(n), w(2*n), v(1:2*n)
+        do i = 1, n
+          w(i) = a(i)
+          v(i) = a(i)
+        end do
+        end subroutine
+        end module
+        """)
     text, records = keep_automatic_arrays(source, ["m::f", "m::s"])
 
     # The result is the caller's; w(2*n) is as automatic as v(1:2*n).
@@ -298,29 +303,30 @@ end module
 
 # A profile that the procedure fills and only a loop of its internal procedure
 # reads.
-STAGES = """module stages
-implicit none
-contains
-subroutine stage(u, v, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: u(n), v(n)
-real(8) :: g(n), w(n)
-g = 1
-call advance(u)
-g = 2
-call advance(v)
-contains
-subroutine advance(x)
-real(8), intent(inout) :: x(:)
-real(8) :: w(3)
-integer :: k
-do k = 1, size(x)
-  x(k) = x(k) - g(k) + w(1)
-end do
-end subroutine
-end subroutine
-end module
-"""
+STAGES = dedent("""\
+    module stages
+    implicit none
+    contains
+    subroutine stage(u, v, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: u(n), v(n)
+    real(8) :: g(n), w(n)
+    g = 1
+    call advance(u)
+    g = 2
+    call advance(v)
+    contains
+    subroutine advance(x)
+    real(8), intent(inout) :: x(:)
+    real(8) :: w(3)
+    integer :: k
+    do k = 1, size(x)
+      x(k) = x(k) - g(k) + w(1)
+    end do
+    end subroutine
+    end subroutine
+    end module
+    """)
 
 
 def test_an_array_that_only_a_loop_of_an_internal_procedure_uses_is_kept_too():

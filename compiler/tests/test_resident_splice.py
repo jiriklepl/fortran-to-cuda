@@ -11,12 +11,13 @@ from compiler.resident.storage import make_arrays_addressable
 from compiler.scopes.resident_splice import splice_resident_entries
 from compiler.tests.resident_application_support import require_fortran
 
-SOURCE = """subroutine update(u, mask, n)
-  u=1
-  mask=0
-  n=n+1
-end subroutine
-"""
+SOURCE = dedent("""\
+    subroutine update(u, mask, n)
+      u=1
+      mask=0
+      n=n+1
+    end subroutine
+    """)
 
 
 def make_package(tmp_path, *, rejected=()):
@@ -303,24 +304,25 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
 
 
 def test_bindable_arrays_get_target_and_everything_else_is_left_alone():
-    text = """module fields
-  real(8), allocatable :: u(:,:,:)
-  real(8), dimension(4) :: weights
-  integer :: count
-  real(8), parameter :: table(2) = [1.0d0, 2.0d0]
-  real(8), pointer :: view(:)
-  type box
-    real(8) :: corners(8)
-  end type
-contains
-  subroutine step(a, n)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: n
-    real(8) :: local(3)
-    real(8), allocatable :: work(:)
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module fields
+          real(8), allocatable :: u(:,:,:)
+          real(8), dimension(4) :: weights
+          integer :: count
+          real(8), parameter :: table(2) = [1.0d0, 2.0d0]
+          real(8), pointer :: view(:)
+          type box
+            real(8) :: corners(8)
+          end type
+        contains
+          subroutine step(a, n)
+            real(8), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real(8) :: local(3)
+            real(8), allocatable :: work(:)
+          end subroutine
+        end module
+        """)
     changed = make_arrays_addressable(text)
     for declared in (
         "REAL(KIND = 8), ALLOCATABLE, TARGET :: u(:, :, :)",
@@ -341,54 +343,56 @@ end module
     assert make_arrays_addressable(changed) == changed
 
 
-INTERFACES = """module solver
-  real(8), allocatable :: residual(:)
-  abstract interface
-    subroutine boundary(a)
-      real(8), intent(inout) :: a(:)
-    end subroutine
-  end interface
-  interface
-    subroutine library(a, n) bind(C)
-      integer, intent(in) :: n
-      real(8), intent(inout) :: a(n)
-    end subroutine
-  end interface
-contains
-  subroutine relax(a, bound, finish)
-    real(8), intent(inout) :: a(:)
-    procedure(boundary) :: bound
-    interface
-      subroutine finish(a)
+INTERFACES = dedent("""\
+    module solver
+      real(8), allocatable :: residual(:)
+      abstract interface
+        subroutine boundary(a)
+          real(8), intent(inout) :: a(:)
+        end subroutine
+      end interface
+      interface
+        subroutine library(a, n) bind(C)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+        end subroutine
+      end interface
+    contains
+      subroutine relax(a, bound, finish)
         real(8), intent(inout) :: a(:)
+        procedure(boundary) :: bound
+        interface
+          subroutine finish(a)
+            real(8), intent(inout) :: a(:)
+          end subroutine
+        end interface
+        call bound(a)
+        call finish(a)
+        call library(a, size(a))
       end subroutine
-    end interface
-    call bound(a)
-    call finish(a)
-    call library(a, size(a))
-  end subroutine
-end module
-"""
+    end module
+    """)
 
-CONFORMING = """module walls
-  use solver, only: relax
-  real(8), allocatable :: heights(:)
-contains
-  subroutine no_slip(a)
-    real(8), intent(inout) :: a(:)
-    a(1) = 0
-  end subroutine
-  subroutine step(a)
-    real(8), intent(inout) :: a(:)
-    call relax(a, no_slip, mirrored)
-  contains
-    subroutine mirrored(a)
-      real(8), intent(inout) :: a(:)
-      a(size(a)) = a(1)
-    end subroutine
-  end subroutine
-end module
-"""
+CONFORMING = dedent("""\
+    module walls
+      use solver, only: relax
+      real(8), allocatable :: heights(:)
+    contains
+      subroutine no_slip(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = 0
+      end subroutine
+      subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        call relax(a, no_slip, mirrored)
+      contains
+        subroutine mirrored(a)
+          real(8), intent(inout) :: a(:)
+          a(size(a)) = a(1)
+        end subroutine
+      end subroutine
+    end module
+    """)
 
 
 def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
@@ -436,19 +440,22 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
     from compiler.resident.project import ResidentProject, Selection, prepare
 
     source = tmp_path / "m.f90"
-    source.write_text(f"""module m
-implicit none
-contains
-subroutine s(a, n)
-integer :: n, i
-real :: a(10)
-do i = 1, 10
-  a(i) = a(i) + 1
-end do
-{line}
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            implicit none
+            contains
+            subroutine s(a, n)
+            integer :: n, i
+            real :: a(10)
+            do i = 1, 10
+              a(i) = a(i) + 1
+            end do
+            {line}
+            end subroutine
+            end module
+            """).format(line=line)
+    )
     prepare(
         ResidentProject((source,), Selection(("m::s",))),
         tmp_path / "prepared",

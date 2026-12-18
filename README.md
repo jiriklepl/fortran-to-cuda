@@ -13,7 +13,8 @@ python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
 Two git hooks check the code.
-The pre-commit hook runs `ruff` (the formatter and linter) and a check of `GLOSSARY.md`.
+The pre-commit hook runs `ruff` (the formatter and linter) and checks `GLOSSARY.md`.
+It also checks staged Python files under `compiler/` for new violations of [coding standards](CODING_STANDARDS.md).
 The pre-push hook runs the tests.
 Activate both
 ```bash
@@ -27,21 +28,27 @@ git commit --no-verify
 git push --no-verify
 ```
 The pre-push hook tests the commit of each ref you push, not your working folder, which you can keep editing while it runs.
-It skips the tests when a push changes no file they check.
+It skips the tests when a push changes no file they check, and runs only the tests of `scripts/` when a push changes nothing else they check.
+It writes what it prints to `pre-push.log` in the git folder too; follow a running push with
+```bash
+tail -f "$(git rev-parse --git-path pre-push.log)"
+```
 It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
 GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 
-To invoke the linter, the formatter and the glossary check manually use
+Run the pre-commit checks together with `scripts/pre-commit` or separately with
 ```bash
 python -m ruff check .
 python -m ruff format --check .
 python scripts/check_glossary.py GLOSSARY.md
+python scripts/check_standards.py
 ```
 
 To find the pyright errors that your change adds to the compiler, compare the working folder with a base revision, such as `main` or a commit id:
 ```bash
 python scripts/check_pyright.py main
 ```
+It compares with the commit where your branch left the base, so commits added to the base since then do not count.
 It checks the modules under `compiler/` that differ from the base, and the modules that import them.
 It reports each error that the base does not have in the same module; errors the base already has pass, wherever they moved.
 It exits with 1 when it finds a new error, and with 2 when it cannot compare, such as when the base is not fetched or pyright is missing.

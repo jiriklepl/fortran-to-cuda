@@ -56,7 +56,9 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_alone,
     walk_ancestors,
@@ -866,11 +868,8 @@ def _read_arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
     keyword that is not among ``keywords``, an argument given twice, or a
     positional argument that has no place.
     """
-    given = (
-        getattr(call.items[1], "items", ()) if call.items[1] is not None else ()
-    )
     found: dict[str, Base] = {}
-    for index, item in enumerate(given):
+    for index, item in enumerate(list_actual_arguments(call)):
         if kind_of(item) == "Actual_Arg_Spec":
             keyword, value = str(item.items[0]).lower(), item.items[1]
         elif index < len(keywords) and not found.keys() - set(keywords[:index]):
@@ -1376,9 +1375,9 @@ def _write_reduction(
 
     In a nest, where that cannot be, it stays as it is.
     """
-    function = str(call.items[0]).lower()
+    function = get_reference_name(call)
     keywords = _REDUCTIONS[function]
-    given = list_children(call.items[1])
+    given = list_actual_arguments(call)
     if (
         keywords[1] == "dim"
         and len(given) > 1

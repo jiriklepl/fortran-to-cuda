@@ -6,6 +6,7 @@ the device runs both.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -16,48 +17,50 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-MASKED = """module masked
-implicit none
-real(8), allocatable :: q(:,:,:)
-integer, allocatable :: kind_of_cell(:,:,:)
-real(8) :: reference = 0.25d0
-contains
-subroutine step()
-integer :: i, j, k
-do k = 1, size(q, 3)
-  do j = 1, size(q, 2)
-    do i = 1, size(q, 1)
-      q(i, j, k) = 0.5d0 * q(i, j, k) + 1
+MASKED = dedent("""\
+    module masked
+    implicit none
+    real(8), allocatable :: q(:,:,:)
+    integer, allocatable :: kind_of_cell(:,:,:)
+    real(8) :: reference = 0.25d0
+    contains
+    subroutine step()
+    integer :: i, j, k
+    do k = 1, size(q, 3)
+      do j = 1, size(q, 2)
+        do i = 1, size(q, 1)
+          q(i, j, k) = 0.5d0 * q(i, j, k) + 1
+        end do
+      end do
     end do
-  end do
-end do
-where (kind_of_cell(1:4, :, :) > 0) q(1:4, :, :) = reference
-end subroutine
-end module
-"""
+    where (kind_of_cell(1:4, :, :) > 0) q(1:4, :, :) = reference
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use masked
-implicit none
-integer :: i, j, k, n
-allocate(q(6, 5, 4), kind_of_cell(6, 5, 4))
-do k = 1, 4
-  do j = 1, 5
-    do i = 1, 6
-      q(i, j, k) = sin(0.1d0 * (i + 7 * j + 31 * k))
-      kind_of_cell(i, j, k) = mod(i + j + k, 3)
+MAIN = dedent("""\
+    program main
+    use masked
+    implicit none
+    integer :: i, j, k, n
+    allocate(q(6, 5, 4), kind_of_cell(6, 5, 4))
+    do k = 1, 4
+      do j = 1, 5
+        do i = 1, 6
+          q(i, j, k) = sin(0.1d0 * (i + 7 * j + 31 * k))
+          kind_of_cell(i, j, k) = mod(i + j + k, 3)
+        end do
+      end do
     end do
-  end do
-end do
-!$fort enter
-do n = 1, 3
-  call step()
-end do
-!$fort leave
-print '(es25.17)', sum(q)
-!$fort close
-end program
-"""
+    !$fort enter
+    do n = 1, 3
+      call step()
+    end do
+    !$fort leave
+    print '(es25.17)', sum(q)
+    !$fort close
+    end program
+    """)
 
 
 def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
@@ -130,23 +133,24 @@ def test_a_where_statement_runs_on_the_device(tmp_path):
     )
 
 
-BLOCKS = """module blocks
-implicit none
-real(8), allocatable :: a(:), b(:)
-contains
-subroutine smooth()
-block
-  integer :: i, n
-  real(8) :: t
-  do i = 2, size(a) - 1
-    t = a(i - 1) + a(i + 1)
-    n = 2
-    b(i) = t / n
-  end do
-end block
-end subroutine
-end module
-"""
+BLOCKS = dedent("""\
+    module blocks
+    implicit none
+    real(8), allocatable :: a(:), b(:)
+    contains
+    subroutine smooth()
+    block
+      integer :: i, n
+      real(8) :: t
+      do i = 2, size(a) - 1
+        t = a(i - 1) + a(i + 1)
+        n = 2
+        b(i) = t / n
+      end do
+    end block
+    end subroutine
+    end module
+    """)
 
 
 def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
@@ -168,22 +172,23 @@ def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
     ) == (1, [])
 
 
-BLOCKS_MAIN = """program main
-use blocks
-implicit none
-integer :: i
-allocate(a(50), b(50))
-do i = 1, 50
-  a(i) = cos(0.3d0 * i)
-end do
-b = 0
-!$fort enter
-call smooth()
-!$fort leave
-print '(es25.17)', sum(b)
-!$fort close
-end program
-"""
+BLOCKS_MAIN = dedent("""\
+    program main
+    use blocks
+    implicit none
+    integer :: i
+    allocate(a(50), b(50))
+    do i = 1, 50
+      a(i) = cos(0.3d0 * i)
+    end do
+    b = 0
+    !$fort enter
+    call smooth()
+    !$fort leave
+    print '(es25.17)', sum(b)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda
