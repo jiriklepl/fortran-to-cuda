@@ -1328,46 +1328,43 @@ end function
 """
 
 # A routine that returns early, so that the helpers pass writes it anew and
-# parses it without its module.
+# parses it without its module, and calls a function in `{reference}`.
 TWICE = """subroutine twice(y)
 real(8), intent(inout) :: y
 if (y < 0) return
-y = scale(y)
+y = {reference}
 end subroutine
 """
 
 
-def _write_scaling_module(statement: str, before: str, after: str) -> str:
+def _write_scaling_module(
+    statement: str,
+    before: str,
+    after: str,
+    *,
+    specification: str = "implicit none\n",
+    arguments: str = "a",
+    declarations: str = "",
+) -> str:
     """
     Write a module whose routine `step` runs `statement` for each element of
     `a`, with the routines `before` and `after` around `step`.
+
+    `specification` is what the module declares, IMPLICIT NONE by default.
+    `arguments` are the dummy arguments of `step`, and `declarations` declares
+    those but `a`.
     """
     return f"""module scaling
-implicit none
-contains
-{before}subroutine step(a)
+{specification}contains
+{before}subroutine step({arguments})
 real(8), intent(inout) :: a(:)
-integer :: i
+{declarations}integer :: i
 do i = 1, size(a)
   {statement}
 end do
 end subroutine
 {after}end module
 """
-
-
-def _add_input_arrays(text: str, names: list[str]) -> str:
-    """
-    Give the routine `step` of a module that `_write_scaling_module` writes
-    the INTENT(IN) array dummy arguments `names`.
-    """
-    declared = ", ".join(f"{name}(:)" for name in names)
-    return text.replace(
-        "subroutine step(a)", f"subroutine step(a, {', '.join(names)})"
-    ).replace(
-        "real(8), intent(inout) :: a(:)\n",
-        f"real(8), intent(inout) :: a(:)\nreal(8), intent(in) :: {declared}\n",
-    )
 
 
 def _prepare_scaling_module(
@@ -1386,13 +1383,27 @@ def _prepare_scaling_module(
     )
 
 
+def _read_selection(result: PreparedProject) -> tuple[int, list[str]]:
+    """
+    Read how many Entries a preparation made, and why it rejected each nest it
+    rejected.
+    """
+    selection = result["selection"]
+    return selection["entries"], [
+        nest["reason"] for nest in selection["rejected"]
+    ]
+
+
 @pytest.mark.parametrize(
     ("statement", "before", "after"),
     [
         pytest.param("a(i) = scale(a(i))", "", SCALE, id="after"),
         pytest.param("a(i) = scale(a(i))", SCALE, "", id="before"),
         pytest.param(
-            "call twice(a(i))", "", SCALE + TWICE, id="through_rewritten_helper"
+            "call twice(a(i))",
+            "",
+            SCALE + TWICE.format(reference="scale(y)"),
+            id="through_rewritten_helper",
         ),
     ],
 )
@@ -1401,10 +1412,7 @@ def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
 ):
     text = _write_scaling_module(statement, before, after)
     result = _prepare_scaling_module(text, tmp_path)
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
 
     # The entry has the function's statement.
     assert "= 2 * x" in read_entry_source(result["entries"][0])
@@ -1425,7 +1433,7 @@ end function
         pytest.param("a(i) = scale(a(i), 2)", SCALE_TWO, id="direct"),
         pytest.param(
             "call twice(a(i))",
-            SCALE_TWO + TWICE.replace("scale(y)", "scale(y, 2)"),
+            SCALE_TWO + TWICE.format(reference="scale(y, 2)"),
             id="through_rewritten_helper",
         ),
     ],
@@ -1435,10 +1443,7 @@ def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
 ):
     text = _write_scaling_module(statement, "", after)
     result = _prepare_scaling_module(text, tmp_path)
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
 
     # The entry has the function's statement.
     assert "= n * x" in read_entry_source(result["entries"][0])
@@ -1460,7 +1465,7 @@ end function
         pytest.param("a(i) = subtract(a(i), 1d0)", SUBTRACT, id="real_literal"),
         pytest.param(
             "call twice(a(i))",
-            SUBTRACT + TWICE.replace("scale(y)", "subtract(y=1d0, x=y)"),
+            SUBTRACT + TWICE.format(reference="subtract(y=1d0, x=y)"),
             id="through_rewritten_helper",
         ),
     ],
@@ -1470,10 +1475,7 @@ def test_function_read_as_structure_constructor_is_inlined(
 ):
     text = _write_scaling_module(statement, "", after)
     result = _prepare_scaling_module(text, tmp_path)
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
 
     # The entry has the function's statement.
     assert "= x - y" in read_entry_source(result["entries"][0])
@@ -1481,15 +1483,15 @@ def test_function_read_as_structure_constructor_is_inlined(
 
 def test_keyword_named_like_named_constant_stays_keyword(tmp_path):
     text = _write_scaling_module(
-        "a(i) = subtract(a(i), y=y)", "", SUBTRACT
-    ).replace(
-        "implicit none\n", "implicit none\nreal(8), parameter :: y = 1d0\n"
+        "a(i) = subtract(a(i), y=y)",
+        "",
+        SUBTRACT,
+        specification="""implicit none
+real(8), parameter :: y = 1d0
+""",
     )
     result = _prepare_scaling_module(text, tmp_path)
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
 
 
 # A function that changes its argument, and `h`, which hands it a module
@@ -1511,13 +1513,20 @@ def test_helper_changing_module_variable_through_function_is_rejected(
     argument, tmp_path
 ):
     text = _write_scaling_module(
-        "a(i) = h(a(i))", "", BUMP.format(argument=argument)
-    ).replace("implicit none\n", "implicit none\nreal(8) :: g = 0d0\n")
+        "a(i) = h(a(i))",
+        "",
+        BUMP.format(argument=argument),
+        specification="""implicit none
+real(8) :: g = 0d0
+""",
+    )
     result = _prepare_scaling_module(text, tmp_path)
-    assert result["selection"]["entries"] == 0
-    assert result["selection"]["rejected"][0]["reason"] == (
-        "inline numerical helper changes or keeps more than its own arguments"
-        " and locals"
+    assert _read_selection(result) == (
+        0,
+        [
+            "inline numerical helper changes or keeps more than its own"
+            " arguments and locals"
+        ],
     )
 
 
@@ -1533,16 +1542,19 @@ end function
 
 @pytest.mark.parametrize("argument", ["i", "k=i"])
 def test_size_of_dummy_handed_other_array_is_rejected(argument, tmp_path):
-    text = _add_input_arrays(
-        _write_scaling_module(
-            f"a(i) = total(b, {argument}) + arr(i)", "", TOTAL
-        ),
-        ["arr", "b"],
+    text = _write_scaling_module(
+        f"a(i) = total(b, {argument}) + arr(i)",
+        "",
+        TOTAL,
+        arguments="a, arr, b",
+        declarations="real(8), intent(in) :: arr(:), b(:)\n",
     )
     result = _prepare_scaling_module(text, tmp_path)
-    assert result["selection"]["entries"] == 0
-    assert result["selection"]["rejected"][0]["reason"] == (
-        "inline array inquiry of a helper's dummy needs the array of that name"
+    assert _read_selection(result) == (
+        0,
+        [
+            "inline array inquiry of a helper's dummy needs the array of that name"
+        ],
     )
 
 
@@ -1565,17 +1577,15 @@ end function
     "reference", ["first(arr, k + 1)", "first(v=arr, k=k + 1)"]
 )
 def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
-    text = _add_input_arrays(
-        _write_scaling_module(
-            "a(i) = shifted(b, i - 1)", "", SHIFTED.format(reference=reference)
-        ),
-        ["b"],
+    text = _write_scaling_module(
+        "a(i) = shifted(b, i - 1)",
+        "",
+        SHIFTED.format(reference=reference),
+        arguments="a, b",
+        declarations="real(8), intent(in) :: b(:)\n",
     )
     result = _prepare_scaling_module(text, tmp_path)
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
 
 
 def test_function_of_used_module_referenced_with_keywords_is_inlined(
@@ -1587,13 +1597,15 @@ contains
 {SUBTRACT}end module
 """)
     text = _write_scaling_module(
-        "a(i) = subtract(y=1d0, x=a(i))", "", ""
-    ).replace("implicit none\n", "use library\nimplicit none\n")
+        "a(i) = subtract(y=1d0, x=a(i))",
+        "",
+        "",
+        specification="""use library
+implicit none
+""",
+    )
     result = _prepare_scaling_module(text, tmp_path, (library,))
-    assert (
-        result["selection"]["entries"],
-        result["selection"]["rejected"],
-    ) == (1, [])
+    assert _read_selection(result) == (1, [])
     assert "= x - y" in read_entry_source(result["entries"][0])
 
 
