@@ -755,6 +755,51 @@ def test_namelist_read_of_group_sources_do_not_show_is_refused():
         specialize_step(source)
 
 
+def test_namelist_read_of_used_group_changing_renamed_variable_is_refused(
+    tmp_path,
+):
+    source = """module settings
+  implicit none
+  integer :: mode = 1
+  namelist /inputs/ mode
+end module
+module config
+  use settings, only: inputs, chosen => mode
+  implicit none
+contains
+  subroutine step(v)
+    integer, intent(out) :: v
+    character(len=64) :: buf
+    buf = '&inputs mode=2 /'
+    read (buf, nml=inputs)
+    if (chosen == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer :: v
+  call step(v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("chosen == 1",),
+            collect_integer_constants([source]),
+        )
+
+
 def test_associate_name_of_select_type_changing_tested_variable_is_refused(
     tmp_path,
 ):
