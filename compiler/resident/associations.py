@@ -32,14 +32,14 @@ construct whose body includes a file stays: the statements of the file are
 not read. A name with subscripts in a selector is an element only where the
 innermost scope that names it, in this source or in the project's others,
 makes it an array (see ``_Scopes``) and each of its subscripts is a scalar
-that the scopes show (see ``_Scopes.is_scalar``): an array ``idx`` makes
-``a(idx)`` a section. Any other name may be a function, which each use of
-the associate name would call again, and so may the name of an intrinsic
-function where a scope names it. A construct with another selector (a
+that the scopes show (see ``_Scopes.is_scalar``): a whole **Index array**
+``idx`` makes ``a(idx)`` a section. Any other name may be a function, which
+each use of the associate name would call again, and so may the name of an
+intrinsic function where a scope names it. A construct with another selector (a
 section, an expression, a name that may be a function) stays as it is, and
-evaluates its selector once, where it begins. The routines that the selected ones call get the same rewrite of
-every construct, in a loop or not (``write_out_association``, see
-``compiler.resident.helpers``).
+evaluates its selector once, where it begins. The routines that the
+selected ones call get the same rewrite of every construct, in a loop or not
+(``write_out_association``, see ``compiler.resident.helpers``).
 
 In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
@@ -802,8 +802,8 @@ class _Scopes:
         It is a name, an element, or a path of components through elements:
         each part but the last selects a scalar (see ``selects_scalar``). So
         ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
-        ``a(1:n)``, ``a(idx)`` for an array ``idx``, ``points%x`` for an array
-        ``points``, and ``a + 1`` are none.
+        ``a(1:n)``, ``a(idx)`` for an **Index array** ``idx``, the **Element
+        field** ``points%x``, and ``a + 1`` are none.
         """
         kind = kind_of(selector)
         if kind == "Name":
@@ -904,7 +904,8 @@ class _Scopes:
         Each part with subscripts is an element of an array at scalar
         subscripts, and each other part is no array:
         ``j``, ``idx(1)`` and ``points(j)%i`` select scalars where ``j`` and
-        the component ``i`` are scalars, and ``points%i`` selects none.
+        the component ``i`` are scalars, and the **Element field**
+        ``points%i`` selects none.
         A name whose type the sources do not show selects none, and an
         associate name selects a scalar where its selector is one.
         """

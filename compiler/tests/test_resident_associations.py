@@ -2252,8 +2252,8 @@ end module
     ]
 
 
-# ``pts%i`` is an array: ``p(i)`` written out would be ``pts%i(i)``, the
-# element of a scalar component.
+# ``pts%i`` is an **Element field**: ``p(i)`` written out would be
+# ``pts%i(i)``, the element of a scalar component.
 def test_construct_whose_selector_goes_through_whole_array_stays(
     tmp_path: Path,
 ):
