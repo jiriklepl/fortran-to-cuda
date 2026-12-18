@@ -1013,7 +1013,7 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         [],
     )
     entry = Path(prepared["sources"][0]["resident"]).read_text()
-    assert "fort_seen_1((points(i)%xi))" in entry.replace(" ", "")
+    assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
 FUNCTIONS = """module slopes

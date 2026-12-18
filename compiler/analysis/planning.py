@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from itertools import count
+from typing import NamedTuple
 
 from compiler.driver.options import (
     DEFAULT_OPTIONS,
@@ -30,6 +31,7 @@ from compiler.ir import (
     Statement,
     Symbol,
     block_writes,
+    list_referenced_symbols,
 )
 
 from .dependence import (
@@ -129,6 +131,24 @@ class ProofCache:
         return answer
 
 
+class _PathState(NamedTuple):
+    """
+    What the statements before a block leave an entry able to test at its
+    start.
+
+    A condition of a region is tested there under the IF statements on the way
+    to the region (see ``EntryCondition`` in the emission).
+    """
+
+    # The symbols that the statements before the block change.
+    changed: frozenset[Symbol]
+
+    # Why the entry cannot evaluate the condition of an IF on the way at its
+    # start, such as "the IF at f.f90:9 reads 'k', which may change before it".
+    # None where it can evaluate that of each.
+    untestable: str | None = None
+
+
 def build_execution_plan(
     function: FunctionIR,
     *,
@@ -205,6 +225,7 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         continuation: Block,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block]:
         """
         Build the plan of the block.
@@ -212,8 +233,13 @@ def _plan(
         Returns the plan, and the block with the loops split that are split;
         the block itself where none is. ``continuation`` holds the statements
         that run after the block.
+
+        A region that is independent only under a condition is refused where
+        ``path`` says that the entry cannot evaluate an IF around it at its
+        start.
         """
         environment, defined = dict(environment), set(defined)
+        changed = set(path.changed)
         steps, host = (
             list[HostBlock | ParallelRegion | ConditionalRegion](),
             list[Assignment](),
@@ -240,6 +266,7 @@ def _plan(
                             else make_snapshot(symbol)
                         )
                     defined.add(symbol)
+                changed.add(statement.target.symbol)
                 host.append(statement)
                 statements.append(statement)
                 continue
@@ -249,11 +276,16 @@ def _plan(
                 (*block.statements[index + 1 :], *continuation.statements)
             )
             if isinstance(statement, If):
+                inner = _PathState(
+                    frozenset(changed),
+                    path.untestable
+                    or _explain_untestable_condition(statement, changed),
+                )
                 then_plan, then_body = build(
-                    statement.then_body, environment, defined, later
+                    statement.then_body, environment, defined, later, inner
                 )
                 else_plan, else_body = build(
-                    statement.else_body, environment, defined, later
+                    statement.else_body, environment, defined, later, inner
                 )
                 reads, writes = collect_array_effects(Block((statement,)))
                 steps.append(
@@ -291,9 +323,23 @@ def _plan(
                         checked_reads=checked_reads,
                         promises=promises,
                     )
+                    if region.assumptions and path.untestable is not None:
+                        raise ParallelizationError(
+                            "Cannot parallelize: the nest is independent only "
+                            "under a condition, which the entry would test at "
+                            "its start, where it cannot evaluate the IF "
+                            f"statements around the nest: {path.untestable}",
+                            statement.location,
+                        )
                 except ParallelizationError:
                     split = (
-                        _split(statement, environment, defined, later)
+                        _split(
+                            statement,
+                            environment,
+                            defined,
+                            later,
+                            _PathState(frozenset(changed), path.untestable),
+                        )
                         if distribute
                         else None
                     )
@@ -311,6 +357,7 @@ def _plan(
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
 
+            changed |= written
             for symbol in written:
                 environment.pop(symbol, None)
                 if (
@@ -337,12 +384,14 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         later: Block,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block] | None:
         """
         Split the loop into loops that are regions.
 
         Returns their plan and the loops. Returns None where ``distribute_loop``
-        allows no split or one of the loops is no region.
+        allows no split or one of the loops is no region. ``path`` is that of
+        the loop, as ``build`` takes it.
         """
         loops = distribute_loop(
             loop,
@@ -359,7 +408,7 @@ def _plan(
         place = len(reports)
 
         try:
-            plan, block = build(Block(loops), environment, defined, later)
+            plan, block = build(Block(loops), environment, defined, later, path)
         except ParallelizationError:
             return None
 
@@ -370,11 +419,39 @@ def _plan(
         )
         return plan, block
 
-    plan, body = build(function.body, environment, defined, Block(()))
+    plan, body = build(
+        function.body, environment, defined, Block(()), _PathState(frozenset())
+    )
     rewritten = (
         function if body is function.body else replace(function, body=body)
     )
     return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
+
+
+def _explain_untestable_condition(
+    branch: If, changed: AbstractSet[Symbol]
+) -> str | None:
+    """
+    Say why an entry cannot evaluate the condition of the IF at its start.
+
+    It can where the condition reads only scalar Dummy arguments that no
+    statement before the IF changes: their values at the start are those that
+    the IF reads. ``changed`` are the symbols that the statements before the IF
+    change. Returns None where the entry can.
+
+    For `if (k > 0)` after `k = n - 1` at f.f90:9: "the IF at f.f90:9 reads
+    'k', which may change before it".
+    """
+    for symbol in sorted(
+        list_referenced_symbols(branch.condition), key=lambda s: s.id
+    ):
+        if symbol.rank:
+            return (
+                f"the IF at {branch.location} reads the array '{symbol.name}'"
+            )
+        if not symbol.parameter or symbol in changed:
+            return f"the IF at {branch.location} reads '{symbol.name}', which may change before it"
+    return None
 
 
 def _describe_interchange(region: ParallelRegion) -> str:

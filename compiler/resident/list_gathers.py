@@ -384,7 +384,7 @@ def gather_lists(
 
     lines = rewrite.lines
     scopes = {scope.qualified: scope for scope in list_procedures(rewrite.tree)}
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     numbers = Numbered(Prefix.GATHER)
     records: list[GatherRecord] = []
     for scope, execution in rewrite.list_procedures():

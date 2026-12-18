@@ -8,9 +8,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .integers import INTEGER_MAX, evaluate_integer
+from .integers import INTEGER_MAX, evaluate_integer, make_integer
 from .kinds import DEFAULT_KIND, KIND_OF, REAL_OF_KIND, REAL_TYPES
-from .nodes import CompilationError, Expr, Literal, ScalarType, SourceLocation
+from .nodes import (
+    CompilationError,
+    Expr,
+    IntrinsicCall,
+    Literal,
+    ScalarType,
+    SourceLocation,
+)
 
 
 @dataclass(frozen=True)
@@ -275,3 +282,23 @@ def evaluate_model_inquiry(
         ),
     }
     return Literal(repr(values[name]), dtype)
+
+
+def make_conversion(
+    expression: Expr, source: ScalarType, dtype: ScalarType
+) -> Expr:
+    """
+    Make the conversion of a number of the type ``source`` to ``dtype``, as an
+    assignment to a variable of that type converts it.
+
+    To an INTEGER, ``x * half`` becomes ``int(x * half)``, and to a REAL(4),
+    ``i + 1`` becomes ``real(i + 1, 4)``. A number of the type ``dtype`` stays
+    as it is.
+    """
+    if source is dtype:
+        return expression
+    if dtype is ScalarType.INTEGER:
+        return IntrinsicCall("int", (expression,), dtype)
+    return IntrinsicCall(
+        "real", (expression, make_integer(KIND_OF[dtype])), dtype
+    )

@@ -953,7 +953,7 @@ def forward_scratch_arrays(
         return text, []
 
     modules, lines, changes = (
-        Modules(text, sources),
+        Modules.read(text, sources),
         rewrite.lines,
         rewrite.edits,
     )
@@ -1330,7 +1330,7 @@ def join_strips(
     if rewrite is None:
         return text, []
 
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     records: list[StripRecord] = []
     for scope, execution in rewrite.list_procedures():
         found, noted = _join(

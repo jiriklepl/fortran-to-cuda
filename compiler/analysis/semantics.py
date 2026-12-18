@@ -38,7 +38,7 @@ from compiler.ir.nodes import (
     UNARY_OPERATORS,
 )
 
-from .effects import collect_header_reads
+from .effects import collect_header_reads, has_iteration
 
 
 def check_expression_type(
@@ -278,19 +278,7 @@ def validate_block(
                 active | {statement.iterator},
             )
             defined.add(statement.iterator)
-            lower, upper = (
-                evaluate_integer(statement.lower),
-                evaluate_integer(statement.upper),
-            )
-            if (
-                lower is not None
-                and upper is not None
-                and stride is not None
-                and (
-                    (stride > 0 and lower <= upper)
-                    or (stride < 0 and lower >= upper)
-                )
-            ):
+            if has_iteration(statement):
                 defined.update(body_defined)
         else:
             raise CompilationError("unsupported IR statement")

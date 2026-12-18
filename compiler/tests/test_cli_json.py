@@ -157,6 +157,18 @@ endif
             "conflicts",
             ("--common-header", "shared_entry.cu"),
         ),
+        (
+            "advance",
+            dedent("""\
+                b(1,1)=1.0_8
+                if(b(1,1)>0.0_8) then
+                do i=1,3
+                a(i+n,1)=a(i,1)
+                enddo
+                endif"""),
+            "reads the array 'b'",
+            (),
+        ),
     ],
 )
 def test_json_rejection_does_not_publish_or_replace_outputs(

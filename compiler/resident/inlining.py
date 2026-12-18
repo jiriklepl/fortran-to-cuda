@@ -1052,7 +1052,7 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     procedures = {
         scope.qualified: scope for scope in list_procedures(rewrite.tree)
     }
