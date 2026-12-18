@@ -80,13 +80,16 @@ def find_launching_procedures(
     return set(compute_closure(holders, lambda name: callers.get(name, ())))
 
 
-def _find_threaded_statements(execution: Base) -> tuple[set[int], bool]:
+def _find_threaded_statements(
+    execution: Base | None,
+) -> tuple[set[int], bool]:
     """
     Find the statements that stand in a routine's OpenMP parallel constructs.
 
     Returns them by identity, and whether the routine has an OpenMP directive
     outside of the constructs: such a routine is made to be called by the
-    threads of a construct elsewhere.
+    threads of a construct elsewhere. A routine without statements has
+    ``execution`` None.
     """
     inside: set[int] = set()
     orphaned = False
