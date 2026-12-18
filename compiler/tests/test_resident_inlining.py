@@ -615,8 +615,10 @@ def test_helper_name_caller_scopes_name_keeps_call(names, reason):
         # A module that no source holds may bring any name, but a type spec
         # without a selector takes none from the callee's scopes.
         ("use omp_lib", "real"),
-        # KIND= and LEN= in a selector are keywords, no names.
+        # KIND= and LEN= in a selector are keywords, no names, as are those
+        # of the arguments of a function there.
         ("integer :: kind, len", "real(kind=rk)"),
+        ("integer :: p", "real(kind=selected_real_kind(p=15))"),
     ],
 )
 def test_keywords_of_helper_type_specs_keep_call_inlined(

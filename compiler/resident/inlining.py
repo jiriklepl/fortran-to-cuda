@@ -333,13 +333,14 @@ def _list_selector_names(type_spec: str) -> list[str]:
     """
     List the lower-case names in what a type spec selects, its kind, length or
     derived type: ``["rk"]`` for ``real(kind=rk)``, none for ``INTEGER``.
+
+    A keyword is no name: ``real(kind=selected_real_kind(p=15))`` gives
+    ``["selected_real_kind"]``.
     """
     _type, _, selector = type_spec.partition("(")
     return [
         name.lower()
-        for name in _BOUND_NAME.findall(
-            re.sub(r"(?i)\b(kind|len)\s*=", "", selector)
-        )
+        for name in _BOUND_NAME.findall(re.sub(r"\b\w+\s*=(?!=)", "", selector))
     ]
 
 
