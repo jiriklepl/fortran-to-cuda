@@ -291,7 +291,7 @@ contains
 end module
 """
 
-CALLER_USE_MAIN = """program main
+RUN_V_MAIN = """program main
   use config, only: run
   integer :: v(1)
   v = 0
@@ -443,7 +443,7 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
     [
         (
             CALLER_USE,
-            CALLER_USE_MAIN,
+            RUN_V_MAIN,
             "the caller brings flag from unrelated",
             ["2"],
         ),
@@ -461,13 +461,13 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
         ),
         (
             FUNCTION_USE,
-            CALLER_USE_MAIN,
+            RUN_V_MAIN,
             "the caller brings size from unrelated",
             ["1"],
         ),
         (
             KIND_USE,
-            CALLER_USE_MAIN,
+            RUN_V_MAIN,
             "the caller brings rk from unrelated",
             ["1024"],
         ),
@@ -591,7 +591,7 @@ def test_keywords_of_helper_type_specs_keep_call_inlined(
     assert records[0].get("inlined")
 
 
-CONSTANTS = """module consts
+CONSTS_MODULE = """module consts
   integer, parameter :: flag = 2
 end module
 """
@@ -618,9 +618,9 @@ end module
 @pytest.mark.parametrize("use", ["use consts, only: flag", "use consts"])
 def test_helper_name_that_caller_brings_from_same_module_is_inlined(use):
     source = SHARED_USE.replace("use consts, only: flag", use)
-    constants = collect_integer_constants([CONSTANTS, source])
+    constants = collect_integer_constants([CONSTS_MODULE, source])
     text, records = inline_calls(
-        source, ["config::run"], ["config::step"], constants, [CONSTANTS]
+        source, ["config::run"], ["config::step"], constants, [CONSTS_MODULE]
     )
     assert records[0].get("inlined")
     assert "    if (m == flag) v(1) = flag\n" in text
@@ -673,12 +673,13 @@ end program
 """
 
 
-def test_local_assigned_value_of_another_type_keeps_its_assignment(tmp_path):
+def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
     fortran = require_fortran()
     paths = []
     for name, text in (("kinds.f90", KINDS), ("config.f90", CONVERTING)):
         paths.append(tmp_path / name)
         paths[-1].write_text(text)
+
     prepared = prepare(
         ResidentProject(
             sources=tuple(paths),
@@ -688,9 +689,11 @@ def test_local_assigned_value_of_another_type_keeps_its_assignment(tmp_path):
         fortran=fortran,
     )
     assert [record.get("inlined") for record in prepared["inlined"]] == [True]
+
     (rewritten,) = (tmp_path / "prepared/rewritten").glob("*config.f90")
     text = rewritten.read_text()
     assert "fort_inl1_last = k\n" in text
+
     assert run_before_and_after(
         tmp_path, KINDS + CONVERTING, CONVERTING_MAIN, KINDS + text
     ) == [["4.0", "4.0"], ["4.0", "4.0"]]

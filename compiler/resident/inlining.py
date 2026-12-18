@@ -559,7 +559,7 @@ def _resubscript(
 
 def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
     """
-    Check whether assigning ``value`` to an integer local of type ``dtype``
+    Tell whether assigning ``value`` to an integer local of type ``dtype``
     leaves it as it is.
 
     It does when ``value`` is integer literals and scalars of the local's own
