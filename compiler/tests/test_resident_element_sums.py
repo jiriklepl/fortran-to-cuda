@@ -223,8 +223,8 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     # each plane's partial sums.
     for region, shape in enumerate(
         [
-            "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1",
-            "1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1",
+            "2 mapped loops, parallel legality PROVEN\n  sequential loops: 1",
+            "1 mapped loops, parallel legality PROVEN\n  sequential loops: 1",
         ]
     ):
         assert f"region {region}: {shape}" in plan

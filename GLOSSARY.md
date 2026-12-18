@@ -201,7 +201,7 @@ _Avoid_: fission
 Running loops of a nest outside loops that enclose them in the source, such as `do i` outside `do j` where the source
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
-_Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+_Avoid_: axis order (the order in which the schedule runs the **Mapped loops** of a **Nest** over the GPU's threads)
 
 ## Index arrays
 

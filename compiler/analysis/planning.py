@@ -507,10 +507,10 @@ def format_plan(plan: ExecutionPlan) -> str:
             )
         elif isinstance(step, ParallelRegion):
             lines.append(
-                f"region {step.id}: {len(step.loops)} mapped dimensions, parallel legality PROVEN"
+                f"region {step.id}: {len(step.loops)} mapped loops, parallel legality PROVEN"
             )
             lines.append(
-                f"  retained sequential loops: {len(tuple(walk_loops(step.body)))}"
+                f"  sequential loops: {len(tuple(walk_loops(step.body)))}"
             )
             lines.append(
                 f"  dependence model: {'conservative' if step.report.conservative else 'exact'}"

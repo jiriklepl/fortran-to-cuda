@@ -83,7 +83,7 @@ def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
     (plan,) = read_execution_plans(result)
-    assert "1 mapped dimensions" in plan
+    assert "1 mapped loops" in plan
     assert (
         "independence: promised by the OpenMP directive of the loop at" in plan
     )
@@ -222,7 +222,7 @@ def test_the_promise_covers_the_loops_the_directive_covers(
         tmp_path, ROWS.format(collapse=collapse), "rows::add"
     )
     (plan,) = read_execution_plans(result)
-    assert f"{mapped} mapped dimensions" in plan
+    assert f"{mapped} mapped loops" in plan
     assert "independence: promised by the OpenMP directive" in plan
 
 

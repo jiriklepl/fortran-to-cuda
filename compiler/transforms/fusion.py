@@ -394,7 +394,7 @@ def optimize_function(
                 continue
 
             # Reusing the first nest's induction identities must not capture
-            # a private scalar or retained serial induction in the second body.
+            # a private scalar or sequential loop variable in the second body.
             if {loop.iterator for loop in left.loops} & set(
                 right.private_symbols
             ):

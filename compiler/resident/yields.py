@@ -34,8 +34,7 @@ class Yield(TypedDict):
     # Loop nests that stay on the host, by routine.
     host: dict[str, int]
 
-    # Loops that entries run one iteration after another, inside the loops they
-    # run at once, by routine.
+    # Sequential loops of entries, by routine.
     sequential: dict[str, int]
 
     # Host statements that take arrays from the device where they run, by
@@ -173,8 +172,8 @@ def compare(
     Compare a yield with the one ``before`` it.
 
     Returns what it has worse and what it has better, each as sentences.
-    Worse is a routine with more loop nests on the host, more loops that entries
-    run one iteration after another or more host statements that take arrays
+    Worse is a routine with more loop nests on the host, more sequential loops
+    or more host statements that take arrays
     from the device, end the stay on it or bring every value back, each counted
     by routine. How many nests entries cover is not compared: a nest that moves
     to another routine is lost only if it ends up on the host or behind a host

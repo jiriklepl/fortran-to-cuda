@@ -1151,7 +1151,7 @@ def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
     assert summary.get("descended", []) == []
     (plan,) = read_execution_plans(prepared)
     assert (
-        "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 2 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
     call = text[: text.index("call resident_require(fort_device_run(")]
@@ -1191,8 +1191,7 @@ def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
         for item in summary.get("descended", [])
     ] == [(11, 24), (18, 24)]
     assert [
-        "retained sequential loops: 1" in plan
-        for plan in read_execution_plans(prepared)
+        "sequential loops: 1" in plan for plan in read_execution_plans(prepared)
     ] == [True, False]
 
     sweep = text[text.index("do step = 2, steps") :]
@@ -1473,7 +1472,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         [],
     )
     assert (
-        "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 1 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
 
@@ -1491,7 +1490,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         len(summary.get("descended", [])),
     ) == (1, 1, 0)
     assert (
-        "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 1 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
 
@@ -2854,7 +2853,7 @@ end module
 
     (plan,) = read_execution_plans(result)
     assert (
-        "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0\n"
+        "region 0: 2 mapped loops, parallel legality PROVEN\n  sequential loops: 0\n"
         in plan
     )
 

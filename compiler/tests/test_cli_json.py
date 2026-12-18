@@ -132,7 +132,7 @@ endif
     assert result.returncode == 0, result.stderr
     assert report["parallel_regions"] == 2
     assert "host conditional" in report["execution_plan"]
-    assert "retained sequential loops: 1" in report["execution_plan"]
+    assert "sequential loops: 1" in report["execution_plan"]
     assert len(report["scoped"]["region_execution"]) == 2
 
 

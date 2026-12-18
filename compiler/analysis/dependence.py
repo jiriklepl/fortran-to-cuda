@@ -753,7 +753,7 @@ def _build_scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     Raises ParallelizationError where one is, and CompilationError where the
-    body assigns the variable of a parallel loop.
+    body assigns the variable of a mapped loop.
     """
     loops, body = effects.split_mapped_prefix(loop)
     if depth < len(loops):
@@ -946,7 +946,8 @@ class _Scalars:
 
         Returns it as a new record: this one stays as it is.
 
-        Scalar recurrences are serial within one parallel iteration, but their
+        Scalar recurrences run sequentially within one mapped iteration, but
+        their
         values cannot be modeled as one affine substitution reused for every
         iteration of the loop.
         """
@@ -1215,7 +1216,7 @@ class _EventModel:
         """
         Name the next axis and state the loop's bounds on it.
 
-        A bound of a parallel loop that is not affine is a parameter: it is
+        A bound of a mapped loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
         iteration that reads nothing the iteration computes.
 

@@ -28,8 +28,7 @@ def make_package(*entries):
     Each of `entries` is a procedure and the number of nests of its entry,
     such as `("m::step", 2)`.
     """
-    # An entry of the walls runs one loop inside its parallel ones, in each of
-    # two regions.
+    # An entry of the walls runs one sequential loop, in each of two regions.
     return {
         "entries": [
             {

@@ -197,7 +197,7 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
     # The terms are added by a thread for each line of each plane, where it was
     # one for each plane.
     assert any(
-        "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "2 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
         for plan in plans
     )

@@ -209,7 +209,7 @@ directory.
 Shared numerical entry ABI version 2 accepts scalar pointers through its C
 interface, with matching Fortran reference arguments. Binding those references
 does not read their values. A scalar used only behind a conditional or possibly
-empty retained loop keeps that worker native, preserving the original protection
+empty sequential loop keeps that worker native, preserving the original protection
 before CUDA would capture its value. Other safe workers in the same entry can
 still execute on the GPU. Public `region_execution` metadata explains each such
 choice; the common memory runtime remains ABI version 1.
@@ -1283,11 +1283,11 @@ end module example
   perfect prefix whose iterations are independent, wherever they stand in it:
   all of them in most nests. Assignments, the other loops of the prefix and
   remaining inner loops execute in their original order within each parallel
-  iteration. Bounds may depend on outer indices in retained loops.
+  iteration. Bounds may depend on outer indices in sequential loops.
   Fusion retains the ordered body of each original mapped iteration.
 - Host scalar and array element assignments before, between, or after nests.
   Private temporaries must be defined before each read in the mapped iteration
-  and unused after the region. Retained sequential loops may carry a scalar
+  and unused after the region. Sequential loops may carry a scalar
   initialized within that iteration; their final induction values are available
   within the iteration too.
 - Grouped arithmetic `+`, `-`, `*`, `/`, unary signs, integer/real literals,
@@ -1480,8 +1480,8 @@ multidimensional read/write access maps, and the original lexical schedule. It
 composes access maps to find ordered read-after-write (RAW), write-after-read
 (WAR), and write-after-write (WAW) conflicts. Every conflicting pair must have
 identical **mapped iteration coordinates**, including every dimension assigned
-to CUDA threads. Ordered same-cell updates and recurrences inside retained
-sequential loops are accepted within one mapped iteration. Conflicts between
+to CUDA threads. Ordered same-cell updates and recurrences inside sequential
+loops are accepted within one mapped iteration. Conflicts between
 mapped iterations are rejected.
 
 A perfect rectangular prefix maps all its loops where that leaves no conflict
@@ -1507,7 +1507,7 @@ diagnostics label the dependence model conservative. A conservative conflict
 witness shows why independence could not be proved, rather than promising a
 collision for every caller's runtime data.
 Branch-free affine models remain exact; proofs do not split paths by predicates.
-`--verbose` also displays exact/conservative modeling and retained loop counts.
+`--verbose` also displays exact/conservative modeling and sequential loop counts.
 Unfused regions execute in original order, honoring cross-region dependencies.
 
 Distinct array arguments must not overlap whenever either is written. The
@@ -1580,7 +1580,7 @@ can use wide `i` and `i-1` subscripts, while `i+1` retains source arithmetic.
 Each complete subscript is selected independently, including nested array
 accesses. Shared C++/CUDA rendering consumes the plan and preserves scalar
 INTEGER arithmetic, the ABI, `SIZE` conversions, and integer array-load values.
-Loop-bound snapshots, retained-loop headers, and host statements remain
+Loop-bound snapshots, sequential-loop headers, and host statements remain
 unchanged. Source-order bound evaluation and empty-loop
 suppression are preserved. No array bounds checks are introduced.
 
