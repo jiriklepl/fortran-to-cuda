@@ -285,8 +285,8 @@ class EntryKey(NamedTuple):
     would have it.
     """
 
-    # The **Routine key** of the **Selected routine** that the **Entry nests**
-    # stand in, as ``module::name``, such as ``flow::outer::scale``.
+    # The **Routine key** of the **Routine** whose **Nests** the **Entry**
+    # covers, as ``module::name``, such as ``flow::outer::scale``.
     routine: str
 
     # The first and the last line of each of the **Entry nests**.

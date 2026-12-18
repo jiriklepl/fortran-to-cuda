@@ -1890,7 +1890,7 @@ def check_inputs(
             or hashlib.sha256(source.read_bytes()).hexdigest() != spec.sha256
         ):
             raise ValueError(
-                f"Input {name} must be the archive with sha256 {spec.sha256}: {source}"
+                f"Input {name} must be {_describe_input(spec)}: {source}"
             )
 
         sources[name] = source
