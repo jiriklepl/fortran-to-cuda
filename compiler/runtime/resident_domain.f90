@@ -30,8 +30,6 @@ module fort_resident_domain
 
   type :: registered_storage
     integer(c_int64_t) :: identity=0, handle=0
-    ! The domain's stamp when host code last got the array to change it.
-    integer(c_int64_t) :: touched=0
     integer(c_int) :: element_type=0
     integer(c_size_t) :: element_bytes=0
     integer(c_size_t), allocatable :: extents(:)
@@ -78,11 +76,12 @@ module fort_resident_domain
   type :: resident_domain
     integer(c_int64_t) :: domain=0, context=0, generation=0
     ! Advances whenever host code may have changed bound values: at every
-    ! publication and host access. A caller that checked something about index
-    ! values can keep its answer while generation and stamp are unchanged, or
-    ! while generation and what changed says of the arrays it read are (the
-    ! stamp of the last publication or of their last host access).
-    integer(c_int64_t) :: stamp=0, published=0
+    ! publication and host access.
+    ! A caller that checked something about index values can keep its answer
+    ! while generation and stamp are unchanged.
+    ! It can also keep it while generation is unchanged and so is the write
+    ! version of the arrays it read, which the function ``written`` gives.
+    integer(c_int64_t) :: stamp=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
     integer, private :: outer_threads=0
@@ -124,7 +123,7 @@ module fort_resident_domain
     procedure :: held
     procedure :: kept
     procedure :: observe
-    procedure :: changed
+    procedure :: written
     procedure :: host_takes
     procedure :: host_objects
     procedure :: release
@@ -916,34 +915,17 @@ contains
     handle=item%handle
   end function
 
-  ! Host code may change the array from the stamp at hand on. A field copy is kept storage as well (bind_field).
-  subroutine touch(self, handle)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: handle
-    integer :: place
-    if (.not. allocated(self%storage)) return
-    place=findloc(self%handles,handle,1)
-    if (place > 0) self%storage(place)%touched=self%stamp
-  end subroutine
-
-  ! The stamp at which host code may last have changed the values of these
-  ! arrays: that of the last publication, or of the last host access to one of
-  ! them. An array the domain does not know may have changed at any time.
-  function changed(self, handles) result(latest)
+  ! The latest write version of the arrays of these handles, which name storage the domain keeps.
+  ! It is the same twice only where the runtime accepted no write to them between, by host code, by queued
+  ! or launched work, or through its device access.
+  ! A publication unregisters them, and their next binding has new handles.
+  function written(self, handles) result(latest)
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: handles(:)
     integer(c_int64_t) :: latest
-    integer :: k, place
-    latest=self%published
-    do k=1,size(handles)
-      place=0
-      if (allocated(self%storage)) place=findloc(self%handles,handles(k),1)
-      if (place == 0) then
-        latest=self%stamp
-        return
-      endif
-      latest=max(latest,self%storage(place)%touched)
-    enddo
+    integer(c_int64_t), allocatable, target :: asked(:)
+    asked=handles
+    call resident_require(fort_scope_write_version_v1(self%context,c_loc(asked),size(asked,kind=c_size_t),latest))
   end function
 
   ! Host statements are about to read and change these arrays anywhere: their
@@ -976,7 +958,6 @@ contains
     if (size(bound)==0) return
     allocate(bindings(size(bound)))
     do i=1,size(bound)
-      call touch(self,bound(i))
       bindings(i)%buffer=bound(i)
       bindings(i)%access%flags=ior(FORT_SCOPE_READ_ALL,FORT_SCOPE_WRITE_ALL)
     enddo
@@ -1298,7 +1279,6 @@ contains
     integer :: i
     if (.not. allocated(self%storage)) return
     self%stamp=self%stamp+1
-    self%published=self%stamp
     handles=pack(self%storage%handle,.not. self%storage%persistent)
     call self%observe(handles)
     do i=1,size(handles)

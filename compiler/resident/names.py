@@ -104,6 +104,22 @@ ELEMENTAL = frozenset(
     }
 )
 
+# The fparser classes of the operations that combine their operands element by
+# element: of scalars they give a scalar.
+ELEMENTWISE_OPERATIONS = frozenset(
+    {
+        "Level_2_Expr",
+        "Level_2_Unary_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Parenthesis",
+        "Level_4_Expr",
+        "And_Operand",
+        "Or_Operand",
+        "Equiv_Operand",
+    }
+)
+
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
 
@@ -437,9 +453,8 @@ class Modules:
     what it means.
     """
 
-    def __init__(self, own: str, others: Sequence[str]):
-        # The source at hand and the others: each holds modules of its own.
-        self.resolver = Resolver.read((own, *others))
+    def __init__(self, resolver: Resolver):
+        self.resolver = resolver
 
         # What each scope declares and brings.
         self._scopes = NodeCache(
@@ -451,6 +466,14 @@ class Modules:
         # operator, assignment or finalization a routine.
         self._redefining: dict[int, bool] = {}
         self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
+
+    @classmethod
+    def read(cls, own: str, others: Sequence[str]) -> Modules:
+        """
+        Make the reader of the modules that the source at hand, ``own``, and
+        the project's others hold.
+        """
+        return cls(Resolver.read((own, *others)))
 
     def find_module(self, module: str) -> Base | None:
         """
@@ -774,6 +797,47 @@ class Names:
             for name in names
             if self.find_module_variable(name) == variable
         )
+
+    def list_namelist_objects(
+        self, group: str, block: Base | None = None
+    ) -> frozenset[str] | None:
+        """
+        List the names by which the routine sees the objects of the namelist
+        group ``group``: ``k`` after ``namelist /grp/ k``.
+
+        The group is what ``block``, a BLOCK construct of the routine, makes
+        ``group``, or, where it is None, what the routine's scopes make it.
+        A group of the routine, of a host or of the module the routine is
+        written in gives the names that its scope gives the objects: where the
+        routine declares one anew, it sees another variable by that name.
+        A group that a USE statement brings gives the names by which the
+        routine sees the module's variables (see ``list_names_of``).
+        Returns an empty set where ``group`` is no namelist group, and None
+        where the sources do not show what ``group`` means or what its
+        objects are.
+        """
+        found = (
+            self.resolver.find_meaning(self.chain, group)
+            if block is None
+            else self.resolver.find_in_scope(block, group)
+        )
+        if not isinstance(found, Declared):
+            return None
+
+        objects = self.resolver.list_namelist_objects(found)
+        if objects is None:
+            return frozenset()
+        if found.module is None:
+            return objects
+
+        names: set[str] = set()
+        for name in objects:
+            variable = self.modules.find_variable_within(found.module, name)
+            if variable is None:
+                return None
+
+            names.update(self.list_names_of(variable))
+        return frozenset(names)
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
@@ -1167,12 +1231,23 @@ class Names:
         """
         The names that the routine's internal routines name without declaring
         them: those of the routine, or of its hosts, that they may change.
+
+        A namelist group of the routine that they name brings the group's
+        objects: ``read (buf, nml=grp)`` changes them.
+        A name that an internal routine gives a meaning of its own, such as a
+        group of its own, is none of these (see ``resolver.ScopeNames``).
         """
         found: set[str] = set()
         for inner in list_written_in(self.node):
-            own = {*read_declarations(inner), *collect_escaping_names(inner)}
+            own = {
+                *read_declarations(inner),
+                *collect_escaping_names(inner),
+                *self.resolver.find_scope_names(inner).named,
+            }
             found |= set(list_names_in(inner)) - own
-        return found
+
+        groups = self.resolver.find_scope_names(self.node).namelists
+        return found.union(*(groups[name] for name in found & groups.keys()))
 
     def is_own_scalar(self, name: str) -> bool:
         """

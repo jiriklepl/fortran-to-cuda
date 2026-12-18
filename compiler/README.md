@@ -213,6 +213,10 @@ choice; the common memory runtime remains ABI version 1.
 Protected CPU reads retain their original guards under host optimization. If a
 physical section offset also uses a protected scalar, its native access uses
 conservative whole-resource effects without evaluating that offset early.
+A nest that is independent only for some values of the scalars has its
+condition tested at the entry's start, only where the IF statements around the
+nest hold. Such a nest behind an IF that reads anything but scalar dummy
+arguments unchanged before it is refused, and the reason says so.
 
 Independently generated entries link one common runtime and borrow handles
 registered by their caller. They take read-only scalar parameters and are called
@@ -865,37 +869,45 @@ Forms beyond plain array loops that are supported in selected procedures:
   `a(idx(i)) = a(idx(i)) + v(i)`, or the same with index fields of a list, is
   independent across iterations exactly when its subscripts name a different
   element each time. The compiler cannot know that, so the call block checks
-  it on the host: it walks the nest's loops and marks each addressed
-  element. The answer is kept until a publication, or until host code gets
-  one of the index arrays to change it; host code that changes other arrays
-  leaves it standing. If an element is named twice, the original loop runs
-  with the access it would have as host code. All subscript tuples an array is
-  written through, in all nests of the entry, are marked in one mask, so the
-  nests are also independent of each other and nests over the same iterations
-  become one launch. A scalar that the iteration sets once, at the top of
-  the loop's body and before it is used, from index values and other values
-  the nest does not change (`xi = points(i)%xi`) stands for those values. A
-  subscript the nest computes otherwise, or an element that a CALL statement
-  may change without the nest assigning it, keeps the nest on the host. A
-  tuple that the nest only reads is checked too: it may name the element that
-  its own iteration writes, but none that another iteration writes. Such
-  reads are checked only where the checks of the nest, those of its other
-  arrays too, read nothing but integer scalars, constants, and elements and
-  fields of arrays that the entry binds. No entry may write those arrays
-  under any name, and none may be a dummy argument or have the TARGET or
-  POINTER attribute. A check may also ask for the bounds of those arrays and
-  of the arrays checked. Otherwise the nest stays on the host. It also stays
-  there where such a read stands in other loops than the writes or in a
-  helper, where a BLOCK or ASSOCIATE construct declares a name that a check
-  reads, where the nest sets a scalar that a check reads, and where the nest
-  stands in a loop and a check reads a scalar variable. A nest that only
-  reads the array runs in a launch of its own. In a loop that an OpenMP
+  it on the host: it walks the nest's loops and marks each addressed element.
+  If an element is named twice, the original loop runs with the access it
+  would have as host code. The answer is kept until host code, another entry
+  or a device access through the runtime writes one of the index arrays, or
+  until a scalar or an element passed as a value that the check reads
+  changes. Writes to other arrays leave it standing. All subscript tuples an
+  array is written through, in all nests of the entry, are marked in one mask,
+  so the nests are also independent of each other and nests over the same
+  iterations become one launch. A scalar that the iteration sets once, at the
+  top of the loop's body and before it is used, from index values and other
+  values the nest does not change (`xi = points(i)%xi`) stands for those
+  values. A subscript the nest computes otherwise, or an element that a CALL
+  statement may change without the nest assigning it, keeps the nest on the
+  host. So does a check that reads anything but integer scalars, constants,
+  elements and fields of arrays, and the bounds of those arrays and of the
+  arrays checked, besides LOGICAL scalars, REAL scalars of 4 or 8 bytes,
+  INTEGER components of scalar structures and the bounds of other arrays in
+  its conditions, or one that reads a name that a BLOCK or ASSOCIATE construct
+  declares; and so does a nest that changes what a check reads, or that stands
+  in a loop where a check reads a scalar variable. A tuple that the nest only
+  reads is checked too, under the same rules: it may name the element that
+  its own iteration writes, but none that another iteration writes. The nest
+  stays on the host where such a read stands in other loops than the writes
+  or in a helper, and where an array or field that the checks of the nest
+  read is a dummy argument or has the TARGET or POINTER attribute: the check
+  does not notice host code outside the selected routines that changes it
+  through a pointer, so its answer would be kept across the change. A check of written tuples alone has the
+  same blind spot, and keeps its answer across such a change. A nest that
+  only reads the array runs in a launch of its own. In a loop that an OpenMP
   directive calls parallel, the promise covers the reads.
-  Where every reference to the array stands under conditions on the fields of
-  the element the loop is at, as in a loop over points each of which changes
-  the velocity component that its `component` names, only the iterations that
-  those conditions let through are checked: two points of different
-  components may stand at one place.
+  A tuple is checked only in the iterations that reach it: the check tests
+  the conditions of the IF statements and constructs around it as the nest
+  does, each inside the one before, and reads the tuple's index values only
+  where they hold. So a point that skips an index value of 0 is not checked
+  against the array, and in a loop over points each of which changes the
+  velocity component that its `component` names, two points of different
+  components may stand at one place. A condition follows the rules of the
+  rest of the check; one that the check cannot test before the nest, or not
+  where the nest tests it, keeps the nest on the host.
 - **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
   that the iterations of its loops are independent. The promise is taken
   where the compiler's own model cannot decide, through subscripts it does

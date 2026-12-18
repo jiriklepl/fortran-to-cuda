@@ -25,6 +25,11 @@ A **Routine** in which the compiler looks for **Nests** and tries to turn them i
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
+**Entry candidate**:
+A module subroutine that could become an **Entry** as a whole.
+A **Selected routine** differs: its **Nests** become **Entries**, not the routine itself.
+_Avoid_: procedure candidate
+
 **Helper**:
 A **Routine** that an **Entry** calls, directly or through other **Helpers**. It may belong to another module.
 **Inlining** puts its body in the **Entry**, so the generated code has no call to it.
@@ -208,8 +213,8 @@ An array or **Element field** that a subscript reads, such as `idx` in `a(idx(i)
 The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
 
 **Checked tuple**:
-A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and condition around it, that
-the **Index check** covers.
+A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and conditions around it, that
+the **Index check** covers in the iterations that reach it.
 _Avoid_: requirement, injective (reads are no injectivity condition)
 
 **Index check**:
@@ -222,6 +227,13 @@ _Avoid_: distinct check, injectivity check
 **Host access**:
 What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
 **Entries** keep on the GPU, so that the host and device copies stay in step.
+
+**Write version**:
+A number that the resident runtime keeps for each array it holds, and moves whenever it accepts a write to the array: a
+**Host access** that may change it, an **Entry** that writes it, queued or run at once, or a write through the runtime's
+device access. It moves when the write is accepted, before it runs. The **Index check** keeps its answer while the write
+versions of the arrays it reads stay.
+_Avoid_: stamp (the domain's count of host accesses and publications)
 
 ## Lent storage
 

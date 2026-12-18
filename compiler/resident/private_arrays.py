@@ -1590,7 +1590,7 @@ def expand_private_arrays(
 
     # An array that a later step refuses is left out, and the source is
     # rewritten from the start without it.
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     refused: dict[str, dict[str, str]] = {}
     while True:
         try:

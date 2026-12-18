@@ -549,6 +549,28 @@ def list_actual_arguments(reference: Base) -> list[Base]:
     return list(getattr(get_argument_list(reference), "items", ()))
 
 
+class Specifier(NamedTuple):
+    """
+    A specifier of a statement: ``iostat=k`` of a READ statement, or ``stat=k``
+    of an ALLOCATE statement.
+    """
+
+    # The keyword, in upper case: ``IOSTAT``.
+    # None for one given by position, such as the unit ``buf`` of
+    # ``read (buf, nml=grp)``.
+    keyword: str | None
+
+    value: Base
+
+
+def get_specifier(specifier: Base) -> Specifier:
+    """
+    Read a specifier of a statement: ``Specifier("NML", grp)`` for ``nml=grp``.
+    """
+    keyword, value = specifier.items
+    return Specifier(keyword, value)
+
+
 class KeywordArgument(NamedTuple):
     """An actual argument given by keyword: ``n=3``."""
 

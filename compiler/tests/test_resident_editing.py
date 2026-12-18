@@ -37,7 +37,7 @@ from compiler.resident.procedures import (
     LOOP,
     Loop,
     declare,
-    find_called,
+    find_local_candidate,
     list_procedures,
     read_declarations,
 )
@@ -256,8 +256,8 @@ def test_declarations_and_calls_of_a_procedure():
         5,
         ["    logical :: flag\n"],
     )
-    assert find_called(scope, "s", {"m::s": 1}) == 1
-    assert find_called(scope, "t", {"m::s": 1}) is None
+    assert find_local_candidate(scope, "s", {"m::s": 1}) == 1
+    assert find_local_candidate(scope, "t", {"m::s": 1}) is None
 
 
 def test_a_tree_is_shared_until_one_takes_it_for_itself():

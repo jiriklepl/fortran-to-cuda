@@ -14,6 +14,7 @@ from compiler.emission.common.c_family import (
     indent,
     name_cpp_type,
     render_cpp_declaration,
+    render_expression,
     render_wide_condition,
 )
 from compiler.emission.common.names import (
@@ -25,6 +26,7 @@ from compiler.emission.common.resources import RuntimeManifest
 from compiler.emission.cuda.entry_analysis import (
     ENTRY_ABI_VERSION,
     EntryAnalysis,
+    EntryCondition,
     EntryIdentity,
 )
 from compiler.emission.cuda.entry_body import EntryBody, GraphLaunchGroup
@@ -258,8 +260,8 @@ def _write_prologue(
     # For others the entry does nothing and says so; its caller still has the
     # original statements.
     lines += [
-        f"    if (!{render_wide_condition(expression)}) return FORT_SCOPE_DECLINED;"
-        for expression in analysis.assumptions
+        f"    if (!{_render_condition(condition)}) return FORT_SCOPE_DECLINED;"
+        for condition in analysis.assumptions
     ]
     lines += [
         f"    {name_cpp_type(s)} {s.cpp_name};" for s in analysis.host_locals
@@ -273,6 +275,26 @@ def _write_prologue(
         *lines,
         f"    const bool fort_gpu_requested = fort_mode == {_MODES['gpu']};",
     ]
+
+
+def _render_condition(condition: EntryCondition) -> str:
+    """
+    Render a condition as the entry tests it.
+
+    The entry declines where the rendering is false.
+    It reads a scalar only where the source does on its way to the region: for
+    `n >= 3` behind `if (run > 0)`,
+    `(!((fort_v1_run > 0)) || (static_cast<long long>(fort_v2_n) >= 3LL))`.
+    The IF statements are rendered as the entry's body renders them.
+    """
+    tested = render_wide_condition(condition.condition)
+    if not condition.enclosing:
+        return tested
+
+    enclosing = " && ".join(
+        render_expression(item) for item in condition.enclosing
+    )
+    return f"(!({enclosing}) || {tested})"
 
 
 # How the entry ends: an error after work has started cannot be answered by
@@ -447,8 +469,7 @@ def _build_report(
         # With conditions, the entry returns FORT_SCOPE_DECLINED where one does
         # not hold.
         "conditions": [
-            render_wide_condition(expression)
-            for expression in analysis.assumptions
+            _render_condition(condition) for condition in analysis.assumptions
         ],
         "numerical_environment": {
             "required": function.requires_numerical_environment,

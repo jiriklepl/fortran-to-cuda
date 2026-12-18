@@ -1013,7 +1013,7 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         [],
     )
     entry = Path(prepared["sources"][0]["resident"]).read_text()
-    assert "fort_seen_1((points(i)%xi))" in entry.replace(" ", "")
+    assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
 FUNCTIONS = """module slopes
@@ -2674,3 +2674,42 @@ def test_helper_with_include_line_gets_no_pruned_copy():
     assert [record.get("reason") for record in records] == [
         "example::scaled has an INCLUDE line"
     ]
+
+
+def test_block_use_selects_reached_helper():
+    def write_module(name):
+        return dedent(f"""\
+            module {name}
+            implicit none
+            contains
+            subroutine step(v)
+              integer :: v(:), i
+              do i = 1, size(v)
+                if (v(i) < 0) cycle
+                v(i) = 1
+              end do
+            end subroutine
+            end module
+            """)
+
+    sources = {
+        "other": write_module("other"),
+        "third": write_module("third"),
+        "config": dedent("""\
+            module config
+            implicit none
+            contains
+            subroutine run(v)
+              use other, only: step
+              integer :: v(:)
+              block
+                use third, only: step
+                call step(v)
+              end block
+            end subroutine
+            end module
+            """),
+    }
+    text, _records = prepare_helpers_across(sources, ["config::run"])
+    assert text["other"] == sources["other"]
+    assert "cycle" not in text["third"]
