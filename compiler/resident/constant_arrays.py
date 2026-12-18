@@ -1,7 +1,7 @@
 """
 Read an array that is only ever given one constant as that constant.
 
-A procedure may keep a mask in an array of its own that, the way it is called,
+A routine may keep a mask in an array of its own that, the way it is called,
 holds one value everywhere: a version without an optional argument, for
 instance, is left with the default of what the argument would have refined:
 
@@ -33,13 +33,13 @@ with the loops and the IF constructs that they leave empty:
     end do
 
 The array is an allocatable INTEGER or LOGICAL array of default kind that the
-procedure declares for itself and that is no dummy argument. It stays where
-anything but assignments of one constant to it or to its elements could give
-it a value, or where it is used other than element by element: as an argument,
-in input or output, in an inquiry, or by an internal procedure. It also stays
-where a loop that would go leaves its variable to a later statement, or where
-a condition or a bound that would go calls a function. The record of such an
-array holds the reason.
+routine declares for itself and that is no dummy argument. It stays where
+anything but assignments of one constant to it or to its elements could give it
+a value, or where it is used other than element by element: as an argument, in
+input or output, in an inquiry, or by an internal routine. It also stays where a
+loop that would go leaves its variable to a later statement, or where a
+condition or a bound that would go calls a function. The record of such an array
+holds the reason.
 """
 
 from __future__ import annotations
@@ -303,7 +303,7 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
 
 class _Array:
     """
-    One array of a procedure that may hold one constant: what goes, and what its
+    One array of a routine that may hold one constant: what goes, and what its
     reads become.
     """
 
@@ -460,11 +460,11 @@ def _fold(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ConstantArrayRecord]]:
     """
-    Make the edits that read the arrays of a procedure which hold one constant
-    as that constant, and a record for each candidate.
+    Make the edits that read the arrays of a routine which hold one constant as
+    that constant, and a record for each candidate.
 
-    ``execution`` is the executable part of the procedure and ``lines`` are
-    the lines of its source.
+    ``execution`` is the executable part of the routine and ``lines`` are the
+    lines of its source.
     """
     own, dummies = (
         read_declarations(scope.node),
@@ -472,7 +472,7 @@ def _fold(
     )
     internal = find_part(scope.node, "Internal_Subprogram_Part")
 
-    # What the internal procedures name of this one's: not what they declare
+    # What the internal routines name of this one's: not what they declare
     # themselves.
     inner: set[str] = set()
     for item in internal.content if internal is not None else ():
@@ -621,13 +621,13 @@ def fold_constant_arrays(
     text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ConstantArrayRecord]]:
     """
-    Read the arrays of the selected procedures of one source that hold one
+    Read the arrays of the selected routines of one source that hold one
     constant as that constant.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
-    ``sources`` are the texts of the project's other sources, where names
-    that reach a procedure through USE statements are declared. Returns the
-    new text and a record for each array that was looked at (see the module).
+    ``sources`` are the texts of the project's other sources, where names that
+    reach a routine through USE statements are declared. Returns the new text
+    and a record for each array that was looked at (see the module).
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None or not re.search(r"(?i)\ballocatable\b", text):

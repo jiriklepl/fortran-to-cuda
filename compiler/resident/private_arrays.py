@@ -166,7 +166,7 @@ class PrivateArrayRecord(TypedDict):
 
 
 class _Refused(Exception):
-    """Why an array of a procedure stays as it is."""
+    """Why an array of a routine stays as it is."""
 
     def __init__(self, procedure: str, array: str, reason: str):
         super().__init__(reason)
@@ -175,7 +175,7 @@ class _Refused(Exception):
 
 @dataclass
 class _Plan:
-    """What was done to the private arrays of one procedure."""
+    """What was done to the private arrays of one routine."""
 
     # The expanded arrays, and whether each is LOGICAL.
     arrays: dict[str, bool] = field(default_factory=lambda: {})
@@ -240,7 +240,7 @@ def _collect_changed_names(nodes: Iterable[Base], names: Names) -> set[str]:
     Collect the names that statements may give a value.
 
     Those are the names that are assigned, counted by a loop, or handed to a
-    procedure.
+    routine.
     """
     found: set[str] = set()
     for node in nodes:
@@ -338,19 +338,17 @@ def _is_stable(
     text: str, names: Names, own: Collection[str], changed: Collection[str]
 ) -> bool:
     """
-    Check whether an expression keeps the value it has at the procedure's
-    start.
+    Check whether an expression keeps the value it has at the routine's start.
 
-    It does where it names constants, the procedure's own variables that
-    nothing gives a value, and the bounds of its arrays that cannot be
-    allocated anew.
-    ``own`` are the names that the procedure declares and ``changed`` those
-    that some statement may give a value.
+    It does where it names constants, the routine's own variables that nothing
+    gives a value, and the bounds of its arrays that cannot be allocated anew.
+    ``own`` are the names that the routine declares and ``changed`` those that
+    some statement may give a value.
     """
 
-    # An inquiry about an array of the procedure's own that is neither
-    # ALLOCATABLE nor a POINTER reads no value that changes: the array's name
-    # is taken out of the text.
+    # An inquiry about an array of the routine's own that is neither ALLOCATABLE
+    # nor a POINTER reads no value that changes: the array's name is taken out
+    # of the text.
     def remove_fixed_array(match: re.Match[str]) -> str:
         declared = names.find(match.group(2))
         fixed = (
@@ -380,8 +378,8 @@ def _is_stable(
 
 class _Private:
     """
-    A procedure whose loops an OpenMP directive gave private names: the loops,
-    and what its names stand for.
+    A routine whose loops an OpenMP directive gave private names: the loops, and
+    what its names stand for.
     """
 
     def __init__(
@@ -410,7 +408,7 @@ class _Private:
             for loop, marked in loops
         ]
 
-        # What the procedure declares, and its dummy arguments.
+        # What the routine declares, and its dummy arguments.
         self.own, self.dummies = (
             read_declarations(scope.node),
             set(list_dummy_names(scope.node)),
@@ -425,7 +423,7 @@ class _Private:
         )
         internal = find_part(scope.node, "Internal_Subprogram_Part")
 
-        # What the internal procedures name of this one's, and what they may
+        # What the internal routines name of this one's, and what they may
         # change: not what they declare.
         self.inner: set[str] = set()
         self.changed = _collect_changed_names(execution.content, self.names)
@@ -455,10 +453,9 @@ class _Private:
         Find the declared dimensions of a private array of run-time size.
 
         Returns None for any other name.
-        Such an array is one that the procedure holds for itself: a REAL,
-        INTEGER or LOGICAL array that is no dummy argument, has no further
-        attribute and no initial value, and whose explicit bounds are not all
-        constants.
+        Such an array is one that the routine holds for itself: a REAL, INTEGER
+        or LOGICAL array that is no dummy argument, has no further attribute and
+        no initial value, and whose explicit bounds are not all constants.
         """
         declared = self.own.get(name)
         if (
@@ -542,9 +539,9 @@ def _write_declared_bounds(
     text of the bound.
 
     The bounds an array is declared with are those of the call's start.
-    A bound whose value the procedure or what it calls may change is taken
-    then, into a variable such as ``fort_prvb1`` that the allocation names in
-    its place.
+    A bound whose value the routine or what it calls may change is taken then,
+    into a variable such as ``fort_prvb1`` that the allocation names in its
+    place.
     """
     taken: dict[str, str] = {}
     bounds: dict[str, list[str]] = {}
@@ -782,8 +779,8 @@ class _Extended(NamedTuple):
 
     text: str
 
-    # What was done to each procedure that has expanded arrays, by its
-    # qualified name, such as ``lines::smooth``.
+    # What was done to each routine that has expanded arrays, by its qualified
+    # name, such as ``lines::smooth``.
     plans: dict[str, _Plan]
 
     # A record for each expanded array and each loop nest that carries it.
@@ -801,7 +798,7 @@ def _extend(
     allocations.
 
     An array that cannot get them is noted in ``refused`` with the reason, by
-    the qualified name of its procedure and its own name.
+    the qualified name of its routine and its own name.
     An array that is noted there already is left as it is.
     """
     rewrite = Rewrite(text, selected)
@@ -842,7 +839,7 @@ def _extend(
         )
 
         # A bound that may change is taken into a variable before the first
-        # statement of the procedure, as in ``fort_prvb1 = nmod``.
+        # statement of the routine, as in ``fort_prvb1 = nmod``.
         margin = read_heading_margin(scope.node, lines)
         declared_bounds, taken = _write_declared_bounds(
             private, chosen, numbers
@@ -1082,8 +1079,8 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
     ``on(i, j) = merge(1, 0, u(i, j) > 0)``, and one that is read holds where it
     is not zero, as in ``if ((on(i - 1, j) /= 0)) u(i, j) = 0``.
 
-    Raises ``_Refused`` for an array that is used other than by its elements,
-    or of which an element is handed to a procedure.
+    Raises ``_Refused`` for an array that is used other than by its elements, or
+    of which an element is handed to a routine.
     """
     if not any(
         logical for plan in plans.values() for logical in plan.arrays.values()
@@ -1574,10 +1571,10 @@ def expand_private_arrays(
     """
     Expand the private arrays of run-time size in one source.
 
-    Only the selected procedures are looked at: ``procedures`` are
+    Only the selected routines are looked at: ``procedures`` are
     ``module::name`` values or globs, as in a selection.
-    ``sources`` are the texts of the project's other sources, where names
-    that reach a procedure through USE statements are declared.
+    ``sources`` are the texts of the project's other sources, where names that
+    reach a routine through USE statements are declared.
 
     Returns the new text and the records of its arrays: ``procedure`` and
     ``array``, and either, for each loop nest, the nest's ``line`` with

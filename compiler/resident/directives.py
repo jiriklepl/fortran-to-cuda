@@ -392,7 +392,7 @@ def expand_directives(
     return "".join(output), records
 
 
-# The directives that open a stay: ``enter`` leaves it open when its procedure
+# The directives that open a stay: ``enter`` leaves it open when its routine
 # returns.
 _OPENING = re.compile(
     r"^[ \t]*!\$fort[ \t]+(enter|stay)\b", re.IGNORECASE | re.MULTILINE
@@ -401,12 +401,12 @@ _OPENING = re.compile(
 
 def find_stay_holders(texts: Iterable[str]) -> Stays:
     """
-    Find the procedures of ``texts`` that hold a directive opening a stay, by
+    Find the routines of ``texts`` that hold a directive opening a stay, by
     qualified name.
 
     The result keeps those that hold an ``enter`` apart from those that hold a
-    ``stay``. A directive belongs to the innermost procedure (or main program)
-    around it; one outside every procedure belongs to none.
+    ``stay``. A directive belongs to the innermost routine (or main program)
+    around it; one outside every routine belongs to none.
     """
     entering: set[str] = set()
     staying: set[str] = set()

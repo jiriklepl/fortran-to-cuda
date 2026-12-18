@@ -3,11 +3,11 @@ Prepare the sources of an application whose selected loop nests stay on the
 device.
 
 A ``ResidentProject`` names the application's Fortran sources and the
-procedures whose loop nests become compiled entries. ``prepare`` preprocesses
-the sources, exports and compiles the entries, puts their calls back in place
-and expands the residency directives. What it returns says which file the
-resident build compiles for each original source and which entry directories
-to add; ``compiler.resident.build`` turns that into executables.
+routines whose loop nests become compiled entries. ``prepare`` preprocesses the
+sources, exports and compiles the entries, puts their calls back in place and
+expands the residency directives. What it returns says which file the resident
+build compiles for each original source and which entry directories to add;
+``compiler.resident.build`` turns that into executables.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = (
 )
 ENTRIES = "entries"
 
-# Where a selection that reaches from procedures is configured once with those
+# Where a selection that reaches from routines is configured once with those
 # alone, to find what they reach.
 REACH = "reach"
 
@@ -191,14 +191,14 @@ class PreparedProject(TypedDict):
 @dataclass(frozen=True)
 class Assumption:
     """
-    Conditions that usually hold when some selected procedures run.
+    Conditions that usually hold when some selected routines run.
 
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
     ``procedures`` (exact names) gets a specialization, a second body with the
     branches they decide folded away, used while they hold, so that loop nests
     the branches kept apart can share an entry and a launch (see
-    ``compiler.resident.specialize``). The procedures are selected with the
+    ``compiler.resident.specialize``). The routines are selected with the
     selection's own.
     """
 
@@ -209,18 +209,18 @@ class Assumption:
 @dataclass(frozen=True)
 class Selection:
     """
-    The procedures whose loop nests become entries, and how their entries are
+    The routines whose loop nests become entries, and how their entries are
     compiled.
 
     - ``procedures`` are ``module::name`` values or globs over them; an internal
-      procedure is ``host::name`` after its host's name, an external procedure
+      routine is ``host::name`` after its host's name, an external routine
       ``$external::name``. A pattern that begins with none of these, ``name`` or
-      ``host::name``, names its procedure in whichever module it stands, like
+      ``host::name``, names its routine in whichever module it stands, like
       ``*::name``.
-    - ``inline`` names procedures (``module::name``) whose calls from the
-      selected procedures are replaced by their statements, so that the nests of
-      several calls in a row can share entries and launches; a call that keeps
-      its nest on the host is replaced without being named (see
+    - ``inline`` names routines (``module::name``) whose calls from the selected
+      routines are replaced by their statements, so that the nests of several
+      calls in a row can share entries and launches; a call that keeps its nest
+      on the host is replaced without being named (see
       ``compiler.resident.inlining``); a call that cannot be replaced exactly
       stays a call.
     - ``assumptions`` are selected too, with their conditions.
@@ -228,11 +228,11 @@ class Selection:
       compiled; fewer is an error, so lost coverage is not silent.
     - With ``native_rejections`` off, a nest the compiler rejects is left
       exactly as it is, for code the activation condition makes unreachable.
-    - ``reach`` names procedures that are selected with all that the selection
+    - ``reach`` names routines that are selected with all that the selection
       reaches by calls where its entries run (see
       ``resident_entries.list_reached_procedures``), so that the selection need
       not name it.
-    - In the procedures ``reorder_sums`` names, a sum of reals may be summed in
+    - In the routines ``reorder_sums`` names, a sum of reals may be summed in
       parts, in an order of the compiler's, as if an OpenMP ``reduction`` clause
       said so: its last bits can differ from the host's (see
       ``compiler.resident.reductions``).
@@ -248,7 +248,7 @@ class Selection:
 
     @property
     def selected(self) -> Selected:
-        """The selected procedures, those of the assumptions among them."""
+        """The selected routines, those of the assumptions among them."""
         return Selected.make(
             (
                 *self.procedures,
@@ -266,7 +266,7 @@ class ResidentProject:
     """
     An application and what of it stays on the device.
 
-    - ``sources`` are all Fortran sources that the selected procedures and the
+    - ``sources`` are all Fortran sources that the selected routines and the
       modules they use live in.
     - ``include`` lists the directories that preprocessing searches for included
       files after each source's own.
@@ -283,12 +283,11 @@ class ResidentProject:
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
       where a file name is unique, as names; None means every source. Dummy
       arrays get it in every source (see ``storage.make_arrays_addressable``).
-    - With ``follow``, the procedures that the selected ones call are looked at
-      as well, and those they call in turn: their statements get access to
-      arrays where they stand, and their loop nests stay on the host (see
+    - With ``follow``, the routines that the selected ones call are looked at as
+      well, and those they call in turn: their statements get access to arrays
+      where they stand, and their loop nests stay on the host (see
       ``resident_entries.find_followed_procedures``). Without it, a call into
-      such a procedure is judged where it stands, by all that the procedure may
-      do.
+      such a routine is judged where it stands, by all that the routine may do.
     """
 
     sources: tuple[Path, ...]
@@ -308,10 +307,10 @@ def _collect_launching(
     packages: Sequence[Mapping[str, Any]], calls: Mapping[str, Iterable[str]]
 ) -> set[str]:
     """
-    Collect the procedures in whose calls an entry runs.
+    Collect the routines in whose calls an entry runs.
 
-    They are the procedures with entries, and those that call one of them in
-    turn, by the ``calls`` of each.
+    They are the routines with entries, and those that call one of them in turn,
+    by the ``calls`` of each.
     """
     callers = invert_edges(calls)
     return set(
@@ -328,10 +327,9 @@ def _collect_launching(
 
 class HostAudit:
     """
-    The judgment on the host code of the procedures that see to their own
-    arrays.
+    The judgment on the host code of the routines that see to their own arrays.
 
-    Those are the ``selected`` procedures and the ones the export followed.
+    Those are the ``selected`` routines and the ones the export followed.
     The code is a host statement, or a nest that stays on the host, as the
     export describes them.
     """
@@ -352,9 +350,9 @@ class HostAudit:
         self.forwarders: Mapping[str, Any] = extracted.get("forwarders", {})
         self.followed = set(extracted.get("followed", ()))
 
-        # The procedures in whose calls an entry runs: those with entries of
-        # their own, and those that call one of them, themselves or through the
-        # host procedures they call.
+        # The routines in whose calls an entry runs: those with entries of their
+        # own, and those that call one of them, themselves or through the host
+        # routines they call.
         self.launching = _collect_launching(
             packages,
             {
@@ -382,8 +380,8 @@ class HostAudit:
         """
         Check whether host code hands an array to its calls, and they see to it.
 
-        A procedure that sees to its own arrays sees to one handed whole. A
-        section only one with entries sees to: a followed procedure asks for its
+        A routine that sees to its own arrays sees to one handed whole. A
+        section only one with entries sees to: a followed routine asks for its
         dummy argument, which is no array the domain keeps.
         """
         return bool(item["handed"]) and all(
@@ -399,10 +397,10 @@ class HostAudit:
         entries: bool = False,
     ) -> bool:
         """
-        Check whether ``call`` names a selected procedure, or a wrapper around
-        such procedures.
+        Check whether ``call`` names a selected routine, or a wrapper around
+        such routines.
 
-        With ``entries``, a followed procedure does not count. ``visiting`` are
+        With ``entries``, a followed routine does not count. ``visiting`` are
         the wrappers on the way to this one.
         """
         if call in self.selected:
@@ -426,8 +424,8 @@ class HostAudit:
         """
         Check whether an entry may run in a call (see ``launching``).
 
-        A selected procedure without entries, which calls none that has one,
-        runs host code only: what a call into it hands over stays handed.
+        A selected routine without entries, which calls none that has one, runs
+        host code only: what a call into it hands over stays handed.
         """
         return call in self.launching
 
@@ -435,13 +433,13 @@ class HostAudit:
         self, calls: Iterable[str]
     ) -> tuple[dict[str, dict[str, bool]], bool]:
         """
-        Collect the arrays that the host procedures behind ``calls`` touch
-        without being handed them.
+        Collect the arrays that the host routines behind ``calls`` touch without
+        being handed them.
 
         Each array comes with whether it may be ``written`` or ``released``. An
-        array that a procedure only passes whole to selected procedures, or to
+        array that a routine only passes whole to selected routines, or to
         wrappers around them, is theirs. The flag that is returned too says that
-        a call may reach a procedure that is not known.
+        a call may reach a routine that is not known.
         """
         found: dict[str, dict[str, bool]] = {}
         opaque = False
@@ -494,7 +492,7 @@ class HostAudit:
         )
         forgets = False
 
-        # The arrays that procedures behind the calls touch on their own, where
+        # The arrays that routines behind the calls touch on their own, where
         # the code cannot see when.
         behind: set[str] = set()
         for item in code.get("reached", ()):
@@ -556,10 +554,10 @@ class HostAudit:
             # function it references may not change what the rest of the
             # statement reads: an array it only reads can come back first, and
             # the entries in the calls find it on the device still.
-            # One it hands whole to procedures that see to their own arrays is
+            # One it hands whole to routines that see to their own arrays is
             # theirs.
             # Anything else, a call into host code that itself reaches selected
-            # procedures cannot simply be given: the entries in there need it on
+            # routines cannot simply be given: the entries in there need it on
             # the device.
             rest = [
                 item
@@ -575,7 +573,7 @@ class HostAudit:
             return Need(_list_host_names(rest), ARRAYS, rest)
 
         # No entry runs in the calls.
-        # The procedures they come to may ask for arrays where their statements
+        # The routines they come to may ask for arrays where their statements
         # stand: the code takes the arrays before it and holds none across it
         # (see ``write_host_access_block``).
         return Need(arrays, ARRAYS, kept)
@@ -618,36 +616,36 @@ def audit(
     selected: Selected,
 ) -> list[AuditFinding]:
     """
-    List the host statements of the selected procedures that touch an array an
+    List the host statements of the selected routines that touch an array an
     entry binds.
 
     Compiled entries keep such an array's newest values on the device, so a host
-    statement in the same procedure that names it needs them brought back first,
+    statement in the same routine that names it needs them brought back first,
     and the device needs to hear of what the statement changes. The preparation
     generates that around each statement listed here (see
     ``resident_splice.write_host_access_block``). A statement is not listed when
     a residency directive directly precedes it or sits inside it (the source
-    sees to it), or when all it does with arrays is pass them whole to
-    procedures that are selected themselves or that only pass them on to such
-    procedures. A call through a type-bound procedure counts as a call of every
-    procedure bound under that name in the type family of the object.
+    sees to it), or when all it does with arrays is pass them whole to routines
+    that are selected themselves or that only pass them on to such routines. A
+    call through a type-bound procedure counts as a call of every routine bound
+    under that name in the type family of the object.
 
     ``access`` is ``arrays`` for access to the arrays the statement touches,
     ``publish`` where every value comes back first (what the statement reaches
     is not all known, or cannot be named where it stands), and ``leave`` where
     no access to arrays can be right and the values stop being kept on the
     device instead: a call into host code that itself reaches selected
-    procedures or that may deallocate a kept array, and a loop statement that
+    routines or that may deallocate a kept array, and a loop statement that
     reads an array while entries run in the loop.
 
     A dummy array counts whatever it is called: the array it is associated with
     may be one that an entry elsewhere binds under another name. So do the
-    arrays that a called host procedure, or one it calls, uses without being
-    handed them: module arrays, and variables of the calling procedure seen by
-    its internal procedures.
+    arrays that a called host routine, or one it calls, uses without being
+    handed them: module arrays, and variables of the calling routine seen by its
+    internal routines.
 
     The list is for reading: each finding is a place where arrays may travel.
-    The audit looks inside the selected procedures and follows their calls.
+    The audit looks inside the selected routines and follows their calls.
     """
     return [
         finding
@@ -718,14 +716,14 @@ def _qualify(
     elsewhere: str,
 ) -> str:
     """
-    Write a procedure's name as a pattern over qualified names.
+    Write a routine's name as a pattern over qualified names.
 
     ``units`` are the first parts of such names (see ``collect_unit_names``). A
     name whose first part is one of them, or a glob, is taken as it is. Any
-    other names its procedure wherever it stands: ``stress`` and
-    ``stress::face`` become ``*::stress`` and ``*::stress::face``. The name of a
-    main program becomes ``$program::box``. Where only a main program holds a
-    procedure of that name, the names are what the program calls them, such as
+    other names its routine wherever it stands: ``stress`` and ``stress::face``
+    become ``*::stress`` and ``*::stress::face``. The name of a main program
+    becomes ``$program::box``. Where only a main program holds a routine of that
+    name, the names are what the program calls them, such as
     ``$program::box::report`` (``programs``: the text of each program after its
     PROGRAM statement, by its name; ``elsewhere``: all other text).
     """
@@ -748,14 +746,13 @@ def _specialize_procedures(
     sources: _Sources, assumption: Assumption, constants: IntegerConstants
 ) -> None:
     """
-    Give the procedures of an assumption their specializations for its
-    conditions.
+    Give the routines of an assumption their specializations for its conditions.
 
-    Raises ``ValueError`` for a name that does not name exactly one procedure.
+    Raises ``ValueError`` for a name that does not name exactly one routine.
     """
     by_source: dict[Path, list[str]] = {}
     for name in assumption.procedures:
-        # A pattern may name the procedure, such as one for whichever module it
+        # A pattern may name the routine, such as one for whichever module it
         # stands in, if it names one.
         named = Selected.make([name])
         found = [
@@ -1069,7 +1066,7 @@ def _compile(
     pool: ProcessPoolExecutor | None,
 ) -> dict[str, Any]:
     """
-    Compile the entries of the selected procedures (see
+    Compile the entries of the selected routines (see
     ``compile_resident_entries``).
     """
     group = {
@@ -1154,12 +1151,12 @@ def rewrite_sources(
     sources: _Sources, selection: Selection
 ) -> tuple[PassRecords, Selection]:
     """
-    Run the passes that write the selected procedures in a form whose loop nests
+    Run the passes that write the selected routines in a form whose loop nests
     can be exported.
 
-    Returns their records, and the selection with the procedures the passes
-    added to it: the versions of selected procedures for calls that leave
-    out optional arguments or hand elements.
+    Returns their records, and the selection with the routines the passes added
+    to it: the versions of selected routines for calls that leave out optional
+    arguments or hand elements.
     """
     selected = selection.selected
     constants = collect_integer_constants(sources.texts.values())
@@ -1226,8 +1223,8 @@ def rewrite_sources(
         )
     )
 
-    # What the selected procedures call is written in a form their loop nests
-    # can take in.
+    # What the selected routines call is written in a form their loop nests can
+    # take in.
     prepared, found = prepare_helpers_across(sources.texts, selected)
     for original, text in prepared.items():
         sources.update(original, text)
@@ -1408,13 +1405,13 @@ def prepare(
     - ``audit``: the host statements that touch bound arrays (see ``audit``);
     - ``inlined``: the calls the selection asked to replace by the callee's
       statements, each ``inlined`` or with the ``reason`` it stays a call;
-    - ``helpers``: the rewrites of the procedures the selected ones call (see
+    - ``helpers``: the rewrites of the routines the selected ones call (see
       ``compiler.resident.helpers``);
     - ``section_operations``: the statements of nests whose array operations of
       run-time extent became loops, or the ``reason`` they stay (see
       ``lower_section_operations``);
     - ``array_statements``: the array assignments outside loops in the selected
-      procedures, each ``lowered`` to its loop nest or with the ``reason`` it
+      routines, each ``lowered`` to its loop nest or with the ``reason`` it
       stays host code (see ``compiler.resident.array_statements``);
     - ``reductions``: the loop nests that only accumulate scalars, each with
       ``compiled`` or the ``reason`` it stays on the host (see
@@ -1438,11 +1435,11 @@ def prepare(
       over a strip's points (see ``compiler.resident.cache_forms``);
     - ``automatic``: the automatic arrays that now live from call to call (see
       ``storage.keep_automatic_arrays``);
-    - ``temporaries``: the arrays a selected procedure allocates and deallocates
+    - ``temporaries``: the arrays a selected routine allocates and deallocates
       in each call, whose storage the domain lends instead (see
       ``storage.lend_storage``);
-    - ``copies``: the calls that would hand a procedure that sees to its arrays
-      a copy, each with the test of contiguity it runs and the temporaries it
+    - ``copies``: the calls that would hand a routine that sees to its arrays a
+      copy, each with the test of contiguity it runs and the temporaries it
       manages otherwise, or the end of the stay on the device before it (see
       ``compiler.resident.copies``).
     """
@@ -1504,7 +1501,7 @@ def prepare(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
             )
 
-        # What the selected procedures call is host code that is looked at where
+        # What the selected routines call is host code that is looked at where
         # it stands.
         # Where the selection leaves its rejected nests exactly as they are,
         # they are no host code that is judged.
@@ -1537,9 +1534,9 @@ def prepare(
             [*lowered, *gathered],
         )
 
-        # What stands in for the copies that calls would hand procedures that
-        # see to their arrays, written as the sources are written out: whether
-        # an array is a target shows there.
+        # What stands in for the copies that calls would hand routines that see
+        # to their arrays, written as the sources are written out: whether an
+        # array is a target shows there.
         copies = CopyWriter(sources.files, extracted["copies"], host.findings)
         records, directives = _write_sources(
             project, directory / SOURCES, texts, touched, added, pool, copies
@@ -1638,11 +1635,11 @@ def _select_reached(
     project: ResidentProject, directory: Path, *, fortran: str, jobs: int
 ) -> ResidentProject:
     """
-    Select the procedures that a project's selection reaches from, and all that
+    Select the routines that a project's selection reaches from, and all that
     the selection reaches.
 
     Returns the project with them selected. What it reaches is found in the
-    sources configured with those procedures selected, as their passes see them.
+    sources configured with those routines selected, as their passes see them.
     """
     selection = project.selection
     roots = replace(
@@ -1899,16 +1896,16 @@ def _find_host_access(
     sources: _Sources,
 ) -> _HostAccess:
     """
-    Find the access that the host code of the watched procedures needs.
+    Find the access that the host code of the watched routines needs.
 
     It judges what gets access generated around it, and which kind.
     ``host_nests`` are the nests of the array assignments that stay on the host
     (see ``_settle_array_statements``) and the original nests of the rewritten
     reductions whose nests compiled (see ``_settle_reductions``).
     """
-    # Temporary arrays of the selected procedures that entries keep on the
-    # device: the domain lends their storage, so their ALLOCATE and DEALLOCATE
-    # are no host statements that need anything.
+    # Temporary arrays of the selected routines that entries keep on the device:
+    # the domain lends their storage, so their ALLOCATE and DEALLOCATE are no
+    # host statements that need anything.
     resources = {
         resource["resource"]
         for package in packages

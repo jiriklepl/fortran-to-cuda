@@ -582,12 +582,11 @@ def _find_scratch_arrays(
     scope: Procedure, lines: Sequence[str], names: Names
 ) -> dict[str, int]:
     """
-    Find the scratch arrays of a procedure, each with the line of its loop.
+    Find the scratch arrays of a routine, each with the line of its loop.
 
-    They are the arrays of run-time size, of the procedure's own, that the
-    ``!$fort private`` comment of a loop names: the procedure holds them as
-    it declares them. The line is that of the first loop that names the
-    array.
+    They are the arrays of run-time size, of the routine's own, that the
+    ``!$fort private`` comment of a loop names: the routine holds them as it
+    declares them. The line is that of the first loop that names the array.
     """
     found: dict[str, int] = {}
     for node in walk(scope.node, Fortran2003.Block_Nonlabel_Do_Construct):
@@ -651,7 +650,7 @@ class _Plan:
 
 class _Forwarding:
     """
-    The scratch arrays of a procedure, the nests that assign them, and why an
+    The scratch arrays of a routine, the nests that assign them, and why an
     array stays as it is.
     """
 
@@ -664,7 +663,7 @@ class _Forwarding:
         self.reasons: dict[str, str] = {}
 
         # The nests that assign each array.
-        # A procedure may use one scratch array in several blocks, each of which
+        # A routine may use one scratch array in several blocks, each of which
         # assigns it before it reads it.
         self.assigning: dict[str, list[Base]] = {}
 
@@ -874,7 +873,7 @@ class _Forwarding:
 
 class _Forwarded(NamedTuple):
     """
-    What forwarding did in one procedure: its edits, a record for each scratch
+    What forwarding did in one routine: its edits, a record for each scratch
     array, and the names of the arrays that were forwarded.
     """
 
@@ -887,7 +886,7 @@ def _forward(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> _Forwarded:
     """
-    Forward the scratch arrays of a procedure.
+    Forward the scratch arrays of a routine.
 
     Each read of an array becomes the expression that defined the element,
     and the nest that assigned the array goes.
@@ -932,13 +931,12 @@ def forward_scratch_arrays(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
     """
-    Read the scratch arrays of the selected procedures as what defines them.
+    Read the scratch arrays of the selected routines as what defines them.
 
-    ``text`` is one source. ``procedures`` are ``module::name`` values or
-    globs, as in a selection; ``sources`` are the texts of the project's
-    other sources, where names that reach a procedure through USE statements
-    are declared. Returns the new text and a record for each array (see the
-    module).
+    ``text`` is one source. ``procedures`` are ``module::name`` values or globs,
+    as in a selection; ``sources`` are the texts of the project's other sources,
+    where names that reach a routine through USE statements are declared.
+    Returns the new text and a record for each array (see the module).
 
     Where a nest assigned ``line(li) = u(i) * u(i)``, the statement
 
@@ -1113,10 +1111,9 @@ def _list_unread_assignments(
     """
     List the statements of a nest that give a scalar a value nothing reads.
 
-    The scalar is one of ``private``, the names that the directive of the
-    nest ``top`` made private: ``li = i - bi + 1``, say, once nothing in the
-    procedure reads ``li``. A statement whose value may call a function
-    stays.
+    The scalar is one of ``private``, the names that the directive of the nest
+    ``top`` made private: ``li = i - bi + 1``, say, once nothing in the routine
+    reads ``li``. A statement whose value may call a function stays.
     """
     read = {
         str(name).lower()
@@ -1151,7 +1148,7 @@ def _join(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[StripRecord]]:
     """
-    Join the loops over strips of a procedure with the loops over their points.
+    Join the loops over strips of a routine with the loops over their points.
 
     Returns the edits, and a record for each nest that was joined.
     """
@@ -1302,10 +1299,10 @@ def join_strips(
     """
     Join each loop over strips with the loop over the points of a strip.
 
-    This is done in the selected procedures of the source ``text``. A
-    statement of such a nest goes with the strips where it gives a scalar
-    that the directive made private a value which nothing reads. ``sources``
-    are the project's other sources, as for ``forward_scratch_arrays``.
+    This is done in the selected routines of the source ``text``. A statement of
+    such a nest goes with the strips where it gives a scalar that the directive
+    made private a value which nothing reads. ``sources`` are the project's
+    other sources, as for ``forward_scratch_arrays``.
     Returns the new text and a record for each nest that was joined (see the
     module).
 
