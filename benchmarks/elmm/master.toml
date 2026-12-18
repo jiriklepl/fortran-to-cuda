@@ -107,8 +107,8 @@ reorder_sums = ["*"]
 #   either body runs. A run in which one does not hold (another boundary type, say) is still right: it
 #   runs the body as ELMM wrote it, and is slower for it.
 # - Checked when the description is prepared (each is an error): a listed procedure that may change a variable
-#   the conditions test, by any statement, or gives its name to an index or to an associate name of another
-#   variable; conditions that decide no IF of a listed procedure;
+#   the conditions test, by any statement, or uses that variable's name for an index or for an associate name
+#   of another variable; conditions that decide no IF of a listed procedure;
 #   conditions that contradict each other; a condition of another form than the three below.
 # - Not checked: that the tested variables keep their values from the test to the end of the call. A procedure
 #   that a listed one calls could change one as a module variable, and the specialization would run on. The

@@ -928,12 +928,13 @@ specialization where they hold and its body as written otherwise: a run in
 which they do not hold is still right, and slower. The nests that end up next
 to each other share an entry, and those that write different sections of one
 array, such as the ghost layers of opposite faces, share a launch. A procedure
-that may change a variable the conditions name, or gives its name to an index
-or to an associate name of another variable, is refused, and so are conditions
-that decide no branch of a procedure. What is not checked is that the variables
-keep their values from the test to the end of the call: a procedure that is
-called from there could change one as a module variable. The conditions are for
-values that are set before the time step, such as a configuration.
+that may change a variable the conditions name, or uses that variable's name
+for an index or for an associate name of another variable, is refused, and so
+are conditions that decide no branch of a procedure. What is not checked is
+that the variables keep their values from the test to the end of the call: a
+procedure that is called from there could change one as a module variable. The
+conditions are for values that are set before the time step, such as a
+configuration.
 
 Calls keep nests apart as well: a small procedure that is called once per
 field, such as a halo update, gives each call its own entries. A selection

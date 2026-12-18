@@ -653,7 +653,7 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
         ("read(text, *) (flux(i), i = 1, m)", None),
     ],
 )
-def test_a_read_changes_the_variables_it_reads_into(read, reason):
+def test_read_changes_variables_it_reads_into(read, reason):
     body = f"""    character(8) :: text
     integer :: i
     text = '1'
