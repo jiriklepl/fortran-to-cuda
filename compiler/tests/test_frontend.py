@@ -104,8 +104,8 @@ def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
     assignment = loop.body.statements[0]
     assert isinstance(assignment, Assignment)
     assert assignment.target.symbol is function.parameters[0]
-    assert assignment.location.path == str(path)
-    assert assignment.location.line == 12
+    assert assignment.location.file_line.path == str(path)
+    assert assignment.location.file_line.line == 12
     with pytest.raises(FrozenInstanceError):
         function.name = "changed"  # type: ignore[misc]
 
@@ -444,8 +444,8 @@ def test_unsupported_constructs_have_source_locations(
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
     assert failure.value.location is not None
-    assert failure.value.location.path == str(path)
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.path == str(path)
+    assert failure.value.location.file_line.line > 1
 
 
 @pytest.mark.parametrize(
@@ -767,8 +767,8 @@ def test_invalid_loop_strides_have_source_locations(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.path == str(path)
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.path == str(path)
+    assert failure.value.location.file_line.line > 1
 
 
 def test_target_attribute_does_not_change_storage_identity(
@@ -920,7 +920,7 @@ def test_size_without_dimension_requires_an_array(tmp_path: Path) -> None:
         CompilationError, match="SIZE requires an array"
     ) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.line > 1
 
 
 def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
@@ -1005,7 +1005,7 @@ def test_assignment_to_a_function_reference_is_rejected(
         lower_file(path, "entry")
 
     lines = [line.strip() for line in path.read_text().splitlines()]
-    assert failure.value.location.line == lines.index(statement) + 1
+    assert failure.value.location.file_line.line == lines.index(statement) + 1
 
 
 def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
@@ -1105,9 +1105,9 @@ def test_single_line_action_errors_retain_enclosing_source_line(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.path == str(path)
+    assert failure.value.location.file_line.path == str(path)
     assert (
-        failure.value.location.line
+        failure.value.location.file_line.line
         == path.read_text().splitlines().index(statement) + 1
     )
     assert failure.value.location.inlined_through_chain == ()
@@ -1147,8 +1147,8 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
         helper_if = entry_if.then_body.statements[0]
         location = helper_if.then_body.statements[0].location
     source = path.read_text().splitlines()
-    assert location.path == str(path)
-    assert location.line == source.index(statement) + 1
+    assert location.file_line.path == str(path)
+    assert location.file_line.line == source.index(statement) + 1
     assert location.inlined_through_chain == (
         f"entry at {path}:{source.index(call) + 1} -> helper",
     )

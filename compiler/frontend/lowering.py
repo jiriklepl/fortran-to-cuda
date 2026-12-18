@@ -50,6 +50,7 @@ from compiler.ir import (
     Block,
     CompilationError,
     Expr,
+    FileLine,
     FunctionIR,
     If,
     IntrinsicCall,
@@ -866,12 +867,16 @@ class _Lowerer:
         for child in _walk_nodes(node):
             span = getattr(getattr(child, "item", None), "span", None)
             if span:
-                return SourceLocation(self.path, span[0], inlined_through_chain)
+                return SourceLocation(
+                    FileLine(self.path, span[0]), inlined_through_chain
+                )
         for parent in walk_ancestors(node):
             span = getattr(getattr(parent, "item", None), "span", None)
             if span:
-                return SourceLocation(self.path, span[0], inlined_through_chain)
-        return SourceLocation(self.path, 1, inlined_through_chain)
+                return SourceLocation(
+                    FileLine(self.path, span[0]), inlined_through_chain
+                )
+        return SourceLocation(FileLine(self.path), inlined_through_chain)
 
     def make_error(
         self,
@@ -947,7 +952,7 @@ class _Lowerer:
                 location = error.location
                 if location is not None:
                     location = SourceLocation(
-                        location.path, location.line, inlined_through_chain
+                        location.file_line, inlined_through_chain
                     )
                 raise CompilationError(error.message, location) from error
         return self.routines[key]
@@ -1713,9 +1718,8 @@ class _Lowerer:
             if host is None:
                 raise CompilationError(
                     "internal helper requires its lexical host activation",
-                    replace(
-                        routine.location,
-                        inlined_through_chain=inlined_through_chain,
+                    SourceLocation(
+                        routine.location.file_line, inlined_through_chain
                     ),
                 )
 
@@ -1788,9 +1792,8 @@ class _Lowerer:
             if declaration.initializer is None:
                 continue
 
-            location = replace(
-                declaration.location,
-                inlined_through_chain=frame.inlined_through_chain,
+            location = SourceLocation(
+                declaration.location.file_line, frame.inlined_through_chain
             )
 
             previous_constant = self.constant_initialization
@@ -2621,7 +2624,7 @@ class _Lowerer:
         """
         inlined_through_chain = (
             *location.inlined_through_chain,
-            f"{routine.name} at {self.path}:{location.line} -> {name}",
+            f"{routine.name} at {self.path}:{location.file_line.line} -> {name}",
         )
         key = self.find_callee_key(name, routine)
         if key is None:
@@ -2661,7 +2664,7 @@ class _Lowerer:
 
         inlined_through_chain = (
             *frame.inlined_through_chain,
-            f"{frame.routine.name} at {self.path}:{location.line} -> {callee.name}",
+            f"{frame.routine.name} at {self.path}:{location.file_line.line} -> {callee.name}",
         )
         if len(inlined_through_chain) > _HELPER_DEPTH:
             raise CompilationError(
@@ -2848,11 +2851,10 @@ class _Lowerer:
             and dummy.intent in {"out", "inout"}
             and not callee.pure
         ):
-            origin = dummy.location
             raise CompilationError(
                 "writable scalar helper arguments require a PURE numerical closure",
                 SourceLocation(
-                    origin.path, origin.line, call.inlined_through_chain
+                    dummy.location.file_line, call.inlined_through_chain
                 ),
             )
 
@@ -4807,11 +4809,13 @@ def _parse_file(path: Path) -> Program:
         )
     except OSError as error:
         raise CompilationError(
-            f"cannot read source: {error}", SourceLocation(str(path))
+            f"cannot read source: {error}",
+            SourceLocation(FileLine(str(path)), ()),
         ) from error
     except FortranSyntaxError as error:
         raise CompilationError(
-            f"invalid Fortran syntax: {error}", SourceLocation(str(path))
+            f"invalid Fortran syntax: {error}",
+            SourceLocation(FileLine(str(path)), ()),
         ) from error
 
 
@@ -4842,7 +4846,7 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
         reason = "not found" if not matches else "ambiguous across modules"
         raise CompilationError(
             f"entry kernel {entry_name!r} is {reason}",
-            SourceLocation(str(path)),
+            SourceLocation(FileLine(str(path)), ()),
         )
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
 

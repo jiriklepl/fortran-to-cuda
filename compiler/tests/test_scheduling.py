@@ -24,6 +24,7 @@ from compiler.ir import (
     Block,
     ConditionalRegion,
     ExecutionPlan,
+    FileLine,
     FunctionIR,
     Literal,
     Loop,
@@ -36,7 +37,7 @@ from compiler.ir import (
 )
 from compiler.scheduling import schedule_plan
 
-LOCATION = SourceLocation("schedules.f90", 8)
+LOCATION = SourceLocation(FileLine("schedules.f90", 8), ())
 
 
 def _make_integer(value: int) -> Literal:

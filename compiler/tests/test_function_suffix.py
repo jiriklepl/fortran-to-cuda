@@ -122,7 +122,7 @@ def test_lowering_rejects_helper_with_bind(
     assert failure.value.message == "BIND function suffixes are unsupported"
 
     # Line 16: header of `f`.
-    assert failure.value.location.line == 16
+    assert failure.value.location.file_line.line == 16
 
     assert failure.value.location.inlined_through_chain == (
         f"entry at {path}:6 -> middle",

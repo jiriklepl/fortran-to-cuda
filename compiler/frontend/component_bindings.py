@@ -35,7 +35,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     read_intrinsic_type_spec,
 )
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
 
@@ -546,7 +546,9 @@ def _read_field_type(
 
         try:
             base, width = read_intrinsic_type_spec(
-                dtype, defining.kinds, SourceLocation(str(scope.path))
+                dtype,
+                defining.kinds,
+                SourceLocation(FileLine(str(scope.path)), ()),
             )
         except CompilationError as error:
             raise CompilationError(

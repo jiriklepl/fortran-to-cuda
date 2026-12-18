@@ -2337,13 +2337,13 @@ def _find_promise(
     array that the directive made private is each thread's own, which the
     region's is not.
     """
-    promise = promises.get(loop.location.line)
+    promise = promises.get(loop.location.file_line.line)
     if promise is None or loop.location.inlined_through_chain:
         return None
 
     if any(
         not promise.first
-        <= _find_line_in(event.origin.location, loop.location.path)
+        <= _find_line_in(event.origin.location, loop.location.file_line.path)
         <= promise.last
         for event in model.events
     ):
@@ -2373,7 +2373,8 @@ def _find_line_in(location: SourceLocation, path: str) -> int:
     inlined. Returns 0 where that line is in another source.
     """
     if not location.inlined_through_chain:
-        return location.line if location.path == path else 0
+        file_line = location.file_line
+        return file_line.line if file_line.path == path else 0
 
     call = _INLINED_CALL.search(location.inlined_through_chain[0])
     return (

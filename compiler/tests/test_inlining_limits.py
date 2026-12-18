@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 from compiler.frontend import lower_file
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 
 
 def write_nested_calls(path: Path, depth: int) -> None:
@@ -68,7 +68,7 @@ def test_calls_nested_8_deep_are_inlined(tmp_path: Path) -> None:
     # Checks there is exactly one element and unpacks it into the variable
     (assignment,) = function.body.statements
 
-    assert assignment.location.line == find_line(path, "a(1) = 1")
+    assert assignment.location.file_line.line == find_line(path, "a(1) = 1")
     assert len(assignment.location.inlined_through_chain) == 8
 
 
@@ -88,8 +88,7 @@ def test_calls_nested_9_deep_are_rejected_at_the_last_call(
         "calls to helpers are nested more than 8 deep"
     )
     assert failure.value.location == SourceLocation(
-        str(path),
-        find_line(path, "call helper_9(a)"),
+        FileLine(str(path), find_line(path, "call helper_9(a)")),
         tuple(
             f"{caller} at {path}:{find_line(path, f'call {callee}(a)')}"
             f" -> {callee}"
@@ -156,4 +155,6 @@ def test_129_calls_are_rejected_at_the_last_call(tmp_path: Path) -> None:
     assert failure.value.message == (
         "more than 128 calls to helpers are inlined"
     )
-    assert failure.value.location == SourceLocation(str(path), last_call_line)
+    assert failure.value.location == SourceLocation(
+        FileLine(str(path), last_call_line), ()
+    )

@@ -12,7 +12,7 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.utils import FortranSyntaxError
 
 from compiler.frontend.syntax import run_parser, take_fortran_tree
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 
 # The suffixes of free-form sources, which the parser reads without a file.
 _FREE_FORM = frozenset({".f90", ".f95", ".f03", ".f08"})
@@ -62,7 +62,8 @@ class SourceInputs:
             return run_parser(lambda: _open_file_reader(text, path))
         except FortranSyntaxError as error:
             raise CompilationError(
-                f"invalid Fortran syntax: {error}", SourceLocation(str(path))
+                f"invalid Fortran syntax: {error}",
+                SourceLocation(FileLine(str(path)), ()),
             ) from error
 
 

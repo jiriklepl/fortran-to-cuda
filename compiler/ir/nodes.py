@@ -23,17 +23,32 @@ class ScalarType(Enum):
 
 
 @dataclass(frozen=True)
-class SourceLocation:
+class FileLine:
+    """
+    A line of a source file, without the inlined-through chain.
+
+    A diagnostic needs a `SourceLocation`, which adds the chain.
+    """
+
     path: str
+
+    # 1 also stands for the whole file, as in an error about its syntax.
     line: int = 1
+
+
+@dataclass(frozen=True)
+class SourceLocation:
+    """A line of a source file, and the calls through which it was inlined."""
+
+    file_line: FileLine
 
     # The inlined-through chain of the line, the outermost call first, such as
     # ``("CDU at cdu.f90:128 -> CDUadv",)``.
     # Empty for a line of the entry itself.
-    inlined_through_chain: tuple[str, ...] = ()
+    inlined_through_chain: tuple[str, ...]
 
     def __str__(self) -> str:
-        origin = f"{self.path}:{self.line}"
+        origin = f"{self.file_line.path}:{self.file_line.line}"
         return origin + (
             f" (inlined through {' -> '.join(self.inlined_through_chain)})"
             if self.inlined_through_chain
