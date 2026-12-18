@@ -23,22 +23,42 @@ class ScalarType(Enum):
 
 
 @dataclass(frozen=True)
-class SourceLocation:
+class FileLine:
+    """
+    A line of a source file.
+    """
+
     path: str
     line: int = 1
+
+
+@dataclass(frozen=True)
+class SourceLocation:
+    file_line: FileLine
 
     # The inlined-through chain of the line, the outermost call first, such as
     # ``("CDU at cdu.f90:128 -> CDUadv",)``.
     # Empty for a line of the entry itself.
-    call_stack: tuple[str, ...] = ()
+    inlined_through_chain: tuple[str, ...]
 
     def __str__(self) -> str:
-        origin = f"{self.path}:{self.line}"
+        origin = f"{self.file_line.path}:{self.file_line.line}"
         return origin + (
-            f" (inlined through {' -> '.join(self.call_stack)})"
-            if self.call_stack
+            f" (inlined through {' -> '.join(self.inlined_through_chain)})"
+            if self.inlined_through_chain
             else ""
         )
+
+    def get_outermost_call(self) -> str | None:
+        """
+        Get the first call of the inlined-through chain.
+
+        For example ``CDU at cdu.f90:128 -> CDUadv``.
+        None for a line of the entry itself.
+        """
+        if not self.inlined_through_chain:
+            return None
+        return self.inlined_through_chain[0]
 
 
 class CompilationError(Exception):

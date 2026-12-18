@@ -26,7 +26,7 @@ from compiler.frontend.resolver import (
     list_brought_from,
 )
 from compiler.frontend.syntax import kind_of, list_children
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 
 
 class _AxisRecord(TypedDict):
@@ -218,7 +218,7 @@ class Scope:
         Raises ``CompilationError`` if it has no value.
         """
         return self.kinds.evaluate_constant(
-            node, SourceLocation(str(self.path))
+            node, SourceLocation(FileLine(str(self.path)), ())
         )
 
 

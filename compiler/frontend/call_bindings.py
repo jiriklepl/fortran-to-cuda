@@ -42,7 +42,7 @@ from compiler.frontend.syntax import (
     read_keyword,
     require_part,
 )
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
 
 if TYPE_CHECKING:
@@ -544,7 +544,9 @@ class _OriginalTypes:
 
             if kind_of(spec) == "Intrinsic_Type_Spec":
                 dtype, width = read_intrinsic_type_spec(
-                    spec, schema.scope.kinds, SourceLocation(str(scope.path))
+                    spec,
+                    schema.scope.kinds,
+                    SourceLocation(FileLine(str(scope.path)), ()),
                 )
             else:
                 dtype, width = str(spec).lower(), None

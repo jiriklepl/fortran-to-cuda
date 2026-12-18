@@ -249,7 +249,7 @@ end function""",
     calls = [
         item
         for item in collect_assignments(function)
-        if item.location.call_stack
+        if item.location.inlined_through_chain
     ]
     assert len(calls) == 1
     broadcasts = [

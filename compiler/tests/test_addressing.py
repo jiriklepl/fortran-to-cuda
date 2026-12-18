@@ -19,6 +19,7 @@ from compiler.ir import (
     Block,
     ConditionalRegion,
     ExecutionPlan,
+    FileLine,
     HostBlock,
     If,
     IntegerRange,
@@ -44,7 +45,7 @@ N = Symbol(2, "n", INTEGER, intent="in", parameter=True)
 TEMP = Symbol(3, "temporary", INTEGER)
 A = Symbol(4, "a", INTEGER, rank=1, intent="inout", parameter=True)
 INDICES = Symbol(5, "indices", INTEGER, rank=1, intent="in", parameter=True)
-LOCATION = SourceLocation("addressing.f90", 12)
+LOCATION = SourceLocation(FileLine("addressing.f90", 12), ())
 POINT = Reference(ITERATOR)
 OTHER = Reference(INNER)
 

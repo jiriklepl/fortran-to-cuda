@@ -20,6 +20,7 @@ from compiler.ir import (
     Assignment,
     Binary,
     Block,
+    FileLine,
     If,
     IntegerRange,
     IntrinsicCall,
@@ -44,7 +45,7 @@ A = Symbol(3, "a", ScalarType.INTEGER, rank=1, intent="inout", parameter=True)
 INDICES = Symbol(
     4, "indices", ScalarType.INTEGER, rank=1, intent="in", parameter=True
 )
-LOCATION = SourceLocation("addressing.f90", 10)
+LOCATION = SourceLocation(FileLine("addressing.f90", 10), ())
 REPORT = RegionReport("", "", "", "", "", "", "")
 
 

@@ -374,6 +374,6 @@ def test_rejected_type_raises_expected_message(
     assert failure.value.message == expected.message
     assert failure.value.location is not None
     assert (
-        failure.value.location.line
+        failure.value.location.file_line.line
         == path.read_text().splitlines().index(source.type_line) + 1
     )
