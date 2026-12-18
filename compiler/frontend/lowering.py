@@ -751,19 +751,22 @@ def _read_target_name(target_node: Base) -> str:
 
 @dataclass(frozen=True)
 class EntryCandidate:
-    """A module procedure and its frontend result, before dependence checks."""
+    """
+    A module subroutine that could become an entry as a whole, and its frontend
+    result, before dependence checks.
+    """
 
-    # The names of the module and of the procedure, as the source writes them.
+    # The names of the module and of the subroutine, as the source writes them.
     module: str
     name: str
 
-    # Where the header statement of the procedure stands.
+    # Where the header of the subroutine stands.
     location: SourceLocation
 
-    # True when the procedure has a `! kernel` comment.
+    # True when the subroutine has a `! kernel` comment.
     annotated: bool
 
-    # True when the frontend lowered the procedure as an entry.
+    # True when the frontend lowered the subroutine as an entry.
     lowerable: bool
 
     # The error message of the frontend.
