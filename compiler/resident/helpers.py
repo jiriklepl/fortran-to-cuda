@@ -123,7 +123,6 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.editing import (
-    CHARACTER_LITERAL,
     INDENT,
     Edit,
     Prefix,
@@ -131,6 +130,7 @@ from compiler.resident.editing import (
     change_outside_literals,
     compile_name_pattern,
     find_closing_parenthesis,
+    mask_literals,
     read_code,
     read_comment,
     read_indent,
@@ -443,9 +443,7 @@ def _drop_binding(suffix: str) -> str:
     Only the rewritten Fortran calls call a **Pruned copy**: the original
     keeps its C name for its C callers, which the copy would share.
     """
-    masked = CHARACTER_LITERAL.sub(
-        lambda found: " " * len(found.group(0)), suffix
-    )
+    masked = mask_literals(suffix)
     binding = _BINDING.search(masked)
     closing = (
         find_closing_parenthesis(masked, binding.end() - 1)

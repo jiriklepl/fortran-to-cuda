@@ -957,9 +957,7 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
-    if _C_NAME.search(
-        _read_plain_code(Code(lines[header_first - 1 : header_last]))
-    ):
+    if _C_NAME.search(Code(lines[header_first - 1 : header_last]).read_plain()):
         raise Unchanged(
             f"the header of {callee.qualified} gives it a C name that a "
             "version would share"
@@ -1030,7 +1028,7 @@ def write_element_version(
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
-        statements = _read_plain_code(Code(body))
+        statements = Code(body).read_plain()
 
         # A dummy before ``=``, but for ``==`` and ``=>``, is a keyword or is
         # assigned.
@@ -1176,7 +1174,7 @@ def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     A statement rebinds a name in an association such as
     ``associate (points => f)``, in a pointer assignment such as
     ``points => spare``, and as the name of a construct, ``points: do``.
-    ``statements`` is their code as one text (see ``_read_plain_code``).
+    ``statements`` is their code as one text (see ``Code.read_plain``).
     Returns None where they rebind none of them.
     """
     return next(
@@ -1204,18 +1202,6 @@ def _check_blocks(
         reason = _find_reason_in_block(block, names, f"of {callee.qualified}")
         if reason is not None:
             raise Unchanged(reason)
-
-
-def _read_plain_code(code: Code) -> str:
-    """
-    Read the code of some lines as one text, with each character constant and
-    each ``&`` blanked.
-
-    Outside character constants, an ``&`` only says that a line goes on: as a
-    blank, a statement reads the same on one line as over several, where it
-    splits no token over lines (see ``_may_split_a_token``).
-    """
-    return code.masked.replace("&", " ")
 
 
 def _may_split_a_token(code: Code) -> bool:
@@ -1279,7 +1265,7 @@ def _write_calls_of_version(
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
     arrays = {item.dummy: item.given for item in handing.handed}
-    plain = _read_plain_code(code)
+    plain = code.read_plain()
     cursor = 0
     rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):

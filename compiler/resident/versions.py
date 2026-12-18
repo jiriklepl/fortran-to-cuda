@@ -116,10 +116,8 @@ def rename_in_copy(
 
     renamed = [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
 
-    # No source has the copy's name: it stands where the function names
-    # itself, and before ``=`` in a list it is a keyword.
-    # Character constants and the ``&`` of continued lines are blanked.
-    code = Code(renamed[1:]).masked.replace("&", " ")
+    # No source has the copy's name: before ``=`` in a list it is a keyword.
+    code = Code(renamed[1:]).read_plain()
     if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
         raise Unchanged(f"{routine.qualified} names itself as a keyword")
     return renamed

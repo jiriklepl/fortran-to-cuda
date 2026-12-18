@@ -501,6 +501,14 @@ class _Change(NamedTuple):
     text: str
 
 
+def mask_literals(code: str) -> str:
+    """
+    Write code with each character constant blanked, so that a place found in
+    it is that of the code: ``f('(x)', y)`` becomes ``f(     , y)``.
+    """
+    return CHARACTER_LITERAL.sub(lambda found: " " * len(found.group(0)), code)
+
+
 class Code:
     """
     The code of some lines without their comments, as one text in which places
@@ -514,11 +522,19 @@ class Code:
 
         # Character constants hold no names: found places are those of the code
         # around them.
-        self.masked = "\n".join(
-            CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
-            for code, _comment in parts
-        )
+        self.masked = "\n".join(mask_literals(code) for code, _comment in parts)
         self.edits: list[_Change] = []
+
+    def read_plain(self) -> str:
+        """
+        Read the code as one text, with each character constant and each
+        ``&`` blanked.
+
+        Outside character constants, an ``&`` only says that a line goes on: as
+        a blank, a statement reads the same on one line as over several, where
+        it splits no token over lines.
+        """
+        return self.masked.replace("&", " ")
 
     def find_closing(self, opening: int) -> int:
         """
