@@ -666,6 +666,35 @@ def test_body_changing_tested_variable_without_assignment_is_refused(
         )
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "write (buf, *) mode",
+        "allocate (a(mode), stat=k)",
+        "write (buf, *) (w(k), k = 1, mode)",
+        "forall (k = 1:mode) w(k) = mode",
+        dedent("""\
+            do concurrent (k = 1:mode)
+                  w(k) = mode
+                end do"""),
+        dedent("""\
+            associate (m => mode)
+                  w(m) = m
+                end associate"""),
+    ],
+)
+def test_body_only_reading_tested_variable_is_specialized(tmp_path, statement):
+    source = CHANGING_STEP.format(buffer="2", statement=statement)
+    text = specialize(
+        source,
+        ["config::step"],
+        ("mode==1",),
+        collect_integer_constants([source]),
+    )
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["1"]
+    assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
+
+
 def test_index_hiding_tested_variable_is_refused(tmp_path):
     source = """module config
   implicit none
