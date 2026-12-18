@@ -1515,8 +1515,13 @@ def rename_field_as_written(binding: Binding, owner: Base) -> Binding:
     return renamed
 
 
-class _ArrayMarks(TypedDict, total=False):
-    """The keys of an ``ArrayItem`` that some arrays have and others do not."""
+class _OptionalArrayKeys(TypedDict, total=False):
+    """
+    The keys of an ``ArrayItem`` that some arrays have and others do not.
+
+    ``list_touched_arrays`` spreads them in between the keys every array has,
+    where the written records have them.
+    """
 
     section: bool
     object: str
@@ -1557,19 +1562,19 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
             "handed": root not in uses.elsewhere,
             # Handed as a section: only a routine with entries sees to it.
             **(
-                _ArrayMarks(section=True)
+                _OptionalArrayKeys(section=True)
                 if root in uses.sections and root not in uses.elsewhere
-                else _ArrayMarks()
+                else _OptionalArrayKeys()
             ),
             # What must hold for the array to exist when the statements start:
             # for a field of the elements of an array of derived type, of that
             # array, and through an associate name, of the array it stands for.
             **(
-                _ArrayMarks(object=binding.component_object.name)
+                _OptionalArrayKeys(object=binding.component_object.name)
                 if "element_field" in binding.attributes
-                else _ArrayMarks(object=uses.objects[root])
+                else _OptionalArrayKeys(object=uses.objects[root])
                 if root in uses.objects
-                else _ArrayMarks()
+                else _OptionalArrayKeys()
             ),
             "exists": sorted(
                 EXISTS[name]
@@ -1577,9 +1582,9 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
                 if name in EXISTS
             ),
             **(
-                _ArrayMarks(pointer=True)
+                _OptionalArrayKeys(pointer=True)
                 if root in uses.pointers
-                else _ArrayMarks()
+                else _OptionalArrayKeys()
             ),
             "access": "release"
             if root in uses.released
