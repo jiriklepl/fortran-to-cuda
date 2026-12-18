@@ -202,13 +202,22 @@ _CALLING_STATEMENTS = frozenset(
     {"Call_Stmt", "Read_Stmt", "Write_Stmt", "Print_Stmt"}
 )
 
-# The intrinsic functions that give a scalar where each argument is one: the
-# elemental ones, such as ``max(i, 1)``.
-_SCALAR_OF_SCALARS = ELEMENTAL | {"len_trim"}
+# The elemental intrinsic functions, which give a scalar where each argument
+# is one: ``max(i, 1)``.
+_ELEMENTAL_INTRINSICS = ELEMENTAL | {
+    "len_trim",
+    "ichar",
+    "iachar",
+    "index",
+    "scan",
+    "verify",
+}
 
 # The intrinsic functions that give a scalar whatever their arguments are:
-# ``size(a)`` and ``len(text)``.
-_INQUIRIES = frozenset({"size", "len"})
+# ``size(a)``, ``len(text)`` and ``dot_product(u, v)``.
+_INQUIRIES = frozenset(
+    {"size", "len", "kind", "huge", "digits", "bit_size", "dot_product"}
+)
 
 # The intrinsic functions that reduce a whole array to a scalar where it is
 # their only argument: ``sum(idx)``, but not ``sum(b, 1)``.
@@ -847,7 +856,7 @@ class _Scopes:
         scalar subscripts is a scalar, or a routine, which
         ``_calls_function`` tells.
         Of the intrinsic functions, those of ``_INQUIRIES``, ``_REDUCTIONS``,
-        ``_BOUNDS`` and ``_SCALAR_OF_SCALARS`` give a scalar as they tell.
+        ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as they tell.
         """
         name = read_reference_name(reference)
         arguments = list_actual_arguments(reference)
@@ -866,7 +875,7 @@ class _Scopes:
                 keyword.name == "dim" if keyword else place == 1
                 for place, keyword in enumerate(keywords)
             )
-        return name in _SCALAR_OF_SCALARS and all(
+        return name in _ELEMENTAL_INTRINSICS and all(
             self.is_scalar(argument if keyword is None else keyword.value, at)
             for argument, keyword in zip(arguments, keywords, strict=True)
         )
