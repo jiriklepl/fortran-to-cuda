@@ -128,8 +128,9 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
     )
 
 
-# A function that a loop references with a keyword, which fparser reads as a
-# structure constructor.
+# Functions that a loop references with keywords, which fparser reads as
+# structure constructors, one of them in another order than its dummy
+# arguments.
 KEYWORDS = """module k
 implicit none
 contains
@@ -138,7 +139,7 @@ subroutine entry(a, n)
   integer, intent(in) :: n
   integer :: i
   do i = 1, n
-    a(i) = twice(y=a(i))
+    a(i) = subtract(y=0.25d0, x=twice(y=a(i)))
   end do
 end subroutine entry
 
@@ -146,6 +147,11 @@ pure real(8) function twice(y)
   real(8), intent(in) :: y
   twice = 2 * y
 end function twice
+
+pure real(8) function subtract(x, y)
+  real(8), intent(in) :: x, y
+  subtract = x - y
+end function subtract
 end module k
 """
 
@@ -165,7 +171,7 @@ end program
 """
 
 
-def test_function_referenced_with_keyword_runs_on_device_with_host_results(
+def test_functions_referenced_with_keywords_run_on_device_with_host_results(
     tmp_path,
 ):
     device, native = build_and_run(tmp_path, KEYWORDS, DOUBLING, "k::entry")
