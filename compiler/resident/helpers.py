@@ -144,8 +144,8 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     collect_escaping_names,
     declare,
-    find_called,
     find_line_span,
+    find_local_candidate,
     has_entry_statement,
     list_procedures,
     list_type_declarations,
@@ -159,6 +159,7 @@ from compiler.resident.procedures import (
 )
 
 from .associations import write_out_association
+from .calls import find_called, find_reason_in_caller
 from .element_versions import (
     ElementVersionRecord,
     HandedElement,
@@ -175,7 +176,6 @@ from .names import (
 from .specialize import Decider, Folder
 from .versions import (
     find_reason_against_version,
-    find_reason_in_caller,
     rename_in_copy,
 )
 
@@ -1509,7 +1509,10 @@ def _write_left_loop(
 
 
 def _find_reached(
-    text: str, selected: Selected, also: Collection[str] = ()
+    text: str,
+    selected: Selected,
+    resolver: Resolver,
+    also: Collection[str] = (),
 ) -> tuple[dict[str, Procedure], set[str]]:
     """
     Find the procedures of a text that its selected procedures reach by calls.
@@ -1538,7 +1541,7 @@ def _find_reached(
             # Calls, and references to functions of the source.
             name = read_called_name(call)
             callee = (
-                find_called(scope, name.lower(), scopes)
+                find_called(scope, call, name.lower(), scopes, resolver)
                 if name is not None
                 else None
             )
@@ -1710,9 +1713,9 @@ def _make_optional_versions(
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
-    scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions, others)
     resolver = Resolver.read((text, *others))
+    scopes, reached = _find_reached(text, selected, resolver, also)
+    versioning = _Versioning(lines, versions, others)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1723,18 +1726,16 @@ def _make_optional_versions(
         # arguments than they take.
         references: dict[int, tuple[Base, list[_Reference]]] = {}
         for call in walk(execution) if execution is not None else ():
-            # A reference whose arguments are all plain values reads like the
-            # constructor of a structure.
-            if kind_of(call) in {
-                "Part_Ref",
-                "Function_Reference",
-                "Structure_Constructor",
-            } and kind_of(call.items[0]) in {"Name", "Type_Name"}:
-                callee = find_called(scope, str(call.items[0]).lower(), scopes)
-                if (
-                    callee is None
-                    or kind_of(read_heading(callee.node)) != "Function_Stmt"
-                ):
+            name = read_called_name(call)
+            if name is None:
+                continue
+
+            callee = find_local_candidate(scope, name.lower(), scopes)
+            if callee is None:
+                continue
+
+            if kind_of(call) != "Call_Stmt":
+                if kind_of(read_heading(callee.node)) != "Function_Stmt":
                     continue
 
                 dummies, optional = _list_optional_dummies(callee)
@@ -1748,13 +1749,6 @@ def _make_optional_versions(
                             call, callee, frozenset(optional - given), optional
                         )
                     )
-                continue
-
-            if kind_of(call) != "Call_Stmt" or kind_of(call.items[0]) != "Name":
-                continue
-
-            callee = find_called(scope, str(call.items[0]).lower(), scopes)
-            if callee is None:
                 continue
 
             dummies, optional = _list_optional_dummies(callee)
@@ -1773,7 +1767,6 @@ def _make_optional_versions(
                 "absent": sorted(absent),
             }
 
-            name = str(call.items[0])
             if not re.match(
                 r"(?i)\s*call\s+" + re.escape(name) + r"\b", lines[first - 1]
             ):
@@ -1891,9 +1884,9 @@ def _make_element_versions(
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
-    scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions, others)
     modules = Modules.read(text, others)
+    scopes, reached = _find_reached(text, selected, modules.resolver, also)
+    versioning = _Versioning(lines, versions, others)
     known: dict[int, Names] = {}
 
     def read_names(scope: Procedure) -> Names:
@@ -1908,7 +1901,9 @@ def _make_element_versions(
         edits += version_element_calls(
             scope,
             lines,
-            lambda name, scope=scope: find_called(scope, name, scopes),
+            lambda _call, name, scope=scope: find_local_candidate(
+                scope, name, scopes
+            ),
             read_names,
             versioning.ensure_element_version,
             records,
@@ -2629,8 +2624,8 @@ def prepare_helpers(
     # what it calls: one procedure is rewritten after the other, and parsed
     # alone again after each rewrite.
     # Its hosts and the modules keep the declarations they had.
-    scopes, reached = _find_reached(text, selected, also)
     modules = Modules.read(text, others)
+    scopes, reached = _find_reached(text, selected, modules.resolver, also)
     moves: list[_Move] = []
     for qualified in sorted(reached):
         first, last = (
@@ -2754,10 +2749,10 @@ class _Elsewhere[Source: Hashable]:
         return self._procedures[text].get(qualified)
 
     def find_definition(
-        self, scope: Procedure, name: str
+        self, scope: Procedure, call: Base, name: str
     ) -> _Definition[Source] | None:
         """
-        Find the module procedure that ``name`` means in ``scope``, with the
+        Find the module routine that ``name`` means at ``call``, with the
         source that defines it and its module.
 
         For ``call flat_stress(u)`` in a procedure under
@@ -2769,7 +2764,9 @@ class _Elsewhere[Source: Hashable]:
         names it, or their USE statements bring something else, or what the
         sources do not show.
         """
-        found = self.read_resolver().find_declared(scope.chain, name)
+        found = self.read_resolver().find_declared(
+            scope.list_scopes_at(call), name
+        )
         if found is None or found.module is None:
             return None
 
@@ -2842,8 +2839,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
 
-    def find(name: str) -> Procedure | None:
-        definition = elsewhere.find_definition(scope, name)
+    def find(call: Base, name: str) -> Procedure | None:
+        definition = elsewhere.find_definition(scope, call, name)
         if definition is None:
             return None
 
@@ -3077,7 +3074,9 @@ def prepare_helpers_across[Source: Hashable](
                 continue
 
             lines = text.splitlines(keepends=True)
-            scopes, reached = _find_reached(text, selected, also[source])
+            scopes, reached = _find_reached(
+                text, selected, elsewhere.read_resolver(), also[source]
+            )
             edits: list[Edit] = []
             for qualified in sorted(reached):
                 scope = scopes[qualified]
@@ -3105,16 +3104,25 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     name = written.lower()
-                    if find_called(scope, name, scopes) is not None:
+                    if (
+                        find_called(
+                            scope, call, name, scopes, elsewhere.read_resolver()
+                        )
+                        is not None
+                    ):
                         continue
 
-                    definition = elsewhere.find_definition(scope, name)
+                    definition = elsewhere.find_definition(scope, call, name)
                     if definition is None:
                         continue
 
                     other, callee, module = definition
+                    reason = find_reason_in_caller(
+                        scope, call, name, callee, elsewhere.read_resolver()
+                    )
                     if (
-                        callee.qualified not in also[other]
+                        reason is None
+                        and callee.qualified not in also[other]
                         and callee.qualified not in selected
                     ):
                         also[other].add(callee.qualified)
@@ -3152,13 +3160,7 @@ def prepare_helpers_across[Source: Hashable](
                         )
                         continue
 
-                    reason = find_reason_in_caller(
-                        scope,
-                        find_statement_of(call),
-                        name,
-                        callee,
-                        elsewhere.read_resolver(),
-                    ) or _find_reason_for_no_version(
+                    reason = reason or _find_reason_for_no_version(
                         definition, source, selected
                     )
                     if reason is not None:

@@ -75,6 +75,32 @@ def require_fortran():
     return fortran
 
 
+def run_before_and_after(tmp_path, source, main, rewritten):
+    """
+    Build `source` and `rewritten`, each with the program `main`, by GNU
+    Fortran, and return what each prints.
+    """
+    fortran = require_fortran()
+    printed = []
+    for name, text in (("before", source), ("after", rewritten)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(text + main)
+        subprocess.run(
+            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+        )
+        printed.append(
+            subprocess.run(
+                ["./run"],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+        )
+    return printed
+
+
 def run_fortran_program(directory: Path, texts: Sequence[str]) -> str:
     """
     Build the texts, in order, as one program with GNU Fortran, run it, and

@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     read_keyword_argument,
     read_module_name,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -223,6 +224,15 @@ class Procedure:
     def chain(self) -> tuple[Base, ...]:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
+
+    def list_scopes_at(self, statement: Base) -> tuple[Base, ...]:
+        """List the scopes at a statement, including enclosing BLOCKs."""
+        blocks = (
+            node
+            for node in walk_ancestors(statement)
+            if kind_of(node) == "Block_Construct"
+        )
+        return (*blocks, *self.chain)
 
     def is_internal(self) -> bool:
         """
@@ -801,19 +811,6 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
     return found
 
 
-def read_visible_declarations(scope: Procedure) -> dict[str, Declaration]:
-    """
-    Read what type declarations say of the names a procedure sees.
-
-    A name is the procedure's own where it declares one, else that of the
-    innermost host that does.
-    """
-    declared: dict[str, Declaration] = {}
-    for host in (*reversed(scope.hosts), scope.node):
-        declared.update(read_declarations(host))
-    return declared
-
-
 def find_declarations_end(node: Base) -> int:
     """
     Find the last line of a procedure's heading and specifications.
@@ -951,7 +948,7 @@ def read_called_name(node: Base) -> str | None:
 
     ``Step`` for ``call Step(x)`` and for ``Step(x)``; None for
     ``call o%step(x)`` and for a node that calls nothing.
-    A reference with arguments may name an array too: ``find_called`` tells.
+    A reference with arguments may name an array too: the caller must check.
     """
     if kind_of(node) not in _CALLING:
         return None
@@ -989,17 +986,15 @@ def map_actual_arguments(
     return actuals if set(actuals) <= set(dummies) else None
 
 
-def find_called[Known](
+def find_local_candidate[Known](
     scope: Procedure, name: str, procedures: Mapping[str, Known]
 ) -> Known | None:
     """
-    Find what ``procedures`` holds for the procedure that ``scope`` calls by
-    ``name``.
+    Find the innermost routine of this name that a pass could handle.
 
-    ``procedures`` is keyed by qualified name; None is returned where it
-    holds nothing for the procedure. A name is that of the innermost
-    procedure that declares it: an internal procedure of the caller, one of a
-    host of the caller, or a procedure of the module.
+    The table holds routines by qualified name. A match is a candidate for
+    a rewrite or a refusal record. Before rewriting, check that the call
+    means it with ``calls.find_reason_in_caller``.
     """
     qualified = scope.qualified
     while qualified:
