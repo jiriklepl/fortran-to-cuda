@@ -44,11 +44,13 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_argument_list,
     get_assignment_target,
     get_designator,
     get_keyword_argument,
     get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     list_names_given_values,
     list_reference_parts,
@@ -601,10 +603,10 @@ class _ArrayUses:
         ``collect_array_uses``). Either array may be an array component of an
         object, named whole.
         """
-        if str(
-            call.items[0]
-        ).lower() != "move_alloc" or self.analysis._list_candidates(
-            self.routine.scope, call.items[0]
+        if get_reference_name(call) != "move_alloc":
+            return False
+        if self.analysis._list_candidates(
+            self.routine.scope, get_designator(call)
         ):
             return False
 
@@ -614,7 +616,7 @@ class _ArrayUses:
                 if kind_of(item) == "Actual_Arg_Spec"
                 else ("from", "to")[place]
             ): (item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
-            for place, item in enumerate(list_children(call.items[1])[:2])
+            for place, item in enumerate(list_actual_arguments(call)[:2])
         }
         if not (
             self._is_whole_array(given.get("from"))
@@ -648,9 +650,12 @@ class _ArrayUses:
         analysis, routine = self.analysis, self.routine
         if self._moves_allocation(call):
             return
-        if kind_of(call.items[0]) == "Procedure_Designator":
-            self.note_whole_arguments(call.items[1])
-            self._note_bound_call(call.items[0], call.items[1])
+
+        designator = get_designator(call)
+        arguments = get_argument_list(call)
+        if kind_of(designator) == "Procedure_Designator":
+            self.note_whole_arguments(arguments)
+            self._note_bound_call(designator, arguments)
             return
 
         try:
@@ -661,27 +666,24 @@ class _ArrayUses:
         except CompilationError:
             procedure = None
 
-        self.note_whole_arguments(call.items[1], procedure)
+        self.note_whole_arguments(arguments, procedure)
         if procedure is None:
-            candidates = analysis._list_candidates(routine.scope, call.items[0])
-            given = list_given_procedures(
-                self.facts, routine, str(call.items[0]).lower()
-            )
+            candidates = analysis._list_candidates(routine.scope, designator)
+            name = str(designator).lower()
+            given = list_given_procedures(self.facts, routine, name)
             if given:
                 # Through a dummy procedure: each routine that a call of this
                 # one gives it.
                 self.calls.update(given)
                 for item in given:
-                    self.note_written_arguments(item, call.items[1])
+                    self.note_written_arguments(item, arguments)
                 return
 
             self.calls.update(candidates or (UNRESOLVED,))
-            if not candidates and may_be_ours(
-                self.facts, routine, str(call.items[0]).lower()
-            ):
+            if not candidates and may_be_ours(self.facts, routine, name):
                 self.calls.add(OPAQUE)
 
-        self.note_written_arguments(procedure, call.items[1])
+        self.note_written_arguments(procedure, arguments)
 
     def _note_bound_call(
         self, designator: Base, arguments: Base | None

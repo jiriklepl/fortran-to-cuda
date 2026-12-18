@@ -21,7 +21,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import find_index_of, kind_of, list_children
+from compiler.frontend.syntax import (
+    find_index_of,
+    kind_of,
+    list_actual_arguments,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_records import Temporary
@@ -230,9 +235,7 @@ def _list_temporaries(
             callee = resolve_original_call(analysis, routine.scope, call)
         except CompilationError:
             callee = None
-        for position, argument in enumerate(
-            list_children(call.items[1]) if call.items[1] is not None else ()
-        ):
+        for position, argument in enumerate(list_actual_arguments(call)):
             dummy = (
                 callee.arguments[position]
                 if callee is not None and position < len(callee.arguments)
