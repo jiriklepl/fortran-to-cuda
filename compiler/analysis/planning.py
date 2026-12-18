@@ -131,7 +131,7 @@ class ProofCache:
         return answer
 
 
-class _Reach(NamedTuple):
+class _PathState(NamedTuple):
     """
     What an entry knows at its start of the way to a block of its statements.
 
@@ -224,7 +224,7 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         continuation: Block,
-        reach: _Reach,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block]:
         """
         Build the plan of the block.
@@ -234,11 +234,11 @@ def _plan(
         that run after the block.
 
         A region that is independent only under a condition is refused where
-        ``reach`` says that the entry cannot evaluate an IF around it at its
+        ``path`` says that the entry cannot evaluate an IF around it at its
         start.
         """
         environment, defined = dict(environment), set(defined)
-        changed = set(reach.changed)
+        changed = set(path.changed)
         steps, host = (
             list[HostBlock | ParallelRegion | ConditionalRegion](),
             list[Assignment](),
@@ -275,9 +275,9 @@ def _plan(
                 (*block.statements[index + 1 :], *continuation.statements)
             )
             if isinstance(statement, If):
-                inner = _Reach(
+                inner = _PathState(
                     frozenset(changed),
-                    reach.untestable
+                    path.untestable
                     or _explain_untestable_condition(statement, changed),
                 )
                 then_plan, then_body = build(
@@ -322,12 +322,12 @@ def _plan(
                         checked_reads=checked_reads,
                         promises=promises,
                     )
-                    if region.assumptions and reach.untestable is not None:
+                    if region.assumptions and path.untestable is not None:
                         raise ParallelizationError(
                             "Cannot parallelize: the nest is independent only "
                             "under a condition, which the entry would test at "
                             "its start, where it cannot evaluate the IF "
-                            f"statements around the nest: {reach.untestable}",
+                            f"statements around the nest: {path.untestable}",
                             statement.location,
                         )
                 except ParallelizationError:
@@ -337,7 +337,7 @@ def _plan(
                             environment,
                             defined,
                             later,
-                            _Reach(frozenset(changed), reach.untestable),
+                            _PathState(frozenset(changed), path.untestable),
                         )
                         if distribute
                         else None
@@ -383,13 +383,13 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         later: Block,
-        reach: _Reach,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block] | None:
         """
         Split the loop into loops that are regions.
 
         Returns their plan and the loops. Returns None where ``distribute_loop``
-        allows no split or one of the loops is no region. ``reach`` is that of
+        allows no split or one of the loops is no region. ``path`` is that of
         the loop, as ``build`` takes it.
         """
         loops = distribute_loop(
@@ -407,9 +407,7 @@ def _plan(
         place = len(reports)
 
         try:
-            plan, block = build(
-                Block(loops), environment, defined, later, reach
-            )
+            plan, block = build(Block(loops), environment, defined, later, path)
         except ParallelizationError:
             return None
 
@@ -421,7 +419,7 @@ def _plan(
         return plan, block
 
     plan, body = build(
-        function.body, environment, defined, Block(()), _Reach(frozenset())
+        function.body, environment, defined, Block(()), _PathState(frozenset())
     )
     rewritten = (
         function if body is function.body else replace(function, body=body)
