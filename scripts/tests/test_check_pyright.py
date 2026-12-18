@@ -127,7 +127,7 @@ def test_unchanged_error_passes(repository):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compiler/code.py:2:12" in result.stdout
-    assert "No new errors" in result.stdout
+    assert "New errors since HEAD: 0;" in result.stdout
 
 
 @needs_pyright
@@ -162,7 +162,7 @@ def test_fixed_error_passes(repository):
     result = repository.run_check("HEAD")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "0 existing, 1 fixed" in result.stdout
+    assert "existing: 0, fixed: 1," in result.stdout
 
 
 @needs_pyright
@@ -189,8 +189,8 @@ def test_added_error_fails(repository):
         '    \u00a0\u00a0"Literal[3]" is not assignable to "str" '
         "[reportAssignmentType]\n"
         "\n"
-        "1 new error since HEAD "
-        "(1 existing, 0 fixed, in 1 changed module).\n"
+        "New errors since HEAD: 1; "
+        "existing: 1, fixed: 0, modules checked: 1.\n"
     )
 
 
@@ -212,7 +212,7 @@ def test_error_replacing_fixed_one_fails(repository):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Existing errors" not in result.stdout
     assert "New errors (1):\n  compiler/code.py:5:13:" in result.stdout
-    assert "(0 existing, 1 fixed," in result.stdout
+    assert "existing: 0, fixed: 1," in result.stdout
 
 
 @needs_pyright
@@ -253,6 +253,51 @@ def test_renamed_module_keeps_its_errors(repository):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compiler/count.py:2:12" in result.stdout
+
+
+@needs_pyright
+def test_unstaged_rename_keeps_its_errors(repository):
+    (repository.folder / "compiler/code.py").rename(
+        repository.folder / "compiler/count.py"
+    )
+
+    result = repository.run_check("HEAD")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compiler/count.py:2:12" in result.stdout
+
+
+@needs_pyright
+def test_error_in_stub_module_fails(repository):
+    repository.write("compiler/shapes.pyi", "SIZE: int\n")
+    repository.commit("stub")
+    repository.write("compiler/shapes.pyi", 'SIZE: int = "3"\n')
+
+    result = repository.run_check("HEAD")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "New errors (1):\n  compiler/shapes.pyi:1:13:" in result.stdout
+
+
+@needs_pyright
+def test_error_in_importing_module_fails(repository):
+    repository.write("compiler/sizes.py", "SIZE: int = 3\n")
+    repository.write(
+        "compiler/user.py",
+        """\
+        from compiler.sizes import SIZE
+
+        COUNT: int = SIZE
+        """,
+    )
+    repository.commit("importer")
+    repository.write("compiler/sizes.py", 'SIZE: str = "3"\n')
+
+    result = repository.run_check("HEAD")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "New errors (1):\n  compiler/user.py:3:14:" in result.stdout
+    assert "modules checked: 2." in result.stdout
 
 
 @needs_pyright
