@@ -36,7 +36,8 @@ class Variable(NamedTuple):
 
     taken: list[str]
 
-    # Values that only this variable refuses, such as numbers out of its range.
+    # Values it does not take besides `NEVER_TAKEN`, such as numbers out of its
+    # range.
     refused: list[str]
 
 
@@ -45,18 +46,16 @@ class Variable(NamedTuple):
 NEVER_TAKEN = ["", " ", " 1", "1 ", "1 1", "1x", "x1", "eight", "+1", "-1"]
 
 VARIABLES = [
-    Variable(
-        "FORT_RESIDENT_HOST_THREADS",
-        "must be a positive integer up to 2147483647",
-        taken=["1", "2147483647"],
-        # The last one is longer than the 16 characters that the domain reads.
-        refused=["0", "2147483648", "00000000000000001"],
-    ),
-    Variable(
-        "FORT_RESIDENT_WORK_SHAPES",
-        "must be a positive integer up to 2147483647",
-        taken=["1", "2147483647"],
-        refused=["0", "2147483648", "00000000000000001"],
+    *(
+        Variable(
+            name,
+            "must be a positive integer up to 2147483647",
+            taken=["1", "2147483647"],
+            # The last one is longer than the 16 characters that the domain
+            # reads.
+            refused=["0", "2147483648", "00000000000000001"],
+        )
+        for name in ("FORT_RESIDENT_HOST_THREADS", "FORT_RESIDENT_WORK_SHAPES")
     ),
     Variable(
         "FORT_RESIDENT_DEVICE_BUDGET",
@@ -140,14 +139,13 @@ def test_value_taken_runs(epoch_program, variable, value):
     assert result.returncode == 0, result.stderr
 
 
+# The resident domain reads the FORT_RESIDENT_ variables, a context the others.
 @pytest.mark.parametrize(
     "name",
     [
-        "FORT_SCOPE_GRAPH_QUEUE_WORK",
-        "FORT_SCOPE_GRAPH_CACHE",
-        "FORT_SCOPE_GRAPH_QUEUE",
-        "FORT_SCOPE_CUDA_GRAPHS",
-        "FORT_RUNTIME_TRACE",
+        variable.name
+        for variable in VARIABLES
+        if not variable.name.startswith("FORT_RESIDENT_")
     ],
 )
 def test_value_not_taken_fails_context_creation(runtime, monkeypatch, name):
