@@ -645,6 +645,13 @@ def run_program(directory, *texts):
         ("x", "read (buf, *, iostat=mode) k"),
         ("", "allocate (a(2), stat=mode)"),
         ("", "write (buf, *) (w(mode), mode = 1, 2)"),
+        (
+            "",
+            dedent("""\
+                associate (m => mode)
+                      m = 2
+                    end associate"""),
+        ),
     ],
 )
 def test_body_changing_tested_variable_without_assignment_is_refused(

@@ -21,7 +21,7 @@ from __future__ import annotations
 import operator
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
@@ -332,6 +332,23 @@ def _list_names_given_anew(statement: Base) -> set[str]:
             statement,
             (Fortran2003.Forall_Triplet_Spec, Fortran2003.Association),
         )
+    }
+
+
+def _list_aliases(statement: Base, tested: Collection[str]) -> set[str]:
+    """
+    List the associate names, in lower case, that an ASSOCIATE statement gives
+    variables of ``tested``: ``m`` for ``associate (m => mode)`` where
+    ``mode`` is tested.
+
+    A selector counts by the variable it starts from: ``m`` for ``associate
+    (m => bc(west))`` where ``bc`` is tested.
+    """
+    return {
+        str(association.items[0]).lower()
+        for association in walk(statement, Fortran2003.Association)
+        if str(next(iter(walk(association.items[2], Fortran2003.Name)))).lower()
+        in tested
     }
 
 
@@ -652,6 +669,9 @@ def _specialize_procedure(
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
+    # An associate name of a tested variable is that variable under another
+    # name.
+    tested = set(known.names)
     for node in walk(execution):
         item = getattr(node, "item", None)
         if item is not None and (
@@ -666,14 +686,16 @@ def _specialize_procedure(
         # change them.
         # A name that the body gives anew would be folded as if it were the
         # tested variable.
-        if kind_of(node).endswith("_Stmt") and (
-            (list_changed_names(node) | _list_names_given_anew(node))
-            & known.names
-        ):
+        if not kind_of(node).endswith("_Stmt"):
+            continue
+
+        if (list_changed_names(node) | _list_names_given_anew(node)) & tested:
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
                 + collapse_blanks(node)
             )
+
+        tested |= _list_aliases(node, tested)
 
     first, last = read_statement_span(execution)
     folder = Folder(lines, known)
