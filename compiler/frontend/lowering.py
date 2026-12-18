@@ -171,8 +171,7 @@ class _Declaration:
     # None when the variable is not a dummy argument.
     intent: str | None
 
-    # Where the variable is declared.
-    file_line: FileLine
+    var_decl_file_line: FileLine
 
     # The name as the source writes it, such as "A", used to name its `Symbol`.
     source_name: str
@@ -240,8 +239,7 @@ class _Routine:
     # The syntax nodes of the statements, and of the comments between them.
     execution: tuple[Base, ...]
 
-    # Where the header statement stands.
-    file_line: FileLine
+    header_file_line: FileLine
 
     # The INTEGER constants that the routine can use, such as `knd` in
     # `real(knd)`.
@@ -760,8 +758,7 @@ class ProcedureCandidate:
     module: str
     name: str
 
-    # Where the header statement of the procedure stands.
-    file_line: FileLine
+    header_file_line: FileLine
 
     # True when the procedure has a `! kernel` comment.
     annotated: bool
@@ -1422,7 +1419,7 @@ class _Lowerer:
             dtype=attributes.dtype,
             rank=rank,
             intent=intent,
-            file_line=self.read_file_line(node),
+            var_decl_file_line=self.read_file_line(node),
             source_name=str(name_node),
             inferred_intent=name in arguments and attributes.intent is None,
             bounds=bounds,
@@ -1643,7 +1640,7 @@ class _Lowerer:
         such as `integer, intent(in) :: n`.
         """
         # An entry is not inlined, so its chain is empty.
-        location = SourceLocation(routine.file_line, ())
+        location = SourceLocation(routine.header_file_line, ())
 
         if routine.result is not None or routine.parent is not None:
             raise CompilationError(
@@ -1724,7 +1721,9 @@ class _Lowerer:
             if host is None:
                 raise CompilationError(
                     "internal helper requires its lexical host activation",
-                    SourceLocation(routine.file_line, inlined_through_chain),
+                    SourceLocation(
+                        routine.header_file_line, inlined_through_chain
+                    ),
                 )
 
             bindings = {**host.bindings, **bindings}
@@ -1797,7 +1796,7 @@ class _Lowerer:
                 continue
 
             location = SourceLocation(
-                declaration.file_line, frame.inlined_through_chain
+                declaration.var_decl_file_line, frame.inlined_through_chain
             )
 
             previous_constant = self.constant_initialization
@@ -2857,7 +2856,9 @@ class _Lowerer:
         ):
             raise CompilationError(
                 "writable scalar helper arguments require a PURE numerical closure",
-                SourceLocation(dummy.file_line, call.inlined_through_chain),
+                SourceLocation(
+                    dummy.var_decl_file_line, call.inlined_through_chain
+                ),
             )
 
         name = (
