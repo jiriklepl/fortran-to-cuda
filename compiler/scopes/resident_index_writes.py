@@ -815,11 +815,10 @@ def _find_tuple_conditions(
     forwarded: Mapping[str, Base],
 ) -> _TupleConditions | None:
     """
-    Find the conditions under which a nest reaches any of the references with
-    one subscript tuple, for the check of the tuple in the loops around the
-    first of them.
+    Find the conditions under which a nest reaches a subscript tuple.
 
-    For ``a(idx(j))`` in
+    They are those of any of the references with the tuple, for the check of
+    the tuple in the loops around the first of them. For ``a(idx(j))`` in
 
         do i = 1, n
             if (i <= m) then
@@ -959,9 +958,10 @@ def _write_condition(
     condition: Base,
 ) -> str:
     """
-    Write a condition of a nest as the check tests it: with the value of each
-    forwarded integer scalar that the nest set before it (see
-    ``_list_forwarded_before``).
+    Write a condition of a nest as the check tests it.
+
+    The text has the value of each forwarded integer scalar that the nest set
+    before the condition (see ``_list_forwarded_before``).
     """
     return _substitute_forwarded(
         condition,
@@ -1158,21 +1158,21 @@ def _list_passed_elements(
     nodes: Iterable[Base],
     loops: Sequence[Base],
     bound: Collection[str],
-    changed: Collection[str],
+    arrays_set: Collection[str],
 ) -> list[str] | None:
     """
-    List the elements, in source text, that a check reads of arrays that its
-    entry does not bind: the entry is passed each as a value, so no handle of
-    the entry keys it, and the key holds its value.
+    List the elements that a check reads of arrays that its entry does not bind.
 
-    For ``do j = 1, counts(1)``, where the entry binds no part of ``counts``,
-    it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
-    resources of what the entry binds, and ``loops`` are the DO statements of
-    the check. Returns None where no value keys such an element: it is no
-    integer, its subscripts read a variable of ``loops``, it is a field, such
-    as ``origin(1) % many``, or its array is one of ``changed``, the names of
-    the arrays that the nest may set, such as a private array whose element
-    the iteration sets before it reads it.
+    The entry is passed each as a value, so no handle of the entry keys it, and
+    the key holds its value, in source text. For ``do j = 1, counts(1)``,
+    where the entry binds no part of ``counts``, it is ``counts(1)``. A named
+    constant needs no key. ``bound`` holds the resources of what the entry
+    binds, and ``loops`` are the DO statements of the check. Returns None
+    where no value keys such an element: it is no integer, its subscripts read
+    a variable of ``loops``, it is a field, such as ``origin(1) % many``, or
+    its array is one of ``arrays_set``, the names of the arrays that the nest
+    may set, such as a private array whose element the iteration sets before
+    it reads it.
     """
     variables = _list_loop_variables(loops)
     found: list[str] = []
@@ -1194,7 +1194,7 @@ def _list_passed_elements(
 
             if (
                 binding.dtype != "integer"
-                or read_reference_name(reference) in changed
+                or read_reference_name(reference) in arrays_set
                 or any(
                     str(name).lower() in variables
                     for name in walk(list_subscripts_of(reference), Name)
@@ -1339,12 +1339,11 @@ def _list_names_set_otherwise(loop: Base) -> set[str]:
 
 def _list_arrays_set(loop: Base) -> set[str]:
     """
-    List the names, in lower case, of the arrays whose elements a nest may set:
-    those that it assigns an element of, and those that its CALL statements
-    pass an element or a section of.
+    List the names, in lower case, of the arrays whose elements a nest may set.
 
-    For ``idx(1) = k`` and ``call shift(jdx(i))``, they are ``idx`` and
-    ``jdx``.
+    They are those that it assigns an element of, and those that its CALL
+    statements pass an element or a section of. For ``idx(1) = k`` and
+    ``call shift(jdx(i))``, they are ``idx`` and ``jdx``.
     """
     found = {
         read_reference_name(read_assignment_target(statement))
