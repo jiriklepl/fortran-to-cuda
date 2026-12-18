@@ -59,6 +59,13 @@ class Repository:
         self.run_git("commit", "-q", "-m", message)
         return self.run_git("rev-parse", "HEAD")
 
+    def write_base_files(self) -> None:
+        """Write the settings and a `compiler/code.py` that has an error."""
+        shutil.copy(ROOT / "pyproject.toml", self.folder / "pyproject.toml")
+        shutil.copytree(ROOT / "typings", self.folder / "typings")
+        self.write("compiler/__init__.py", "")
+        self.write("compiler/code.py", WRONG_RESULT)
+
     def find_short_id(self, revision: str) -> str:
         """Find the short id of the commit that `revision` names."""
         return self.run_git("rev-parse", "--short", revision)
@@ -105,10 +112,7 @@ def repository(tmp_path: Path) -> Repository:
     repository.run_git("config", "user.name", "Test")
     repository.run_git("config", "user.email", "test@example.com")
     repository.run_git("config", "commit.gpgsign", "false")
-    shutil.copy(ROOT / "pyproject.toml", folder / "pyproject.toml")
-    shutil.copytree(ROOT / "typings", folder / "typings")
-    repository.write("compiler/__init__.py", "")
-    repository.write("compiler/code.py", WRONG_RESULT)
+    repository.write_base_files()
     repository.commit("base")
     return repository
 
@@ -131,10 +135,9 @@ def test_unchanged_error_passes(repository):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compiler/code.py:2:12" in result.stdout
-    short_id = repository.find_short_id("HEAD")
     assert (
-        f"New errors since merge base with HEAD ({short_id}): 0;"
-        in result.stdout
+        "New errors since merge base with HEAD "
+        f"({repository.find_short_id('HEAD')}): 0;" in result.stdout
     )
 
 
@@ -197,7 +200,7 @@ def test_added_error_fails(repository):
         '    \u00a0\u00a0"Literal[3]" is not assignable to "str" '
         "[reportAssignmentType]\n"
         "\n"
-        f"New errors since merge base with HEAD "
+        "New errors since merge base with HEAD "
         f"({repository.find_short_id('HEAD')}): 1; "
         "existing: 1, fixed: 0, modules checked: 1.\n"
     )
@@ -431,10 +434,7 @@ def test_merging_base_moves_merge_base(repository):
 @needs_pyright
 def test_exact_base_needs_no_common_ancestor(repository):
     repository.run_git("switch", "-q", "--orphan", "other")
-    shutil.copy(ROOT / "pyproject.toml", repository.folder / "pyproject.toml")
-    shutil.copytree(ROOT / "typings", repository.folder / "typings")
-    repository.write("compiler/__init__.py", "")
-    repository.write("compiler/code.py", WRONG_RESULT)
+    repository.write_base_files()
     repository.commit("other")
     repository.write("compiler/code.py", WRONG_RESULT + "\n\nSIZE = 3\n")
 
