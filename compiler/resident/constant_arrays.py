@@ -53,9 +53,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    find_reference_begun_by,
     find_statement_of,
+    get_parent,
     kind_of,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     Code,
@@ -225,6 +228,9 @@ def _mark_emptied(
     for node in list(gone.values()):
         while True:
             parent = node.parent
+            if parent is None:
+                break
+
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
@@ -273,17 +279,17 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
         # that does, or assign it.
         counts = (
             kind_of(statement) == "Nonlabel_Do_Stmt"
-            and Loop(statement.parent).variable == name
+            and Loop(get_parent(statement)).variable == name
             and not any(
                 part is item
-                for bound in Loop(statement.parent).limits
+                for bound in Loop(get_parent(statement)).limits
                 for part in walk(bound)
             )
         )
         inside = any(
             kind_of(part) == LOOP and Loop(part).variable == name
             for part in walk_ancestors(
-                statement.parent
+                get_parent(statement)
                 if kind_of(statement) == "Nonlabel_Do_Stmt"
                 else statement
             )
@@ -343,11 +349,8 @@ class _Array:
                 )
             ):
                 self._note_assignment(statement, logical)
-            elif (
-                kind_of(item.parent) == "Part_Ref"
-                and item.parent.items[0] is item
-            ):
-                reads.append(item.parent)
+            elif (reference := find_reference_begun_by(item)) is not None:
+                reads.append(reference)
             else:
                 others.append(item)
 
@@ -413,11 +416,7 @@ class _Array:
         self.constant = constant
 
         # A one-line IF goes with the assignment it holds.
-        whole = (
-            statement.parent
-            if kind_of(statement.parent) == "If_Stmt"
-            else statement
-        )
+        whole = widen_to_one_line_if(statement)
         if _calls(whole, self.names):
             raise Unchanged("a statement that assigns it calls a function")
 

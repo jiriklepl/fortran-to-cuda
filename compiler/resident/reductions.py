@@ -113,6 +113,7 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     require_part,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -3015,9 +3016,10 @@ def _find_small_array(
     names the array nowhere else: ``mentions`` is how often it names it.
     """
     declared = read_declarations(scope.node).get(name)
-    bounds = (
-        read_constant_bounds(declared.bounds) if declared is not None else None
-    )
+    if declared is None:
+        return None
+
+    bounds = read_constant_bounds(declared.bounds)
     if (
         bounds is None
         or not 1
@@ -3051,7 +3053,7 @@ def _find_small_array(
             used.add(place)
             continue
 
-        statement = node.parent if kind_of(node.parent) == "If_Stmt" else node
+        statement = widen_to_one_line_if(node)
         first, last = read_line_span(statement)
         margin = read_indent(lines[first - 1])
         if any(";" in read_code(line) for line in lines[first - 1 : last]):

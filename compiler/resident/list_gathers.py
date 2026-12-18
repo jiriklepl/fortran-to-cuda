@@ -965,10 +965,14 @@ def _is_inquired(item: Base) -> bool:
     ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
     """
     holder = item.parent
-    while kind_of(holder) in {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}:
+    while holder is not None and kind_of(holder) in {
+        "Actual_Arg_Spec",
+        "Actual_Arg_Spec_List",
+    }:
         holder = holder.parent
     return (
-        kind_of(holder) == "Intrinsic_Function_Reference"
+        holder is not None
+        and kind_of(holder) == "Intrinsic_Function_Reference"
         and get_reference_name(holder) in ARRAY_INQUIRIES
     )
 
