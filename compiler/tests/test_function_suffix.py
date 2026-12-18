@@ -119,14 +119,11 @@ def test_lowering_rejects_helper_with_bind(
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
 
-    assert failure.value.message == "BIND function suffixes are unsupported"
-
     # Line 16: header of `f`.
-    assert failure.value.location.file_line.line == 16
-
-    assert failure.value.location.inlined_through_chain == (
-        f"entry at {path}:6 -> middle",
-        f"middle at {path}:10 -> f",
+    assert str(failure.value) == (
+        f"{path}:16 (inlined through entry at {path}:6 -> middle"
+        f" -> middle at {path}:10 -> f):"
+        " BIND function suffixes are unsupported"
     )
 
 

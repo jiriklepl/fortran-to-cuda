@@ -33,32 +33,54 @@ class FileLine:
 
 
 @dataclass(frozen=True)
+class InlinedThroughCall:
+    """
+    One call of an inlined-through chain.
+
+    For example ``CDU at cdu.f90:128 -> CDUadv``: caller ``CDU``, callee
+    ``CDUadv``.
+    """
+
+    caller: str
+    call_file_line: FileLine
+    callee: str
+
+    def __str__(self) -> str:
+        file_line = self.call_file_line
+        return (
+            f"{self.caller} at {file_line.path}:{file_line.line}"
+            f" -> {self.callee}"
+        )
+
+
+@dataclass(frozen=True)
 class SourceLocation:
     file_line: FileLine
 
-    # The inlined-through chain of the line, the outermost call first, such as
-    # ``("CDU at cdu.f90:128 -> CDUadv",)``.
+    # The inlined-through chain of the line, the outermost call first.
     # Empty for a line of the entry itself.
-    inlined_through_chain: tuple[str, ...]
+    inlined_through_chain: tuple[InlinedThroughCall, ...]
 
     def __str__(self) -> str:
         origin = f"{self.file_line.path}:{self.file_line.line}"
-        return origin + (
-            f" (inlined through {' -> '.join(self.inlined_through_chain)})"
-            if self.inlined_through_chain
-            else ""
-        )
+        if not self.inlined_through_chain:
+            return origin
 
-    def get_outermost_call(self) -> str | None:
+        calls = " -> ".join(str(call) for call in self.inlined_through_chain)
+        return f"{origin} (inlined through {calls})"
+
+    def get_entry_file_line(self) -> FileLine:
         """
-        Get the first call of the inlined-through chain.
+        Get the line of the entry that leads to this location.
 
-        For example ``CDU at cdu.f90:128 -> CDUadv``.
-        None for a line of the entry itself.
+        For ``cdu.f90:40 (inlined through CDU at cdu.f90:128 -> CDUadv)``, that
+        is ``cdu.f90:128``.
         """
         if not self.inlined_through_chain:
-            return None
-        return self.inlined_through_chain[0]
+            return self.file_line
+
+        outermost_call = self.inlined_through_chain[0]
+        return outermost_call.call_file_line
 
 
 class CompilationError(Exception):

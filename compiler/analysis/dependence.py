@@ -2341,11 +2341,13 @@ def _find_promise(
     if promise is None or loop.location.inlined_through_chain:
         return None
 
+    entry_file_lines = [
+        event.origin.location.get_entry_file_line() for event in model.events
+    ]
     if any(
-        not promise.first
-        <= _find_line_in(event.origin.location, loop.location.file_line.path)
-        <= promise.last
-        for event in model.events
+        file_line.path != loop.location.file_line.path
+        or not promise.first <= file_line.line <= promise.last
+        for file_line in entry_file_lines
     ):
         return None
 
@@ -2355,33 +2357,6 @@ def _find_promise(
     }
     return (
         None if arrays & {name.lower() for name in promise.private} else promise
-    )
-
-
-# One call of an inlined-through chain, as the location of the statements that
-# the call brought keeps it: the caller, the path and line of the call, and the
-# callee.
-# For example ``CDU at cdu.f90:128 -> CDUadv``.
-_INLINED_CALL = re.compile(r" at (?P<path>.+):(?P<line>\d+) -> ")
-
-
-def _find_line_in(location: SourceLocation, path: str) -> int:
-    """
-    Find the line of the source at ``path`` that a statement stands for.
-
-    That is its own line, or that of the outermost call through which it was
-    inlined. Returns 0 where that line is in another source.
-    """
-    outermost_call = location.get_outermost_call()
-    if outermost_call is None:
-        file_line = location.file_line
-        return file_line.line if file_line.path == path else 0
-
-    call = _INLINED_CALL.search(outermost_call)
-    return (
-        int(call.group("line"))
-        if call is not None and call.group("path") == path
-        else 0
     )
 
 
