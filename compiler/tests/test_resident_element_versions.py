@@ -3001,11 +3001,11 @@ end module
 )
 def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
     rewritten, records = prepare_helpers_across(texts, selected)
-    called = {
-        record.get("callee"): record.get("version")
-        for _source, record in records
-        if record.get("caller") == "user::sample"
-    }
+    called = {}
+    for _source, record in records:
+        if record.get("caller") == "user::sample":
+            assert "callee" in record
+            called[record["callee"]] = record.get("version")
     assert None not in called.values()
     assert len(set(called.values())) == 2
 
