@@ -96,6 +96,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import UNKNOWN, Declared, Unknown
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -132,6 +133,7 @@ from compiler.resident.names import (
     Named,
     Names,
     Reach,
+    Variable,
     list_path_parts,
     list_subscripts,
     read_path,
@@ -1123,6 +1125,34 @@ class Scopes:
         if self._find_around(name, construct) is not None:
             return Reach.ANYTHING
         return self.names.find_reach(name)
+
+    def find_variable(self, name: str, at: Base) -> Variable | Unknown | None:
+        """
+        Find the ``Variable`` that the lower-case ``name`` stands for at
+        ``at``.
+
+        An associate name stands for the variable that its selector starts
+        from, named around its construct: ``mode`` for ``p`` in
+        ``associate (p => mode)``.
+        A name that a BLOCK construct brings by a USE statement stands for
+        the module's variable.
+        One that the construct declares stands for none of the scopes that a
+        ``Variable`` names: None, as for a name that no scope names.
+        Any other name stands for what the routine makes it (see
+        ``Names.find_variable``).
+        Returns UNKNOWN where the sources do not show what the name means.
+        """
+        found = self._find_construct_naming(name, at)
+        while isinstance(found, _Associated):
+            name = _read_base(found.selector)
+            found = self._find_construct_naming(name, found.construct)
+        if found is None:
+            return self.names.find_variable(name)
+
+        brought = self.names.resolver.find_in_scope(found, name)
+        if isinstance(brought, Declared) and brought.module is not None:
+            return Variable(brought.module, brought.name)
+        return UNKNOWN if brought is UNKNOWN else None
 
     def resolve(self, name: str, at: Base, construct: Base) -> str:
         """

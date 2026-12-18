@@ -41,6 +41,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_declared_names,
+    list_entity_names,
     list_equivalence_objects,
     require_part,
 )
@@ -135,6 +136,29 @@ _LASTING = re.compile(r"\b(allocatable|pointer|target)\b")
 
 # What lets a pointer reach a variable.
 _POINTED = re.compile(r"\b(pointer|target)\b")
+
+# The attributes by which code may reach a variable without naming it, as a
+# type declaration writes them, and what each makes the variable.
+_EXPOSING_ATTRIBUTES = {
+    "volatile": "VOLATILE",
+    "asynchronous": "ASYNCHRONOUS",
+    "bind": "BIND(C)",
+    "codimension": "a coarray",
+}
+
+_EXPOSING_ATTRIBUTE = re.compile(
+    r"\b(volatile|asynchronous|bind|codimension)\b"
+)
+
+# The statements that give those attributes, or that make storage that other
+# names share, and what each makes the variables it names.
+_EXPOSING_STATEMENTS = {
+    "Volatile_Stmt": "VOLATILE",
+    "Asynchronous_Stmt": "ASYNCHRONOUS",
+    "Bind_Stmt": "BIND(C)",
+    "Common_Stmt": "in COMMON",
+    "Equivalence_Stmt": "in EQUIVALENCE",
+}
 
 # The type of an object of a derived type, as a normalized declaration writes
 # it, with the name of the type.
@@ -344,6 +368,10 @@ class _Scope(NamedTuple):
     # interfaces, EXTERNAL, PROCEDURE).
     not_variables: frozenset[str]
 
+    # The variables that code may reach without naming them, with what lets
+    # it (see ``_read_exposures``).
+    exposures: Mapping[str, str]
+
     # Whether the scope includes a file, which may add attributes.
     includes: bool
 
@@ -478,6 +506,40 @@ def _collect_attributed(
     )
 
 
+def _read_exposures(
+    node: Base,
+    declared: Mapping[str, Declaration],
+    elsewhere: Mapping[str, Mapping[str, Base | None]],
+) -> dict[str, str]:
+    """
+    Read the variables of a scope that code may reach without naming them,
+    with what lets it.
+
+    Code that no statement of the sources shows may read or change a variable
+    that is VOLATILE, ASYNCHRONOUS, BIND(C) or a coarray; other routines may
+    name its storage otherwise where it is in COMMON or in EQUIVALENCE.
+    ``{"mode": "VOLATILE", "k": "in COMMON"}`` for
+    ``integer, volatile :: mode`` and ``common /work/ k``.
+    ``elsewhere`` is what ``_read_elsewhere`` reads of the scope.
+    """
+    found = {
+        name: _EXPOSING_ATTRIBUTES[match[1]]
+        for name, declaration in declared.items()
+        if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
+    }
+    for name, given in elsewhere.items():
+        for kind in given.keys() & _EXPOSING_STATEMENTS.keys():
+            found[name] = _EXPOSING_STATEMENTS[kind]
+
+    # The statements that only list names.
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind in {"Volatile_Stmt", "Asynchronous_Stmt", "Bind_Stmt"}:
+            for name in list_entity_names(statement):
+                found[name] = _EXPOSING_STATEMENTS[kind]
+    return found
+
+
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
     Read what a module, a routine or a BLOCK construct declares and brings, of
@@ -526,6 +588,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             if "Equivalence_Stmt" in given
         ),
         not_variables=names.not_variables,
+        exposures=_read_exposures(node, declared, elsewhere),
         includes=names.includes,
     )
 
@@ -1035,6 +1098,20 @@ class Names:
             if scope is node:
                 return self.qualified.rsplit("::", place)[0]
         raise ValueError(f"Expected {found.name} to be named in a routine")
+
+    def find_exposure(self, name: str) -> str | None:
+        """
+        Find what lets code reach the variable that the lower-case ``name``
+        stands for without naming it, as its declaring scope tells it (see
+        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
+
+        Returns None where nothing does, and where the sources do not show
+        where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).exposures.get(found.name)
 
     def find_entity(self, name: str) -> Entity | None:
         """
