@@ -300,7 +300,7 @@ def _write_tuple_check(
         END DO
     """
     array, loops = requirement["array"], requirement["loops"]
-    guards = requirement.get("guards", [[] for _ in loops])
+    guards = _read_guards(requirement)
     ways = requirement.get("ways", [])
     tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
     test = dedent(f"""\
@@ -332,13 +332,21 @@ def _write_tuple_check(
     return lines
 
 
-def _read_frame(requirement: Mapping[str, Any]) -> tuple[str, ...]:
+def _read_guards(requirement: Mapping[str, Any]) -> list[list[str]]:
     """
-    Read what decides which iterations of the innermost loop of a tuple's check
+    Read the ``guards`` of a tuple's check, with no conditions on its loops
+    where it has none.
+    """
+    return requirement.get("guards", [[] for _ in requirement["loops"]])
+
+
+def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
+    """
+    List what decides which iterations of the innermost loop of a tuple's check
     run: its loops, with the conditions of its ``guards`` between them.
     """
     loops = requirement["loops"]
-    guards = requirement.get("guards", [[] for _ in loops])
+    guards = _read_guards(requirement)
     return tuple(
         line
         for level, loop in enumerate(loops)
@@ -395,7 +403,7 @@ class _SplitRequirements(NamedTuple):
     """The requirements of one array, split into those of writes and reads."""
 
     # Those of the tuples that write the array, by the loops around them and
-    # the conditions between those (see ``_read_frame``), in the order of the
+    # the conditions between those (see ``_list_loops_and_guards``), in the order of the
     # requirements.
     writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
 
@@ -414,9 +422,9 @@ def _split_requirements(
         if requirement.get("read_only"):
             split.reads.append(requirement)
         else:
-            split.writes.setdefault(_read_frame(requirement), []).append(
-                requirement
-            )
+            split.writes.setdefault(
+                _list_loops_and_guards(requirement), []
+            ).append(requirement)
     return split
 
 
@@ -432,7 +440,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     A read of the element that its own iteration writes keeps to the order of
     the iteration's statements; a read of one that another iteration writes
     clears ``answer``.
-    Loops with other conditions between them (see ``_read_frame``) run other
+    Loops with other conditions between them (see ``_list_loops_and_guards``) run other
     iterations, which are counted apart.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
@@ -488,7 +496,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
 
     for requirement in split.reads:
         element = _write_mask_element(seen, requirement)
-        place = places.get(_read_frame(requirement))
+        place = places.get(_list_loops_and_guards(requirement))
         by_another_iteration = ""
         if place is not None:
             lines.append(f"{_COUNT} = {starts}({place})")
