@@ -942,9 +942,7 @@ def read_item_span(node: Base) -> tuple[int, int]:
 def get_first_line(node: object) -> int | None:
     """
     Get the first source line of a statement or comment.
-
-    None for what has no source lines of its own: a construct, a node made from
-    a string, or a part of a node that is not a node, such as a string.
+    Return None for constructs with no source lines of their own.
     """
     span = getattr(getattr(node, "item", None), "span", None)
     return span[0] if span else None
