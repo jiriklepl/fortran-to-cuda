@@ -99,6 +99,7 @@ from compiler.resident.procedures import (
     list_procedures,
     normalize,
     read_called_name,
+    read_constant_bounds,
     read_declarations,
     read_line_span,
 )
@@ -724,8 +725,22 @@ def _read_argument_declarations(
 
         scope = modules.read_declaring(found)
         declaration = scope.variables.get(found.name)
-        if declaration is not None:
-            declared[name] = declaration
+        if declaration is None:
+            continue
+
+        # A bound from another module or BLOCK may name something else here.
+        # Deferred bounds are known only at run time.
+        if (
+            (
+                found.module is not None
+                or kind_of(found.node) == "Block_Construct"
+            )
+            and declaration.bounds is not None
+            and read_constant_bounds(declaration.bounds) is None
+        ):
+            raise Unchanged(f"the bounds of {name} are not literals")
+
+        declared[name] = declaration
     return declared
 
 
@@ -976,16 +991,10 @@ def _check_names_keep_meaning(
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
     """
-    blocks = [
-        node
-        for node in walk_ancestors(call)
-        if kind_of(node) == "Block_Construct"
-    ]
-
     # The callee's hosts are its module, or a host routine and its module.
     around = [
         node
-        for node in (*blocks, *caller.chain)
+        for node in caller.list_scopes_at(call)
         if all(node is not host for host in callee.scope.hosts)
     ]
 
@@ -1007,7 +1016,7 @@ def _check_names_keep_meaning(
             )
         if found.node is caller.node:
             raise Unchanged(f"the caller names {name} itself")
-        if any(found.node is block for block in blocks):
+        if found.node is not None and kind_of(found.node) == "Block_Construct":
             raise Unchanged(f"a BLOCK construct around the call names {name}")
         if found.module is None:
             raise Unchanged(f"the caller's host names {name} itself")
@@ -1113,7 +1122,7 @@ def inline_calls(
                     )
 
                 declared = _read_argument_declarations(
-                    arguments, scope.scopes_at(call), modules
+                    arguments, scope.list_scopes_at(call), modules
                 )
                 given = _bind_arguments(arguments, callee, declared)
 

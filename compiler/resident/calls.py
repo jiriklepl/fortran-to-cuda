@@ -79,7 +79,7 @@ def find_reason_in_caller(
         return reason
 
     # A name that no scope names means a routine written in no module.
-    found = resolver.find_meaning(caller.scopes_at(statement), name)
+    found = resolver.find_meaning(caller.list_scopes_at(statement), name)
     if found is None:
         return (
             None

@@ -225,7 +225,7 @@ class Procedure:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
 
-    def scopes_at(self, statement: Base) -> tuple[Base, ...]:
+    def list_scopes_at(self, statement: Base) -> tuple[Base, ...]:
         """List the scopes at a statement, including enclosing BLOCKs."""
         blocks = (
             node

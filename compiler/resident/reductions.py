@@ -152,6 +152,7 @@ from compiler.resident.procedures import (
     declare,
     find_declarations_end,
     find_do_variable,
+    find_entity_bounds,
     list_names_in,
     list_procedures,
     list_type_declarations,
@@ -307,8 +308,11 @@ class _Declared(NamedTuple):
     attributes: str
     array: bool
 
+    # True for a variable declared in the routine itself.
+    own: bool
 
-def _find_declaration(name: str, scope: Base) -> _Declared | None:
+
+def _find_declaration(name: str, scope: Base, *, own: bool) -> _Declared | None:
     """
     Find what one scope itself declares of a variable.
 
@@ -328,7 +332,7 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
         if typed is None and kind_of(prefix) == "Intrinsic_Type_Spec":
             typed = prefix
         if get_result_name(statement) == name and typed is not None:
-            return _Declared(str(typed), "", False)
+            return _Declared(str(typed), "", False, own)
 
     for declaration in list_type_declarations(scope):
         for entity in declaration.entities:
@@ -337,27 +341,34 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
                 return _Declared(
                     declaration.dtype,
                     attrs,
-                    entity.items[1] is not None or "dimension" in attrs,
+                    find_entity_bounds(entity) is not None
+                    or "dimension" in attrs,
+                    own,
                 )
     return None
 
 
 def _find_innermost_declaration(
     name: str, scope: Procedure, nest: Base, resolver: Resolver
-) -> tuple[_Declared | None, int | None]:
+) -> _Declared | None:
     """
-    Find the declaration of a variable and its depth, 0 for the routine.
+    Find a variable declared in the routine or a host.
 
     The rewrite copies the type spec into the routine. Leave a variable
     imported from another module or declared inside a BLOCK alone, since
     names in its type spec may have no meaning there.
     """
-    found = resolver.find_declared(scope.scopes_at(nest), name)
-    if found is not None:
-        for depth, node in enumerate(scope.chain):
-            if found.node is node:
-                return _find_declaration(found.name, node), depth
-    return None, None
+    found = resolver.find_declared(scope.list_scopes_at(nest), name)
+    if (
+        found is None
+        or found.node is None
+        or kind_of(found.node) == "Block_Construct"
+    ):
+        return None
+
+    return _find_declaration(
+        found.name, found.node, own=found.node is scope.node
+    )
 
 
 def _classify_type(dtype: str) -> str | None:
@@ -669,10 +680,8 @@ def _analyse(
 
     described: dict[str, _Reduction] = {}
     for name, operator in reductions.items():
-        (declaration, _), stated = (
-            _find_innermost_declaration(name, scope, nest, resolver),
-            operators.get(name),
-        )
+        declaration = _find_innermost_declaration(name, scope, nest, resolver)
+        stated = operators.get(name)
         if (
             declaration is None
             or declaration.array
@@ -766,9 +775,7 @@ def _collect_private_scalars(
     following = _list_following_statements(nest, scope.node)
 
     for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
-        declaration, depth = _find_innermost_declaration(
-            name, scope, nest, resolver
-        )
+        declaration = _find_innermost_declaration(name, scope, nest, resolver)
         if (
             declaration is None
             or declaration.array
@@ -780,7 +787,7 @@ def _collect_private_scalars(
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
             if (
-                depth != 0
+                not declaration.own
                 or "save" in declaration.attributes
                 or name in escaping
             ):
@@ -1542,9 +1549,7 @@ def _find_element_sums(
     found: dict[str, _Summand] = {}
     for name, statements in sums.items():
         elements = {normalize(statement.items[0]) for statement in statements}
-        declaration, _depth = _find_innermost_declaration(
-            name, scope, nest, resolver
-        )
+        declaration = _find_innermost_declaration(name, scope, nest, resolver)
         if (
             len(elements) != 1
             or declaration is None
@@ -2221,7 +2226,7 @@ def _find_scattered_sums(
         # The rewrite counts with default integers, as the loops do.
         declared = _find_innermost_declaration(
             variable, scope, nest, modules.resolver
-        )[0]
+        )
         if declared is None or _classify_type(declared.dtype) != "integer":
             return None
 
@@ -3122,7 +3127,7 @@ def _find_accumulated_elements(
         ).lower()
         declaration = _find_innermost_declaration(
             name, scope, nest, names.resolver
-        )[0]
+        )
         if (
             kind_of(target) == "Part_Ref"
             or declaration is not None
@@ -3133,12 +3138,12 @@ def _find_accumulated_elements(
     counts = Counter(list_names_in(nest))
     found: dict[str, _Accumulated] = {}
     for name, nodes in written.items():
-        declaration, depth = _find_innermost_declaration(
+        declaration = _find_innermost_declaration(
             name, scope, nest, names.resolver
         )
         if (
             declaration is None
-            or depth != 0
+            or not declaration.own
             or not declaration.array
             or _NO_PLAIN_ARRAY.search(declaration.attributes)
             or _classify_type(declaration.dtype) is None
@@ -3410,7 +3415,7 @@ def _find_iteration_sums(
             else None
         )
         declaration = (
-            _find_innermost_declaration(name, scope, loop, resolver)[0]
+            _find_innermost_declaration(name, scope, loop, resolver)
             if name is not None
             else None
         )

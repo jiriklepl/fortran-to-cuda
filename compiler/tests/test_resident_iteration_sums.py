@@ -1,5 +1,7 @@
 """What each iteration of a loop sums into a scalar is summed in parts."""
 
+from textwrap import dedent
+
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import (
@@ -202,34 +204,36 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
 
 
 def test_imported_real_sum_hides_integer_of_host(tmp_path):
-    source = """module data
-  real :: s
-end module
-module prof
-  implicit none
-  integer :: s
-contains
-  subroutine planes()
-    use data, only: s
-    integer :: i, j, k
-    do k = 1, 2
-      s = 0
-      do j = 1, 2
-        do i = 1, 2
-          s = s + 0.5
-        end do
-      end do
-    end do
-  end subroutine
-end module
-"""
-    main = """program main
-  use prof, only: planes
-  use data, only: s
-  call planes()
-  print '(f3.1)', s
-end program
-"""
+    source = dedent("""\
+        module data
+          real :: s
+        end module
+        module prof
+          implicit none
+          integer :: s
+        contains
+          subroutine planes()
+            use data, only: s
+            integer :: i, j, k
+            do k = 1, 2
+              s = 0
+              do j = 1, 2
+                do i = 1, 2
+                  s = s + 0.5
+                end do
+              end do
+            end do
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use prof, only: planes
+          use data, only: s
+          call planes()
+          print '(f3.1)', s
+        end program
+        """)
     text, records = lower_iteration_sums(source, ["prof::planes"])
     assert run_before_and_after(tmp_path, source, main, text) == [
         ["2.0"],

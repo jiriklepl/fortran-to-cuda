@@ -2674,3 +2674,42 @@ def test_helper_with_include_line_gets_no_pruned_copy():
     assert [record.get("reason") for record in records] == [
         "example::scaled has an INCLUDE line"
     ]
+
+
+def test_block_use_selects_reached_helper():
+    def write_module(name):
+        return dedent(f"""\
+            module {name}
+            implicit none
+            contains
+            subroutine step(v)
+              integer :: v(:), i
+              do i = 1, size(v)
+                if (v(i) < 0) cycle
+                v(i) = 1
+              end do
+            end subroutine
+            end module
+            """)
+
+    sources = {
+        "other": write_module("other"),
+        "third": write_module("third"),
+        "config": dedent("""\
+            module config
+            implicit none
+            contains
+            subroutine run(v)
+              use other, only: step
+              integer :: v(:)
+              block
+                use third, only: step
+                call step(v)
+              end block
+            end subroutine
+            end module
+            """),
+    }
+    text, _records = prepare_helpers_across(sources, ["config::run"])
+    assert text["other"] == sources["other"]
+    assert "cycle" not in text["third"]

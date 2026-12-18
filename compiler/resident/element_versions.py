@@ -281,7 +281,7 @@ class ElementVersionRecord(TypedDict):
 def version_element_calls(
     scope: Procedure,
     lines: Sequence[str],
-    find: Callable[[str], Procedure | None],
+    find: Callable[[Base, str], Procedure | None],
     read_names: Callable[[Procedure], Names],
     ensure: Callable[[Procedure, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
@@ -290,8 +290,8 @@ def version_element_calls(
     Make the calls of a routine that hand elements of arrays of derived type
     call versions that take their indices or fields.
 
-    ``lines`` are the lines of the routine's source, ``find`` finds a routine
-    by the lower-case name a call calls it by, ``read_names`` reads the names
+    ``lines`` are the lines of the routine's source, ``find`` takes a call and
+    its lower-case name to a routine, ``read_names`` reads the names
     of a routine, and ``ensure`` finds or makes the version of a routine for
     elements.
     Returns the edits of the statements, by the ``id`` of each statement.
@@ -447,7 +447,7 @@ class _HandingStatement(NamedTuple):
 
 def _list_handing(
     caller: _Caller,
-    find: Callable[[str], Procedure | None],
+    find: Callable[[Base, str], Procedure | None],
     read_names: Callable[[Procedure], Names],
     records: list[ElementVersionRecord],
 ) -> list[_HandingStatement]:
@@ -466,7 +466,7 @@ def _list_handing(
         written = read_called_name(call)
         if written is None:
             continue
-        callee = find(written.lower())
+        callee = find(call, written.lower())
         if callee is None:
             continue
 

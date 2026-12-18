@@ -614,7 +614,7 @@ def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
     if kind == "Intrinsic_Function_Reference":
         return (
             names.resolver.find_meaning(
-                scope.scopes_at(item), read_reference_name(item)
+                scope.list_scopes_at(item), read_reference_name(item)
             )
             is not None
         )
@@ -625,10 +625,7 @@ def _check_called(
     item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
 ) -> None:
     """
-    Check that the function called at ``item`` changes nothing and
-    reads no list (see the module's description).
-
-    Raises ``Unchanged`` where it may do more.
+    Raise ``Unchanged`` if a function may change data or read a list.
     """
     name = read_reference_name(item)
     called = find_called(scope, item, name, scopes, names.resolver)
@@ -817,9 +814,9 @@ def _list_kind_names(selector: Base) -> list[str]:
 
 def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
     """
-    Read the constants in a field's kind selector where the copy will stand.
+    Read named constants in a field's kind selector where the copy will stand.
 
-    Evaluate each constant where the resolver finds it, under its original
+    Evaluate each named constant where the resolver finds it, under its own
     name. For an intrinsic kind the resolver knows only which USE statement's
     scope hides the outer name, and KindScope reads its value there.
     """
