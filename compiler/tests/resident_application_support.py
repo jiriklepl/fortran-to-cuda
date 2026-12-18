@@ -6,6 +6,7 @@ that builds one needs.
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -72,6 +73,28 @@ def require_fortran():
         pytest.skip("GNU Fortran is required for preprocessing")
 
     return fortran
+
+
+def run_fortran_program(directory: Path, texts: Sequence[str]) -> str:
+    """
+    Build the texts, in order, as one program with GNU Fortran, run it, and
+    return what it prints.
+
+    ``directory`` is made for the build.
+    """
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join(texts))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, capture_output=True, text=True, check=True
+    ).stdout
 
 
 def read_compiler_report(directory: str | Path) -> dict[str, Any]:

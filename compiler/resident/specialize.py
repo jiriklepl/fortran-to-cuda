@@ -35,7 +35,7 @@ from compiler.frontend.syntax import (
     read_item_span,
     walk_ancestors,
 )
-from compiler.resident.associations import list_changed_names, list_given_names
+from compiler.resident.associations import list_changes, list_given_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -44,8 +44,10 @@ from compiler.resident.editing import (
     shares_lines,
 )
 from compiler.resident.named_constants import IntegerConstants
+from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     collapse_blanks,
     list_procedures,
     normalize,
@@ -596,14 +598,15 @@ def specialize(
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
-    ``associations.list_changed_names``) or gives its name to an index or to
-    an associate name of another variable, or when its body cannot be written
-    twice.
+    ``associations.list_changes``) or gives its name to an index or to an
+    associate name of another variable, when it reads a namelist group whose
+    objects the sources do not show, or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
     lines = text.splitlines(keepends=True)
+    modules = Modules(constants.resolver)
     edits: list[Edit] = []
     for name in procedures:
         scope = scopes.get(name.lower())
@@ -612,14 +615,17 @@ def specialize(
 
         known = Conditions(conditions, constants.find_values(scope))
         edits.append(
-            _specialize_procedure(scope.node, name, lines, conditions, known)
+            _specialize_procedure(
+                scope, Names(scope, modules), name, lines, conditions, known
+            )
         )
 
     return "".join(apply_edits(lines, edits, ties_by_text=True))
 
 
 def _specialize_procedure(
-    procedure: Base,
+    procedure: Procedure,
+    names: Names,
     name: str,
     lines: Sequence[str],
     conditions: Iterable[str],
@@ -629,10 +635,11 @@ def _specialize_procedure(
     Give one routine its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
-    ``conditions`` are the texts that the IF tests, and ``known`` is what
-    they decide. Raises ValueError as ``specialize`` says.
+    ``names`` are those of ``procedure``, ``conditions`` the texts that the
+    IF tests, and ``known`` what they decide. Raises ValueError as
+    ``specialize`` says.
     """
-    execution = find_part(procedure, "Execution_Part")
+    execution = find_part(procedure.node, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
@@ -662,9 +669,17 @@ def _specialize_procedure(
             for alias, construct in aliases
             if any(above is construct for above in walk_ancestors(node))
         }
+        changes = list_changes(node, procedure, names)
+        unknown = changes.describe_unknown_groups()
+        if unknown is not None:
+            raise ValueError(
+                f"Procedure {name} {unknown}: " + collapse_blanks(node)
+            )
+
         given = list_given_names(node)
         hiding = {item.name for item in given if not item.whole}
-        if (list_changed_names(node) | hiding) & tested:
+        changed = changes.objects | {change.name for change in changes.named}
+        if (changed | hiding) & tested:
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
                 + collapse_blanks(node)

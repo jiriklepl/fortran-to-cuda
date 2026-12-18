@@ -21,23 +21,25 @@ body of a loop is written so when each of its selectors is a variable whose
 subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector
 designates: no name in its subscripts is changed, by its own name, by an
-associate name that stands for it, or by a call or another name that may
-reach it (see ``_Scopes.find_reach``), and its base is not allocated,
-deallocated or pointed elsewhere. The associate name then stands for the
-same variable wherever it is used. Where a selector goes through a pointer,
-the construct stays also where a call, or a statement that may give any
-pointer another target, could point that pointer elsewhere (see
-``_may_repoint``). A construct whose body includes a file stays: the
-statements of the file are not read. A name with subscripts in a selector is
-an element only where the innermost scope that names it, in this source or
-in the project's others, makes it an array (see ``_Scopes``). Any other name
-may be a function, which each use of the associate name would call again,
-and so may the name of an intrinsic function where a scope names it. A
-construct with another selector (a section, an expression, a name that may
-be a function) stays as it is, and evaluates its selector once, where it
-begins. The routines that the selected ones call get the same rewrite of
-every construct, in a loop or not (``write_out_association``, see
-``compiler.resident.helpers``).
+associate name that stands for it, by a READ statement of a namelist group
+that holds it, or by a call or another name that may reach it (see
+``_Scopes.find_reach``), and its base is not allocated, deallocated or
+pointed elsewhere. The associate name then stands for the same variable
+wherever it is used. Where a selector goes through a pointer, the construct
+stays also where a call, or a statement that may give any pointer another
+target, could point that pointer elsewhere (see ``_may_repoint``). A
+construct whose body includes a file stays: the statements of the file are
+not read. A name with subscripts in a selector is an element only where the
+innermost scope that names it, in this source or in the project's others,
+makes it an array (see ``_Scopes``) and each of its subscripts is a scalar
+that the scopes show (see ``_Scopes.is_scalar``): a whole **Index array**
+``idx`` makes ``a(idx)`` a section. Any other name may be a function, which
+each use of the associate name would call again, and so may the name of an
+intrinsic function where a scope names it. A construct with another selector (a
+section, an expression, a name that may be a function) stays as it is, and
+evaluates its selector once, where it begins. The routines that the
+selected ones call get the same rewrite of every construct, in a loop or not
+(``write_out_association``, see ``compiler.resident.helpers``).
 
 In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
@@ -52,7 +54,7 @@ statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
 
 What a statement may change, and which names it gives anew, is read here for
-**Specialization** too (``list_changed_names``, ``list_given_names``).
+**Specialization** too (``list_changes``, ``list_given_names``).
 """
 
 from __future__ import annotations
@@ -97,10 +99,13 @@ from compiler.frontend.syntax import (
     find_part,
     is_inside,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran,
     read_assignment_target,
+    read_keyword_argument,
     read_reference_name,
+    read_specifier,
     require_part,
     walk_ancestors,
 )
@@ -112,11 +117,14 @@ from compiler.resident.editing import (
 )
 from compiler.resident.names import (
     ALWAYS_CALLING,
+    ELEMENTAL,
+    ELEMENTWISE_OPERATIONS,
     Modules,
     Named,
     Names,
     Reach,
     list_path_parts,
+    list_subscripts,
     read_path,
 )
 from compiler.resident.procedures import (
@@ -197,6 +205,34 @@ _CALLING_STATEMENTS = frozenset(
     {"Call_Stmt", "Read_Stmt", "Write_Stmt", "Print_Stmt"}
 )
 
+# The elemental intrinsic functions, which give a scalar where each argument
+# is one: ``max(i, 1)``.
+_ELEMENTAL_INTRINSICS = ELEMENTAL | {
+    "len_trim",
+    "ichar",
+    "iachar",
+    "index",
+    "scan",
+    "verify",
+}
+
+# The intrinsic functions that give a scalar whatever their arguments are:
+# ``size(a)``, ``len(text)`` and ``dot_product(u, v)``.
+_INQUIRIES = frozenset(
+    {"size", "len", "kind", "huge", "digits", "bit_size", "dot_product"}
+)
+
+# The intrinsic functions that reduce a whole array to a scalar where it is
+# their only argument: ``sum(idx)``, but not ``sum(b, 1)``.
+_REDUCTIONS = frozenset(
+    {"sum", "product", "minval", "maxval", "count", "any", "all"}
+)
+
+# The intrinsic functions that give the scalar bound of one dimension where
+# they are given it: ``lbound(a, 1)`` and ``lbound(a, dim=1)``, but not
+# ``lbound(a)``.
+_BOUNDS = frozenset({"lbound", "ubound"})
+
 # The constructs that give associate names, each with the statement that gives
 # them.
 _OPENINGS = {
@@ -244,7 +280,7 @@ def expand_associations(
 
     # Writing a construct out changes no declaration: the modules are read from
     # the text as given.
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
 
     # The line of the text as given that each line of the text stands for.
     given = list(range(1, len(text.splitlines()) + 1))
@@ -433,11 +469,11 @@ def _find_reason_to_keep(
     subscripted: set[str] = set()
     bases: set[str] = set()
     for name, selector in _list_associations(construct):
-        if not _is_variable(selector):
-            return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
-
         if _may_call_function(selector, construct, scopes):
             return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
+
+        if not scopes.is_variable(selector, construct):
+            return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
 
         subscripted.update(
             read
@@ -458,17 +494,25 @@ def _find_reason_to_keep(
     # for the variables of the loops around the construct.
     counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
-        changed = {
-            scopes.resolve(name, item, construct)
-            for item in walk(statement, _CHANGING)
-            for name in _collect_changed_names(item)
-        } | {
-            scopes.resolve(name, node, construct)
-            for node in walk(statement)
-            if _calls_function(node, node, scopes)
-            for name in list_names_in(node)
-            if name not in counting
-        }
+        changes = _list_changes(statement, scopes)
+        unknown = changes.describe_unknown_groups()
+        if unknown is not None:
+            return f"the construct {unknown}"
+
+        changed = (
+            changes.objects
+            | {
+                scopes.resolve(name, at, construct)
+                for name, at in changes.named
+            }
+            | {
+                scopes.resolve(name, node, construct)
+                for node in walk(statement)
+                if _calls_function(node, node, scopes)
+                for name in list_names_in(node)
+                if name not in counting
+            }
+        )
         if changed & subscripted:
             return f"the construct changes {', '.join(sorted(changed & subscripted))}, which a selector's subscripts read"
 
@@ -686,27 +730,6 @@ def _read_counted_name(control: Base) -> str:
     return str(control.items[0]).lower()
 
 
-def _is_variable(selector: Base) -> bool:
-    """
-    Tell whether a selector is a name, an element, or a path of components
-    through elements, all subscripts scalar.
-
-    So ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
-    ``a(1:n)`` and ``a + 1`` are none.
-    """
-    kind = kind_of(selector)
-    if kind == "Name":
-        return True
-    if kind == "Part_Ref":
-        return kind_of(selector.items[0]) == "Name" and all(
-            kind_of(item) not in {"Subscript_Triplet", "Array_Constructor"}
-            for item in list_children(selector.items[1])
-        )
-    if kind == "Data_Ref":
-        return all(_is_variable(part) for part in selector.items)
-    return False
-
-
 def _may_call_function(
     selector: Base, construct: Base, scopes: _Scopes
 ) -> bool:
@@ -779,19 +802,169 @@ class _Scopes:
         for ``points(j)%x(2)``.
         ``at`` is the construct whose selector holds the path, or a node of a
         construct's body: its names are those of the scopes around it.
+        An associate name is no function: with subscripts it is an element.
+        """
+        selected = self._find_selected(path, at)
+        return isinstance(selected, _Associated) or (
+            selected is not None and selected.is_array
+        )
+
+    def is_variable(self, selector: Base, construct: Base) -> bool:
+        """
+        Tell whether a selector of ``construct`` is a variable whose
+        subscripts are scalars.
+
+        It is a name, an element, or a path of components through elements:
+        each part but the last selects a scalar (see ``selects_scalar``). So
+        ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
+        ``a(1:n)``, ``a(idx)`` for an **Index array** ``idx``, the **Element
+        field** ``points%x``, and ``a + 1`` are none.
+        """
+        kind = kind_of(selector)
+        if kind == "Name":
+            return True
+
+        path = read_path(selector)
+        if kind not in {"Part_Ref", "Data_Ref"} or path is None:
+            return False
+
+        parts = list_path_parts(selector)
+        last = parts[-1]
+        return self.selects_scalar(selector, construct, len(parts) - 1) and (
+            kind_of(last) != "Part_Ref"
+            or self.is_element(path, list_subscripts(last), construct)
+        )
+
+    def is_element(
+        self, path: Sequence[str], subscripts: Sequence[Base], at: Base
+    ) -> bool:
+        """
+        Tell whether what a path of names at ``at`` selects, with
+        ``subscripts``, is an element: an array at scalar subscripts.
+
+        The path is that of ``is_array``.
+        """
+        return self.is_array(path, at) and all(
+            self.is_scalar(subscript, at) for subscript in subscripts
+        )
+
+    def is_scalar(self, expression: Base, at: Base) -> bool:
+        """
+        Tell whether an expression is a scalar, its names looked up from the
+        scopes around ``at``.
+
+        It is a literal constant, a name or a path that selects a scalar (see
+        ``selects_scalar``), or an operation or an intrinsic function of
+        scalars (see ``_is_scalar_intrinsic``). For an array ``idx``,
+        ``idx(1) + 1`` and ``max(j, 1)`` are scalars, and ``idx``, ``idx + 1``
+        and ``idx(1:2)`` are none.
+        """
+        kind = kind_of(expression)
+        if kind.endswith("Literal_Constant"):
+            return True
+        if kind in {"Name", "Part_Ref", "Data_Ref"}:
+            return self.selects_scalar(expression, at)
+        if kind == "Intrinsic_Function_Reference":
+            return self._is_scalar_intrinsic(expression, at)
+        if kind in ELEMENTWISE_OPERATIONS:
+            return all(
+                self.is_scalar(item, at)
+                for item in expression.items
+                if isinstance(item, Base)
+            )
+        return False
+
+    def _is_scalar_intrinsic(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether a reference that the parser takes for one to an intrinsic
+        function at ``at`` is a scalar.
+
+        A scope that names the function makes it an array, whose element at
+        scalar subscripts is a scalar, or a routine, which
+        ``_calls_function`` tells.
+        Of the intrinsic functions, those of ``_INQUIRIES``, ``_REDUCTIONS``,
+        ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as their
+        comments say.
+        """
+        name = read_reference_name(reference)
+        arguments = list_actual_arguments(reference)
+        if self.find(name, at) is not None:
+            return self.is_element([name], arguments, at)
+
+        keywords = [read_keyword_argument(argument) for argument in arguments]
+        if name in _INQUIRIES:
+            return True
+        if name in _REDUCTIONS:
+            return len(arguments) == 1
+        if name in _BOUNDS:
+            return any(
+                keyword.name == "dim" if keyword else place == 1
+                for place, keyword in enumerate(keywords)
+            )
+        return name in _ELEMENTAL_INTRINSICS and all(
+            self.is_scalar(argument if keyword is None else keyword.value, at)
+            for argument, keyword in zip(arguments, keywords, strict=True)
+        )
+
+    def selects_scalar(
+        self, reference: Base, at: Base, leading: int | None = None
+    ) -> bool:
+        """
+        Tell whether a name, an element or a path of components at ``at``
+        selects a scalar.
+
+        Given ``leading``, only so many parts from the start count:
+        ``points(j)`` of ``points(j)%x`` for 1.
+
+        Each part with subscripts is an element of an array at scalar
+        subscripts, and each other part is no array:
+        ``j``, ``idx(1)`` and ``points(j)%i`` select scalars where ``j`` and
+        the component ``i`` are scalars, and the **Element field**
+        ``points%i`` selects none.
+        A name whose type the sources do not show selects none, and an
+        associate name selects a scalar where its selector is one.
+        """
+        path = read_path(reference)
+        if path is None:
+            return False
+
+        for place, part in enumerate(list_path_parts(reference)[:leading]):
+            selected = self._find_selected(path[: place + 1], at)
+            if kind_of(part) == "Part_Ref":
+                if not self.is_element(
+                    path[: place + 1], list_subscripts(part), at
+                ):
+                    return False
+            elif isinstance(selected, _Associated):
+                if not self.is_scalar(selected.selector, selected.construct):
+                    return False
+            elif (
+                selected is None
+                or selected.is_array
+                or selected.type_spec is None
+            ):
+                return False
+        return True
+
+    def _find_selected(
+        self, path: Sequence[str], at: Base
+    ) -> _Associated | Named | None:
+        """
+        Find what a path of names at ``at`` selects: an associate name alone,
+        or what the scopes and the types make the last part (see
+        ``Names.find_component_of``).
+
+        The path is that of ``is_array``.
+        Returns None where the sources do not show it.
         """
         found = self.find(path[0], at)
         if isinstance(found, _Associated) and len(path) == 1:
-            # An associate name is no function: with subscripts it is an
-            # element.
-            return True
+            return found
 
         start = self._follow(found, path[1:])
         if start is None or start.named is None:
-            return False
-
-        selected = self.names.find_component_of(start.named, start.components)
-        return selected is not None and selected.is_array
+            return None
+        return self.names.find_component_of(start.named, start.components)
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """
@@ -920,6 +1093,24 @@ class _Scopes:
             found = self._find_around(name, found.construct)
         return name
 
+    def list_namelist_objects(
+        self, group: str, at: Base
+    ) -> frozenset[str] | None:
+        """
+        List the names that a READ statement at ``at`` of the namelist group
+        ``group`` changes: the group's objects, by the names that the routine
+        sees them by (see ``Names.list_namelist_objects``).
+
+        An associate name is a variable, which a READ statement reads as its
+        format: it changes nothing.
+        Returns None where the sources do not show what ``group`` means or
+        what its objects are.
+        """
+        around = self._find_construct_naming(group, at)
+        if isinstance(around, _Associated):
+            return frozenset()
+        return self.names.list_namelist_objects(group, around)
+
     def may_call(self, construct: Base) -> bool:
         """
         Tell whether the body of ``construct`` may call a routine.
@@ -942,6 +1133,24 @@ class _Scopes:
 
         Returns None where none of them names the name.
         """
+        found = self._find_construct_naming(name, at)
+        if found is None or isinstance(found, _Associated):
+            return found
+
+        # The types of what a BLOCK construct declares are not looked up.
+        named = self.names.find_named_in(found, name)
+        return None if named is None else named._replace(located=None)
+
+    def _find_construct_naming(
+        self, name: str, at: Base
+    ) -> _Associated | Base | None:
+        """
+        Find the innermost ASSOCIATE, SELECT TYPE or BLOCK construct around
+        ``at`` that names ``name``: the associate name it gives, or the BLOCK
+        construct.
+
+        Returns None where none of them names the name.
+        """
         below = at
         for outer in walk_ancestors(at):
             if outer is self.routine.node:
@@ -956,12 +1165,8 @@ class _Scopes:
                 }
                 if name in selectors:
                     return _Associated(outer, selectors[name])
-            elif kind == "Block_Construct":
-                found = self.names.find_named_in(outer, name)
-                if found is not None:
-                    # The types of what a BLOCK construct declares are not
-                    # looked up.
-                    return found._replace(located=None)
+            elif kind == "Block_Construct" and self.gives_anew(outer, name):
+                return outer
             below = outer
         return None
 
@@ -1061,7 +1266,7 @@ def _collect_changed_names(node: Base) -> set[str]:
         assigned = _find_assigned_unit(node)
         return {_read_base(assigned)} if assigned is not None else set()
     if isinstance(node, _SPECIFIERS):
-        keyword, value = node.items
+        keyword, value = read_specifier(node)
         assigns = keyword in _ASSIGNING or (
             kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
         )
@@ -1090,6 +1295,31 @@ def _list_read_bases(items: Base) -> set[str]:
     }
 
 
+def _read_namelist_group(statement: Base) -> str | None:
+    """
+    Read the lower-case name that a READ statement gives a namelist group:
+    ``grp`` of ``read (buf, nml=grp)`` and of ``read (buf, grp)``.
+
+    A second specifier without a keyword names a group or, as ``fmt`` of
+    ``read (buf, fmt) k``, a format; a statement with an input list has a
+    format.
+    Returns None where the statement names no group.
+    """
+    has_input = find_part(statement, "Input_Item_List") is not None
+    for place, specifier in enumerate(
+        list_children(find_part(statement, "Io_Control_Spec_List"))
+    ):
+        keyword, value = read_specifier(specifier)
+        if keyword == "NML" or (
+            keyword is None
+            and place == 1
+            and not has_input
+            and kind_of(value) == "Name"
+        ):
+            return str(value).lower()
+    return None
+
+
 def _find_assigned_unit(statement: Base) -> Base | None:
     """
     Find what a WRITE or INQUIRE statement assigns besides its specifiers:
@@ -1103,8 +1333,8 @@ def _find_assigned_unit(statement: Base) -> Base | None:
 
     unit = next(
         value
-        for keyword, value in (
-            specifier.items for specifier in list_children(statement.items[0])
+        for keyword, value in map(
+            read_specifier, list_children(statement.items[0])
         )
         if keyword in {None, "UNIT"}
     )
@@ -1152,19 +1382,84 @@ def list_given_names(statement: Base) -> list[GivenName]:
     return given
 
 
-def list_changed_names(statement: Base) -> set[str]:
-    """
-    List the names that a statement may change, in lower case, by the rule of
-    ``_collect_changed_names``.
+class Change(NamedTuple):
+    """A name that a part of a statement may change."""
 
-    The statement's parts count too: ``mode`` for ``allocate (w(2),
-    stat=mode)``, ``i`` for ``write (buf, *) (w(i), i = 1, 2)``.
+    # In lower case.
+    name: str
+
+    # The part, whose scopes say what the name means: an associate name there
+    # stands for its selector's variable.
+    at: Base
+
+
+class Changes(NamedTuple):
+    """What a statement may change."""
+
+    named: list[Change]
+
+    # The objects of the namelist groups that the statement reads, by the
+    # names that the routine sees them by.
+    # The scope that declares a group names them, so no associate name stands
+    # for one.
+    objects: frozenset[str]
+
+    # The namelist groups that the statement reads, whose objects the sources
+    # do not show, sorted.
+    unknown_groups: list[str]
+
+    def describe_unknown_groups(self) -> str | None:
+        """
+        Describe the namelist groups whose objects the sources do not show:
+        ``reads the namelist group grp, whose objects the sources do not
+        show``.
+
+        Returns None where there are none.
+        """
+        if not self.unknown_groups:
+            return None
+        return f"reads the namelist group {', '.join(self.unknown_groups)}, whose objects the sources do not show"
+
+
+def list_changes(statement: Base, routine: Procedure, names: Names) -> Changes:
     """
-    return {
-        name
+    List what a statement of ``routine``, whose names are ``names``, may
+    change (see ``_list_changes``).
+    """
+    return _list_changes(statement, _Scopes(routine, names))
+
+
+def _list_changes(statement: Base, scopes: _Scopes) -> Changes:
+    """
+    List what a statement, or a construct, may change.
+
+    Each of its parts counts by the rule of ``_collect_changed_names``:
+    ``mode`` for ``allocate (w(2), stat=mode)``, ``i`` for ``write (buf, *)
+    (w(i), i = 1, 2)``.
+    A READ statement of a namelist group changes the group's objects, which
+    it does not name: ``k`` for ``read (buf, nml=grp)`` after ``namelist /grp/
+    k`` (see ``_Scopes.list_namelist_objects``).
+    """
+    named = [
+        Change(name, item)
         for item in walk(statement, _CHANGING)
         for name in _collect_changed_names(item)
-    }
+    ]
+
+    # The READ statements of namelist groups.
+    objects: set[str] = set()
+    unknown: set[str] = set()
+    for read in walk(statement, Read_Stmt):
+        group = _read_namelist_group(read)
+        if group is None:
+            continue
+
+        found = scopes.list_namelist_objects(group, read)
+        if found is None:
+            unknown.add(group)
+        else:
+            objects |= found
+    return Changes(named, frozenset(objects), sorted(unknown))
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:

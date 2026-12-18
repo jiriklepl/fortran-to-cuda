@@ -633,7 +633,7 @@ def fold_constant_arrays(
     if rewrite is None or not re.search(r"(?i)\ballocatable\b", text):
         return text, []
 
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     records: list[ConstantArrayRecord] = []
     for scope, execution in rewrite.list_procedures():
         edits, noted = _fold(

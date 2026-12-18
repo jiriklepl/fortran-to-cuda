@@ -618,7 +618,7 @@ end subroutine
 end module
 """
     scope = next(list_procedures(parse_fortran(text)))
-    names = Names(scope, Modules(text, []))
+    names = Names(scope, Modules.read(text, []))
 
     # The constant of a kind is its value: 1_8 is one, of kind 8.
     one = _read_affine_form("1_8", names)

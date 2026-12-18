@@ -1893,7 +1893,7 @@ def _make_element_versions(
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
     versioning = _Versioning(lines, versions, others)
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     known: dict[int, Names] = {}
 
     def read_names(scope: Procedure) -> Names:
@@ -2630,7 +2630,7 @@ def prepare_helpers(
     # alone again after each rewrite.
     # Its hosts and the modules keep the declarations they had.
     scopes, reached = _find_reached(text, selected, also)
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     moves: list[_Move] = []
     for qualified in sorted(reached):
         first, last = (
@@ -2857,7 +2857,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
             definition = defined.get(routine.qualified)
             home = definition.source if definition is not None else source
             known[id(routine.node)] = Names(
-                routine, Modules(texts[home], _list_other_texts(texts, home))
+                routine,
+                Modules.read(texts[home], _list_other_texts(texts, home)),
             )
         return known[id(routine.node)]
 
