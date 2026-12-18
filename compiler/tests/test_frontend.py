@@ -1056,6 +1056,32 @@ def test_keyword_function_reference_lowers_as_positional(
     ) == lower_function_reference(tmp_path, positional)
 
 
+def test_structure_constructor_of_derived_type_is_rejected(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "kernels.f90"
+    path.write_text(
+        dedent("""\
+            module example
+            implicit none
+            type point
+                real(8) :: x
+            end type point
+            contains
+            subroutine entry(a)
+                real(8), intent(inout) :: a(:)
+                a(1) = point(x=a(1))
+            end subroutine entry
+            end module example
+            """)
+    )
+    with pytest.raises(
+        CompilationError,
+        match=r"unsupported expression Structure_Constructor: point\(x = a\(1\)\)",
+    ):
+        lower_file(path, "entry")
+
+
 @pytest.mark.parametrize(
     ("action", "message"),
     [("a(1)=missing", "unknown or undeclared"), ("n=0", "cannot write INTENT")],
