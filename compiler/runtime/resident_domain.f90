@@ -997,6 +997,7 @@ contains
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: address
     integer :: i
+    if (writing) self%stamp=self%stamp+1
     if (.not. allocated(self%mirrors)) return
     if (size(self%mirrors)==0) return
     allocate(shares(size(self%mirrors)))
@@ -1012,7 +1013,6 @@ contains
     endif
     if (.not. any(shares)) return
     if (writing) then
-      self%stamp=self%stamp+1
       call forget_mirrors(self,shares)
     else
       call self%observe(pack(self%mirrors%handle,shares))
