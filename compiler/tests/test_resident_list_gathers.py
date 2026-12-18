@@ -1008,11 +1008,7 @@ def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
     assert "a helper chooses the list" in rejected["reason"]
 
 
-def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
-    source = WALLS_HELPER.replace("interp(p)", "interp(p, scale)").replace(
-        "  integer :: j",
-        "  real(8), optional, intent(in) :: scale\n  integer :: j",
-    )
+def _check_helper_compiles(tmp_path, source):
     changed, records = gather_lists(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     module = tmp_path / "walls.f90"
@@ -1022,6 +1018,14 @@ def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
         cwd=tmp_path,
         check=True,
     )
+
+
+def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
+    source = WALLS_HELPER.replace("interp(p)", "interp(p, scale)").replace(
+        "  integer :: j",
+        "  real(8), optional, intent(in) :: scale\n  integer :: j",
+    )
+    _check_helper_compiles(tmp_path, source)
 
 
 def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
@@ -1036,6 +1040,11 @@ def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
     )
     assert prepared["selection"]["entries"] == 1
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+
+
+def test_long_helper_name_leaves_room_for_the_version(tmp_path):
+    source = WALLS_HELPER.replace("interp(", "interp" + "x" * 57 + "(")
+    _check_helper_compiles(tmp_path, source)
 
 
 def test_gathers_lists_read_inside_helper():

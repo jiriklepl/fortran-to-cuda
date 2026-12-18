@@ -566,13 +566,18 @@ def gather_lists(
                 gathering = _name_copies(
                     f"{Prefix.GATHER}{numbers.next}", all_reads.values()
                 )
-                version_names = {
-                    qualified: (
-                        f"{get_routine_name(read_heading(helper.callee.node))}"
-                        f"_{gathering.routine}"
-                    )
-                    for qualified, helper in helpers.items()
-                }
+                version_names: dict[str, str] = {}
+                for index, (qualified, helper) in enumerate(helpers.items(), 1):
+                    name = get_routine_name(read_heading(helper.callee.node))
+                    version = f"{name}_{gathering.routine}"
+                    if (
+                        len(version) > 63
+                        or version in version_names.values()
+                        or compile_name_pattern(version).search(text)
+                    ):
+                        version = f"{gathering.tag}helper{index}"
+                    version_names[qualified] = version
+
                 rewritten = (
                     _write_reads(
                         lines[first - 1 : last],
