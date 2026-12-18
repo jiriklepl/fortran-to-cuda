@@ -1065,6 +1065,21 @@ def _find_assigned_unit(statement: Base) -> Base | None:
     return unit if kind_of(unit) in {"Name", "Part_Ref", "Data_Ref"} else None
 
 
+def list_changed_names(statement: Base) -> set[str]:
+    """
+    List the names that a statement may change, in lower case, by the rule of
+    ``_collect_changed_names``.
+
+    The statement's parts count too: ``mode`` for ``allocate (w(2),
+    stat=mode)``, ``i`` for ``write (buf, *) (w(i), i = 1, 2)``.
+    """
+    return {
+        name
+        for item in walk(statement, _CHANGING)
+        for name in _collect_changed_names(item)
+    }
+
+
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
     """
     Write the lines of a construct's body with each associate name replaced by

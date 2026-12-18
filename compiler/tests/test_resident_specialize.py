@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 
@@ -579,6 +580,81 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
             ["faces::apply"],
             conditions,
             collect_integer_constants([CONSTANTS]),
+        )
+
+
+# `step` sets `v` by what `mode` is after `{statement}`.
+CHANGING_STEP = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout) :: mode
+    integer, intent(out) :: v
+    character(len=64) :: buf
+    integer :: k, w(2)
+    integer, allocatable :: a(:)
+    w = 0
+    buf = '{buffer}'
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+CALL_STEP = """program check
+  use config
+  implicit none
+  integer :: mode, v
+  mode = 1
+  call step(mode, v)
+  print *, v
+end program
+"""
+
+
+def run_program(directory, *texts):
+    """Build the texts as one program with gfortran, run it, return its words."""
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join(texts))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout.split()
+
+
+@pytest.mark.parametrize(
+    ("buffer", "statement"),
+    [
+        ("2", "read (buf, *) mode"),
+    ],
+)
+def test_body_changing_tested_variable_without_assignment_is_refused(
+    tmp_path, buffer, statement
+):
+    source = CHANGING_STEP.format(buffer=buffer, statement=statement)
+
+    # The statement changes `mode` before the IF tests it: called with mode 1,
+    # the routine takes the ELSE branch.
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("mode==1",),
+            collect_integer_constants([source]),
         )
 
 

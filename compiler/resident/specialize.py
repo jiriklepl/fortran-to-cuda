@@ -34,6 +34,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     read_item_span,
 )
+from compiler.resident.associations import list_changed_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -593,8 +594,9 @@ def specialize(
     checked where a callee reaches a tested variable as a module variable.
 
     Raises ValueError when the conditions decide no branch of a routine, when
-    a routine itself assigns to a variable they name or passes one to a call,
-    or when its body cannot be written twice.
+    a statement of a routine may change a variable they name (see
+    ``associations.list_changed_names``), or when its body cannot be written
+    twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
@@ -644,22 +646,9 @@ def _specialize_procedure(
 
         # The conditions are tested once, at entry: the body must not be able to
         # change them.
-        changed: Sequence[Fortran2003.Name] = ()
-        if kind_of(node) == "Assignment_Stmt":
-            changed = [name for name in walk(node.items[0], Fortran2003.Name)][
-                :1
-            ]
-        elif kind_of(node) == "Call_Stmt" and node.items[1] is not None:
-            changed = walk(node.items[1], Fortran2003.Name)
-        elif (
-            kind_of(node) == "Nonlabel_Do_Stmt"
-            and node.items[1] is not None
-            and node.items[1].items[1] is not None
+        if kind_of(node).endswith("_Stmt") and (
+            list_changed_names(node) & known.names
         ):
-            # A loop counts with its variable.
-            changed = [node.items[1].items[1][0]]
-
-        if any(str(item).lower() in known.names for item in changed):
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
                 + collapse_blanks(node)
