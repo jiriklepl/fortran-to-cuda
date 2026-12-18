@@ -1,5 +1,5 @@
 """
-Array assignments outside loops are written as the loop nests they stand for.
+Array assignments outside loops are written as the nests they stand for.
 """
 
 import subprocess

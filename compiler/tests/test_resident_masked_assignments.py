@@ -1,5 +1,5 @@
 """
-A WHERE statement in a selected procedure is a loop nest like an array
+A WHERE statement in a selected procedure is a nest like an array
 assignment, and a nest may set the scalars of the BLOCK construct it stands in:
 the device runs both.
 """

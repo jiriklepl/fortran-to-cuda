@@ -90,7 +90,7 @@ def walk_assignments(block: Block) -> Iterator[Assignment]:
 
 def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
     """
-    Split a loop nest into the loops to map and the body that they run.
+    Split a nest into the loops to map and the body that they run.
 
     The loops to map are the longest perfect, rectangular prefix of the nest:
     each holds nothing but the next one, and no header reads the iterator of a

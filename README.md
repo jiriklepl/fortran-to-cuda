@@ -57,7 +57,7 @@ Below follows the old top-level README.
 
 # Fortran applications on the GPU, from their own source
 
-A source-to-source compiler that moves the loop nests of a Fortran application
+A source-to-source compiler that moves the nests of a Fortran application
 to a GPU and keeps the arrays they use on the device between them. The
 application's sources stay unchanged. A description says three things:
 
@@ -65,7 +65,7 @@ application's sources stay unchanged. A description says three things:
 - where the arrays may stay on the device;
 - how to build the result.
 
-Nothing runs on the device that the compiler did not prove safe; a loop nest it
+Nothing runs on the device that the compiler did not prove safe; a nest it
 cannot prove stays the original Fortran. Every build also produces the native
 executable from the same sources, as the control a resident run is compared
 with.
@@ -109,14 +109,14 @@ description:
 python -m compiler.resident benchmarks/cdu/cdu.toml --output out/cdu \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 out/cdu/build/cdu-native    # the original program
-out/cdu/build/cdu           # its loop nests on the GPU
+out/cdu/build/cdu           # its nests on the GPU
 ```
 
 A description is TOML and has these parts:
 
 - its source trees, given as `--input NAME=PATH` and checked against their
   pinned revisions;
-- the sources the compiler reads, and the procedures whose loop nests become
+- the sources the compiler reads, and the procedures whose nests become
   entries;
 - edits that connect the entries to the application's code, such as residency
   directives like `!$fort enter`, anchored on the application's own text;

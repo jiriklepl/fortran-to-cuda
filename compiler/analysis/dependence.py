@@ -2256,7 +2256,7 @@ def prove_region(
     promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
     """
-    Prove that the iterations of a loop nest are independent.
+    Prove that the iterations of a nest are independent.
 
     Returns the region of the nest, if need be under a condition on its
     starting values. Raises ParallelizationError with the evidence where the

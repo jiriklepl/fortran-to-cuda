@@ -3,7 +3,7 @@ What a preparation yields, so that two preparations can be compared.
 
 An application's sources change under its description, and so does the compiler.
 A change may leave every edit in place and every selected routine selected, and
-still cost what the description was written for: a loop nest that no longer
+still cost what the description was written for: a nest that no longer
 compiles stays on the host, one that compiles may run fewer of its loops at
 once, and a host statement that newly reaches entries ends the stay on the
 device wherever it runs. None of these stops a build, and the results stay
@@ -28,10 +28,10 @@ from typing import Any, TypedDict
 class Yield(TypedDict):
     """What a preparation made of the selected routines."""
 
-    # Source loop nests that entries cover, by routine.
+    # Source nests that entries cover, by routine.
     compiled: dict[str, int]
 
-    # Loop nests that stay on the host, by routine.
+    # Nests that stay on the host, by routine.
     host: dict[str, int]
 
     # Sequential loops of entries, by routine.
@@ -49,7 +49,7 @@ class Yield(TypedDict):
     publishes: list[str]
 
 
-# What stands for a loop nest that stays on the host, which has no one statement
+# What stands for a nest that stays on the host, which has no one statement
 # to show.
 _NEST = "(a loop nest)"
 
@@ -123,7 +123,7 @@ def compute_yield(
 
 def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     """
-    Collect the reasons why loop nests stay on the host, by routine, without the
+    Collect the reasons why nests stay on the host, by routine, without the
     files the reasons name.
     """
     reasons: dict[str, list[str]] = {}
@@ -172,7 +172,7 @@ def compare(
     Compare a yield with the one ``before`` it.
 
     Returns what it has worse and what it has better, each as sentences.
-    Worse is a routine with more loop nests on the host, more sequential loops
+    Worse is a routine with more nests on the host, more sequential loops
     or more host statements that take arrays
     from the device, end the stay on it or bring every value back, each counted
     by routine. How many nests entries cover is not compared: a nest that moves

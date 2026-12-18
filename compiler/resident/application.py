@@ -2,7 +2,7 @@
 Adapt an application to the resident build from a description of it in TOML.
 
 The description names the source trees an application is built from, the sources
-the compiler reads, the routines whose loop nests become entries, the edits that
+the compiler reads, the routines whose nests become entries, the edits that
 connect the entries to the application's own code, and the build. ``prepare``
 writes the resident sources; ``build`` compiles them with the application's
 native control. ``python -m compiler.resident`` runs both.
@@ -63,7 +63,7 @@ of an input tree)::
 
     [selection]
 
-    # The routines whose loop nests become entries.
+    # The routines whose nests become entries.
     procedures = ["Step", "Walls::*"]
 
     # Those whose statements take the place of their calls from them.
@@ -75,7 +75,7 @@ of an input tree)::
     # Those whose sums of reals may be summed in parts, in any order.
     reorder_sums = ["*"]
 
-    # The number of source loop nests that entries must cover.
+    # The number of source nests that entries must cover.
     minimum_nests = 131
 
     # Routines, selected as well, and what usually holds when they run.
@@ -96,7 +96,7 @@ an edit, each ``[[executable]]`` an executable.
 
 An application has two builds. The ``native`` one is the application as its
 sources are, compiled for the host: the control. The ``gpu`` one is what the
-compiler makes of them, with the selected loop nests as entries that run on
+compiler makes of them, with the selected nests as entries that run on
 the device and keep their arrays there.
 
 An ``[[assume]]`` table lists routines and conditions that are expected to hold
@@ -192,7 +192,7 @@ that sums one of them (see ``serialize_reductions``), so that two runs add
 in one order.
 
 A preparation writes down what it made of the selected routines, as ``yields``
-in its ``prepared.json``: the loop nests of each that entries cover and those
+in its ``prepared.json``: the nests of each that entries cover and those
 that stay on the host, the loops that entries run one iteration after another,
 and the host statements that take arrays from the device, end the stay on it or
 bring every value back (see ``yields``). Sources that changed under the
@@ -325,7 +325,7 @@ from compiler.resident.yields import (
 _ACTIONS = {"before", "after", "replace"}
 
 # The builds of an application, as a description names them: the application as
-# its sources are, and the one whose selected loop nests run on the device.
+# its sources are, and the one whose selected nests run on the device.
 GPU = "gpu"
 _BUILDS = (NATIVE, GPU)
 

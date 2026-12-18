@@ -1188,7 +1188,8 @@ def write_entry_call_block(
     - where an array of which a part is bound is not allocated or does not
       have that part.
 
-    They run with the access they need as host code that stays on the host
+    They run with the **Host access** they need as host code that stays on the
+    host
     (the entry nests' ``fallback``, as the audit judges it; ``kept`` holds the
     resources entries bind): the arrays they read come up to date and those
     they change are taken by the host, and nothing else moves.
@@ -1492,7 +1493,7 @@ def _is_precise(
     bound: Collection[str],
 ) -> bool:
     """
-    Tell whether each array can be given the access it needs by itself.
+    Tell whether each array can be given its **Host access** by itself.
 
     So can every array but where what the statements reach is not all known
     (``publish``), and an array of derived type whose elements hold arrays
@@ -1583,7 +1584,7 @@ def _write_precise_block(
     bound: Collection[str] = (),
 ) -> list[str]:
     """
-    Write a block that gives each array the access it needs before the
+    Write a block that announces each array's **Host access** before the
     statements: brought up to date, taken by the host, or released.
 
     The block asks the domain which of the arrays it holds when the
@@ -1820,8 +1821,8 @@ def write_host_access_block(
     code: Mapping[str, Any], bound: Collection[str]
 ) -> str | None:
     """
-    Write the block around host statements that touch arrays entries keep on
-    the device.
+    Write the block around host statements that announces **Host access** for
+    arrays entries keep on the device.
 
     ``code`` describes the statements as the export does: their ``arrays``
     with how each is used, their ``kind``, whether control ``leaves`` from
@@ -1871,7 +1872,8 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    # The access of a one-line IF belongs to its action where the condition
+    # The **Host access** of a one-line IF belongs to its action where the
+    # condition
     # reads none of the arrays: a condition that is rarely true must not bring
     # arrays back, nor end the stay on the device.
     inner = condition is not None and not {
@@ -1898,8 +1900,8 @@ def write_host_access_block(
             + "\n"
         )
 
-    # The opening statements of a construct take their access before the
-    # construct.
+    # The opening statements of a construct announce their **Host access**
+    # before the construct.
     opening = code.get("kind") in _OPENING
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
@@ -2203,7 +2205,8 @@ def splice_resident_entries(
     other routines keep on the device. ``native(rejected, original)`` may return
     the complete replacement for a rejected span, or None for the default.
     ``host`` lists host statements, as the export records them, that get the
-    same access around them; those that share source lines get it together.
+    same **Host access** around them; those that share source lines get it
+    together.
     ``kept`` names arrays that entries may keep under other names than the ones
     they bind, besides dummy arguments (see ``may_be_kept``).
 

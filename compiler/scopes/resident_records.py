@@ -105,8 +105,8 @@ class CheckedTuple(TypedDict):
 
 class StatementForm(TypedDict):
     """
-    The shape of host statements, as far as generated access around them depends
-    on it.
+    The shape of host statements, as far as generated **Host access** around
+    them depends on it.
     """
 
     kind: str
@@ -186,8 +186,8 @@ class HostUses(TypedDict):
 
 class HostCode(HostUses, StatementForm):
     """
-    How statements that stay on the host touch arrays, for the access they then
-    need.
+    How statements that stay on the host touch arrays, for the **Host access**
+    they then need.
     """
 
     runs: NotRequired[str]

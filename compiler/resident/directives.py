@@ -3,7 +3,7 @@ Residency directives: comment lines that place the domain's epoch and its host
 access.
 
 Compiled entries keep the values of arrays on the device. The directives say
-what the compiler cannot decide from the loop nests alone: where the
+what the compiler cannot decide from the nests alone: where the
 application starts and stops keeping values there, and where code that stays
 on the host needs them. They are comments, so the same source builds natively
 unchanged.

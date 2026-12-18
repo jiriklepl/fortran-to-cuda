@@ -157,7 +157,7 @@ class PrivateArrayRecord(TypedDict):
     procedure: str
     array: str
 
-    # The line where the loop nest starts that the array was expanded over.
+    # The line where the nest starts that the array was expanded over.
     line: NotRequired[int]
 
     expanded: NotRequired[bool]
@@ -180,7 +180,7 @@ class _Plan:
     # The expanded arrays, and whether each is LOGICAL.
     arrays: dict[str, bool] = field(default_factory=lambda: {})
 
-    # How many loops carry the arrays of each loop nest they were expanded
+    # How many loops carry the arrays of each nest they were expanded
     # over, in the order of the source.
     depths: list[int] = field(default_factory=lambda: [])
 
@@ -783,7 +783,7 @@ class _Extended(NamedTuple):
     # name, such as ``lines::smooth``.
     plans: dict[str, _Plan]
 
-    # A record for each expanded array and each loop nest that carries it.
+    # A record for each expanded array and each nest that carries it.
     records: list[PrivateArrayRecord]
 
 
@@ -1577,7 +1577,7 @@ def expand_private_arrays(
     reach a routine through USE statements are declared.
 
     Returns the new text and the records of its arrays: ``procedure`` and
-    ``array``, and either, for each loop nest, the nest's ``line`` with
+    ``array``, and either, for each nest, the nest's ``line`` with
     ``expanded`` and the number of ``loops`` it was expanded over, or the
     ``reason`` the array stays as it is.
     """

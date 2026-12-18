@@ -1,5 +1,5 @@
 """
-A sum that only loop nests use, at run time: the values are the native ones and
+A sum that only nests use, at run time: the values are the native ones and
 the sum does not come to the host.
 """
 

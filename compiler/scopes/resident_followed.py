@@ -469,7 +469,7 @@ def find_followed_procedures(
     one. A call from a selected routine into host code that is not followed is
     judged where it stands, by everything the called routine may do. A routine
     that is followed gets the access its own statements need, where they need
-    it, and its calls are followed in turn; its loop nests stay on the host.
+    it, and its calls are followed in turn; its nests stay on the host.
 
     The statements of a followed routine ask the domain. That is worth its cost
     where the host runs between entries, and nowhere else: not once per point,

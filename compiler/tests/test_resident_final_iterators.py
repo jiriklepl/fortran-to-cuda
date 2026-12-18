@@ -1,5 +1,5 @@
 """
-A loop nest whose DO variables are read after it is still an entry; the host
+A nest whose DO variables are read after it is still an entry; the host
 recomputes the variables.
 """
 

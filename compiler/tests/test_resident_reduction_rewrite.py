@@ -1,5 +1,5 @@
 """
-Loop nests that only accumulate scalars are rewritten into nests that store
+Nests that only accumulate scalars are rewritten into nests that store
 partial results.
 """
 

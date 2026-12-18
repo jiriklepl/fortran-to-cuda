@@ -158,7 +158,7 @@ def build_execution_plan(
     """
     Build the plan of the function.
 
-    The plan holds the function's host statements, and its loop nests as
+    The plan holds the function's host statements, and its nests as
     regions proved independent. ``proofs`` keeps the proofs for the next plan
     of a function that shares nests with this one.
     """
@@ -172,7 +172,7 @@ def plan_function(
     proofs: ProofCache | None = None,
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """
-    Plan the function, splitting each loop nest that is no region as it stands.
+    Plan the function, splitting each nest that is no region as it stands.
 
     Returns the function and its plan. A loop is split as ``distribute_loop``
     allows, and only where every loop it becomes is a region: the function
@@ -192,7 +192,7 @@ def _plan(
     """
     Validate the function and build its plan.
 
-    With ``distribute``, a loop nest that is no region is split as
+    With ``distribute``, a nest that is no region is split as
     ``plan_function`` describes, and the function returned has the loops it
     became.
     """

@@ -1,5 +1,5 @@
 """
-Procedures that a loop nest calls are written in a form the nest can take in,
+Procedures that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 

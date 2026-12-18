@@ -1,5 +1,5 @@
 """
-The export of one routine: its loop nests as entries, and the statements that
+The export of one routine: its nests as entries, and the statements that
 stay host code.
 
 A selected routine gives its nests as entries. A followed one keeps its nests on
@@ -388,7 +388,7 @@ class _ProcedureScan:
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
     ) -> None:
         """
-        Record what becomes of loop nests that stand next to each other among
+        Record what becomes of nests that stand next to each other among
         the statements ``sequence``.
         """
         raise NotImplementedError

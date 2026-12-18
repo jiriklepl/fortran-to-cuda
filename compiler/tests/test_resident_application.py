@@ -61,7 +61,7 @@ def test_the_box_is_prepared_from_its_description(box):
         for row in prepared["array_statements"]
     ] == [("stepper.f90", "stepper::store", True)]
 
-    # Its selected procedures hold nothing but loop nests.
+    # Its selected procedures hold nothing but nests.
     # The main program runs in the stay it enters, and its time loop hands the
     # field to a report that the host makes.
     # The report reads an element field of a module array, which an entry
@@ -2307,7 +2307,7 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
 
     # Nothing ends the stay on the device, at the call or in the loop over the
     # directions: each statement of the followed procedures that touches the
-    # array gets it where it stands, a loop nest like any other.
+    # array gets it where it stands, a nest like any other.
     assert "end_epoch" not in text
     assert [
         (finding["procedure"], finding["text"], finding["access"])
