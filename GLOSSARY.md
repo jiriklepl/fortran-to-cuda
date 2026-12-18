@@ -25,6 +25,11 @@ A **Routine** in which the compiler looks for **Nests** and tries to turn them i
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
+**Entry candidate**:
+A module subroutine that could become an **Entry** as a whole.
+A **Selected routine** differs: its **Nests** become **Entries**, not the routine itself.
+_Avoid_: procedure candidate
+
 **Helper**:
 A **Routine** that an **Entry** calls, directly or through other **Helpers**. It may belong to another module.
 **Inlining** puts its body in the **Entry**, so the generated code has no call to it.

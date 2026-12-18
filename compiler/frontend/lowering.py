@@ -754,19 +754,24 @@ def _read_target_name(target_node: Base) -> str:
 
 
 @dataclass(frozen=True)
-class ProcedureCandidate:
-    """A module procedure and its frontend result, before dependence checks."""
+class EntryCandidate:
+    """
+    A module subroutine that could become an entry as a whole.
 
-    # The names of the module and of the procedure, as the source writes them.
+    It holds the frontend's result, before dependence checks.
+    """
+
+    # The names of the module and of the subroutine, as the source writes them.
     module: str
     name: str
 
+    # Where the header of the subroutine stands.
     header_file_line: FileLine
 
-    # True when the procedure has a `! kernel` comment.
+    # True when the subroutine has a `! kernel` comment.
     annotated: bool
 
-    # True when the frontend lowered the procedure as an entry.
+    # True when the frontend lowered the subroutine as an entry.
     lowerable: bool
 
     # The error message of the frontend.
@@ -4876,7 +4881,7 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
 
 
-def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
+def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
     """
     Inspect every module subroutine, reporting frontend rejections separately.
 
@@ -4889,7 +4894,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
     tree = _parse_file(path)
     index = _Lowerer(path)
     index.discover(tree)
-    candidates: list[ProcedureCandidate] = []
+    candidates: list[EntryCandidate] = []
     for key, (module, node) in index.routine_nodes.items():
         if (
             index.parents[key] is not None
@@ -4909,7 +4914,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
             reason = str(error)
 
         candidates.append(
-            ProcedureCandidate(
+            EntryCandidate(
                 module,
                 str(statement.items[1]),
                 index.read_file_line(statement),
