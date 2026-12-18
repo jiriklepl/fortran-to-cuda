@@ -275,7 +275,7 @@ def list_given_procedures(
             )
             given = (
                 analysis._list_candidates(caller.scope, actual)
-                if kind_of(actual) == "Name"
+                if actual is not None and kind_of(actual) == "Name"
                 else []
             )
             if (
