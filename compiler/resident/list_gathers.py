@@ -99,7 +99,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from textwrap import dedent, indent
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import Intrinsic_Type_Spec
 from fparser.two.utils import Base, FortranSyntaxError, walk
@@ -173,11 +173,26 @@ from compiler.resident.procedures import (
     read_line_span,
 )
 from compiler.resident.storage import write_allocation_lines
-from compiler.resident.switches import write_switch, write_switch_construct
+from compiler.resident.switches import (
+    write_switch,
+    write_switch_construct,
+    write_switch_test,
+)
 from compiler.resident.versions import (
     find_reason_against_version,
     rename_in_copy,
 )
+
+
+class GatheredTable(TypedDict):
+    """A table whose lists a gathering copies."""
+
+    name: str
+    rank: int
+    allocatable: bool
+    dummy: bool
+    local: bool
+    resource: str
 
 
 class GatherRecord(TypedDict):
@@ -194,6 +209,12 @@ class GatherRecord(TypedDict):
 
     # The gathering's tag, ``fort_gath1_`` (see ``_Gathering.tag``).
     tag: NotRequired[str]
+
+    # Gathered fields as ``type%field`` (matching ``resource["of"]``).
+    fields: NotRequired[list[str]]
+
+    # Tables whose lists the gathering copies.
+    tables: NotRequired[list[GatheredTable]]
 
 
 class _Lists(NamedTuple):
@@ -566,6 +587,10 @@ def gather_lists(
                     **record,
                     "lists": sorted(map(str, gathering.copies)),
                     "tag": gathering.tag,
+                    "fields": _collect_gathered_fields(all_reads, names),
+                    "tables": _collect_gathered_tables(
+                        gathering.copies, scope, names
+                    ),
                 }
             )
 
@@ -2224,3 +2249,264 @@ def _write_helper_declarations(
                 f"{field_copy.copy}(:)"
             )
     return declarations
+
+
+_TYPE_NAME = re.compile(r"(?i)\btype\s*\(\s*(\w+)\s*\)")
+
+
+def _collect_gathered_fields(
+    reads: Mapping[str, _Read], names: Names
+) -> list[str]:
+    """
+    Collect gathered fields as ``list_type%field`` matching ``resource["of"]``.
+    """
+    fields: set[str] = set()
+    for read in reads.values():
+        list_decl = names.find_component(
+            [read.lists.table, read.lists.component]
+        )
+        if list_decl is None:
+            continue
+
+        matched = _TYPE_NAME.search(list_decl.dtype)
+        if matched is not None:
+            fields.add(f"{matched.group(1).lower()}%{read.field}")
+    return sorted(fields)
+
+
+def _collect_gathered_tables(
+    copies: Mapping[_Lists, _Copies], scope: Procedure, names: Names
+) -> list[GatheredTable]:
+    """Describe each table whose lists a gathering copies."""
+    dummies = set(list_dummy_names(scope.node))
+    own = read_declarations(scope.node)
+    tables: dict[str, GatheredTable] = {}
+    for lists in copies:
+        if lists.table in tables:
+            continue
+
+        mod_var = names.find_module_variable(lists.table)
+        is_dummy = lists.table in dummies
+        own_decl = own.get(lists.table)
+        is_local = (
+            mod_var is None
+            and not is_dummy
+            and own_decl is not None
+            and "save" not in own_decl.attributes
+            and not own_decl.initialized
+        )
+        if mod_var is not None:
+            resource = f"{mod_var.module}::{mod_var.name}"
+        elif is_dummy:
+            resource = f"argument::{lists.table}"
+        else:
+            resource = f"{scope.qualified}::{lists.table}"
+
+        tables[lists.table] = {
+            "name": lists.table,
+            "rank": lists.rank,
+            "allocatable": lists.allocatable,
+            "dummy": is_dummy,
+            "local": is_local,
+            "resource": resource,
+        }
+    return list(tables.values())
+
+
+def guard_list_gathers(text: str, gathered: Iterable[Mapping[str, Any]]) -> str:
+    """
+    Guard each compiled gathering's preparation with a SAVE key so lists are
+    counted and gathered only when the resident domain generation, stamp, or a
+    dummy table's identity/bounds may have changed.
+
+    Skips gatherings that read a non-SAVE local table.
+    """
+    wanted = [
+        record
+        for record in gathered
+        if record.get("compiled", True)
+        and "tag" in record
+        and not any(table["local"] for table in record.get("tables", ()))
+    ]
+    if not wanted:
+        return text
+
+    from compiler.frontend.syntax import parse_fortran
+
+    tree = parse_fortran(text)
+    lines = text.splitlines(keepends=True)
+    by_proc = {scope.qualified: scope for scope in list_procedures(tree)}
+    edits: list[Edit] = []
+    for record in wanted:
+        tag = record["tag"]
+        routine = tag.removesuffix("_")
+        proc = by_proc.get(record["procedure"])
+        if proc is None:
+            raise ValueError(
+                f"Procedure {record['procedure']} missing for gather {tag}"
+            )
+
+        span = _find_preparation_span(proc.node, tag, routine)
+        if span is None:
+            raise ValueError(
+                f"Preparation block for {tag} not found in {record['procedure']}"
+            )
+
+        first, last = span
+        margin = read_indent(lines[first - 1])
+        prep_lines = lines[first - 1 : last]
+        dummies = [
+            table for table in record.get("tables", ()) if table["dummy"]
+        ]
+        wrapped = _write_refresh_block(routine, dummies, prep_lines, margin)
+        edits.append(Edit(first, last, wrapped))
+
+    if not edits:
+        return text
+
+    from compiler.resident.editing import apply_edits
+
+    return "".join(apply_edits(lines, edits))
+
+
+def _find_preparation_span(
+    node: Base, tag: str, routine: str
+) -> tuple[int, int] | None:
+    """
+    Find the first and last line of a gathering's preparation inside the
+    ``then`` branch of ``if ({tag}compiled) then``.
+    """
+    expected_test = normalize(write_switch_test(tag))
+    call_pattern = re.compile(rf"(?i)\bcall\s+{re.escape(routine)}(?!\w)")
+    for item in walk(node):
+        if kind_of(item) != "If_Construct":
+            continue
+
+        children = list_children(item)
+        if not children or normalize(children[0]) != expected_test:
+            continue
+
+        branch: list[Base] = []
+        for child in children[1:]:
+            if kind_of(child) in {"Else_Stmt", "Else_If_Stmt", "End_If_Stmt"}:
+                break
+            branch.append(child)
+
+        if not branch:
+            return None
+
+        first_line = read_line_span(branch[0])[0]
+        last_line: int | None = None
+        for child in branch:
+            if call_pattern.search(str(child)):
+                last_line = read_line_span(child)[1]
+                break
+
+        if last_line is None:
+            return None
+        return first_line, last_line
+    return None
+
+
+def _write_refresh_block(
+    routine: str,
+    dummies: Sequence[Mapping[str, Any]],
+    prep_lines: Sequence[str],
+    margin: str,
+) -> list[str]:
+    """Write the SAVE-keyed refresh block around ``prep_lines``."""
+    inner = margin + "  "
+    body = "".join(indent(line, "  ") for line in prep_lines).removesuffix("\n")
+    if not dummies:
+        text = dedent(f"""\
+            {margin}block
+            {margin}  use, intrinsic :: iso_c_binding, only: c_int64_t
+            {margin}  use fort_resident_application, only: resident
+            {margin}  integer(c_int64_t), save :: {routine}_key(2) = -1_c_int64_t
+            {margin}  if (.not. resident%active .or. any({routine}_key /= [resident%generation, resident%stamp])) then
+            {body}
+            {margin}    if (resident%active) then
+            {margin}      {routine}_key = [resident%generation, resident%stamp]
+            {margin}    else
+            {margin}      {routine}_key = -1_c_int64_t
+            {margin}    end if
+            {margin}  end if
+            {margin}end block
+            """)
+        return text.splitlines(keepends=True)
+
+    key_len = 2 + sum(1 + 2 * table["rank"] for table in dummies)
+    probes: list[str] = [
+        f"{inner}{routine}_cacheable = resident%active",
+        f"{inner}{routine}_now = 0_c_int64_t",
+        f"{inner}{routine}_now(1) = resident%generation",
+        f"{inner}{routine}_now(2) = resident%stamp",
+    ]
+    slot = 3
+    for table in dummies:
+        name, rank = table["name"], table["rank"]
+        first_indices = ", ".join(
+            f"lbound({name}, {axis})" for axis in range(1, rank + 1)
+        )
+        checks: list[str] = [
+            f"{routine}_now({slot}) = transfer(c_loc({name}({first_indices})), 0_c_int64_t)"
+        ]
+        slot += 1
+        for axis in range(1, rank + 1):
+            checks.append(
+                f"{routine}_now({slot}) = int(lbound({name}, {axis}), c_int64_t)"
+            )
+            slot += 1
+            checks.append(
+                f"{routine}_now({slot}) = int(ubound({name}, {axis}), c_int64_t)"
+            )
+            slot += 1
+        block_lines = "\n".join(checks)
+        contig_block = dedent(f"""\
+            if (is_contiguous({name})) then
+            {indent(block_lines, "  ")}
+            else
+              {routine}_cacheable = .false.
+            end if""")
+        sized_block = dedent(f"""\
+            if (size({name}) > 0) then
+            {indent(contig_block, "  ")}
+            else
+              {routine}_cacheable = .false.
+            end if""")
+        if table["allocatable"]:
+            table_block = dedent(f"""\
+                if (allocated({name})) then
+                {indent(sized_block, "  ")}
+                else
+                  {routine}_cacheable = .false.
+                end if""")
+        else:
+            table_block = sized_block
+        probes.append(indent(table_block, inner))
+
+    probe_text = "\n".join(probes)
+    text = (
+        dedent(f"""\
+            {margin}block
+            {margin}  use, intrinsic :: iso_c_binding, only: c_int64_t, c_loc
+            {margin}  use fort_resident_application, only: resident
+            {margin}  integer(c_int64_t), save :: {routine}_key({key_len}) = -1_c_int64_t
+            {margin}  integer(c_int64_t) :: {routine}_now({key_len})
+            {margin}  logical :: {routine}_cacheable
+            """)
+        + probe_text
+        + "\n"
+        + dedent(f"""\
+            {margin}  if (.not. ({routine}_cacheable .and. all({routine}_key == {routine}_now))) then
+            {body}
+            {margin}    if (resident%active .and. {routine}_cacheable) then
+            {margin}      {routine}_key = [resident%generation, resident%stamp, {routine}_now(3:)]
+            {margin}    else
+            {margin}      {routine}_key = -1_c_int64_t
+            {margin}    end if
+            {margin}  end if
+            {margin}end block
+            """)
+    )
+    return text.splitlines(keepends=True)

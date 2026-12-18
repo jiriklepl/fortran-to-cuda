@@ -1872,7 +1872,10 @@ def write_host_access_block(
             end block
     """
     arrays = [
-        item for item in code.get("arrays", ()) if may_hold_kept(item, bound)
+        item
+        for item in code.get("arrays", ())
+        if may_hold_kept(item, bound)
+        or (item["access"] != "read" and item.get("gathered"))
     ]
     if "arrays" not in code:
         return write_published_native_block()

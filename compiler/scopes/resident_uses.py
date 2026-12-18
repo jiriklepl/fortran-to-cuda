@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
+    Allocate_Stmt,
     Assignment_Stmt,
     Call_Stmt,
     Data_Ref,
@@ -885,6 +886,13 @@ class _ArrayUses:
 
         for statement in walk(node, Deallocate_Stmt):
             self.released.update(self.collect_named_arrays(statement))
+
+        for statement in walk(node, Allocate_Stmt):
+            for allocation in walk(statement, Data_Ref):
+                root: Base = allocation
+                while kind_of(root) in {"Part_Ref", "Data_Ref"}:
+                    root = root.items[0]
+                self.written.update(self.collect_named_arrays(root))
 
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """

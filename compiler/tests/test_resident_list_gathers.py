@@ -1068,3 +1068,140 @@ end module
         "fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1, "
         "(q) - fort_gath1_start1_lb2 + 1)"
     ) in changed
+
+
+def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
+    source = WALLS.replace(
+        "end module",
+        dedent("""\
+            subroutine update_coefs(n)
+              integer, intent(in) :: n
+              integer :: j
+              do j = 1, n
+                points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
+              end do
+            end subroutine
+            end module"""),
+    )
+    path = tmp_path / "walls.f90"
+    path.write_text(source)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::update_coefs"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+    assert (
+        "an entry writes a gathered field on the device: stencil_point%coef"
+        in record["reason"]
+    )
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
+
+
+def test_host_writes_to_gathered_table_without_bound_field_emit_access(
+    tmp_path,
+):
+    module_text = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+integer :: limit, n_points
+contains
+subroutine interpolate()
+  integer :: i, j
+  real(8) :: s
+  do i = 1, n_points
+    s = 0
+    do j = 1, limit
+      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+    end do
+    w(i) = s
+  end do
+end subroutine
+subroutine mutate_points()
+  points(1)%ip(1)%coef = 3.0d0
+end subroutine
+subroutine drive()
+  !$fort enter
+  allocate(points(1)%ip(2))
+  points(1)%ip(1) = stencil_point(1, 1.0d0)
+  deallocate(points(1)%ip)
+  call mutate_points()
+  !$fort leave
+end subroutine
+end module
+"""
+    path = tmp_path / "walls.f90"
+    path.write_text(module_text)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::drive"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "fort_gath1_key" in text
+    assert text.count("resident%host_objects(.true.") >= 3
+
+
+def test_guard_list_gathers_handles_dummy_and_skips_local_table():
+    from compiler.resident.list_gathers import guard_list_gathers
+
+    dummy_source = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+real(8), allocatable :: u(:), w(:)
+contains
+subroutine interpolate(points)
+  type(point), allocatable, intent(in) :: points(:)
+  integer :: i, j
+  real(8) :: s
+  do i = 1, size(points)
+    s = 0
+    do j = 1, points(i)%n
+      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+    end do
+    w(i) = s
+  end do
+end subroutine
+end module
+"""
+    changed, records = gather_lists(dummy_source, ["walls::interpolate"])
+    guarded = guard_list_gathers(changed, records)
+    assert "fort_gath1_key" in guarded
+    assert "fort_gath1_cacheable" in guarded
+    assert "if (allocated(points)) then" in guarded
+    assert "if (size(points) > 0) then" in guarded
+    assert "if (is_contiguous(points)) then" in guarded
+    assert "allocated(points) .and. size(points)" not in guarded
+
+    local_source = dummy_source.replace(
+        "subroutine interpolate(points)\n"
+        "  type(point), allocatable, intent(in) :: points(:)",
+        "subroutine interpolate()\n  type(point), allocatable :: points(:)",
+    )
+    changed_local, records_local = gather_lists(
+        local_source, ["walls::interpolate"]
+    )
+    assert guard_list_gathers(changed_local, records_local) == changed_local

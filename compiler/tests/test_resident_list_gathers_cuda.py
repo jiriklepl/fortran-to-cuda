@@ -212,3 +212,305 @@ def test_nested_element_version_helper_lists_are_the_native_ones(tmp_path):
     ] == [(["points%ip"], True)]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+
+
+def _count_uploads(trace):
+    return sum(line.startswith("FORT_SCOPED upload ") for line in trace)
+
+
+def test_repeated_calls_without_list_change_upload_copies_once(tmp_path):
+    program = dedent("""\
+        program repeated
+        use walls
+        implicit none
+        integer :: i, j, step
+        allocate(points(6), u(12), w(6))
+        u = [(0.5d0 * i, i = 1, 12)]
+        do i = 1, 6
+          points(i)%n = mod(i, 3) + 1
+          allocate(points(i)%ip(points(i)%n))
+          do j = 1, points(i)%n
+            points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
+          end do
+        end do
+        !$fort enter
+        do step = 1, 10
+          call interpolate()
+        end do
+        !$fort leave
+        print '(6f10.4)', w
+        !$fort close
+        end program
+        """)
+    run = _run_interpolating(tmp_path, WALLS, program)
+    assert not run.prepared["selection"]["rejected"]
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
+    # One upload each for u, points%n, start1, coef, and xi across all 10 calls.
+    assert _count_uploads(run.trace) == 5, "\n".join(
+        line for line in run.trace if "upload" in line
+    )
+
+
+def test_host_mutations_in_one_stay_without_bound_element_field(tmp_path):
+    walls = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+integer :: count_n, n_points
+contains
+subroutine interpolate()
+  integer :: i, j
+  real(8) :: s
+  do i = 1, n_points
+    s = 0
+    do j = 1, count_n
+      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+    end do
+    w(i) = s
+  end do
+end subroutine
+subroutine mutate_points()
+  points(3)%ip(1)%coef = 5.0d0
+end subroutine
+subroutine run_stay()
+  !$fort enter
+  call interpolate()
+  !$fort observe(w)
+  print '(4f10.4)', w
+  points(2)%ip(1)%coef = 4.0d0
+  call interpolate()
+  !$fort observe(w)
+  print '(4f10.4)', w
+  deallocate(points(1)%ip)
+  allocate(points(1)%ip(2))
+  points(1)%ip = [stencil_point(3, 1.5d0), stencil_point(4, 2.5d0)]
+  call interpolate()
+  !$fort observe(w)
+  print '(4f10.4)', w
+  call mutate_points()
+  call interpolate()
+  !$fort leave
+  print '(4f10.4)', w
+  !$fort close
+end subroutine
+end module
+"""
+    program = dedent("""\
+        program mutate_in_stay
+        use walls
+        implicit none
+        integer :: i, j
+        count_n = 2
+        n_points = 4
+        allocate(points(4), u(8), w(4))
+        u = [(0.5d0 * i, i = 1, 8)]
+        do i = 1, 4
+          allocate(points(i)%ip(2))
+          do j = 1, 2
+            points(i)%ip(j) = stencil_point(1 + mod(i + j, 8), 0.25d0 * (i + j))
+          end do
+        end do
+        call run_stay()
+        end program
+        """)
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
+    module, main = tmp_path / "walls.f90", tmp_path / "mutate.f90"
+    module.write_text(walls)
+    main.write_text(program)
+    prepared = prepare(
+        ResidentProject(
+            (module, main), Selection(("walls::interpolate", "walls::run_stay"))
+        ),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="mutate",
+        programs={"mutate": main},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FORT_")
+    }
+    env.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", FORT_RUNTIME_TRACE="1")
+    res = subprocess.run(
+        [str(binaries["mutate"])],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+    )
+    nat = subprocess.run(
+        [str(binaries["mutate-native"])],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+    )
+    assert res.stdout == nat.stdout
+    assert _count_launches(res.stderr.splitlines()) == 4
+
+
+def test_dummy_table_refreshes_when_different_tables_passed(tmp_path):
+    walls = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+real(8), allocatable :: u(:), w(:)
+contains
+subroutine interpolate(points)
+  type(point), allocatable, intent(in) :: points(:)
+  integer :: i, j
+  real(8) :: s
+  do i = 1, size(points)
+    s = 0
+    do j = 1, points(i)%n
+      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+    end do
+    w(i) = s
+  end do
+end subroutine
+end module
+"""
+    program = dedent("""\
+        program two_tables
+        use walls
+        implicit none
+        type(point), allocatable :: a(:), b(:)
+        integer :: i
+        allocate(a(3), b(3), u(6), w(3))
+        u = [(1.0d0 * i, i = 1, 6)]
+        do i = 1, 3
+          a(i)%n = 1
+          b(i)%n = 1
+          allocate(a(i)%ip(1), b(i)%ip(1))
+          a(i)%ip(1) = stencil_point(i, 1.0d0)
+          b(i)%ip(1) = stencil_point(i + 3, 2.0d0)
+        end do
+        !$fort enter
+        call interpolate(a)
+        !$fort observe(w)
+        print '(3f8.2)', w
+        call interpolate(b)
+        !$fort leave
+        print '(3f8.2)', w
+        !$fort close
+        end program
+        """)
+    run = _run_interpolating(tmp_path, walls, program)
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 2
+
+
+def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
+    tmp_path,
+):
+    walls = WALLS.replace(
+        "end module",
+        dedent("""\
+            subroutine update_coefs()
+              integer :: j
+              do j = 1, size(points(1)%ip)
+                points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
+              end do
+            end subroutine
+            end module"""),
+    )
+    program = dedent("""\
+        program writer
+        use walls
+        implicit none
+        integer :: i, j
+        allocate(points(4), u(8), w(4))
+        u = [(0.5d0 * i, i = 1, 8)]
+        do i = 1, 4
+          points(i)%n = 2
+          allocate(points(i)%ip(2))
+          do j = 1, 2
+            points(i)%ip(j) = stencil_point(1 + mod(i + j, 8), 0.25d0 * (i + j))
+          end do
+        end do
+        !$fort enter
+        call interpolate()
+        call update_coefs()
+        call interpolate()
+        !$fort leave
+        print '(4f10.4)', w
+        !$fort close
+        end program
+        """)
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
+    module, main = tmp_path / "walls.f90", tmp_path / "writer.f90"
+    module.write_text(walls)
+    main.write_text(program)
+    prepared = prepare(
+        ResidentProject(
+            (module, main),
+            Selection(("walls::interpolate", "walls::update_coefs")),
+        ),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [False]
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="writer",
+        programs={"writer": main},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FORT_")
+    }
+    env.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
+    res = subprocess.run(
+        [str(binaries["writer"])],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+    )
+    nat = subprocess.run(
+        [str(binaries["writer-native"])],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+    )
+    assert res.stdout == nat.stdout
