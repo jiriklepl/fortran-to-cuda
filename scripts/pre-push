@@ -117,6 +117,19 @@ if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
     say "pre-push: $available MB available hold $workers test workers of $worker_memory MB."
 fi
 
+# The tests' own session, where the system has setsid.
+session=
+if command -v setsid >/dev/null 2>&1; then
+    session=setsid
+fi
+
+# Send the signal $1 to the tests whose process group the file $2 names, or to
+# their process alone without a session of their own.
+stop_tests() {
+    group=$(cat "$2" 2>/dev/null) || return
+    kill -"$1" "-$group" 2>/dev/null || kill -"$1" "$group" 2>/dev/null
+}
+
 exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
 trap 'rm -rf "$exports"' EXIT
 
@@ -144,17 +157,35 @@ for commit in $commits; do
     say "pre-push: testing $commit${tests:+ with $tests only}."
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
+    # The tests run in the background, in a session of their own where setsid
+    # exists, whose process group `$folder.pid` names: a signal to the hook
+    # goes on to the tests and their workers, as the shell runs a trap only
+    # once `wait` returns.
     # A pipe into `tee` drops the tests' exit status, so a file keeps it.
     # A missing file counts as failed tests.
     # `tee -i` stays for pytest's summary after Ctrl-C.
+    # A background command ignores SIGINT, so Ctrl-C stops the tests by SIGTERM.
+    interrupted=
+    trap 'stop_tests TERM "$folder.pid"; interrupted=1' HUP INT TERM
     {
-        (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE $tests)
+        (cd "$folder" && exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
+            sh "$folder.pid" "$python" -m pytest -n auto $limit -q -rfE $tests)
         echo $? >"$folder.status"
-    } 2>&1 | tee -i -a "$log"
+    } 2>&1 | tee -i -a "$log" &
+    pipeline=$!
+    wait "$pipeline"
+    # A signal ends `wait` at once; the tests then stop, and their output ends.
+    while [ -n "$interrupted" ] && kill -0 "$pipeline" 2>/dev/null; do
+        wait "$pipeline"
+    done
+    trap 'exit 1' HUP INT TERM
+    if [ -n "$interrupted" ]; then
+        exit 1
+    fi
     if [ "$(cat "$folder.status" 2>/dev/null)" != 0 ]; then
         say "pre-push: the tests of $commit failed, nothing was pushed."
         exit 1
     fi
 
-    rm -rf "$folder" "$folder.tar" "$folder.status"
+    rm -rf "$folder" "$folder.tar" "$folder.status" "$folder.pid"
 done
