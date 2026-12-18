@@ -90,7 +90,6 @@ from fparser.two.Fortran2003 import (
     Pointer_Assignment_Stmt,
     Position_Spec,
     Read_Stmt,
-    Section_Subscript_List,
     Wait_Spec,
     Write_Stmt,
 )
@@ -484,7 +483,8 @@ def _find_reason_to_keep(
 
         subscripted.update(
             read
-            for subscripts in walk(selector, Section_Subscript_List)
+            for subscripts in walk(selector)
+            if kind_of(subscripts) == "Section_Subscript_List"
             for read in list_names_in(subscripts)
         )
         bases.add(_read_base(selector))
