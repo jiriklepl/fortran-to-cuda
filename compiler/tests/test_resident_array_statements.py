@@ -8,10 +8,7 @@ import pytest
 
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_fortran,
-)
+from compiler.tests.resident_application_support import find_fortran_compiler
 
 HEAD = """module work
   implicit none
@@ -234,7 +231,8 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
 def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_too(
     tmp_path,
 ):
-    fortran = require_fortran()
+    fortran = find_fortran_compiler()
+    assert fortran is not None, "the test needs GNU Fortran"
     main = """program main
   use work
   implicit none
