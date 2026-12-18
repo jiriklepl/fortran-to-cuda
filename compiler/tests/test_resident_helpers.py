@@ -1815,3 +1815,96 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
         for item in prepared["helpers"]
         if "version" in item
     ] == [("forces::force", "law::stress", "stress_fort_1")]
+
+
+# The routine `step` of a module, which calls `scaled` for each element of
+# `a`: `scaled` is written after `step` and takes an optional `factor`.
+def _write_scaled_module(
+    statements: str, scaled: str, declarations: str = ""
+) -> str:
+    """
+    Write the module `example`, whose routine `step` runs `statements` for
+    each element of `a` and declares `declarations`, followed by `scaled`.
+    """
+    return dedent(f"""\
+        module example
+        implicit none
+        contains
+        subroutine step(a, n)
+          real(8), intent(inout) :: a(:)
+          integer, intent(in) :: n
+          integer :: i
+        {declarations}  do i = 1, n
+        {statements}  end do
+        end subroutine
+        {scaled}end module
+        """)
+
+
+# The program that sets `a` to three ones, calls `step` and prints `a`.
+SCALED_MAIN = """\
+program main
+use example, only: step
+implicit none
+real(8) :: a(3)
+a = 1
+call step(a, 3)
+print '(3f6.1)', a
+end program
+"""
+
+
+def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
+    """
+    Build `texts` with the program `main`, run it, and return the words it
+    prints.
+    """
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join([*texts, main]))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout.split()
+
+
+# A function that counts its calls in a saved local.
+SAVED_COUNTER = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  integer, save :: calls = 0
+  calls = calls + 1
+  scaled = x * calls
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+
+def test_helper_keeping_values_gets_no_pruned_copy(tmp_path):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n    a(i) = scaled(a(i), 2.0d0)\n",
+        SAVED_COUNTER,
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled keeps values between calls"
+    ]
+
+    # The original and the prepared source count the calls together.
+    assert _run_with_main(tmp_path / "before", [text], SCALED_MAIN) == [
+        "4.0",
+        "24.0",
+        "60.0",
+    ]
+    assert _run_with_main(tmp_path / "after", [prepared], SCALED_MAIN) == [
+        "4.0",
+        "24.0",
+        "60.0",
+    ]

@@ -165,12 +165,12 @@ from compiler.resident.procedures import (
     map_actual_arguments,
     normalize,
     read_called_name,
-    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
     rename_in_copy,
 )
+from compiler.resident.versions import find_reason_against_copy
 
 # The attributes that keep a dummy argument from standing for an element: the
 # version could not read the element where the routine reads the dummy.
@@ -208,10 +208,6 @@ _SENTINEL = re.compile(r"\s*!\$")
 
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
-
-# What the declaration of a pointer at a routine keeps it by: SAVE, or the
-# ``=>`` of ``procedure(step), pointer :: taken => null()``.
-_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
 
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
@@ -1209,17 +1205,13 @@ def _find_reason_in_routine(
         )
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
-        return f"{callee.qualified} has an ENTRY statement"
+    reason = find_reason_against_copy(callee)
+    if reason is not None:
+        return reason
 
     # The letters of a format are no names: ``p`` of ``1p, e12.4``.
     if any(kind_of(item) == "Format_Stmt" for item in walk(node)):
         return f"{callee.qualified} has a FORMAT statement"
-
-    # A version has variables of its own: what the routine keeps between
-    # calls, the two would keep apart.
-    if _keeps_values(node):
-        return f"{callee.qualified} keeps values between calls"
 
     # A directive may give each thread a copy of the array, or name the dummy,
     # which is an index in a version.
@@ -1294,34 +1286,6 @@ def _list_names_given(routine: Procedure) -> set[str]:
             for name in walk(statement, Name)
         }
     return given
-
-
-def _keeps_values(node: Base) -> bool:
-    """
-    Tell whether a routine keeps values of its own between calls.
-
-    It does where a variable of its, or of a BLOCK of its, has SAVE or a
-    declaration that gives it a value, and where it holds a SAVE or a DATA
-    statement.
-    A pointer at a routine counts as a variable.
-    """
-    scopes = [node]
-    for item in walk(node):
-        kind = kind_of(item)
-        if kind in {"Save_Stmt", "Data_Stmt"} or (
-            kind == "Procedure_Declaration_Stmt"
-            and _KEPT_POINTER.search(str(item))
-        ):
-            return True
-        if kind == "Block_Construct":
-            scopes.append(item)
-
-    return any(
-        re.search(r"\bsave\b", declared.attributes)
-        or (declared.initialized and "parameter" not in declared.attributes)
-        for scope in scopes
-        for declared in read_declarations(scope).values()
-    )
 
 
 def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:

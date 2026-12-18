@@ -169,6 +169,7 @@ from .names import (
     list_subscripts,
 )
 from .specialize import Decider, Folder
+from .versions import find_reason_against_copy
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
@@ -1548,12 +1549,17 @@ class _Versioning:
 
         ``optional`` are all the optional dummy arguments of ``callee``.
 
-        Raises ``Unchanged`` where the statements name an absent dummy, and
-        ValueError where what the absent dummies decide cannot be folded away
-        (see ``specialize.Folder``).
+        Raises ``Unchanged`` where a copy of ``callee`` would not compute what
+        it computes (see ``versions``) or the statements name an absent dummy,
+        and ValueError where what the absent dummies decide cannot be folded
+        away (see ``specialize.Folder``).
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
+            reason = find_reason_against_copy(callee)
+            if reason is not None:
+                raise Unchanged(reason)
+
             name = self._find_free_name(callee)
             copy = _copy(callee, self.lines, name, absent, optional)
             if copy is None:
