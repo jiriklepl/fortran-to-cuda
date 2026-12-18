@@ -2265,6 +2265,7 @@ def build(
     architecture: str,
     jobs: int,
     strict_fp: bool = True,
+    cache: Path | None = None,
 ) -> Built:
     """
     Compile the libraries and the executables of a prepared application.
@@ -2275,18 +2276,22 @@ def build(
     ones that the preparation did not need are snapshotted now. ``fortran``,
     ``cxx`` and ``nvcc`` are the compilers, and ``architecture`` is the CUDA
     architecture, such as ``80``. A build that is not ``strict_fp`` compiles
-    the native library with the options of ``[build.native]``. Returns the
+    the native library with the options of ``[build.native]``. The **Runtime
+    library** comes from the **Build cache** ``cache``, where given. Returns the
     record, which is also written as ``built.json``.
     """
-    from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
+        RUNTIME_TARGET,
         ObjectLibrary,
+        build_runtime_library,
         configure_and_compile,
         list_resident_sources,
         snapshot_directory,
         write_cmake_lists,
         write_cmake_path,
+        write_runtime_import,
     )
+    from compiler.resident.build import Executable as CMakeExecutable
 
     if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", architecture):
         raise ValueError("An explicit CUDA architecture is required")
@@ -2337,9 +2342,7 @@ def build(
     compiled: PreparedProject = json.loads(
         (directory / RESIDENT / PREPARED).read_text()
     )
-    resident = (
-        list_resident_sources(compiled, runtime, programs=(program,)) + extra
-    )
+    resident = list_resident_sources(compiled, programs=(program,)) + extra
     resident += places.resolve_names(application.build.gpu.extra_sources)
     mains = _write_mains(application, prepared, directory)
     include = places.resolve_names(application.build.include)
@@ -2349,6 +2352,19 @@ def build(
     if program.parent not in include:
         include.append(program.parent)
 
+    definitions = application.variants[prepared["variant"]]
+    library = build_runtime_library(
+        directory,
+        cache=cache,
+        fortran=fortran,
+        cxx=cxx,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=jobs,
+        fortran_options=application.build.fortran_options,
+        definitions=definitions,
+        strict_fp=strict_fp,
+    )
     text = write_cmake_lists(
         application.name,
         [
@@ -2361,7 +2377,11 @@ def build(
             ObjectLibrary(
                 RESIDENT_OBJECTS,
                 tuple(resident),
-                link=(NATIVE_LIBRARIES, *application.build.gpu.link),
+                link=(
+                    NATIVE_LIBRARIES,
+                    RUNTIME_TARGET,
+                    *application.build.gpu.link,
+                ),
             ),
         ],
         [
@@ -2371,9 +2391,12 @@ def build(
             for index, (name, source) in enumerate(mains.items())
         ],
         include_directories=(*include, runtime),
-        definitions=application.variants[prepared["variant"]],
+        definitions=definitions,
         fortran_options=application.build.fortran_options,
-        prologue=_write_prologue(application, paths, write_cmake_path),
+        prologue=[
+            *write_runtime_import(library),
+            *_write_prologue(application, paths, write_cmake_path),
+        ],
         source_options=_collect_source_options(application, prepared, places),
         strict_fp=strict_fp,
     )
@@ -2391,6 +2414,7 @@ def build(
         nvcc=nvcc,
         architecture=architecture,
         jobs=jobs,
+        checks_from=library.output,
     )
     if any(
         read_identity(path)["sha256"] != digest

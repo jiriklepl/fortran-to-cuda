@@ -252,3 +252,15 @@ _Avoid_: place
 One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
 DEALLOCATE; a slot that no call has is idle.
 _Avoid_: piece, loan
+
+## Builds
+
+**Runtime library**:
+The resident runtime's sources (`compiler/runtime/`) compiled into a static library and its Fortran modules, which the
+resident build of an application links. It is compiled with the application's Fortran options, numerical options and
+definitions.
+
+**Build cache**:
+A directory that builds share, where each **Runtime library** is compiled once for its sources, compilers and options.
+A build configures starting from the compiler checks of the runtime library's project.
+_Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)
