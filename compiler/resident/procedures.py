@@ -25,6 +25,8 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    list_dummy_argument_names,
+    list_written_in,
     parse_fortran,
     read_designator,
     read_keyword_argument,
@@ -219,6 +221,11 @@ class Procedure:
     node: Base
     hosts: tuple[Base, ...] = ()
 
+    @property
+    def chain(self) -> tuple[Base, ...]:
+        """The routine's node, then those of its hosts: its scopes."""
+        return (self.node, *self.hosts)
+
     def is_internal(self) -> bool:
         """
         Tell whether the routine is written inside another routine or a main
@@ -233,9 +240,7 @@ class Procedure:
         It is ``flow::outer::scale`` for ``scale`` written in ``flow::outer``.
         """
         return Procedure(
-            f"{self.qualified}::{read_routine_name(node)}",
-            node,
-            (self.node, *self.hosts),
+            f"{self.qualified}::{read_routine_name(node)}", node, self.chain
         )
 
 
@@ -272,14 +277,9 @@ def list_dummy_names(node: Base) -> tuple[str, ...]:
     A main program has none.
     """
     heading = read_heading(node)
-    if (
-        kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"}
-        or heading.items[2] is None
-    ):
+    if kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"}:
         return ()
-    return tuple(
-        str(item).lower() for item in getattr(heading.items[2], "items", ())
-    )
+    return tuple(list_dummy_argument_names(heading))
 
 
 def collect_escaping_names(node: Base) -> set[str]:
@@ -412,21 +412,6 @@ class Selected:
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
-
-
-def list_written_in(node: Base) -> Iterator[Base]:
-    """
-    List the functions and subroutines written in a module or a routine,
-    after its CONTAINS.
-    """
-    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
-        found = find_part(node, part)
-        for item in found.content if found is not None else ():
-            if kind_of(item) in {
-                "Function_Subprogram",
-                "Subroutine_Subprogram",
-            }:
-                yield item
 
 
 def list_procedures(tree: Base) -> Iterator[Procedure]:

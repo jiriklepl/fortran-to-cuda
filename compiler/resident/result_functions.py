@@ -26,38 +26,34 @@ nests write, nor the scalars that the nest computes.
 A function written elsewhere cannot see them where they are the routine's own
 dummy arguments or locals and no call is handed the arrays.
 
-A name means what Fortran's host and use association make it.
-A module that the sources do not hold may bring any name, but an intrinsic one
-none of the project's (see ``uses.is_intrinsic_module``).
+A name means what the resolver says (see
+``resolver.Resolver.find_meaning``).
 Where an operator, an assignment or a return may call a routine that no name
 shows, nothing is taken for a result (see ``names.Modules.may_redefine``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import Declared, Resolution
 from compiler.frontend.syntax import (
+    find_index_of,
     find_part,
     get_result_name,
     kind_of,
     read_assignment_target,
     read_reference_name,
 )
-from compiler.frontend.uses import is_intrinsic_module
 from compiler.resident.names import (
     CALL_REFERENCES,
     DEFINED_OPERATIONS,
-    Brought,
-    Import,
     Modules,
     Names,
     compute_once,
-    list_brought_from,
-    read_imports,
     read_path,
 )
 from compiler.resident.procedures import (
@@ -98,11 +94,6 @@ _SPECIFICATIONS = frozenset(
     {"Use_Stmt", "Implicit_Stmt", "Type_Declaration_Stmt", "Parameter_Stmt"}
 )
 
-# The statements of a specification that name what they do not declare: what a
-# USE statement brings is the module's, and a PUBLIC or PRIVATE statement or a
-# MODULE PROCEDURE line names a routine written elsewhere.
-_NOT_DECLARING = frozenset({"Use_Stmt", "Access_Stmt", "Procedure_Stmt"})
-
 # How deep calls are followed from the statement.
 _DEPTH = 4
 
@@ -141,13 +132,10 @@ class ResultFunctions:
 
     def __init__(self, scope: Procedure, modules: Modules):
         self.scope, self.modules = scope, modules
+        self.resolver = modules.resolver
         self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
-
-        # What each USE statement brings, by its module, the nature that it
-        # gives the module, and the name there (see ``_find_held_brought``).
-        self._brought: dict[tuple[str, str, str], _Held | None] = {}
 
     def calls_only_results(
         self,
@@ -318,140 +306,59 @@ class ResultFunctions:
     def _find(self, name: str, caller: Procedure) -> _Held | None:
         """
         Find what ``caller`` calls by ``name``: what the innermost of its scopes
-        that holds the name holds under it.
+        that names the name holds under it.
 
         Returns None where none does: the name is an intrinsic routine's, or one
         of no source of the project.
         """
         key = (id(caller.node), name)
         if key not in self._found:
-            chain = (caller.node, *caller.hosts)
-            held = None
-            for index in range(len(chain)):
-                # Written in the routine itself, or in one written inside it.
-                inside = any(item is self.scope.node for item in chain[index:])
-                held = self._find_held(
-                    name, chain[index:], f"{caller.qualified}::{name}", inside
-                )
-                if held is not None:
-                    break
-            self._found[key] = held
+            self._found[key] = self._find_held(
+                self.resolver.find_meaning(caller.chain, name), caller
+            )
         return self._found[key]
 
-    def _find_held(
-        self, name: str, chain: Sequence[Base], qualified: str, inside: bool
-    ) -> _Held | None:
+    def _find_held(self, found: Resolution, caller: Procedure) -> _Held | None:
         """
-        Find what the scope ``chain[0]``, in the scopes ``chain[1:]``, holds
-        under ``name``: a function written in it, something its specification
-        declares, or what its USE statements bring.
+        Find what the scope that the resolver found holds under a name of
+        ``caller``: a function written in it, or no one function.
 
-        Returns None where it holds nothing under the name.
+        A function written in one of the scopes of ``caller`` sees them; one of
+        a module sees its module.
+        A generic name may mean any of its routines.
+        Returns None where the resolver found no scope.
         """
-        node = chain[0]
-        if _declares(node, name):
+        if not isinstance(found, Declared):
+            return None if found is None else _Held(None)
+        if self.resolver.is_generic(found):
             return _Held(None)
+
+        if found.node is not None:
+            scopes = caller.chain[find_index_of(caller.chain, found.node) :]
+            qualified = f"{caller.qualified}::{found.name}"
+
+            # Written in the routine itself, or in one written inside it.
+            inside = any(item is self.scope.node for item in scopes)
+        else:
+            scopes = (self.resolver.find_declaring_node(found),)
+            qualified = f"{found.module}::{found.name}"
+            inside = False
 
         written = [
             item
-            for item in list_written_in(node)
-            if read_routine_name(item) == name
+            for item in list_written_in(scopes[0])
+            if read_routine_name(item) == found.name
         ]
-        if written:
-            return _Held(
-                _Function(
-                    Procedure(qualified, written[0], tuple(chain)), inside
-                )
-                if len(written) == 1
-                else None
-            )
-
-        return self._find_brought(read_imports(node), name)
-
-    def _find_brought(
-        self, imports: Iterable[Import], name: str
-    ) -> _Held | None:
-        """
-        Find what USE statements bring under ``name``.
-
-        A statement brings the name where its ONLY list names it, or where it
-        has none and does not rename it, and its module offers it.
-        Returns None where none brings it.
-        """
-        found: dict[int, _Function] = {}
-        for brought in list_brought_from(imports, name):
-            held = self._find_held_brought(brought)
-            if held is None and not brought.listed:
-                continue
-            if held is None or held.function is None:
-                return _Held(None)
-
-            found[id(held.function.routine.node)] = held.function
-
-        if not found:
-            return None
-
-        return _Held(next(iter(found.values())) if len(found) == 1 else None)
-
-    def _find_held_brought(self, brought: Brought) -> _Held | None:
-        """
-        Find what a module holds under the name that a USE statement brings.
-
-        The module must let the scopes that use it see the name.
-        An intrinsic module offers none of the project's names, and one that the
-        sources do not hold may offer any.
-        Returns None where the module offers nothing under the name.
-        """
-        module, name = brought.module, brought.original_name
-
-        def read_offer() -> _Held | None:
-            node = self.modules.find_used(module, brought.nature)
-            if node is None:
-                return (
-                    None
-                    if is_intrinsic_module(module, brought.nature)
-                    else _Held(None)
-                )
-            if not self.modules.shows(module, name):
-                return None
-
-            return self._find_held(
-                name, (node,), f"{module}::{name}", inside=False
-            )
-
-        # A module that uses itself, on the way, offers what cannot be told.
-        return compute_once(
-            self._brought,
-            (module, brought.nature, name),
-            provisional=_Held(None),
-            compute=read_offer,
+        if len(written) != 1:
+            return _Held(None)
+        return _Held(
+            _Function(Procedure(qualified, written[0], tuple(scopes)), inside)
         )
 
 
 def _list_statements(node: Base) -> Iterable[Base]:
     """List the statements of a part of a scope, those of its constructs too."""
     return (item for item in walk(node) if kind_of(item).endswith("_Stmt"))
-
-
-def _declares(node: Base, name: str) -> bool:
-    """
-    Tell whether a scope gives ``name`` a meaning of its own besides a routine
-    written in it: a dummy argument, or what a statement of its specification
-    declares (a variable, an interface, an external or intrinsic routine, a
-    derived type).
-    """
-    if kind_of(node) in {
-        "Function_Subprogram",
-        "Subroutine_Subprogram",
-    } and name in list_dummy_names(node):
-        return True
-
-    specification = find_part(node, "Specification_Part")
-    return specification is not None and any(
-        name in list_names_in(item)
-        for item in _list_statements(specification)
-        if kind_of(item) not in _NOT_DECLARING
-    )
 
 
 def _reaches_out(target: Base, names: Names) -> bool:

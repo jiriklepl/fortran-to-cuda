@@ -33,7 +33,7 @@ from compiler.frontend.source_scopes import (
     ComponentSchema,
     Routine,
     Scope,
-    make_schema_resolver,
+    make_schema_lookup,
 )
 from compiler.frontend.syntax import (
     kind_of,
@@ -379,8 +379,8 @@ class _OriginalTypes:
 
         # The derived type that a name means in a scope, through USE and host
         # association.
-        self.resolve = make_schema_resolver(
-            analysis.modules, visit=self.count_lookup
+        self.resolve = make_schema_lookup(
+            analysis.resolver, analysis.modules, visit=self.count_lookup
         ).resolve
 
     def count_lookup(self, depth: int) -> None:

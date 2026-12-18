@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
+from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import (
     lower_array_statements,
@@ -1704,7 +1705,25 @@ def _configure(
         for rewrite in rewrites.get(original, ()):
             text = rewrite(text)
         sources.update(original, text)
+
+    _refuse_modules_held_twice(sources.texts)
     return sources
+
+
+def _refuse_modules_held_twice(texts: Mapping[Path, str]) -> None:
+    """
+    Refuse sources that hold one module twice: the passes assume one source
+    per module (see ``resolver.Resolver``).
+
+    Raises ``ValueError`` naming the module and the sources.
+    """
+    holding = map_held_modules(texts)
+    for module, held in holding.items():
+        if len(held) > 1:
+            raise ValueError(
+                f"module {module} is held by {', '.join(map(str, held))}: "
+                "the sources may hold each module once"
+            )
 
 
 class _FinalTexts(NamedTuple):
