@@ -15,7 +15,6 @@ from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
-    Allocation,
     Assignment_Stmt,
     Call_Stmt,
     Data_Ref,
@@ -46,7 +45,6 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
-    get_allocation_object,
     get_argument_list,
     get_assignment_target,
     get_designator,
@@ -92,6 +90,7 @@ from compiler.scopes.resident_syntax import (
     collect_inquired_arguments,
     collect_other_names,
     collect_pointer_objects,
+    list_allocated_objects,
     list_subscripts_of,
     write_text_of,
 )
@@ -890,8 +889,7 @@ class _ArrayUses:
             self.released.update(self.collect_named_arrays(statement))
 
         for statement in walk(node, Allocate_Stmt):
-            for allocation in walk(statement, Allocation):
-                target = get_allocation_object(allocation)
+            for target in list_allocated_objects(statement):
                 if kind_of(target) == "Data_Ref":
                     root = find_leading_name(target)
                     self.written.update(self.collect_named_arrays(root))

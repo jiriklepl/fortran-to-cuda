@@ -1173,6 +1173,7 @@ def test_host_writes_to_gathered_table_without_bound_field_emit_access(
           allocate(points(1)%ip(2))
           points(1)%ip(1) = stencil_point(1, 1.0d0)
           deallocate(points(1)%ip)
+          allocate(points(1)%ip, source=[stencil_point(1, 7.0d0)])
           call mutate_points()
           !$fort leave
         end subroutine
@@ -1190,7 +1191,12 @@ def test_host_writes_to_gathered_table_without_bound_field_emit_access(
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     assert "fort_gath1_key" in text
-    assert text.count("resident%host_objects(.true.") >= 3
+    assert text.count("resident%host_objects(.true.") >= 4
+    before, _ = text.split("allocate(points(1)%ip, source=")
+    assert (
+        "resident%host_objects(.true."
+        in before.split("deallocate(points(1)%ip)")[-1]
+    )
 
 
 def test_guard_list_gathers_handles_dummy_and_skips_local_table():
