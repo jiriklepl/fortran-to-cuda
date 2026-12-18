@@ -53,7 +53,9 @@ with those of an ASSOCIATE construct inside it.
 
 What a statement may change, which names it gives anew, and whether a node
 calls a function in a routine's scopes are read here for **Specialization** too
-(``list_changed_names``, ``list_given_names``, ``calls_function``, ``Scopes``).
+(``ChangedReference``, ``Scopes``, ``calls_function``, ``list_changed_names``,
+``list_changed_references``, ``list_call_argument_references``,
+``list_given_names``).
 """
 
 from __future__ import annotations
@@ -98,14 +100,18 @@ from compiler.frontend.syntax import (
     find_part,
     is_inside,
     kind_of,
-    list_actual_arguments,
+    list_call_arguments,
     list_children,
     parse_fortran,
+    read_allocation_object,
     read_assignment_target,
+    read_counted_variable,
     read_designator,
     read_keyword_argument,
+    read_procedure_receiver,
     read_reference_name,
     require_part,
+    unwrap_substring,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -116,6 +122,7 @@ from compiler.resident.editing import (
 )
 from compiler.resident.names import (
     ALWAYS_CALLING,
+    DEFINED_OPERATIONS,
     Modules,
     Named,
     Names,
@@ -685,7 +692,7 @@ def _read_counted_name(control: Base) -> str:
     It is ``m`` for the index ``m = 1:n`` of a DO CONCURRENT or a FORALL, and
     for the control ``m = 1, n`` of an implied DO.
     """
-    return str(control.items[0]).lower()
+    return str(read_counted_variable(control)).lower()
 
 
 def _is_variable(selector: Base) -> bool:
@@ -765,7 +772,7 @@ class Scopes:
     what it is (see ``Names.find_named``).
     """
 
-    # The routine that holds the construct (see ``_find_routine``).
+    # The routine whose statements are being analyzed.
     routine: Procedure
 
     # What the names of the routine stand for.
@@ -841,10 +848,10 @@ class Scopes:
             or self.names.may_hold_pointer(start.named, start.components)
         )
 
-    def may_alias_pointer(self, reference: Base, at: Base) -> bool:
+    def may_be_pointer(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may be or go
-        through a pointer, following associate names to their targets.
+        through a pointer, following associate names to their selectors.
 
         Returns True where no declaration tells what the base or a component
         along the path is.
@@ -858,10 +865,10 @@ class Scopes:
             for end in range(len(start.components) + 1)
         )
 
-    def may_alias_target(self, reference: Base, at: Base) -> bool:
+    def may_be_target(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may be a target,
-        following associate names to their targets.
+        following associate names to their selectors.
         """
         start = self._follow_reference(reference, at)
         return (
@@ -870,17 +877,16 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
-    def may_alias_equivalenced(self, reference: Base, at: Base) -> bool:
+    def may_be_equivalenced(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may appear in an
-        EQUIVALENCE statement, following associate names to their targets.
+        EQUIVALENCE statement, following associate names to their selectors.
         """
         start = self._follow_reference(reference, at)
         return (
             start is None
             or start.named is None
-            or not start.named.known
-            or start.named.is_equivalenced
+            or self.names.may_be_equivalenced(start.named)
         )
 
     def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
@@ -889,12 +895,7 @@ class Scopes:
 
         Unwraps a character substring to its base reference.
         """
-        target = (
-            reference.items[0]
-            if kind_of(reference) == "Substring"
-            else reference
-        )
-        path = read_path(target)
+        path = read_path(unwrap_substring(reference))
         if path is None:
             return None
 
@@ -1074,12 +1075,23 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
     Collect the designator nodes that a statement, or a specifier of one, may
     change.
 
+    An assignment or pointer assignment changes its left side, and a loop that
+    counts its variable, as does the control of an implied DO in an input or
+    output list.
+    An ALLOCATE, DEALLOCATE or NULLIFY statement changes the objects it lists,
+    a WRITE statement the internal file it writes into, and an INQUIRE
+    statement the variable that ``iolength=`` names.
+    A specifier changes the variable it assigns: ``k`` of ``stat=k`` or
+    ``iostat=k``, or of any specifier of an INQUIRE statement but those that
+    say what it asks about.
+    An input statement changes the variables it reads into: ``w(k)`` for
+    ``read (buf, *) w(k)``.
     Returns None for a statement without a fixed target list, such as a CALL
     statement or a namelist READ.
     """
     kind = kind_of(node)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-        return [node.items[0]]
+        return [read_assignment_target(node)]
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
         # The variable of a loop that counts, and its bounds: no name for a loop
         # without control or a DO WHILE.
@@ -1089,9 +1101,14 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
         )
         return [counted[0]] if counted else []
     if kind == "Io_Implied_Do_Control":
-        return [node.items[0]]
+        return [read_counted_variable(node)]
     if kind in _OBJECTS:
-        return list(list_children(require_part(node, _OBJECTS[kind])))
+        return [
+            read_allocation_object(item)
+            if kind_of(item) == "Allocation"
+            else item
+            for item in list_children(require_part(node, _OBJECTS[kind]))
+        ]
     # The parser reads the items of ``read *, k`` as an output list.
     if kind == "Read_Stmt" and (
         items := find_part(node, "Input_Item_List")
@@ -1112,20 +1129,9 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
 
 def _collect_changed_names(node: Base) -> set[str]:
     """
-    Collect the names that a statement, or a specifier of one, may change, in
-    lower case.
+    Collect the lower-case base names of what ``_collect_changed_nodes`` says
+    a statement or specifier may change.
 
-    An assignment changes the variable its left side starts from, and a loop
-    that counts its variable, as does the control of an implied DO in an input
-    or output list.
-    An ALLOCATE, DEALLOCATE or NULLIFY statement changes the variables it
-    lists, a WRITE statement the internal file it writes into, and an INQUIRE
-    statement the variable that ``iolength=`` names.
-    A specifier changes the variable it assigns: ``k`` of ``stat=k`` or
-    ``iostat=k``, or of any specifier of an INQUIRE statement but those that
-    say what it asks about.
-    An input statement changes the variables it reads into: ``w`` for ``read
-    (buf, *) w(k)``.
     Of every other statement, such as a call or a namelist read, each name
     counts.
     """
@@ -1228,7 +1234,68 @@ class ChangedReference(NamedTuple):
 
 
 # AST kinds of variable references that may designate storage.
-_REFERENCE_KINDS = frozenset({"Name", "Part_Ref", "Data_Ref", "Substring"})
+_REFERENCE_KINDS = frozenset(
+    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
+)
+
+
+def _list_passed_references(call: Base) -> list[ChangedReference]:
+    """
+    List the variable references passed to a single call-like node: any
+    passed-object receiver of its designator, and each variable argument.
+    """
+    found: list[ChangedReference] = []
+    receiver = read_procedure_receiver(read_designator(call))
+    if receiver is not None and kind_of(receiver) in _REFERENCE_KINDS:
+        found.append(ChangedReference(receiver, True))
+
+    for argument in list_call_arguments(call):
+        keyword = read_keyword_argument(argument)
+        value = argument if keyword is None else keyword.value
+        if isinstance(value, Base) and kind_of(value) in _REFERENCE_KINDS:
+            found.append(ChangedReference(value, True))
+    return found
+
+
+def list_call_argument_references(
+    expr: Base, scopes: Scopes
+) -> list[ChangedReference]:
+    """
+    List the variable references passed to a function reference or defined
+    operation ``expr``.
+
+    Handles passed-object receivers in ``obj%mutate()``, ``obj%mutate(a=1)``
+    and ``objs(1)%mutate(x)``.
+    """
+    kind = kind_of(expr)
+    if kind in DEFINED_OPERATIONS:
+        return [
+            ChangedReference(item, True)
+            for item in list_children(expr)
+            if kind_of(item) in _REFERENCE_KINDS
+        ]
+
+    if kind != "Data_Ref":
+        return _list_passed_references(expr)
+
+    parts = list_path_parts(expr)
+    path = read_path(expr)
+    found: list[ChangedReference] = []
+    call_nodes: list[Base] = []
+    for place, part in enumerate(parts):
+        if kind_of(part) != "Part_Ref":
+            continue
+
+        if path is not None and scopes.is_array(path[: place + 1], expr):
+            continue
+
+        if place > 0 and not found:
+            found.append(ChangedReference(parts[0], True))
+        call_nodes.append(part)
+
+    for call in call_nodes:
+        found.extend(_list_passed_references(call))
+    return found
 
 
 def list_changed_references(statement: Base) -> list[ChangedReference]:
@@ -1246,14 +1313,7 @@ def list_changed_references(statement: Base) -> list[ChangedReference]:
         if changed is not None:
             found.extend(ChangedReference(ref, False) for ref in changed)
         elif kind_of(item) == "Call_Stmt":
-            designator = read_designator(item)
-            if kind_of(designator) == "Data_Ref":
-                found.append(ChangedReference(designator.items[0], True))
-            for argument in list_actual_arguments(item):
-                keyword = read_keyword_argument(argument)
-                value = argument if keyword is None else keyword.value
-                if kind_of(value) in _REFERENCE_KINDS:
-                    found.append(ChangedReference(value, True))
+            found.extend(_list_passed_references(item))
         else:
             found.append(ChangedReference(item, True))
     return found

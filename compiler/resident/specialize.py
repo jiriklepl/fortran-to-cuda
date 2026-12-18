@@ -30,18 +30,19 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_children,
     parse_alone,
     parse_fortran,
     read_argument_list,
     read_item_span,
-    read_keyword_argument,
     read_pointer_target,
+    unwrap_substring,
     walk_ancestors,
 )
 from compiler.resident.associations import (
-    ChangedReference,
     Scopes,
     calls_function,
+    list_call_argument_references,
     list_changed_names,
     list_changed_references,
     list_given_names,
@@ -55,7 +56,7 @@ from compiler.resident.editing import (
 )
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
-    DEFINED_OPERATIONS,
+    Aliasing,
     Modules,
     Names,
     list_path_parts,
@@ -625,7 +626,7 @@ def specialize(
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
     ``associations.list_changed_names``), passes it or an active associate
-    alias to a function reference or defined operation (see
+    name to a function reference or defined operation (see
     ``associations.calls_function``), targets it with a pointer assignment,
     changes a variable that may alias it through TARGET, POINTER or
     EQUIVALENCE, or gives its name to an index or to an associate name of
@@ -657,18 +658,6 @@ def specialize(
     return "".join(apply_edits(lines, edits, ties_by_text=True))
 
 
-# AST kinds of variable references that may designate storage.
-_REFERENCE_KINDS = frozenset({"Name", "Part_Ref", "Data_Ref", "Substring"})
-
-
-class _Aliasing(NamedTuple):
-    """Whether any tested variable is a TARGET, a POINTER, or in EQUIVALENCE."""
-
-    target: bool
-    pointer: bool
-    equivalence: bool
-
-
 def _collect_tested_paths(node: Base) -> list[list[str]]:
     """
     Collect the variable paths that a tested expression reads:
@@ -680,98 +669,32 @@ def _collect_tested_paths(node: Base) -> list[list[str]]:
         path = read_path(node)
         nested = [
             sub
-            for part in node.items
+            for part in list_path_parts(node)
             if kind_of(part) == "Part_Ref"
-            for sub in _collect_tested_paths(part.items[1])
+            and (subscripts := read_argument_list(part)) is not None
+            for sub in _collect_tested_paths(subscripts)
         ]
         return ([path] if path is not None else []) + nested
     if kind == "Part_Ref":
         path = read_path(node)
-        return ([path] if path is not None else []) + _collect_tested_paths(
-            node.items[1]
+        subscripts = read_argument_list(node)
+        nested = (
+            _collect_tested_paths(subscripts) if subscripts is not None else []
         )
+        return ([path] if path is not None else []) + nested
     if kind == "Name":
         return [[str(node).lower()]]
-    children = getattr(node, "items", None)
-    if children is None:
-        children = getattr(node, "content", ())
-    if isinstance(children, str):
-        return []
     return [
         path
-        for child in children
-        if child is not None and not isinstance(child, str)
+        for child in list_children(node)
         for path in _collect_tested_paths(child)
     ]
-
-
-def _read_tested_aliasing(
-    paths: Iterable[Sequence[str]], names: Names
-) -> _Aliasing:
-    """
-    Tell whether any tested variable has the TARGET or POINTER attribute or
-    appears in an EQUIVALENCE statement.
-    """
-    has_target = False
-    has_pointer = False
-    has_equivalence = False
-    for path in paths:
-        found = names.find_named(path[0])
-        if found is None:
-            continue
-
-        has_target = has_target or found.is_target
-        has_pointer = has_pointer or found.is_pointer
-        has_equivalence = has_equivalence or found.is_equivalenced
-        if len(path) > 1 and found.located is not None:
-            for end in range(1, len(path)):
-                component = names.find_component_of(found, path[1 : end + 1])
-                if component is not None:
-                    has_pointer = has_pointer or component.is_pointer
-                    has_target = has_target or component.is_target
-    return _Aliasing(has_target, has_pointer, has_equivalence)
-
-
-def _list_call_argument_references(expr: Base) -> list[ChangedReference]:
-    """
-    List the variable references passed to a function reference or defined
-    operation ``expr``.
-    """
-    kind = kind_of(expr)
-    if kind in DEFINED_OPERATIONS:
-        return [
-            ChangedReference(item, True)
-            for item in expr.items
-            if isinstance(item, Base) and kind_of(item) in _REFERENCE_KINDS
-        ]
-
-    found: list[ChangedReference] = []
-    if kind == "Data_Ref":
-        parts = list_path_parts(expr)
-        if kind_of(parts[0]) != "Part_Ref":
-            found.append(ChangedReference(parts[0], True))
-        call_nodes = [part for part in parts if kind_of(part) == "Part_Ref"]
-    else:
-        call_nodes = [expr]
-
-    for call in call_nodes:
-        listed = read_argument_list(call)
-        if listed is None:
-            continue
-
-        arguments = getattr(listed, "items", (listed,))
-        for argument in arguments:
-            keyword = read_keyword_argument(argument)
-            value = argument if keyword is None else keyword.value
-            if isinstance(value, Base) and kind_of(value) in _REFERENCE_KINDS:
-                found.append(ChangedReference(value, True))
-    return found
 
 
 def _may_alias_tested(
     statement: Base,
     calls: Sequence[Base],
-    aliasing: _Aliasing,
+    aliasing: Aliasing,
     scopes: Scopes,
 ) -> bool:
     """
@@ -786,20 +709,20 @@ def _may_alias_tested(
         *(
             ref
             for call in calls
-            for ref in _list_call_argument_references(call)
+            for ref in list_call_argument_references(call, scopes)
         ),
     ]
     for ref in references:
         if (aliasing.target or aliasing.pointer) and (
-            scopes.may_alias_pointer(ref.node, ref.node)
+            scopes.may_be_pointer(ref.node, ref.node)
             or (
                 ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node)
             )
         ):
             return True
-        if aliasing.pointer and scopes.may_alias_target(ref.node, ref.node):
+        if aliasing.pointer and scopes.may_be_target(ref.node, ref.node):
             return True
-        if aliasing.equivalence and scopes.may_alias_equivalenced(
+        if aliasing.equivalence and scopes.may_be_equivalenced(
             ref.node, ref.node
         ):
             return True
@@ -809,16 +732,15 @@ def _may_alias_tested(
 def _list_targeted_names(statement: Base) -> set[str]:
     """
     List the lower-case base names that pointer assignments in ``statement``
-    target: ``mode`` for ``p => mode`` or ``p => mode(1)``.
+    target: ``mode`` for ``p => mode``, ``p => mode(1)``, or ``p => mode(1:2)``.
     """
     targeted: set[str] = set()
     for item in walk(statement, Fortran2003.Pointer_Assignment_Stmt):
-        target = read_pointer_target(item)
-        path = read_path(target)
+        target = unwrap_substring(read_pointer_target(item))
+        first = list_path_parts(target)[0]
+        path = read_path(unwrap_substring(first))
         if path is not None:
             targeted.add(path[0])
-        elif kind_of(target) == "Substring":
-            targeted.update(list_names_in(target.items[0]))
     return targeted
 
 
@@ -841,7 +763,7 @@ def _specialize_procedure(
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
-    aliasing = _read_tested_aliasing(known.paths, scopes.names)
+    aliasing = scopes.names.read_aliasing(known.paths)
 
     # Each associate name of a tested variable, with the construct in which it
     # is that variable under another name.

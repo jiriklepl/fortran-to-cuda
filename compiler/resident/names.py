@@ -179,13 +179,23 @@ class Named(NamedTuple):
     # None where the scope gives it no type declaration.
     type_spec: str | None = None
 
-    # Whether the declaring scope's specifications show all its attributes
-    # (False for UNKNOWN or a scope that includes a file).
-    known: bool = False
+    # Whether the declaring scope's specifications show all attributes of this
+    # variable (False for UNKNOWN, non-variables, or a scope with INCLUDE).
+    attributes_known: bool = False
 
     is_pointer: bool = False
     is_target: bool = False
     is_equivalenced: bool = False
+
+
+class Aliasing(NamedTuple):
+    """
+    Whether any tested variable is a TARGET, a POINTER, or in EQUIVALENCE.
+    """
+
+    target: bool
+    pointer: bool
+    equivalence: bool
 
 
 class Reach(Enum):
@@ -289,6 +299,10 @@ class _Scope(NamedTuple):
     targets: frozenset[str]
     equivalenced: frozenset[str]
 
+    # Names that the scope gives a meaning other than a variable (routines,
+    # interfaces, EXTERNAL, PROCEDURE).
+    not_variables: frozenset[str]
+
     # Whether the scope includes a file, which may add attributes.
     includes: bool
 
@@ -337,7 +351,8 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
         {"w": {"Dimension_Stmt": 8, "Target_Stmt": None},
          "t": {"Target_Stmt": None}}
 
-    Every name in an EQUIVALENCE statement counts, without an array spec.
+    Each object of an EQUIVALENCE statement contributes its base variable
+    name, without an array spec.
     The name of a COMMON block names no variable.
     """
     found: dict[str, dict[str, Base | None]] = {}
@@ -404,6 +419,26 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
     return found
 
 
+def _collect_attributed(
+    declared: Mapping[str, Declaration],
+    elsewhere: Mapping[str, Mapping[str, Base | None]],
+    attribute: str,
+    statement_kind: str,
+) -> frozenset[str]:
+    """
+    Collect the names given ``attribute`` by a type declaration or by a
+    separate specification statement of kind ``statement_kind``.
+    """
+    return frozenset(
+        {
+            name
+            for name, declaration in declared.items()
+            if attribute in declaration.attributes
+        }
+        | {name for name, given in elsewhere.items() if statement_kind in given}
+    )
+
+
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
     Read what a module, a routine or a BLOCK construct declares and brings, of
@@ -440,35 +475,18 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             name: declaration.dtype for name, declaration in declared.items()
         },
         attributed=names.attributed,
-        pointers=frozenset(
-            {
-                name
-                for name, declaration in declared.items()
-                if "pointer" in declaration.attributes
-            }
-            | {
-                name
-                for name, given in elsewhere.items()
-                if "Pointer_Stmt" in given
-            }
+        pointers=_collect_attributed(
+            declared, elsewhere, "pointer", "Pointer_Stmt"
         ),
-        targets=frozenset(
-            {
-                name
-                for name, declaration in declared.items()
-                if "target" in declaration.attributes
-            }
-            | {
-                name
-                for name, given in elsewhere.items()
-                if "Target_Stmt" in given
-            }
+        targets=_collect_attributed(
+            declared, elsewhere, "target", "Target_Stmt"
         ),
         equivalenced=frozenset(
             name
             for name, given in elsewhere.items()
             if "Equivalence_Stmt" in given
         ),
+        not_variables=names.not_variables,
         includes=names.includes,
     )
 
@@ -885,7 +903,8 @@ class Names:
             None if declared is None else Located(found.module, declared),
             found.name in scope.arrays,
             scope.type_specs.get(found.name),
-            known=not scope.includes,
+            attributes_known=not scope.includes
+            and found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
             is_equivalenced=found.name in scope.equivalenced,
@@ -970,7 +989,7 @@ class Names:
             located,
             declared.bounds is not None,
             declared.dtype,
-            known=True,
+            attributes_known=True,
             is_pointer="pointer" in declared.attributes,
             is_target="target" in declared.attributes,
         )
@@ -985,7 +1004,7 @@ class Names:
         A parent component is part of the object, never a pointer.
         """
         if not components:
-            return not found.known or found.is_pointer
+            return not found.attributes_known or found.is_pointer
 
         if self._is_parent_component(found, components):
             return False
@@ -1001,12 +1020,8 @@ class Names:
         It may where its base or any component along the path has the TARGET
         attribute, or where no declaration tells what it is.
         """
-        if not found.known:
+        if not found.attributes_known or found.is_target:
             return True
-        if found.is_target:
-            return True
-        if not components:
-            return False
 
         for end in range(1, len(components) + 1):
             prefix = components[:end]
@@ -1017,6 +1032,42 @@ class Names:
             if located is None or "target" in located.declaration.attributes:
                 return True
         return False
+
+    def may_be_equivalenced(self, found: Named) -> bool:
+        """
+        Tell whether what ``found`` names may appear in an EQUIVALENCE
+        statement.
+        """
+        return not found.attributes_known or found.is_equivalenced
+
+    def read_aliasing(self, paths: Iterable[Sequence[str]]) -> Aliasing:
+        """
+        Tell whether any variable in ``paths`` has the TARGET or POINTER
+        attribute, or appears in an EQUIVALENCE statement.
+
+        An undeclared variable (unknown module or no declaration in the
+        sources) is not counted here so standalone calls without ``sources``
+        do not assume aliasing for ordinary imported variables.
+        """
+        has_target = False
+        has_pointer = False
+        has_equivalence = False
+        for path in paths:
+            found = self.find_named(path[0])
+            if found is None:
+                continue
+
+            has_target = has_target or found.is_target
+            has_pointer = has_pointer or found.is_pointer
+            has_equivalence = has_equivalence or found.is_equivalenced
+            if found.attributes_known:
+                for end in range(1, len(path)):
+                    prefix = path[1 : end + 1]
+                    has_pointer = has_pointer or self.may_be_pointer(
+                        found, prefix
+                    )
+                    has_target = has_target or self.may_be_target(found, prefix)
+        return Aliasing(has_target, has_pointer, has_equivalence)
 
     def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """

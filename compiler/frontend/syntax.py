@@ -511,6 +511,46 @@ def read_pointer_target(statement: Base) -> Base:
     return statement.items[2]
 
 
+def read_allocation_object(allocation: Base) -> Base:
+    """
+    Read the object of an Allocation node: ``work`` in ``allocate(work(2))``.
+    """
+    return allocation.items[0]
+
+
+def read_counted_variable(control: Base) -> Base:
+    """
+    Read the loop variable of an implied-DO control or FORALL triplet:
+    ``i`` in ``i = 1, n`` or ``i = 1:n``.
+    """
+    return control.items[0]
+
+
+def unwrap_substring(node: Base) -> Base:
+    """
+    Read the variable reference under a substring or array section with a
+    substring range: ``s`` for ``s(1:2)``, ``a(i)`` for ``a(i)(1:2)``.
+    """
+    while kind_of(node) in {"Substring", "Array_Section"}:
+        node = node.items[0]
+    return node
+
+
+def read_procedure_receiver(designator: Base) -> Base | None:
+    """
+    Read the passed-object receiver of a type-bound or procedure-pointer call
+    designator: ``obj`` for ``obj%mutate``, ``objs(1)`` for ``objs(1)%mutate``.
+
+    Returns None when ``designator`` names no receiver.
+    """
+    kind = kind_of(designator)
+    if kind == "Procedure_Designator":
+        return designator.items[0]
+    if kind == "Data_Ref":
+        return list_reference_parts(designator)[0]
+    return None
+
+
 def read_reference_name(reference: Base) -> str:
     """
     Read the lower-case name that a reference with arguments begins with.
@@ -554,6 +594,28 @@ def list_actual_arguments(reference: Base) -> list[Base]:
     ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
     """
     return list(getattr(read_argument_list(reference), "items", ()))
+
+
+# The list wrapper nodes that hold call arguments or subscripts.
+_ARGUMENT_LISTS = frozenset(
+    {"Actual_Arg_Spec_List", "Component_Spec_List", "Section_Subscript_List"}
+)
+
+
+def list_call_arguments(reference: Base) -> list[Base]:
+    """
+    List the arguments of a call or subscripted reference, handling both list
+    wrappers and single unwrapped argument nodes.
+
+    ``[a, n=3]`` for ``f(a, n=3)``; ``[obj%x]`` for ``f(obj%x)``; ``[]`` for
+    ``f()``.
+    """
+    listed = read_argument_list(reference)
+    if listed is None:
+        return []
+    if kind_of(listed) in _ARGUMENT_LISTS:
+        return list_children(listed)
+    return [listed]
 
 
 class KeywordArgument(NamedTuple):
