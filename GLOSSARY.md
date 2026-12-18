@@ -27,7 +27,7 @@ _Avoid_: selected procedure, marked routine
 
 **Entry candidate**:
 A module subroutine that could become an **Entry** as a whole.
-A **Selected routine** differs: its loop nests become **Entries**, not the routine itself.
+A **Selected routine** differs: its **Nests** become **Entries**, not the routine itself.
 _Avoid_: procedure candidate
 
 **Helper**:
