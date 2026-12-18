@@ -502,8 +502,8 @@ def list_indirect_writes(
     refused |= _find_changed_checks(read_by_checks, region)
 
     # Where the check of an array fails the rules, the array loses its
-    # requirements, and so do the arrays that its nest also reads. That takes
-    # their keys from the others: those are looked at again.
+    # requirements, and so do the arrays that its nest also reads.
+    # That takes their keys from the others: those are looked at again.
     refused |= with_reads & unchecked
     while True:
         checked = set(found) - refused

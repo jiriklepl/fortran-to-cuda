@@ -164,18 +164,19 @@ def test_calls_without_write_between_observe_and_check_once(calling):
     device = run_program(calling["nothing"], FORT_RUNTIME_TRACE="1")
     assert device.output == run_program(calling["nothing-native"]).output
 
-    # The first call observes idx for its check. The second keeps the answer,
-    # observes nothing, and runs on the device too.
+    # The first call observes idx for its check.
+    # The second keeps the answer, observes nothing, and runs on the device
+    # too.
     first, between, _ = split_at_launches(list_operations(device))
     assert "observe" in first, "\n".join(device.trace)
     assert "observe" not in between, "\n".join(device.trace)
 
 
 # The program writes ``idx`` between the calls through the runtime's device
-# access, by a copy into the device copy that it gets. The block keeps the
-# modules of the runtime out of the program's scope, whose calls the
-# preparation would take for host code that may change any array: it would
-# publish them all.
+# access, by a copy into the device copy that it gets.
+# The block keeps the modules of the runtime out of the program's scope, whose
+# calls the preparation would take for host code that may change any array: it
+# would publish them all.
 THROUGH_DEVICE = {
     "uses": "",
     "declarations": "",

@@ -484,9 +484,9 @@ def test_reads_that_an_entry_moves_keep_the_native_values(
     assert device.output == native.output
 
     # The nest that moves the reads runs on the device in both rounds.
-    # The one that reads runs there in the first round. In the second, its
-    # check runs again after the move, and its reads race the writes of other
-    # points: it runs on the host.
+    # The one that reads runs there in the first round.
+    # In the second, its check runs again after the move, and its reads race
+    # the writes of other points: it runs on the host.
     launches = list_launches(device.trace)
     assert len(launches) == 3, "\n".join(device.trace[-40:])
 
