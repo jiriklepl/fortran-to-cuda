@@ -928,9 +928,10 @@ specialization where they hold and its body as written otherwise: a run in
 which they do not hold is still right, and slower. The nests
 that end up next to each other share an entry, and those that write different
 sections of one array, such as the ghost layers of opposite faces, share a
-launch. A procedure that assigns to a variable the conditions name, or passes
-one to a call, is refused, and so are conditions that decide no branch of a
-procedure. What is not checked is that the variables keep their values from
+launch. A procedure that may change a variable the conditions name, such as by
+an assignment, a call, an input statement or `stat=`, or that gives its name to
+an index or an associate name, is refused, and so are conditions that decide no
+branch of a procedure. What is not checked is that the variables keep their values from
 the test to the end of the call: a procedure that is called from there could
 change one as a module variable. The conditions are for values that are set
 before the time step, such as a configuration.
