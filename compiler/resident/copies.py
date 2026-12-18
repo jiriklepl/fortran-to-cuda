@@ -1,6 +1,6 @@
 """
 What stands in the resident sources for the copies that calls would hand
-procedures that see to their arrays.
+routines that see to their arrays.
 
 ``compiler.scopes.resident_copies`` finds the calls whose callee takes an
 array through a copy that the callee would then see to as if it were the
@@ -173,7 +173,7 @@ class CopyWriter:
         findings = [dict(item) for item in self.findings]
 
         # The finding of each statement, by its id: two statements of one text
-        # in one procedure share it.
+        # in one routine share it.
         by_id: dict[str, dict[str, Any]] = {}
         for finding in findings:
             by_id.setdefault(finding["id"], finding)
@@ -224,10 +224,10 @@ def place_copies(
     """
     Rewrite the calls of one source that would hand copies (see ``CopyWriter``).
 
-    A call is found in its procedure by its text, wherever the preparation
-    put it: each statement that makes it is written anew. Returns the new
-    text and a record per call: what stands in for its copies, whether it is
-    tested, or the ``reason`` nothing was written.
+    A call is found in its routine by its text, wherever the preparation put it:
+    each statement that makes it is written anew. Returns the new text and a
+    record per call: what stands in for its copies, whether it is tested, or the
+    ``reason`` nothing was written.
     """
     lines = text.splitlines(keepends=True)
     scopes = {
@@ -473,8 +473,8 @@ def _write_branches(
 
 def _is_target(scope: Procedure, name: str) -> bool:
     """
-    Tell whether the procedure's own declarations give an array the TARGET or
-    the POINTER attribute.
+    Tell whether the routine's own declarations give an array the TARGET or the
+    POINTER attribute.
     """
     spelled = name.lower()
     if any(

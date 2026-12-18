@@ -57,12 +57,12 @@ def _carries(loop: Base) -> bool:
 
     The iterations of a loop are apart when every assigned array is addressed
     through the loop's variable (directly or through scalars and inner loop
-    bounds computed from it), and wherever the body names that array it has
-    the same subscripts in those places. They may depend on each other when
-    an assigned array is not addressed through the variable at all, as under
-    the steps of an iteration or of time, or when it is named with other
-    subscripts there, as in a sweep through planes that each use the one
-    before. A body that calls procedures is not looked into.
+    bounds computed from it), and wherever the body names that array it has the
+    same subscripts in those places. They may depend on each other when an
+    assigned array is not addressed through the variable at all, as under the
+    steps of an iteration or of time, or when it is named with other subscripts
+    there, as in a sweep through planes that each use the one before. A body
+    that calls routines is not looked into.
     """
     variable, _bounds = read_counted_loop(loop)
     if variable is None or walk(loop, Call_Stmt):
@@ -235,7 +235,7 @@ def write_runs_condition(
                 ):
                     return None
 
-            # Nor are bounds that call a procedure of the sources, which asking
+            # Nor are bounds that call a routine of the sources, which asking
             # would call once more.
             if any(
                 kind_of(item) == "Function_Reference"
@@ -302,15 +302,15 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     """
     Tell whether a loop works on the elements of arrays.
 
-    It does when its variable is a subscript of an array somewhere in it. A
-    loop that is none, such as one over the three directions that calls a
-    procedure for each, is a loop the host runs around what it calls. So is
-    one whose variable:
+    It does when its variable is a subscript of an array somewhere in it. A loop
+    that is none, such as one over the three directions that calls a routine for
+    each, is a loop the host runs around what it calls. So is one whose
+    variable:
 
     - only picks from tables (see ``_is_table``): the stages of a time step,
       each with its coefficients;
-    - picks the section of an array that a procedure is handed, such as one
-      of several fields: the points are the called procedure's;
+    - picks the section of an array that a routine is handed, such as one
+      of several fields: the points are the called routine's;
     - picks the objects whose bound procedures it calls, such as the frames
       that a step saves (see ``_is_bound_object``): it runs as often as the
       program made them.
@@ -377,13 +377,12 @@ def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     hands on part by part.
 
     ``do s = 1, count`` around ``call advance(tracer(:, :, s))`` does, and so
-    does one around nests that name ``tracer(i, j, s)`` and no other element
-    of ``tracer``, in a procedure that hands parts of ``tracer`` on (see
-    ``find_fixed_sections``). The procedures that are handed a part keep it on
-    the device as the array they are given. So the host runs such a loop, and
-    what stands in it binds the part of each iteration: a nest that took the
-    loop in would bind the whole array, and the domain would forget the
-    parts.
+    does one around nests that name ``tracer(i, j, s)`` and no other element of
+    ``tracer``, in a routine that hands parts of ``tracer`` on (see
+    ``find_fixed_sections``). The routines that are handed a part keep it on the
+    device as the array they are given. So the host runs such a loop, and what
+    stands in it binds the part of each iteration: a nest that took the loop in
+    would bind the whole array, and the domain would forget the parts.
     """
     variable = read_counted_loop(loop)[0]
     if variable is None:
@@ -457,7 +456,7 @@ def holds_entries(
     that its statements are looked at.
 
     Such a loop works on no points, and a call in it comes to an entry (see
-    ``find_launching_procedures``). With ``nests``, in a selected procedure, the
+    ``find_launching_procedures``). With ``nests``, in a selected routine, the
     nests of the loop are entries themselves (see ``is_around_nests``). Any
     other loop is one piece of host code: it gets its arrays once, around all
     its iterations, and no statement in it, or in what it calls, asks again.

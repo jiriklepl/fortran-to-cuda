@@ -1,10 +1,10 @@
 """
-Public source-extraction packages for independently normalized procedures.
+Public source-extraction packages for independently normalized routines.
 
 Extraction owns normalization/capture/OpenMP facts. The compiler checks their
 source identity, bindings and coordinate contract, then proves numerical
-legality using its ordinary frontend. Original procedure definition events stay
-in clones.
+legality using its ordinary frontend. Original routine definition events stay in
+clones.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ DEFAULT_LOGICAL = ("logical", 4)
 # Storage that something else may reach or that an allocation decides.
 REACHABLE = frozenset({"allocatable", "pointer", "target"})
 
-# That, or storage a procedure keeps from call to call.
+# That, or storage a routine keeps from call to call.
 LASTING = REACHABLE | {"save"}
 
 # An association that may not be there, or may change, while the region runs.
@@ -75,7 +75,7 @@ class DummyArgument:
     name: str
 
     # The root of the variable that the caller passes, such as ``argument::u``
-    # for a dummy argument ``u`` of the calling procedure.
+    # for a dummy argument ``u`` of the calling routine.
     # For a lower bound, the root of the array.
     resource: str
 
@@ -106,12 +106,11 @@ def resolve_resource_binding(
     analysis: SourceEffects, routine: Routine, resource: str
 ) -> Binding:
     """
-    Find the binding by which a procedure sees a variable or a constant.
+    Find the binding by which a routine sees a variable or a constant.
 
-    The procedure may see it under whatever name a USE gives it. The resource
-    is neither a component nor a dummy argument: those a procedure sees under
-    their own names. Raises where the procedure sees the resource under no
-    name.
+    The routine may see it under whatever name a USE gives it. The resource is
+    neither a component nor a dummy argument: those a routine sees under their
+    own names. Raises where the routine sees the resource under no name.
     """
     scopes: list[Scope] = []
     current: Scope | None = routine.scope

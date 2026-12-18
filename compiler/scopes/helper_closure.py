@@ -1,10 +1,9 @@
 """
-The procedures that the loops of a region call, and what such a call hands them.
+The routines that the loops of a region call, and what such a call hands them.
 
-A helper is a procedure of the sources that a region can hold a copy of: one
-that changes nothing but its own variables and the arguments it says it
-changes. The questions here are asked of the original procedures; nothing is
-rewritten.
+A helper is a routine of the sources that a region can hold a copy of: one that
+changes nothing but its own variables and the arguments it says it changes. The
+questions here are asked of the original routines; nothing is rewritten.
 """
 
 from __future__ import annotations
@@ -46,8 +45,7 @@ def find_helper_of(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Routine | None:
     """
-    Find the helper that a name of a procedure calls, where it can call only
-    one.
+    Find the helper that a name of a routine calls, where it can call only one.
 
     Returns None for any other name.
     """
@@ -62,7 +60,7 @@ def is_intrinsic_shadowed(
 ) -> bool:
     """
     Tell whether the name of an intrinsic procedure may mean something else in a
-    procedure.
+    routine.
     """
     scope: Scope | None = routine.scope
     while scope is not None:
@@ -87,8 +85,8 @@ def _is_named_call(node: object) -> bool:
     )
 
 
-# Statements a PURE procedure may not hold, or that act on storage beyond the
-# procedure's own.
+# Statements a PURE routine may not hold, or that act on storage beyond the
+# routine's own.
 _IMPURE = frozenset(
     {
         "Write_Stmt",
@@ -122,9 +120,9 @@ def is_host_only(
     """
     Tell whether a statement of a nest is one that only the host can run.
 
-    It stops the program, writes, or calls a procedure that a nest cannot
-    take in: one the sources do not give as a numerical procedure, one that
-    is not pure, or one that calls itself.
+    It stops the program, writes, or calls a routine that a nest cannot take in:
+    one the sources do not give as a numerical routine, one that is not pure, or
+    one that calls itself.
     """
     kind = kind_of(statement)
     if kind in {"Stop_Stmt", "Error_Stop_Stmt", "Write_Stmt", "Print_Stmt"}:
@@ -154,15 +152,14 @@ def is_pure(
     analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] = ()
 ) -> bool:
     """
-    Tell whether a helper does what a PURE procedure may, whether or not it says
+    Tell whether a helper does what a PURE routine may, whether or not it says
     so.
 
     It changes nothing but its own locals and its dummy arguments that have
-    INTENT(OUT) or INTENT(INOUT), keeps nothing from one call to the next,
-    does no input or output, does not stop the program, and calls only
-    procedures that are pure in the same sense or intrinsic. Every dummy
-    argument has an INTENT, as in a PURE procedure. Such a helper can be
-    inlined like one declared PURE.
+    INTENT(OUT) or INTENT(INOUT), keeps nothing from one call to the next, does
+    no input or output, does not stop the program, and calls only routines that
+    are pure in the same sense or intrinsic. Every dummy argument has an INTENT,
+    as in a PURE routine. Such a helper can be inlined like one declared PURE.
 
     ``visiting`` are the helpers whose calls led here: one that comes to
     itself again, or that is reached too deep, is not taken for pure.
@@ -239,9 +236,9 @@ def is_pure(
 
 def _changes(dummy: Binding) -> bool:
     """
-    Tell whether a procedure may change what its call hands a dummy argument.
+    Tell whether a routine may change what its call hands a dummy argument.
 
-    An argument passed by VALUE is the procedure's own copy.
+    An argument passed by VALUE is the routine's own copy.
     """
     return dummy.intent != "in" and "value" not in dummy.attributes
 
@@ -444,7 +441,7 @@ def collect_helper_closure(
 
     def visit(owner: Routine, body: Base | None) -> None:
         # A field subscript is syntactically a Part_Ref too.
-        # Its component name must not resolve as a procedure of the same name.
+        # Its component name must not resolve as a routine of the same name.
         component_selectors = {
             id(part)
             for reference in walk(body, F.Data_Ref)

@@ -1,5 +1,5 @@
 """
-What a relation reaches from given items, in turn: the calls of procedures, the
+What a relation reaches from given items, in turn: the calls of routines, the
 parents of types.
 """
 

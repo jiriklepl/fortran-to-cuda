@@ -252,7 +252,7 @@ _OPENINGS = {
 
 class AssociationRecord(TypedDict, total=False):
     """
-    One ASSOCIATE construct in a loop of a selected procedure: the ``names``
+    One ASSOCIATE construct in a loop of a selected routine: the ``names``
     written out, or the ``reason`` it stays.
     """
 
@@ -266,8 +266,8 @@ def expand_associations(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[AssociationRecord]]:
     """
-    Write out the ASSOCIATE constructs in the loops of the selected procedures
-    of one source.
+    Write out the ASSOCIATE constructs in the loops of the selected routines of
+    one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, which a

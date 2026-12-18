@@ -1,8 +1,8 @@
 # Fortran-to-CUDA compiler
 
-The compiler turns the loop nests of selected Fortran procedures into CUDA
+The compiler turns the loop nests of selected Fortran routines into CUDA
 kernels and keeps the arrays they use on the device for as long as the
-application says. It lowers a procedure into an immutable computation IR,
+application says. It lowers a routine into an immutable computation IR,
 checks types and definite definitions, proves with `islpy` that the iterations
 of a nest are independent, fuses and groups nests where that stays provable,
 and emits a CUDA entry with a Fortran interface. Nothing runs on the device
@@ -13,12 +13,12 @@ There are two ways in:
 
 - **A resident build of an application** (`python -m compiler.resident
   app.toml`, or `compiler.resident` from Python). A project description names
-  the application's sources and the procedures whose nests become entries. The preparation rewrites those sources so that each compiled
+  the application's sources and the routines whose nests become entries. The preparation rewrites those sources so that each compiled
   nest is called while a residency domain is active and the original statements
   run otherwise, and builds a native and a resident executable. This is the
   production path; see "Resident build of an application".
 - **One kernel entry** (`python -m compiler --input file.f90 --kernel name`).
-  It compiles one procedure into `shared_entry.cu` and `shared_interface.f90`
+  It compiles one routine into `shared_entry.cu` and `shared_interface.f90`
   for a caller that owns the residency domain itself.
 
 Generated numerical code publishes a versioned `numerical_contract` in the
@@ -106,7 +106,7 @@ runtime sources; compile the sources listed in `build_sources` with each one's
 numerical contract and link the runtime once. The entry takes buffer handles
 from its caller and always runs its regions on the device, falling back to its
 generated host loops only when the device budget cannot hold a region's arrays.
-`--list-candidates` reports which procedures of a file compile, and
+`--list-candidates` reports which routines of a file compile, and
 `--emit-scoped-runtime` writes the runtime alone. `--opt-level`, `--schedule`,
 `--indexing`, `--host-threads`, `--verbose` and the
 header options shape the entry. Output is published only after every stage
@@ -127,7 +127,7 @@ The output contains `scoped_runtime.h`, `scoped_entry.hpp`, `section_copy.hpp`,
 `scoped_runtime.cu`, `fort_scoped_memory.f90`, and `scoped-runtime.json`. Compile and link the CUDA
 runtime once per executable with host OpenMP support (`-Xcompiler=-fopenmp`) and compile the common Fortran interface before its
 users. The manifest identifies the ABI, source hashes, source languages, and
-build ordering. No input procedure is required for this operation.
+build ordering. No input routine is required for this operation.
 
 A context creates its CUDA stream and memory pool when it first needs the
 device, so native-only execution does not query CUDA, and destroys them when it
@@ -228,7 +228,7 @@ through `fort_scope_external_execute_v1`, which checks the effects it declares.
 ### Resident build of an application
 
 `compiler.resident` builds a whole Fortran application so that the loop nests
-of selected procedures run on the device and their arrays stay there between
+of selected routines run on the device and their arrays stay there between
 calls. The application is described, not adapted by hand:
 
 ```python
@@ -262,24 +262,24 @@ build(
 )
 ```
 
-The selection names procedures as `module::name` or by a glob over such names.
-Its `assumptions` add procedures with conditions that usually hold when they
-run (`Assumption(procedures, conditions)`), and its `inline` the procedures
+The selection names routines as `module::name` or by a glob over such names.
+Its `assumptions` add routines with conditions that usually hold when they
+run (`Assumption(procedures, conditions)`), and its `inline` the routines
 whose calls are replaced by their statements.
-An internal procedure is `module::host::name`, an external procedure (one
+An internal routine is `module::host::name`, an external routine (one
 that stands in no module) is `$external::name`, and a main program is
-`$program::name`, given exactly; a procedure inside it is
+`$program::name`, given exactly; a routine inside it is
 `$program::name::inner`. A name that begins with none of these stands for its
-procedure wherever that is: `diffuse` and `host::inner` are `*::diffuse` and
-`*::host::inner`, or the procedure of that name in the main program. An
-application that moves its procedures between modules keeps its selection
+routine wherever that is: `diffuse` and `host::inner` are `*::diffuse` and
+`*::host::inner`, or the routine of that name in the main program. An
+application that moves its routines between modules keeps its selection
 that way. The arrays of a main program live as long as
-the run, like a module's. The array dummies of an external procedure are bound
+the run, like a module's. The array dummies of an external routine are bound
 as they are passed: they get no `TARGET` attribute, which its callers could
 not learn without an interface.
 
 `prepare` preprocesses the sources, removes OpenMP directives inside the
-selected procedures (one serial caller dispatches their nests), exports and
+selected routines (one serial caller dispatches their nests), exports and
 compiles the entries, replaces each compiled nest by a call that runs while
 the domain is active and keeps the original loops for when it is not, and
 writes the changed sources. An entry is not called where none of its nests
@@ -287,7 +287,7 @@ has an iteration: there is then nothing to bind and nothing to launch. A nest
 the compiler rejects stays host code and gets the access to its arrays that
 any host statement gets (see below). `minimum_nests` makes lost coverage an
 error; an application described in TOML can record what a preparation yields,
-procedure by procedure, and have every later one compared with the record
+routine by routine, and have every later one compared with the record
 (`expected`, see `compiler/resident/application.py`).
 `build` generates a CMake project that compiles the application twice, from
 the original sources (`box-native`) and from the prepared ones with the entries
@@ -357,17 +357,17 @@ The same project can be described in TOML, together with what surrounds it:
 `python -m compiler.resident` reads such a description. The format is
 documented in `compiler/resident/application.py`, and
 [`benchmarks/`](../benchmarks/README.md) holds examples. The selections are
-one list of procedures (`[selection]`), and one `[[assume]]` table for each
-set of assumed conditions with the procedures they are for.
+one list of routines (`[selection]`), and one `[[assume]]` table for each
+set of assumed conditions with the routines they are for.
 
 A description holds no code. An edit names a source and, optionally, the
-procedure it is confined to. It names one place:
+routine it is confined to. It names one place:
 
 - a piece of text found once, tolerant of layout and comments;
 - two such pieces and everything between them;
 - a CALL statement;
-- the end of a module or of a procedure;
-- the whole procedure.
+- the end of a module or of a routine;
+- the whole routine.
 
 Before, after or in place of that place it puts the text of a template file,
 which belongs to the description. Or it names what the compiler writes
@@ -383,7 +383,7 @@ before or after the place, on lines of their own:
 
 The phases are kept by `runtime/phase_clock.f90`, which the build compiles
 with an application whose description names one. An edit with
-`serial_reductions = ["total"]`, of a source or of one procedure of it, has
+`serial_reductions = ["total"]`, of a source or of one routine of it, has
 one thread run every OpenMP loop that sums `total`, so that two runs of the
 native executable add its terms in one order; the device may still sum them
 in parts.
@@ -401,7 +401,7 @@ one `kind`. An `[[edit]]` says who gets it:
 The names of options are the description's own. A `[[rewrite]]` is an edit of
 the GPU build's preprocessed sources before export.
 
-Forms beyond plain array loops that are supported in selected procedures:
+Forms beyond plain array loops that are supported in selected routines:
 
 - **Loops that only accumulate scalars.** A nest such as
 
@@ -427,12 +427,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   are `s = s + x`, `s = s - x`, `s = max(s, x)`, `s = min(s, x)`, `s = s .or. x`,
   `s = s .and. x` and the assignment of a logical constant, on scalar REAL,
   default INTEGER and default LOGICAL variables that the nest uses in no other
-  way, under any conditions and inner loops; the procedure may be a function
+  way, under any conditions and inner loops; the routine may be a function
   whose result is accumulated. Maximum, minimum, integer sums and logical
   accumulation do not depend on the order, so such nests are rewritten wherever
   they are found. A sum of reals does: it is rewritten only where the source
   says the order is free, with an OpenMP `reduction` clause on the loop or with
-  `!$fort reduction(+: s)` before it, or in a procedure that the description's
+  `!$fort reduction(+: s)` before it, or in a routine that the description's
   `reorder_sums` names. The device order is fixed, so a run repeats its sums
   exactly; they differ in rounding from a serial host sum. A nest that
   accumulates into one element of an array that none of its loops chooses
@@ -440,7 +440,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   changes no value; `prepared.json` lists such nests under
   `element_accumulators`.
   A scalar the nest assigns without accumulating it is computed in a copy. It
-  must therefore be local to the procedure and not be named after the nest,
+  must therefore be local to the routine and not be named after the nest,
   or be listed in a `private` clause of the OpenMP directive or of the
   `reduction` directive. `prepared.json` lists every such nest under
   `reductions`, with `compiled` or the `reason` it stays on the host. Where
@@ -451,7 +451,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   lists, they start the nests of every list, and, after one trip for the
   values of all the lists (`listed` in the record), they fold each list's
   values in the order of the source. The values of a list stand behind those
-  of the lists before it in one array that the procedure keeps. Loops whose
+  of the lists before it in one array that the routine keeps. Loops whose
   bounds name what the nest assigns stay once around it, with a trip for
   each list. A nest
   that also writes array elements, calls a subroutine, has more iterations
@@ -466,7 +466,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   brought to the host, divided there and handed to that nest, it would have
   the device wait for the trip. Where a nest reads what an earlier nest
   accumulated, the variable is kept as the one element of an array of the
-  procedure's (`kept` in the record), and three kinds of statement are
+  routine's (`kept` in the record), and three kinds of statement are
   written for the device: the fold of the final values (a nest of one
   thread, in the host's order, so the value is the same); an assignment to
   the variable from scalars, `mean = mean / count`, as a loop of one
@@ -474,10 +474,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   and that holds nothing but loop nests, whose condition goes into each
   nest. Any other statement that names the variable is host code that
   names an array and asks for it where it stands, so the rewrite is right
-  whatever uses the value. The variable must be the procedure's plain own:
+  whatever uses the value. The variable must be the routine's plain own:
   a scalar it declares on one line without attributes or a first value,
   no dummy, no function result, no loop variable, and named by no
-  directive and no internal procedure. A condition goes into its nests
+  directive and no internal routine. A condition goes into its nests
   only where the loops' bounds are plain scalars, nothing in the nests
   calls or changes the value, and no loop variable is named after the
   construct.
@@ -496,7 +496,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   of its iteration of all the loops but the innermost; a nest before it sets
   the partial sums to zero and one after it adds them to the elements. Only
   the innermost loop then runs inside each parallel iteration. The partial
-  sums are an allocatable array that the procedure saves, allocated anew only
+  sums are an allocatable array that the routine saves, allocated anew only
   when the loops leave its bounds. The order of each sum is fixed and the
   same on the host; it differs in rounding from the source's. Taken are the
   arrays that the nest mentions only as `a(s) = a(s) + x`, `a(s) = x + a(s)`
@@ -521,7 +521,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   an allocatable array assigned as a whole keeps its shape (an automatic
   array that the preparation made allocatable always does, see below).
   Working arrays of
-  a procedure (its own arrays without `ALLOCATABLE`, `SAVE` or `TARGET`) are
+  a routine (its own arrays without `ALLOCATABLE`, `SAVE` or `TARGET`) are
   left alone. `prepared.json` lists the statements
   under `array_statements`, `lowered` or with the `reason` they stay. A nest
   that does not compile runs on the host like the statement it came from,
@@ -537,7 +537,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   GNU Fortran does, and an array assignment of run-time extent becomes its
   loops. SUM (also with MASK), DOT_PRODUCT, COUNT, ANY and ALL of expressions
   that combine sections element by element are taken, a SPREAD of a section
-  along a constant dimension among them, in loops that call no procedure.
+  along a constant dimension among them, in loops that call no routine.
   `prepared.json` lists the statements under `section_operations`, with the
   `loops` they became or the `reason` they stay.
 
@@ -570,18 +570,18 @@ Forms beyond plain array loops that are supported in selected procedures:
   in those loops only.
 
 - **Automatic arrays.** A local array whose bounds are known only when the
-  procedure is called, such as `real :: az(0:nz+1)`, lives on the stack for
+  routine is called, such as `real :: az(0:nz+1)`, lives on the stack for
   one call. An entry binds an array by where it stands and keeps values of it
   on the device, and the next call has something else at that place. A REAL
-  automatic array that a loop of a selected procedure names, or a loop of
-  one of its internal procedures, therefore becomes
-  an allocatable array that the procedure saves (`compiler.resident.storage`):
+  automatic array that a loop of a selected routine names, or a loop of
+  one of its internal routines, therefore becomes
+  an allocatable array that the routine saves (`compiler.resident.storage`):
   it is allocated with the bounds of the call, anew where they differ from
   those of the call before, after the domain has released the old one. An
   automatic array has no values when a call begins, so keeping some changes
   nothing a program may rely on. An array that an OpenMP directive makes
   private, one whose bounds are named constants, and the arrays of a
-  RECURSIVE, PURE or ELEMENTAL procedure stay as they are; `prepared.json`
+  RECURSIVE, PURE or ELEMENTAL routine stay as they are; `prepared.json`
   lists the arrays under `automatic`.
 
 - **Nests written for a cache.** A nest that works through its points strip
@@ -601,12 +601,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   `private_arrays` as `forwarded`, or with the `reason` they stay, and the
   joined nests under `strips`.
 
-- **Arrays that hold one constant.** A procedure may fill an array of its own
-  with one value. The version of a procedure for calls that leave an optional
+- **Arrays that hold one constant.** A routine may fill an array of its own
+  with one value. The version of a routine for calls that leave an optional
   argument out, for instance, keeps the default of a mask that the argument
   would have refined. On a device such an array is a field that one nest
   writes and another reads back. Where every statement that gives an
-  allocatable INTEGER or LOGICAL array of the procedure a value gives it the
+  allocatable INTEGER or LOGICAL array of the routine a value gives it the
   same constant, each read of an element becomes the constant, and the array
   goes with the statements that fill, allocate and deallocate it
   (`compiler.resident.constant_arrays`). An element that was given no value
@@ -645,14 +645,14 @@ Forms beyond plain array loops that are supported in selected procedures:
   binds one element of its own in its place. It does the same for an array
   without an element that the nests read only in statements under an IF,
   such as a field that the configuration at hand does not carry and that a
-  procedure is handed all the same. That needs an entry that makes no value
+  routine is handed all the same. That needs an entry that makes no value
   of the array's extents (a loop bound, a count): one element is not the
   extent of none, and such an entry is given the array or not called.
 
 - **Parts handed on as arrays.** A program may keep several fields in one
-  array and hand each to procedures as an array of its own,
+  array and hand each to routines as an array of its own,
   `call advance(scalar(:,:,:,sc))`: their entries keep that part. Nests of a
-  procedure that hands parts on, of the procedure that contains it or of one
+  routine that hands parts on, of the routine that contains it or of one
   it contains, may name elements of one part in the array itself,
   `scalar(i,j,k,sc)`. Their entry binds the part too, as an array of one
   dimension less with the array's own lower bounds, so that the domain keeps
@@ -670,7 +670,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   `average = average + scalar * weight` written as a nest. What stands in it
   binds the part of each iteration, at one launch a part. A nest that names
   more of the array (another part, its size in the last dimension), and any
-  nest of a procedure that hands no part on, binds the array, and pays for
+  nest of a routine that hands no part on, binds the array, and pays for
   the change of binding as above.
 
 - **Loops around nests.** A loop is either the outer loop of a nest or a
@@ -686,7 +686,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   loop then runs inside each parallel iteration (see
   [Legality](#legality-and-caller-contract)), and one launch does all its
   iterations. When it cannot be
-  one (it calls a procedure, carries a directive, or its iterations depend on
+  one (it calls a routine, carries a directive, or its iterations depend on
   each other across the other loops as well), the nests in its body are tried
   in its place. Where one of
   them compiles, the host runs the loop and they are entries, called once
@@ -695,7 +695,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   each. Where none compiles, the loop is rejected as a whole, with the
   reasons of what it holds under `inside`, and its arrays go to the host
   once. The same holds of a loop in which no nest can be an entry to begin
-  with and that calls no procedure whose statements ask for arrays
+  with and that calls no routine whose statements ask for arrays
   themselves (a selected or a followed one), such as loops over the grid
   around a nest over a table of nine numbers, or around a function that is
   called at every point: it is one piece of host code, where the host
@@ -710,7 +710,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   iteration of a nest.
 
 - **Branches that only the host can run.** A nest may hold a statement that
-  no entry can take in: a `STOP`, output, a call of a procedure that is not
+  no entry can take in: a `STOP`, output, a call of a routine that is not
   pure, that calls itself, or that the sources do not give. Where it stands
   in a branch that scalars decide which the nest leaves alone, such as
   `if (viscosity <= 0) call error_stop(...)` at every point of a wall, the
@@ -719,7 +719,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   statements run with the access they would have as host code. A branch that the
   values of the grid decide keeps its nest with the host. What keeps a nest
   from the device may also be something that only shows when the nest is
-  looked at as a whole, such as a loop inside a procedure it calls. A nest
+  looked at as a whole, such as a loop inside a routine it calls. A nest
   that cannot be exported is therefore tried without each of its branches
   that scalars decide, one at a time and up to eight of them, and is an
   entry without the first that makes it one. A branch that calls what may
@@ -737,7 +737,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   innermost loop by a thread of its own, then those sums. That is another
   order than the source's, here without the source having left it free: the
   last bits of such a sum can differ from the native program's, as between
-  two orders of any sum, so a sum of reals is taken only in the procedures
+  two orders of any sum, so a sum of reals is taken only in the routines
   that the description's `reorder_sums` names. `prepared.json` lists the
   loops under `iteration_sums`. A loop is taken that holds, in this order,
   the first values of its sums, one nest of at least two loops that only adds
@@ -809,32 +809,32 @@ Forms beyond plain array loops that are supported in selected procedures:
   array, also through a dummy of the type or a polymorphic dummy, whose
   declared type has the component. A component behind a pointer, or in an
   object that is an element of an array, is not bound this way.
-- **Procedures that a nest calls.** A nest that calls a procedure is an
-  entry when the procedure's statements can be inlined into it (see the
-  supported subset below). A variable of the procedure's module that the
-  nest's own procedure does not see is taken from the module by the block
+- **Routines that a nest calls.** A nest that calls a routine is an
+  entry when the routine's statements can be inlined into it (see the
+  supported subset below). A variable of the routine's module that the
+  nest's own routine does not see is taken from the module by the block
   that calls the entry, under a name of the block's own; one that the module
   keeps private cannot be handed over from there, and the nest stays on the
-  host. These things in the procedures that the selected
-  procedures reach by calls or function references, in the same source or,
-  through the USE statements that bring a module procedure's name, in
+  host. These things in the routines that the selected
+  routines reach by calls or function references, in the same source or,
+  through the USE statements that bring a module routine's name, in
   another, are rewritten first, in the prepared source: a pointer that the first
   statements of a loop's body point at the element the loop variable selects
   (`p => points(i)`), and that is used only for its fields, is that element
-  (also in the selected procedures); a SELECT CASE on a variable, or on a
+  (also in the selected routines); a SELECT CASE on a variable, or on a
   field of the element a loop is at, is an IF
-  construct (also in the selected procedures); an ASSOCIATE construct that
+  construct (also in the selected routines); an ASSOCIATE construct that
   only gives names to variables, their elements or their components, none of
   which its statements point elsewhere or allocate, is written out, each name
-  as what it stands for (also in the selected procedures); a call or a
+  as what it stands for (also in the selected routines); a call or a
   function reference that leaves out optional arguments names a
-  copy of the procedure without them, in which `present` of each dummy is
+  copy of the routine without them, in which `present` of each dummy is
   the constant it is at that call and the branches this decides are gone
-  (the copy of a selected procedure is selected with it, so its nests
+  (the copy of a selected routine is selected with it, so its nests
   become entries as well; a statement that refers to one function both with
   and without an argument keeps the function; the copy for a caller of
   another source is declared PUBLIC and named in a USE statement of the
-  caller, and a selected procedure gets none for such a caller, since the
+  caller, and a selected routine gets none for such a caller, since the
   edits of a description name it where it stands); a
   RETURN that leaves early becomes the end of an IF branch whose ELSE holds
   what follows, or, where what follows would be needed in two branches, sets
@@ -856,7 +856,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   small tensor set by loops over its own subscripts at every point of a
   grid, where nothing says that the loops set every element that is read.
 - **Short local arrays that a nest only reads.** A local array of at most 16
-  elements that the procedure sets before the nest, such as a table of
+  elements that the routine sets before the nest, such as a table of
   reciprocals, comes to the entry one value per element.
 - **Elements that are one value for a nest.** A table of coefficients read as
   `rho(stage)`, where the nests do not change `stage`, is one number for the
@@ -913,8 +913,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   where the compiler's own model cannot decide, through subscripts it does
   not know, and not where its clauses or its loop let iterations take turns
   (ORDERED, REDUCTION, an ATOMIC or CRITICAL construct). A loop that calls
-  procedures keeps the promise where each of them, and what they call, is a
-  procedure of the project's sources that holds no line of OpenMP; a
+  routines keeps the promise where each of them, and what they call, is a
+  routine of the project's sources that holds no line of OpenMP; a
   conflict between accesses that the model knows exactly keeps the loop on
   the host whatever the directive says.
 
@@ -933,36 +933,36 @@ Selection(
 )
 ```
 
-Each procedure of the selection then gets a specialization, a second body with
+Each routine of the selection then gets a specialization, a second body with
 the branches these conditions decide folded away, in loops as well. The
-procedure tests the conditions once at entry, in every call, and runs the
+routine tests the conditions once at entry, in every call, and runs the
 specialization where they hold and its body as written otherwise: a run in
 which they do not hold is still right, and slower. The nests that end up next
 to each other share an entry, and those that write different sections of one
-array, such as the ghost layers of opposite faces, share a launch. A procedure
+array, such as the ghost layers of opposite faces, share a launch. A routine
 that may change a variable the conditions name, also through a function that it
 passes the variable to or through a pointer, or uses that variable's name for an
 index or for an associate name of another variable, is refused, and so are
-conditions that decide no branch of a procedure. What is not checked is that
+conditions that decide no branch of a routine. What is not checked is that
 the variables keep their values from the test to the end of the call: a
-procedure that is called from there could change one as a module variable, in a
+routine that is called from there could change one as a module variable, in a
 COMMON block or as a variable of its host. The conditions are for values that
 are set before the time step, such as a configuration.
 
-Calls keep nests apart as well: a small procedure that is called once per
+Calls keep nests apart as well: a small routine that is called once per
 field, such as a halo update, gives each call its own entries. A selection
-names such procedures in `inline`:
+names such routines in `inline`:
 
 ```python
 Selection("faces", ("boundaries::apply",), inline=("boundaries::corners",))
 ```
 
-Each call to them from the selection's procedures is replaced by the callee's
+Each call to them from the selection's routines is replaced by the callee's
 statements (`compiler.resident.inlining`), before the assumed conditions are
 folded, so the nests of the calls stand in the caller and are grouped like its
 own. The replacement is text substitution and is made only where that is
 exact: caller and callee are in one module, or the callee is an internal
-procedure of the caller; the callee has nothing but declarations of its
+routine of the caller; the callee has nothing but declarations of its
 dummies and plain scalar locals, and statements without RETURN; each array
 dummy gets a whole array declared with the same bounds, or, where it takes
 its shape from the call (`a(:)`, `a(-2:)`), a whole array or whole lines of
@@ -986,7 +986,7 @@ storage keeps at most `n` idle slots, in place of eight (see the temporary
 arrays below). A value that is not a positive integer stops the run when the
 domain is created.
 
-`prepare` also gives the host statements of the selected procedures their
+`prepare` also gives the host statements of the selected routines their
 access to arrays on the device. A statement there that stays host code and
 names an array some entry binds would read values that are newer on the
 device, or change values the device then no longer has. The preparation puts
@@ -995,11 +995,11 @@ the hand-over around it:
 - arrays the statement only reads are brought up to date and stay on the
   device;
 - arrays it may change (an assignment target, input, an actual argument the
-  called procedure does not take `INTENT(IN)`) are taken by the host before
+  called routine does not take `INTENT(IN)`) are taken by the host before
   the statement: their values come up to date there, and their device copies
   are outdated from then on. Nothing is held while the statement runs, so
   nothing is handed back after it, also where control leaves it early, after
-  the opening statement of a construct, and where a procedure it calls asks
+  the opening statement of a construct, and where a routine it calls asks
   for the arrays in turn;
 - an array it deallocates is released first. `MOVE_ALLOC(from, to)` touches
   no value: what is kept of an allocation stays with it under its new name,
@@ -1030,7 +1030,7 @@ of the array's elements come back into them (`host_objects`, by where the
 elements stand, or every copy where they do not stand one after the other),
 and where it changes them, forgotten, so that the next entry gathers them
 anew. A call into host code that itself reaches selected
-procedures, and a loop statement that reads an array while entries run in the
+routines, and a loop statement that reads an array while entries run in the
 loop, end the stay on the device instead: the entries in there need the arrays
 where the host statement needs them too.
 
@@ -1042,45 +1042,45 @@ the arrays they read come up to date, those they change are taken, and
 nothing else moves. Every value comes back only where what they reach is not
 known, and the stay ends where they call host code that reaches entries.
 
-The selected procedures are not all the code that is looked at. A procedure
+The selected routines are not all the code that is looked at. A routine
 of the sources that a selected one calls is *followed*, and so is each that
 it calls in turn: its statements get access where they stand, like the host
-statements of a selected procedure, and a call of it needs nothing for the
-arrays it is handed whole. So a procedure on the way from one selected
-procedure to another needs no selection of its own, and a statement deep in
+statements of a selected routine, and a call of it needs nothing for the
+arrays it is handed whole. So a routine on the way from one selected
+routine to another needs no selection of its own, and a statement deep in
 the calls takes the one array it uses, where otherwise the call at the top
 would have ended the stay on the device for all of them. A loop nest of a
-followed procedure is host code like its other statements, and so is an
+followed routine is host code like its other statements, and so is an
 OpenMP construct with its directives: each gets its access once, around the
 whole of it.
 
 A loop is looked into only where entries run in it. Such a loop works on no
-points, and a call in it comes to a loop of a selected procedure; in a
-selected procedure, a loop around nests is one too. A loop works on points
+points, and a call in it comes to a loop of a selected routine; in a
+selected routine, a loop around nests is one too. A loop works on points
 where its variable is a subscript of an array in it. Two uses do not count:
 a subscript of a table, whose extent there is a constant of the program (the
 stages of a time step with their coefficients, the three directions), and a
-subscript that picks the part of an array a procedure is handed (one field
+subscript that picks the part of an array a routine is handed (one field
 of several). The host runs it, and a host statement in it takes
 its arrays in each iteration, between the entries: an array that the
 statement changes and an entry uses crosses twice per iteration, which the
 audit shows as that statement. Every other loop is one piece of host code,
 which gets its arrays once, around all its iterations.
 
-The statements of a followed procedure ask the domain. That is worth its cost
+The statements of a followed routine ask the domain. That is worth its cost
 between entries and nowhere else, and one thread must run them. Not followed,
-wherever else it is called, is therefore a procedure that is called in a loop
+wherever else it is called, is therefore a routine that is called in a loop
 that is not looked into (once for each point, at worst) or inside an OpenMP
-parallel construct, a procedure with OpenMP directives outside such a
+parallel construct, a routine with OpenMP directives outside such a
 construct, and whatever one of these calls in turn. Neither are `PURE` and
-`ELEMENTAL` procedures, procedures that are not of the sources, and
-procedures that neither name an array other than their own locals nor reach
-a procedure that does. A call of a procedure that is not followed is judged
+`ELEMENTAL` routines, routines that are not of the sources, and
+routines that neither name an array other than their own locals nor reach
+a routine that does. A call of a routine that is not followed is judged
 where it stands, as described below. `prepared["followed"]` names the
-followed procedures.
+followed routines.
 
 Nothing is generated for a statement that a residency directive directly
-precedes, or that only passes such arrays whole to procedures that are
+precedes, or that only passes such arrays whole to routines that are
 selected or followed. A wrapper that is neither and only passes its arrays
 on counts as what it calls. A part of an array that stands in memory as an
 array of its own (all of the leading dimensions and one index in each of the
@@ -1088,13 +1088,13 @@ others, of a contiguous array) is handed on like the array, and so is all
 of every dimension of any array (`a(:,:,:)`); any other
 section, or an expression of an array, is a use. Asking for an array's bounds
 or allocation is not a read. A
-call through a type-bound procedure counts as a call of every procedure
+call through a type-bound procedure counts as a call of every routine
 bound under that name in the declared type of the object, in the types it
 extends and in the types that extend it (the declared type of a component is
 that of its declaration, followed through the components before it; in every
 type of the sources where the sources do not say), and an array it passes is changed only if one of
 them may change it. A call through a dummy procedure counts as a call of
-each procedure that the calls of its own procedure give it: the sources are
+each routine that the calls of its own routine give it: the sources are
 the whole application, so all those calls are in them. An array that no entry keeps does not count, however the
 statement uses it. A dummy array counts whatever it
 is called, since the array it is associated with may be kept on the device
@@ -1104,43 +1104,43 @@ keeps it, and the array as a whole when entries keep one of its fields.
 An array that one object holds counts like any array, under the object's
 name: the statement asks for `current%energy`, or for the same array
 through the dummy it is handed. A statement that names the object as a
-whole (hands it to a procedure that is not looked into, reads it into
+whole (hands it to a routine that is not looked into, reads it into
 another) takes every array the object holds, and one that assigns the
 object whole has the domain let go of them first, since the assignment may
 allocate them anew. An array of an object that is reached in a way no
 single array covers, such as `runs(i)%profiles%energy`, brings every value
 back where entries keep an array of that type and name.
 
-A host procedure that is called without being followed may use arrays it is
-not handed: module arrays, or variables of the calling procedure where it is
+A host routine that is called without being followed may use arrays it is
+not handed: module arrays, or variables of the calling routine where it is
 internal to it. The call gets access to those as well, through the host
-procedures that the called one calls in turn; an array a procedure only
-passes whole to selected procedures is theirs. A module array that is not
+routines that the called one calls in turn; an array a routine only
+passes whole to selected routines is theirs. A module array that is not
 visible at the call under its own name is brought in by a `USE` in the
 generated block. Every value is published first where an array cannot be
 named there (it is private to its module, or a local name hides it), and
-where a call may reach a procedure of the sources that is not known: one
+where a call may reach a routine of the sources that is not known: one
 through a dummy procedure that some call gives more than the name of a
-procedure, or whose own procedure is itself handed on, or a type-bound call
-whose bindings are not all found. A procedure that is not of the sources, an intrinsic or a library's,
-sees only what it is handed. Where a called host procedure may deallocate a
+routine, or whose own routine is itself handed on, or a type-bound call
+whose bindings are not all found. A routine that is not of the sources, an intrinsic or a library's,
+sees only what it is handed. Where a called host routine may deallocate a
 kept array, the stay on the device ends.
 
 `prepared["audit"]` lists the statements that got
-access, each with its procedure, lines, text, arrays and `access` (`arrays`,
+access, each with its routine, lines, text, arrays and `access` (`arrays`,
 `publish` where every value comes back, or `leave` where the stay on the
 device ends): every one is a place where
 arrays may travel, so a statement that shows up in a hot path is worth
-selecting or rewriting. The audit looks inside the selected procedures and
+selecting or rewriting. The audit looks inside the selected routines and
 the followed ones; host code that runs while values are kept on the device
-without a selected procedure calling it needs a residency directive.
+without a selected routine calling it needs a residency directive.
 
 An array handed whole to a dummy that is `CONTIGUOUS`, of explicit shape or
 of assumed size is copied where its declaration does not make it contiguous
 (a dummy of assumed shape without `CONTIGUOUS`, or a pointer): the caller
 packs it into a temporary and unpacks it after the call, and gfortran 11 does
 so for a `CONTIGUOUS` dummy even where the array is contiguous at run time.
-A selected or followed procedure, or a wrapper around them, then sees to the
+A selected or followed routine, or a wrapper around them, then sees to the
 copy, which the domain does not know: its statements read the copy's values
 from the host, its entries keep the copy's newest values on the device, where
 they are lost when the copy is unpacked, and the domain keeps a registration
@@ -1157,7 +1157,7 @@ forget the temporary before it is deallocated. A pointer's target is held for
 the copy back. A section that such a dummy takes is a copy too, which the
 audit counts as a use at the call: the array comes back first, and where the
 callee may change it and runs entries, the stay on the device ends. Only a
-section that a procedure with entries only reads gets a temporary as well, so
+section that a routine with entries only reads gets a temporary as well, so
 that the domain forgets the copy before it is freed; a simply contiguous
 section (colons, a triplet without a stride, single indices) of a contiguous
 array is no copy. Where no temporary can stand in (a function reference, an
@@ -1204,7 +1204,7 @@ The compiler supplies the numerical entries and the calls to them in these
 steps, all in `compiler.scopes`:
 
 - `resident_entries.export_resident_entries` extracts the loop nests of the
-  named procedures into small entry modules. It decides the entry boundaries
+  named routines into small entry modules. It decides the entry boundaries
   and records, for each entry, its source span, its parameters and the
   original variables they stand for. Spans it cannot extract are listed as
   rejections.
@@ -1227,7 +1227,7 @@ steps, all in `compiler.scopes`:
 
 The domain is the object `resident` of the runtime's module
 `fort_resident_application`. The caller keeps everything the compiler cannot
-know: which procedures to export, when the domain is active, and the effects
+know: which routines to export, when the domain is active, and the effects
 of native code. `compiler.runtime.RESIDENT_SOURCES` lists the runtime
 translation units such an application links, and
 `compiler.emission.numerical_contract` the compile options they require.
@@ -1316,11 +1316,11 @@ end module example
   private vector may be read, and one of its elements assigned, at an index
   known only when the code runs; the element is chosen by comparisons.
 - Source-backed pure module/internal functions and subroutines, including lexical
-  captures and scalar function results. A procedure counts as pure when it is
-  declared `PURE` or `ELEMENTAL`, or when it does what such a procedure may:
+  captures and scalar function results. A routine counts as pure when it is
+  declared `PURE` or `ELEMENTAL`, or when it does what such a routine may:
   it changes only its own locals and its `INTENT(OUT/INOUT)` dummies, keeps
   nothing from one call to the next, does no input or output, does not stop,
-  gives every dummy an intent and calls only procedures that are pure in the
+  gives every dummy an intent and calls only routines that are pure in the
   same sense. Pure scalar input actuals may be
   expressions; pure function arguments require `INTENT(IN)`. An array element
   passed to a writable scalar dummy is copied in and back around the call. Helper work remains

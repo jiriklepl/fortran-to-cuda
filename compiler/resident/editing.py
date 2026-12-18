@@ -18,8 +18,8 @@ from typing import NamedTuple
 
 from compiler.resident.anchors import strip_inline_comment
 
-# What a statement is indented by inside the construct or the procedure that
-# holds it.
+# What a statement is indented by inside the construct or the routine that holds
+# it.
 INDENT = "  "
 
 # The width past which a generated statement is continued on the next line.
@@ -68,7 +68,7 @@ class Prefix:
     # The variable that takes a bound of a private array at the start of a call.
     PRIVATE_BOUND = "fort_prvb"
 
-    # The locals of a procedure whose statements stand in place of a call.
+    # The locals of a routine whose statements stand in place of a call.
     INLINED = "fort_inl"
 
     # All that the rewrite of a nest that only accumulates scalars declares.
@@ -358,8 +358,8 @@ def read_indent(line: str) -> str:
 
 def make_margin(heading: str) -> str:
     """
-    Make the blanks that the declarations of a procedure are indented by, from
-    the line its heading stands on.
+    Make the blanks that the declarations of a routine are indented by, from the
+    line its heading stands on.
     """
     return " " * (len(read_indent(heading)) + len(INDENT))
 

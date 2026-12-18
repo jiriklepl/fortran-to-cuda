@@ -217,7 +217,7 @@ class _Attempts:
 
 
 class _Span(NamedTuple):
-    """The lines of a procedure that an entry stands for."""
+    """The lines of a routine that an entry stands for."""
 
     procedure: str
     first_line: int

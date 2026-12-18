@@ -1,5 +1,5 @@
 """
-The temporary arrays of a procedure: locals that it allocates and deallocates in
+The temporary arrays of a routine: locals that it allocates and deallocates in
 pairs, in every call.
 """
 
@@ -34,8 +34,8 @@ _LENT_RANK = 3
 # And of these types and kinds.
 _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
-# The statements by which control leaves a procedure, or goes on elsewhere in
-# it, past a DEALLOCATE.
+# The statements by which control leaves a routine, or goes on elsewhere in it,
+# past a DEALLOCATE.
 _JUMPS = frozenset({"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
 
 # The inquiries that a pointer answers as the allocatable array it stands for
@@ -119,27 +119,27 @@ def _list_temporaries(
     analysis: SourceEffects, routine: Routine, procedure: str
 ) -> list[Temporary]:
     """
-    List the temporary arrays of a procedure.
+    List the temporary arrays of a routine.
 
     They are locals that its own statements allocate and deallocate in pairs.
-    Between the two statements of a pair such an array belongs to one call,
-    and its values are dead before and after. That is all the domain needs to
-    know to lend storage that stays from call to call (see
-    ``compiler.resident.storage.lend_storage``), which takes a pointer in
-    place of the allocatable. The exchange is exact only where the array is
-    used like any array: by its elements and sections, by its bounds, or
-    passed whole to a procedure that takes an ordinary array. Listed are REAL
-    and default INTEGER arrays of rank three, what the domain lends, each with
-    the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a
-    RETURN gets none, nor does a temporary that an internal procedure names or
-    that is used in any other way.
+    Between the two statements of a pair such an array belongs to one call, and
+    its values are dead before and after. That is all the domain needs to know
+    to lend storage that stays from call to call (see
+    ``compiler.resident.storage.lend_storage``), which takes a pointer in place
+    of the allocatable. The exchange is exact only where the array is used like
+    any array: by its elements and sections, by its bounds, or passed whole to a
+    routine that takes an ordinary array. Listed are REAL and default INTEGER
+    arrays of rank three, what the domain lends, each with the lines of its
+    ALLOCATE and DEALLOCATE statements. A routine with a RETURN gets none, nor
+    does a temporary that an internal routine names or that is used in any other
+    way.
     """
     node = routine.scope.node
     execution = routine.execution
     if any(kind_of(item) in _JUMPS for item in walk(execution)):
         return []
 
-    # What the internal procedures name of this one's: not what they declare
+    # What the internal routines name of this one's: not what they declare
     # themselves.
     inner: set[str] = set()
     for part in (

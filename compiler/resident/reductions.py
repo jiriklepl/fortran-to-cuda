@@ -45,7 +45,7 @@ turns into the directive below) or with the directive itself:
 
     !$fort reduction(+: total) [private(p, q)]
 
-or in a procedure whose sums the description leaves in any order (its
+or in a routine whose sums the description leaves in any order (its
 ``reorder_sums``, the ``unordered`` of the passes here).
 
 The device order is fixed, so a run repeats its sums exactly, but they differ
@@ -53,8 +53,8 @@ in rounding from a serial host sum. A nest in the body of another loop is
 rewritten only with the directive, whatever it accumulates: without it the
 outer loop may be a nest whose every iteration accumulates for itself.
 ``private`` names scalars the nest assigns that carry no value out of it;
-without it, such a scalar must be declared in the procedure and not be named
-again after the nest.
+without it, such a scalar must be declared in the routine and not be named again
+after the nest.
 
 A nest may also sum into elements of an array that its outer loops choose,
 beside whatever else it does:
@@ -70,9 +70,9 @@ Each element is the sum of what one iteration of the loop over ``k`` adds, one
 term after another: as an entry, the nest would run the two inner loops inside
 each of ``nz`` device threads. Where the directive (or the OpenMP clause) says
 the order is free, ``lower_element_sums`` sums per iteration of all the loops
-but the innermost first, into an array the procedure keeps, and a nest after it
-adds those sums to the elements: the device runs one short loop in each of
-many threads, twice. The order is fixed, and it is the same on the host.
+but the innermost first, into an array the routine keeps, and a nest after it
+adds those sums to the elements: the device runs one short loop in each of many
+threads, twice. The order is fixed, and it is the same on the host.
 """
 
 from __future__ import annotations
@@ -646,8 +646,8 @@ def _analyse(
     otherwise say why not.
 
     None for a nest that accumulates no scalar.
-    A sum of reals needs a stated order, or a procedure whose sums the
-    description leaves in any order (``unordered``).
+    A sum of reals needs a stated order, or a routine whose sums the description
+    leaves in any order (``unordered``).
     """
     scan = _scan(nest, names_only=True)
     assigned: dict[str, list[Base]] = {}
@@ -761,9 +761,9 @@ def _collect_private_scalars(
 
     They are the scalars the nest ``assigned`` and the variables of the
     loops in the innermost prefix loop, which ``innermost`` gives with its own
-    variable, except the ``accumulated`` ones. Each is the procedure's own and
-    not read after the nest, or a ``private`` clause names it, and no
-    iteration reads what one before it left.
+    variable, except the ``accumulated`` ones. Each is the routine's own and not
+    read after the nest, or a ``private`` clause names it, and no iteration
+    reads what one before it left.
     """
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
@@ -833,7 +833,7 @@ def _list_following_statements(
 ) -> list[Base] | None:
     """
     List the statements that run after a nest, in their order, to the end of the
-    procedure.
+    routine.
 
     None where that is not known: the nest stands in a loop, whose next
     iteration runs what stands before it, or a jump may go back.
@@ -1455,8 +1455,8 @@ def find_marker_before(
 
 def _find_margin(scope: Procedure, lines: Sequence[str]) -> str:
     """
-    Find what the declarations of a procedure are indented by, from the first
-    line of its heading.
+    Find what the declarations of a routine are indented by, from the first line
+    of its heading.
     """
     return make_margin(lines[read_line_span(read_heading(scope.node))[0] - 1])
 
@@ -1752,8 +1752,8 @@ def lower_element_sums(
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
-    Let the nests of the selected procedures that sum into array elements sum
-    one outer iteration at a time.
+    Let the nests of the selected routines that sum into array elements sum one
+    outer iteration at a time.
 
     A nest under ``!$fort reduction(+: a)`` that mentions the array ``a`` only
     as ``a(s) = a(s) + term``, where ``s`` is the same everywhere and names
@@ -1782,15 +1782,14 @@ def lower_element_sums(
         end do
 
     so that only the innermost loop has to run its iterations one after
-    another. The partial sums are an allocatable array that the procedure
-    saves; it is allocated anew only when the loops leave its bounds. The
-    directive stays before the nest for what else it names. In the
-    procedures ``unordered`` names, whose sums the description leaves in
-    any order, a nest that no loop holds sums so without a directive, where
-    some outer loop does not choose the element. ``procedures`` and
-    ``unordered`` are ``module::name`` values or globs, as in a selection.
-    ``sources`` are the other sources whose modules the routines may use.
-    Returns the new text and a record per rewritten nest.
+    another. The partial sums are an allocatable array that the routine saves;
+    it is allocated anew only when the loops leave its bounds. The directive
+    stays before the nest for what else it names. In the routines ``unordered``
+    names, whose sums the description leaves in any order, a nest that no loop
+    holds sums so without a directive, where some outer loop does not choose the
+    element. ``procedures`` and ``unordered`` are ``module::name`` values or
+    globs, as in a selection. ``sources`` are the other sources whose modules
+    the routines may use. Returns the new text and a record per rewritten nest.
     """
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
@@ -1935,11 +1934,11 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
 def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
     """
     Tell whether the type spec of a declaration in ``module`` means the same in
-    the procedure.
+    the routine.
 
-    It does where every name in it is a constant that the procedure sees as
-    the module does. ``module`` is None for a declaration of the procedure or
-    of its hosts.
+    It does where every name in it is a constant that the routine sees as the
+    module does. ``module`` is None for a declaration of the routine or of its
+    hosts.
     """
     for word in re.findall(r"[a-z_]\w*", dtype.lower()):
         if word in _TYPE_WORDS:
@@ -2119,12 +2118,12 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
 
 def _is_data_only(nest: Base, names: Names) -> bool:
     """
-    Tell whether ``nest`` calls no procedure but intrinsic ones, so that nothing
+    Tell whether ``nest`` calls no routine but intrinsic ones, so that nothing
     it calls reaches what it sums into.
 
     It calls none where each of its references with subscripts or components
-    is to an element or a component of a variable that the procedure sees, and
-    it has no defined operation.
+    is to an element or a component of a variable that the routine sees, and it
+    has no defined operation.
     """
     for node in walk(nest):
         kind = kind_of(node)
@@ -2152,20 +2151,20 @@ def _find_scattered_sums(
 
     None for any other nest.
 
-    The nest holds assignments, IF and DO alone, calls no procedure but
-    intrinsic ones (see ``_is_data_only``), and its prefix loops count with
-    default integers. Each array that it assigns elements of is a variable,
-    or an array component of one object that is neither an array nor
-    allocatable, of rank one, of a size that it knows (no assumed size), and
-    of REAL or default INTEGER elements. Neither the array nor the object is
-    a pointer, a target, volatile, asynchronous or optional, and the nest
-    names them only as ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or
-    ``a(s) = a(s) - x``; the subscript of at least one of them is a value of
-    the nest's: it names a scalar the nest computes (``k = points(l)%zk``)
-    or reads an element (``a(idx(i))``). Every other scalar the nest assigns
-    is its own for one iteration (see ``_collect_private_scalars``). The
-    directive names each array with ``+`` (``operators``), unless
-    ``unordered`` says that the order of the procedure's sums is free.
+    The nest holds assignments, IF and DO alone, calls no routine but intrinsic
+    ones (see ``_is_data_only``), and its prefix loops count with default
+    integers. Each array that it assigns elements of is a variable, or an array
+    component of one object that is neither an array nor allocatable, of rank
+    one, of a size that it knows (no assumed size), and of REAL or default
+    INTEGER elements. Neither the array nor the object is a pointer, a target,
+    volatile, asynchronous or optional, and the nest names them only as
+    ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or ``a(s) = a(s) - x``; the
+    subscript of at least one of them is a value of the nest's: it names a
+    scalar the nest computes (``k = points(l)%zk``) or reads an element
+    (``a(idx(i))``). Every other scalar the nest assigns is its own for one
+    iteration (see ``_collect_private_scalars``). The directive names each array
+    with ``+`` (``operators``), unless ``unordered`` says that the order of the
+    routine's sums is free.
     """
     scan = _scan(nest)
     if scan.reason is not None:
@@ -2655,7 +2654,7 @@ def lower_scattered_sums(
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
-    Let the nests of the selected procedures that sum into elements that their
+    Let the nests of the selected routines that sum into elements that their
     values choose sum into copies.
 
     A nest such as::
@@ -2687,16 +2686,16 @@ def lower_scattered_sums(
         end do
 
     whose nests run their outer loops at once. The copies are an
-    allocatable array that the procedure saves, allocated anew only when
-    the array leaves its bounds. The order of each sum is fixed, the same on
-    the host and on the device: by slot, and within a slot in the order of
-    the source. It is not the source's order, so a sum is taken only where
-    a ``!$fort reduction(+: profile)`` directive (or an OpenMP clause) says
-    the order is free, or in the procedures ``unordered`` names, whose sums
-    the description leaves in any order, for a nest in no loop. An array
-    that is not allocated, or has more than ``SCATTER_ELEMENTS`` elements,
-    keeps the nest as it is, which runs then; so does a nest of no
-    iterations. See ``_find_scattered_sums`` for the nests taken.
+    allocatable array that the routine saves, allocated anew only when the array
+    leaves its bounds. The order of each sum is fixed, the same on the host and
+    on the device: by slot, and within a slot in the order of the source. It is
+    not the source's order, so a sum is taken only where a
+    ``!$fort reduction(+: profile)`` directive (or an OpenMP clause) says the
+    order is free, or in the routines ``unordered`` names, whose sums the
+    description leaves in any order, for a nest in no loop. An array that is not
+    allocated, or has more than ``SCATTER_ELEMENTS`` elements, keeps the nest as
+    it is, which runs then; so does a nest of no iterations. See
+    ``_find_scattered_sums`` for the nests taken.
 
     A nest that this does not take, and that adds to elements through several
     subscript tuples where the order of its sums is free in the same way, is
@@ -3103,14 +3102,13 @@ def _find_accumulated_elements(
     comes to name them alone; None where the nest holds anything else that a
     nest of scalars would not.
 
-    The array is the procedure's own, a local or a dummy argument, so that
-    nothing the nest calls can reach it, and it is a plain one (no pointer,
-    target, volatile or asynchronous one). The nest assigns one element of
-    it, whose subscripts name variables and constants that the nest does not
-    assign; or it is a small array of constant bounds
-    (``SMALL_ARRAY_ELEMENTS`` elements at most) that the nest accumulates into
-    element by element, each element at integer constants, or whole (see
-    ``_find_small_array``).
+    The array is the routine's own, a local or a dummy argument, so that nothing
+    the nest calls can reach it, and it is a plain one (no pointer, target,
+    volatile or asynchronous one). The nest assigns one element of it, whose
+    subscripts name variables and constants that the nest does not assign; or it
+    is a small array of constant bounds (``SMALL_ARRAY_ELEMENTS`` elements at
+    most) that the nest accumulates into element by element, each element at
+    integer constants, or whole (see ``_find_small_array``).
     """
     scan = _scan(nest)
     if scan.reason is not None or any(
@@ -3180,7 +3178,7 @@ def lower_element_accumulators(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ElementAccumulators]]:
     """
-    Let the nests of the selected procedures that accumulate into elements
+    Let the nests of the selected routines that accumulate into elements
     accumulate in scalars instead.
 
     A nest such as::
@@ -3575,7 +3573,7 @@ def lower_iteration_sums(
 ) -> tuple[str, list[IterationSums]]:
     """
     Let the device sum in parts what each iteration of a loop sums into a
-    scalar, in the selected procedures.
+    scalar, in the selected routines.
 
     A profile of a field is a sum over each of its planes::
 
@@ -3592,7 +3590,7 @@ def lower_iteration_sums(
     The source adds the terms of a plane in the order of its loops, which
     one thread of the device would have to do for each plane. The loop
     becomes three, with the sums of all iterations in an array that the
-    procedure saves::
+    routine saves::
 
         do k = 1, nz
           sums(k) = 0
@@ -3615,11 +3613,10 @@ def lower_iteration_sums(
     loop first, then those sums. That is not the order of the source: the
     last bits of a sum of reals can differ from those of the host's, as they
     do between two orders of any sum, so such a sum is taken only in the
-    procedures ``unordered`` names (patterns as in a selection), those whose
-    sums the description leaves in any order. It is done for a loop that
-    holds, in this order, the first values of the sums, one nest of at least
-    two loops that only adds to them (under conditions or not), and whatever
-    uses them.
+    routines ``unordered`` names (patterns as in a selection), those whose sums
+    the description leaves in any order. It is done for a loop that holds, in
+    this order, the first values of the sums, one nest of at least two loops
+    that only adds to them (under conditions or not), and whatever uses them.
     ``sources`` are the other sources whose modules the routines may use.
     Returns the new text and a record per loop.
     """
@@ -3736,19 +3733,18 @@ def _find_kept_values(
     taken: int,
 ) -> dict[str, _Cell]:
     """
-    Find the variables of a procedure whose accumulated value stays on the
-    device.
+    Find the variables of a routine whose accumulated value stays on the device.
 
     Returns each with where it stays.
 
-    Such a variable is the procedure's own and plain: a scalar it declares
-    on one line with no attribute and no first value, that is no dummy
-    argument, no function result and no loop variable, and that no directive
-    and no internal procedure names. Kept as the one element of an array, it
-    is to host statements what any array is: they ask for it where they name
-    it. So the rewrite is right whatever uses the variable; it is made where
-    a nest reads it, which is where it saves the way to the host and back.
-    ``taken`` is the number of the variables kept before in the source.
+    Such a variable is the routine's own and plain: a scalar it declares on one
+    line with no attribute and no first value, that is no dummy argument, no
+    function result and no loop variable, and that no directive and no internal
+    routine names. Kept as the one element of an array, it is to host statements
+    what any array is: they ask for it where they name it. So the rewrite is
+    right whatever uses the variable; it is made where a nest reads it, which is
+    where it saves the way to the host and back. ``taken`` is the number of the
+    variables kept before in the source.
     """
     execution = require_part(scope.node, "Execution_Part")
     internal = find_part(scope.node, "Internal_Subprogram_Part")
@@ -4074,7 +4070,7 @@ def _find_runs(
 ) -> Iterator[tuple[list[Base], bool]]:
     """
     Find the loop nests that directly follow each other, in every statement
-    sequence of a procedure.
+    sequence of a routine.
 
     Each run comes with whether it stands in the body of a loop. A loop
     whose body holds a nest beside other statements may run around
@@ -4131,7 +4127,7 @@ def _list_own_scalars(nest: Base, info: _Nest) -> set[str]:
 
 class _ProcedureReductions:
     """
-    The nests of one procedure that only accumulate scalars: what they are, and
+    The nests of one routine that only accumulate scalars: what they are, and
     the edits that rewrite them.
     """
 
@@ -4732,8 +4728,8 @@ def _split_accumulations(
     text: str, procedures: Selected, sources: Sequence[str]
 ) -> tuple[str, list[SplitNest]]:
     """
-    Split each nest of the selected procedures that accumulates the scalars of
-    its ``!$fort reduction`` line beside other assignments in two.
+    Split each nest of the selected routines that accumulates the scalars of its
+    ``!$fort reduction`` line beside other assignments in two.
 
     A nest such as::
 
@@ -4826,8 +4822,7 @@ def lower_reductions(
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ReductionRecord]]:
     """
-    Rewrite the accumulating loop nests of the selected procedures in one
-    source.
+    Rewrite the accumulating loop nests of the selected routines in one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
     in those ``unordered`` names, a sum of reals needs no stated order.

@@ -1,11 +1,11 @@
 """
 Adapt an application to the resident build from a description of it in TOML.
 
-The description names the source trees an application is built from, the
-sources the compiler reads, the procedures whose loop nests become entries,
-the edits that connect the entries to the application's own code, and the
-build. ``prepare`` writes the resident sources; ``build`` compiles them with
-the application's native control. ``python -m compiler.resident`` runs both.
+The description names the source trees an application is built from, the sources
+the compiler reads, the routines whose loop nests become entries, the edits that
+connect the entries to the application's own code, and the build. ``prepare``
+writes the resident sources; ``build`` compiles them with the application's
+native control. ``python -m compiler.resident`` runs both.
 
 A description (paths are relative to the file; ``input:path`` names a file
 of an input tree)::
@@ -63,7 +63,7 @@ of an input tree)::
 
     [selection]
 
-    # The procedures whose loop nests become entries.
+    # The routines whose loop nests become entries.
     procedures = ["Step", "Walls::*"]
 
     # Those whose statements take the place of their calls from them.
@@ -78,7 +78,7 @@ of an input tree)::
     # The number of source loop nests that entries must cover.
     minimum_nests = 131
 
-    # Procedures, selected as well, and what usually holds when they run.
+    # Routines, selected as well, and what usually holds when they run.
     [[assume]]
     procedures = ["Faces"]
     conditions = ["kind(west) == PERIODIC"]
@@ -99,22 +99,22 @@ sources are, compiled for the host: the control. The ``gpu`` one is what the
 compiler makes of them, with the selected loop nests as entries that run on
 the device and keep their arrays there.
 
-An ``[[assume]]`` table lists procedures and conditions that are expected to
-hold when they run. Each of the procedures gets a specialization, a second
-body without the IF branches the conditions decide. It tests the conditions in
-every call and runs the specialization where they hold, and its body as
-written otherwise: a run in which they do not hold is still right, and slower.
-What is refused, and what is not checked (a called routine that changes a
-tested module variable during the call), is in ``compiler.resident.specialize``.
+An ``[[assume]]`` table lists routines and conditions that are expected to hold
+when they run. Each of the routines gets a specialization, a second body without
+the IF branches the conditions decide. It tests the conditions in every call and
+runs the specialization where they hold, and its body as written otherwise: a
+run in which they do not hold is still right, and slower. What is refused, and
+what is not checked (a called routine that changes a tested module variable
+during the call), is in ``compiler.resident.specialize``.
 
-A procedure is named by its name alone (``Step``: the procedure of that name
-in whichever module it stands, or in the main program), an internal procedure
-after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
-procedures of that module); see ``Selection`` for the qualified names these
-stand for, and for ``inline``, ``reach``, ``reorder_sums`` and the assumed
-conditions. A procedure that ``reach`` names is selected with all it calls
-where its entries run, wherever that stands, so that the list need not follow
-the application's procedures as they move, split and appear.
+A routine is named by its name alone (``Step``: the routine of that name in
+whichever module it stands, or in the main program), an internal routine after
+its host (``Step::inner``), and several by a pattern (``Walls::*``: the routines
+of that module); see ``Selection`` for the qualified names these stand for, and
+for ``inline``, ``reach``, ``reorder_sums`` and the assumed conditions. A
+routine that ``reach`` names is selected with all it calls where its entries
+run, wherever that stands, so that the list need not follow the application's
+routines as they move, split and appear.
 
 A pattern among the ``sources`` (``*``, ``?``, ``[...]`` in the file name)
 stands for the files of its directory that match it and that ``exclude``
@@ -123,12 +123,11 @@ name keeps the place of its name. An application whose sources come and go
 needs no list of them that way.
 
 A module in ``generated`` is one that the application's own build writes and
-this one does not, such as one that records how the program was built: its
-USE statements go, and so does every CALL statement of a procedure they
-import, a one-line IF around it included. A USE statement of it lists what
-it imports (``only:``), and an imported name that stands anywhere but in a
-CALL statement is an error. Sources that use none of these modules need
-nothing.
+this one does not, such as one that records how the program was built: its USE
+statements go, and so does every CALL statement of a routine they import, a
+one-line IF around it included. A USE statement of it lists what it imports
+(``only:``), and an imported name that stands anywhere but in a CALL statement
+is an error. Sources that use none of these modules need nothing.
 
 A description holds no code. An edit names a place in a source and what goes
 there: a file of code that belongs to the description, or something the
@@ -150,14 +149,14 @@ An edit also says who gets it, in one of three ways:
 
 The place is, optionally, in the ``procedure`` it is confined to
 (``function = true`` for a function). It is one of ``at`` (a piece of text,
-found once, tolerant of layout), ``between`` (two pieces of text: from the
-start of the first to the end of the second), ``call`` (the CALL statement
-of that procedure), ``module_end`` (before ``END MODULE`` of that module),
-``procedure_end`` (the END statement of that procedure) or, with none of
-them, the whole procedure. It is in the one source in which it is found; a
-``file`` (a source's file name) says which, where several sources have it.
-``action`` is ``before``, ``after`` or ``replace``; a directive, and what
-goes at the end of a module, go ``before`` unless it says otherwise.
+found once, tolerant of layout), ``between`` (two pieces of text: from the start
+of the first to the end of the second), ``call`` (the CALL statement of that
+routine), ``module_end`` (before ``END MODULE`` of that module),
+``procedure_end`` (the END statement of that routine) or, with none of them, the
+whole routine. It is in the one source in which it is found; a ``file`` (a
+source's file name) says which, where several sources have it. ``action`` is
+``before``, ``after`` or ``replace``; a directive, and what goes at the end of a
+module, go ``before`` unless it says otherwise.
 
 What goes there is one of:
 
@@ -166,8 +165,8 @@ What goes there is one of:
     ``{original}`` stands for what it replaces.
 ``directive``
     A residency directive (``compiler.resident.directives``): ``enter``,
-    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure``
-    the edit names, unless an edit puts ``end stay`` in that procedure.
+    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure`` the
+    edit names, unless an edit puts ``end stay`` in that routine.
 ``phase``
     A phase of the program begins there, under the name the edit gives it
     (any name): the program measures the wall clock time from there until the
@@ -192,15 +191,15 @@ the place or after its last, indented like it; it replaces nothing.
 that sums one of them (see ``serialize_reductions``), so that two runs add
 in one order.
 
-A preparation writes down what it made of the selected procedures, as
-``yields`` in its ``prepared.json``: the loop nests of each that entries cover
-and those that stay on the host, the loops that entries run one iteration
-after another, and the host statements that take arrays from the device, end
-the stay on it or bring every value back (see ``yields``). Sources that
-changed under the description may still take every edit and lose what it was
-written for, and so may a change of the compiler: ``--compare DIRECTORY``
-says what the preparation has worse and better than the one in that
-directory, procedure by procedure, and fails where something is worse.
+A preparation writes down what it made of the selected routines, as ``yields``
+in its ``prepared.json``: the loop nests of each that entries cover and those
+that stay on the host, the loops that entries run one iteration after another,
+and the host statements that take arrays from the device, end the stay on it or
+bring every value back (see ``yields``). Sources that changed under the
+description may still take every edit and lose what it was written for, and so
+may a change of the compiler: ``--compare DIRECTORY`` says what the preparation
+has worse and better than the one in that directory, routine by routine, and
+fails where something is worse.
 
 The build::
 
@@ -599,7 +598,7 @@ class PreparedApplication(TypedDict):
     entry_directories: list[str]
     packages: str
 
-    # What the preparation made of the selected procedures (see
+    # What the preparation made of the selected routines (see
     # ``compiler.resident.yields``).
     yields: Yield
 
@@ -730,7 +729,7 @@ def _write_dump(names: Sequence[str]) -> tuple[str, ...]:
 
 def _write_clock_call(call: str) -> tuple[str, ...]:
     """
-    Write the statements that call a procedure of the phase clock.
+    Write the statements that call a routine of the phase clock.
 
     The clock is ``compiler/runtime/phase_clock.f90``. For
     ``fort_phase_report()``:
@@ -923,8 +922,8 @@ def _read_edits(
     """
     Read the edits of a description and end the stays they leave open.
 
-    A stay that an edit opens in a procedure ends with the procedure, unless an
-    edit ends it there: for
+    A stay that an edit opens in a routine ends with the routine, unless an edit
+    ends it there: for
 
         procedure = "Step"
         call = "Solve"
@@ -935,7 +934,7 @@ def _read_edits(
     """
     edits = [_read_edit(table, root, "edit") for table in tables]
 
-    # The files and procedures in which an edit ends a stay.
+    # The files and routines in which an edit ends a stay.
     ended = {
         (
             table.get("file", ""),
@@ -1554,7 +1553,7 @@ def apply_edit(text: str, edit: Edit) -> str:
 
     Raises ValueError where the place of the edit is not found exactly once.
     """
-    # The procedure that the place is confined to, or the whole text.
+    # The routine that the place is confined to, or the whole text.
     low, high = 0, len(text)
     if edit.procedure is not None:
         low, high = find_routine_span(
@@ -1684,7 +1683,7 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
     ]
     found: list[Path] = []
     for path, text in texts.items():
-        # Finding a procedure parses its source: only the sources that name what
+        # Finding a routine parses its source: only the sources that name what
         # the place names are tried.
         if not all(name.search(text) for name in names):
             continue
@@ -2061,7 +2060,7 @@ def prepare(
     packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
     shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)
 
-    # Where host statements of the selected procedures get arrays back from the
+    # Where host statements of the selected routines get arrays back from the
     # device, for reading.
     write_record(
         directory / HOST_ACCESSES,

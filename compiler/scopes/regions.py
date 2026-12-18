@@ -1,9 +1,9 @@
 """
 Outline source-proven numerical loops without moving their owning storage.
 
-This module constructs a numerical candidate, not a placement decision.  The
-ordinary frontend must still prove numerical legality.  Allocation guards and
-saved declarations remain in the original procedure; only the reached loop is
+This module constructs a numerical candidate, not a placement decision. The
+ordinary frontend must still prove numerical legality. Allocation guards and
+saved declarations remain in the original routine; only the reached loop is
 borrowed through ordinary array arguments and explicit original lower bounds.
 """
 
@@ -138,8 +138,8 @@ _LOWER_BOUND_PREFIX = "fort_region_lb_"
 # ``fort_helper_0``.
 _HELPER_PREFIX = "fort_helper_"
 
-# The issue of a specification that a region can live with: the procedure
-# defines a derived type.
+# The issue of a specification that a region can live with: the routine defines
+# a derived type.
 _DERIVED_TYPE_ISSUE = "specification effect unavailable: Derived_Type_Def"
 
 # The refusal of loops that are, or may be, only a part of an OpenMP region.
@@ -198,12 +198,12 @@ class RegionExtraction:
     # with their final values.
     final_iterators: tuple[str, ...] = ()
 
-    # Constants the calling procedure cannot name, by resource: the expressions
-    # it passes for them.
+    # Constants the calling routine cannot name, by resource: the expressions it
+    # passes for them.
     evaluated: tuple[tuple[str, str], ...] = ()
 
     # The arrays of modules whose values the call reads on the host and passes,
-    # as the procedure names them.
+    # as the routine names them.
     valued: tuple[str, ...] = ()
 
     # The loops whose OpenMP directive promised that their iterations are
@@ -401,9 +401,9 @@ def _locate_promised_loops(
     """
     Locate the loops with a promise in an entry's ``source``, by their lines.
 
-    ``promises`` stand for the loops of the region in their order, which are
-    the loops among the statements of the entry's procedure; none are found
-    where that does not hold.
+    ``promises`` stand for the loops of the region in their order, which are the
+    loops among the statements of the entry's routine; none are found where that
+    does not hold.
     """
     procedure = walk(parse_fortran(source), F.Subroutine_Subprogram)[0]
     loops = [
@@ -677,7 +677,7 @@ def _check_allocation(
     preceding: Iterable[Base],
 ) -> None:
     """
-    Check that the procedure allocates its own allocatable array ahead of the
+    Check that the routine allocates its own allocatable array ahead of the
     region.
 
     ``preceding`` are the statements ahead of the region: one of them must be
@@ -766,7 +766,7 @@ def _collect_present_arguments(node: Base) -> set[str]:
 
 def _is_own(routine: Routine, root: str) -> bool:
     """
-    Check whether the procedure declares the variable of ``root`` for itself.
+    Check whether the routine declares the variable of ``root`` for itself.
 
     It may do so in its specification or in that of a BLOCK construct of its
     own.
@@ -797,14 +797,14 @@ class _Selection:
 
 def _check_routine(analysis: SourceEffects, routine: Routine) -> None:
     """
-    Check that the specification of a procedure says what each name of a region
+    Check that the specification of a routine says what each name of a region
     means.
 
     Raises an error for a specification with an issue other than a derived
     type it defines, for one that uses a whole module that the analysis has not
     read, and for one that holds an OpenMP directive.
     """
-    # The original procedure keeps its declarations and initialization.
+    # The original routine keeps its declarations and initialization.
     # Only declarations actually borrowed by this region need numerical support.
     # Implicit typing, interfaces and uncertain imports still cannot establish
     # an authority for an unresolved name below.
@@ -893,9 +893,9 @@ def _select(
     """
     Select the loops of the chosen statements ``node``.
 
-    The loops must be serial counted DO loops that stand one after the other
-    in the procedure, with nothing but comments between them; an error is
-    raised otherwise. ``spans`` gives the source lines of a node.
+    The loops must be serial counted DO loops that stand one after the other in
+    the routine, with nothing but comments between them; an error is raised
+    otherwise. ``spans`` gives the source lines of a node.
     """
     nodes = node
     if not nodes:
@@ -952,7 +952,7 @@ def _select(
 
 
 def _check_origin(routine: Routine, items: Iterable[Base]) -> None:
-    """Require that each of the nodes is one of the procedure's own."""
+    """Require that each of the nodes is one of the routine's own."""
     origin = {id(node) for node in walk(routine.execution)}
     if any(id(item) not in origin for item in items):
         raise CompilationError(
@@ -989,8 +989,8 @@ class _Effects:
     # The helpers the loops reach, by qualified name.
     helpers: dict[str, Routine]
 
-    # Every body with the procedure it is a part of: the loops with the region's
-    # procedure, and the statements of each helper with the helper.
+    # Every body with the routine it is a part of: the loops with the region's
+    # routine, and the statements of each helper with the helper.
     bodies: list[tuple[Routine, Base]]
 
     # What the bodies name, by resource.
@@ -1008,7 +1008,7 @@ class _Effects:
     # Those of the scalars that statements assign.
     assigned_scalars: set[str] = field(default_factory=lambda: set())
 
-    # The private arrays they name, by resource: the arrays that the procedure
+    # The private arrays they name, by resource: the arrays that the routine
     # declares for itself without ALLOCATABLE, POINTER, TARGET or SAVE.
     # Their bounds are constant (see ``_check_private_arrays``), and the entry
     # declares them for itself.
@@ -1259,8 +1259,8 @@ def _collect_call_writes(
     Record in ``effects`` what a call of a helper sets.
 
     The call sets the actual argument of each dummy argument that is not
-    INTENT(IN). ``owner`` is the procedure that holds the call. Raises an
-    error for a dummy argument without an INTENT.
+    INTENT(IN). ``owner`` is the routine that holds the call. Raises an error
+    for a dummy argument without an INTENT.
     """
     helper, actuals = resolve_helper_actuals(analysis, owner, call)
     for dummy, actual in zip(helper.arguments, actuals, strict=True):
@@ -1314,7 +1314,7 @@ def _collect_call_writes(
 def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
     """
     Check that the scalars the region sets are plain numeric or LOGICAL
-    variables of the procedure's own.
+    variables of the routine's own.
 
     A DO variable must be a default INTEGER. The scalars are asked in
     alphabetical order, so that a refusal names the same one in every run.
@@ -1479,8 +1479,8 @@ def _check_private_arrays(
 
         # What the region gives an array would be lost to what reads the array
         # afterwards.
-        # An array it only reads keeps the procedure's values whatever the
-        # region does with its own copy.
+        # An array it only reads keeps the routine's values whatever the region
+        # does with its own copy.
         if (
             root in effects.written_private_arrays
             and binding.name.lower() not in privacy.openmp_private
@@ -1609,11 +1609,11 @@ def _collect_module_values(
     Collect the short arrays of modules that the region only reads, by
     resource.
 
-    An entry is given the values of such an array, which has constant bounds
-    and at most ``_VALUED_ELEMENTS`` elements. The array, the kinds of the six
+    An entry is given the values of such an array, which has constant bounds and
+    at most ``_VALUED_ELEMENTS`` elements. The array, the kinds of the six
     boundaries for one, needs no place on the device: the entry is given its
     values, and host code that reads it needs nothing back. The call names its
-    elements, so the calling procedure must see the array under its name.
+    elements, so the calling routine must see the array under its name.
     """
     module_values: set[str] = set()
     for root, binding in effects.used.items():
@@ -1660,7 +1660,7 @@ def _collect_valued_arrays(
 
     They are the short arrays of modules (``module_values``) and the short
     private arrays that the region only reads. Such a private array holds the
-    values the procedure gave it before: they come to the entry one scalar per
+    values the routine gave it before: they come to the entry one scalar per
     element, and each iteration puts them into its own copy of the array. Each
     element is added to ``captures`` as a scalar: the element ``w(2)`` of the
     resource ``m::p::w`` has the name ``w(2)`` and the resource ``m::p::w(2)``.
@@ -1985,8 +1985,8 @@ def _compute_region_identity(
     """
     Compute the identity of a region, as hexadecimal digits.
 
-    It is the SHA-256 of what names the region: its procedure's source, its
-    lines and loops, its helpers' sources and its constants.
+    It is the SHA-256 of what names the region: its routine's source, its lines
+    and loops, its helpers' sources and its constants.
     """
     helper_identity = "\0".join(
         qualified + "\0" + analysis.sources[str(helper.scope.path)]
@@ -2214,7 +2214,7 @@ def _insert_initial_values(
         # The values given never change, so where nothing else stands there the
         # innermost of the loops that follow one another sets them, as long as
         # none of those loops reads the arrays for its bounds, itself or in a
-        # procedure it calls.
+        # routine it calls.
         named = _build_name_pattern(
             [
                 re.escape(_HELPER_PREFIX) + r"\d+",
@@ -2309,16 +2309,16 @@ def extract_region(
     readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
 ) -> RegionExtraction:
     """
-    Extract serial counted loops of a procedure as a candidate for an entry.
+    Extract serial counted loops of a routine as a candidate for an entry.
 
     ``node`` are the chosen statements: DO constructs that stand one after the
-    other in the procedure, with the comments between them. ``preceding`` and
-    ``following`` are the statements of the procedure ahead of them and after
+    other in the routine, with the comments between them. ``preceding`` and
+    ``following`` are the statements of the routine ahead of them and after
     them, and ``cyclic_following`` those ahead of them in a loop around them,
     which run after them when that loop comes round again. ``spans`` gives the
     source lines of a node (see ``segments.Spans``), and ``readable`` whether
-    the caller can read a scalar input wherever the region is reached, which
-    the entry then takes by VALUE.
+    the caller can read a scalar input wherever the region is reached, which the
+    entry then takes by VALUE.
 
     Raises an error where the loops cannot be an entry. The ordinary frontend
     still has to accept the entry that is returned.

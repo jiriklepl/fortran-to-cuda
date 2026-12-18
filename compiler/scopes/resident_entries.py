@@ -60,8 +60,8 @@ __all__ = [
     "make_compiling_pool",
 ]
 
-# A main program, or a procedure inside one, as a selection names it: the
-# program is the first group.
+# A main program, or a routine inside one, as a selection names it: the program
+# is the first group.
 _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")
 
 # The PROGRAM statement of a source: the name of the program is the first group.
@@ -77,7 +77,7 @@ _GLOB = "*?["
 
 def _list_programs(procedures: Iterable[str]) -> tuple[str, ...]:
     """
-    List the main programs that ``procedures`` name, or name a procedure inside
+    List the main programs that ``procedures`` name, or name a routine inside
     of.
 
     For ``$program::main::step`` it is ``$program::main``.
@@ -97,11 +97,11 @@ def _build_analysis(
     paths: Sequence[Path], programs: Sequence[str]
 ) -> SourceEffects:
     """
-    Build the analysis of the sources that an export looks at the procedures of,
-    with ``programs`` as procedures.
+    Build the analysis of the sources that an export looks at the routines of,
+    with ``programs`` as routines.
 
-    A main program is analysed as a procedure only when it, or a procedure
-    inside it, is asked for by name.
+    A main program is analysed as a routine only when it, or a routine inside
+    it, is asked for by name.
     """
     analysis = SourceEffects(paths, program_roots=tuple(programs))
     analysis.element_fields = True
@@ -124,7 +124,7 @@ def _build_analysis(
             ]
 
             # A scalar of the frame is working storage of its nests like a
-            # procedure's local: nothing returns to find it changed, and a later
+            # routine's local: nothing returns to find it changed, and a later
             # read in the frame is seen by the liveness check.
             for binding in routine.scope.bindings.values():
                 if not binding.rank:
@@ -136,17 +136,16 @@ def list_reached_procedures(
     paths: Iterable[Path], procedures: Sequence[str]
 ) -> list[str]:
     """
-    List the procedures that the given ones reach by calls where their entries
+    List the routines that the given ones reach by calls where their entries
     run, by qualified name.
 
-    Those are the procedures an export of them would follow (see
-    ``find_followed_procedures``), with the loops that call a procedure which
+    Those are the routines an export of them would follow (see
+    ``find_followed_procedures``), with the loops that call a routine which
     would launch entries once selected counted among those that hold entries
     (see ``find_reachable_procedures``): the code that runs where their entries
-    run, wherever it stands, with what one thread runs once they are
-    selected (see ``find_reached_selection``). One thread must run what is
-    selected: a procedure that the threads of a construct elsewhere call is
-    not among them.
+    run, wherever it stands, with what one thread runs once they are selected
+    (see ``find_reached_selection``). One thread must run what is selected: a
+    routine that the threads of a construct elsewhere call is not among them.
     """
     analysis = _build_analysis(tuple(paths), _list_programs(procedures))
     facts = ExportFacts(analysis)
@@ -177,13 +176,13 @@ def _keep_unnamed_fields_on_host(
     Leave to the host the nests whose entries would keep a field that host code
     reaches unnamed.
 
-    A procedure that the selection calls and that is not selected may reach
-    the fields of an array that one object holds in a way no access names:
-    through a pointer it makes of an address it is handed, or through an
-    object of a type that extends the one its caller knows. Wherever such a
-    procedure runs, every value would come back first (see
-    ``HostAudit.collect_reached``). Kept on the host, the field needs nothing
-    there. An entry that the export may still split (``descends``) stays.
+    A routine that the selection calls and that is not selected may reach the
+    fields of an array that one object holds in a way no access names: through a
+    pointer it makes of an address it is handed, or through an object of a type
+    that extends the one its caller knows. Wherever such a routine runs, every
+    value would come back first (see ``HostAudit.collect_reached``). Kept on the
+    host, the field needs nothing there. An entry that the export may still
+    split (``descends``) stays.
     """
     unnamed = {
         field
@@ -228,8 +227,7 @@ def _list_callees_of(
     facts: ExportFacts, procedures: Iterable[str]
 ) -> dict[str, list[str]]:
     """
-    List what each of the given procedures calls or references, by whatever
-    call.
+    List what each of the given routines calls or references, by whatever call.
     """
     found: dict[str, list[str]] = {}
     for name in sorted(procedures):
@@ -249,11 +247,11 @@ def _resolve_procedures(
     analysis: SourceEffects, procedures: Iterable[str] | None
 ) -> list[str]:
     """
-    Resolve names or glob patterns to the procedures they select.
+    Resolve names or glob patterns to the routines they select.
 
-    The procedures come in the order of the selection, each once, and all of
-    them without ``procedures``. Raises ``CompilationError`` for a name that
-    is no procedure, and for a pattern that matches none.
+    The routines come in the order of the selection, each once, and all of them
+    without ``procedures``. Raises ``CompilationError`` for a name that is no
+    routine, and for a pattern that matches none.
     """
     available = sorted(analysis.routines)
     if procedures is None:
@@ -286,22 +284,22 @@ def export_resident_entries(
     stays: Stays | None = None,
 ) -> dict[str, Any]:
     """
-    Export resident numerical entries for explicit procedures or glob patterns.
+    Export resident numerical entries for explicit routines or glob patterns.
 
-    With ``follow``, the procedures that the selected ones reach by calls are
+    With ``follow``, the routines that the selected ones reach by calls are
     looked at too (see ``find_followed_procedures``): the result names them
     under ``followed`` (and under ``reaching`` those that reach a selected
-    procedure in turn) and lists their host statements with those of the
-    selected procedures, their loop nests among them. So are the procedures
-    whose statements may run while a stay of ``stays`` is open (see
-    ``find_held_procedures``), main programs among them.
+    routine in turn) and lists their host statements with those of the selected
+    routines, their loop nests among them. So are the routines whose statements
+    may run while a stay of ``stays`` is open (see ``find_held_procedures``),
+    main programs among them.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
-    the statements of the selected procedures that stay host code and name
-    arrays, each with its span, the arrays and whether a residency directive
-    directly precedes it or sits inside it (``acknowledged``). They run beside
-    the entries, so each one that touches an array an entry binds needs the
-    host to hold current values.
+    the statements of the selected routines that stay host code and name arrays,
+    each with its span, the arrays and whether a residency directive directly
+    precedes it or sits inside it (``acknowledged``). They run beside the
+    entries, so each one that touches an array an entry binds needs the host to
+    hold current values.
 
     A loop whose body holds a loop nest beside other statements, or one nest
     while its iterations may depend on each other (see ``resident_loops``), may
@@ -315,13 +313,13 @@ def export_resident_entries(
     nests is marked the same way, with each of its nests as the alternative.
 
     ``copies`` lists the calls that would hand the selected and the followed
-    procedures copies of arrays (see ``find_copied_calls``).
+    routines copies of arrays (see ``find_copied_calls``).
     """
     paths = tuple(paths)
     stays = stays or Stays()
     programs = _list_programs(procedures or ())
     if follow and (stays.entering or stays.staying):
-        # A stay that outlasts its procedure goes on in the callers, up to the
+        # A stay that outlasts its routine goes on in the callers, up to the
         # main program, which may open one.
         programs = tuple(sorted({*programs, *_read_program_names(paths)}))
 
@@ -372,7 +370,7 @@ def export_resident_entries(
         if procedure not in held
     ]
 
-    # Of a procedure whose statements may run in a stay, only those that may run
+    # Of a routine whose statements may run in a stay, only those that may run
     # while it is open are host code that needs anything.
     opening = {*stays.entering, *held_reaching}
     for procedure in held:
@@ -404,7 +402,7 @@ def export_resident_entries(
             "host_statements": export.host_statements,
         }
 
-    # Calls that would hand the procedures that see to their arrays copies, and
+    # Calls that would hand the routines that see to their arrays copies, and
     # what stands in for the copies.
     copies = find_copied_calls(
         facts,

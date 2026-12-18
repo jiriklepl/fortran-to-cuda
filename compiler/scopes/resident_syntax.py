@@ -76,7 +76,7 @@ LEAVING = frozenset(
     }
 )
 
-# What names the procedure of a function reference: fparser reads one without
+# What names the routine of a function reference: fparser reads one without
 # arguments as a constructor of a type.
 FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
 
@@ -114,10 +114,10 @@ PLAIN = frozenset(
     }
 )
 
-# A call that may reach a procedure of the sources that is not known.
+# A call that may reach a routine of the sources that is not known.
 OPAQUE = "$opaque"
 
-# A call that names no known procedure.
+# A call that names no known routine.
 UNRESOLVED = "$unresolved"
 
 # The first part of the names that generated code gives to what it declares.

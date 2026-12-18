@@ -1,18 +1,18 @@
 """
-Replace calls to a small procedure by its statements, so that its loop nests
-join the caller's.
+Replace calls to a small routine by its statements, so that its loop nests join
+the caller's.
 
-A procedure that is called several times in a row with different arrays, such
-as a halo update per field, gives one group of entries per call. Its nests
-touch different arrays in each call and could run in the same launches, but
-entries are formed per procedure. With the calls replaced by the procedure's
-statements the nests stand next to each other in the caller, where the usual
-grouping and the dependence proof decide what runs together.
+A routine that is called several times in a row with different arrays, such as a
+halo update per field, gives one group of entries per call. Its nests touch
+different arrays in each call and could run in the same launches, but entries
+are formed per routine. With the calls replaced by the routine's statements the
+nests stand next to each other in the caller, where the usual grouping and the
+dependence proof decide what runs together.
 
-The calls replaced are those to the procedures a description names and,
-named or not, those that keep their nest on the host: a call in a counted
-loop to an internal procedure of the caller, or of its host, with an argument
-that an entry cannot pass on, as its calls pass whole arrays only:
+The calls replaced are those to the routines a description names and, named or
+not, those that keep their nest on the host: a call in a counted loop to an
+internal routine of the caller, or of its host, with an argument that an entry
+cannot pass on, as its calls pass whole arrays only:
 
 * a section of an array, such as ``u(:,j,k)``, for a dummy that takes its
   shape from it;
@@ -21,16 +21,16 @@ that an entry cannot pass on, as its calls pass whole arrays only:
   elements for each iteration (see ``compiler.resident.private_arrays``), the
   array is a section of the larger one.
 
-With the procedure's statements in place of the call, the arrays are read and
-written element by element. Any other call stays a call, which an entry takes
-in as it stands.
+With the routine's statements in place of the call, the arrays are read and
+written element by element. Any other call stays a call, which an entry takes in
+as it stands.
 
 The replacement is exact text substitution, so it is made only where that is
 the whole story of the call:
 
-* caller and callee are procedures of the same module, or the callee is an
-  internal procedure of the caller, and the callee has no USE statements,
-  internal procedures, RETURN or labelled statements;
+* caller and callee are routines of the same module, or the callee is an
+  internal routine of the caller, and the callee has no USE statements, internal
+  routines, RETURN or labelled statements;
 * the callee declares only its dummies and scalar locals without attributes;
 * each array dummy gets a whole array whose declared bounds in the caller are
   those of the dummy, so every subscript means the same element; or, where
@@ -116,7 +116,7 @@ _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
 class _CallPlace(TypedDict):
-    """A call to a callee: the procedures and the line of the call."""
+    """A call to a callee: the routines and the line of the call."""
 
     caller: str
     callee: str
@@ -140,8 +140,8 @@ InlineRecord = KeptCall | InlinedCall
 
 class _Callee:
     """
-    What a procedure looks like to a caller that takes its statements;
-    ``reason`` says why it cannot.
+    What a routine looks like to a caller that takes its statements; ``reason``
+    says why it cannot.
     """
 
     scope: Procedure
@@ -150,7 +150,7 @@ class _Callee:
     # The names of the dummy arguments, in their order.
     dummies: list[str]
 
-    # What the procedure itself declares, by name.
+    # What the routine itself declares, by name.
     declared: dict[str, Declaration]
 
     # The names its statements may change: the variables they assign to as a
@@ -173,8 +173,8 @@ class _Callee:
     def __init__(self, scope: Procedure):
         self.scope, self.reason = scope, None
 
-        # What a procedure that cannot be taken in has: no dummies,
-        # declarations, changes or locals.
+        # What a routine that cannot be taken in has: no dummies, declarations,
+        # changes or locals.
         (
             self.dummies,
             self.declared,
@@ -846,8 +846,8 @@ def _write_statements(
         start, stop = read_line_span(execution)
         body_lines = list(lines[start - 1 : stop])
 
-    # The caller is a selected procedure: what it takes in runs serially like
-    # its own statements.
+    # The caller is a selected routine: what it takes in runs serially like its
+    # own statements.
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
@@ -889,13 +889,13 @@ def _keeps_nest_on_host(
     Check whether a call of ``scope`` keeps its nest on the host, so that it is
     replaced unasked.
 
-    It does where it stands in a counted loop, calls an internal procedure of
-    ``scope`` or of its host, and passes a section of an array for a dummy
-    that takes its shape from it, or an array of ``scope``'s whose size the
-    run decides and which a loop around the call makes private.
+    It does where it stands in a counted loop, calls an internal routine of
+    ``scope`` or of its host, and passes a section of an array for a dummy that
+    takes its shape from it, or an array of ``scope``'s whose size the run
+    decides and which a loop around the call makes private.
 
-    ``target`` is the procedure called and ``arguments`` are the actual
-    arguments of the call.
+    ``target`` is the routine called and ``arguments`` are the actual arguments
+    of the call.
     """
     if not target.is_internal() or target.node is scope.node:
         return False
@@ -1032,7 +1032,7 @@ def inline_calls(
     others: Sequence[str] = (),
 ) -> tuple[str, list[InlineRecord]]:
     """
-    Replace calls to ``callees`` in the procedures matching ``callers`` by the
+    Replace calls to ``callees`` in the routines matching ``callers`` by the
     callees' statements.
 
     Both are ``module::name`` values or globs of them. A call that keeps its

@@ -198,8 +198,8 @@ def _match_signature(
 
 def _find_external_interface_reason(routine: Routine) -> str | None:
     """
-    Find why an external procedure's implicit interface is not known well
-    enough to call.
+    Find why an external routine's implicit interface is not known well enough
+    to call.
 
     Returns None where it is known well enough.
 
@@ -274,7 +274,7 @@ def _resolve_candidates(
     associate: Callable[[Routine, tuple[Base | None, ...]], None],
 ) -> Routine:
     """
-    Resolve a CALL to the one procedure it can mean whose dummy arguments its
+    Resolve a CALL to the one routine it can mean whose dummy arguments its
     actual arguments associate with.
 
     ``associate`` checks one candidate with the actual arguments in the order
@@ -715,13 +715,13 @@ def find_called_procedure(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
     """
-    Find the procedure that a CALL statement calls, for what it may reach rather
+    Find the routine that a CALL statement calls, for what it may reach rather
     than how its arguments associate.
 
     As ``resolve_original_call``, or, where the type of an actual argument
-    cannot be told (an expression of an intrinsic function), the one
-    procedure of a generic name that the other arguments leave: the call
-    calls one of them, and no other fits.
+    cannot be told (an expression of an intrinsic function), the one routine of
+    a generic name that the other arguments leave: the call calls one of them,
+    and no other fits.
     """
     try:
         return resolve_original_call(analysis, scope, call_node)
@@ -738,12 +738,12 @@ def resolve_original_call(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
     """
-    Resolve a CALL statement of a procedure to the procedure it calls, a
-    ``Routine`` of the analysis.
+    Resolve a CALL statement of a routine to the routine it calls, a ``Routine``
+    of the analysis.
 
     ``scope`` is the scope the statement stands in. The answer is kept per
-    statement. Raises ``CompilationError`` where no one procedure fits the
-    actual arguments.
+    statement. Raises ``CompilationError`` where no one routine fits the actual
+    arguments.
     """
     if kind_of(call_node) != "Call_Stmt":
         raise CompilationError(

@@ -1,6 +1,6 @@
 """
-The procedures of a source, and what the passes read of their trees and write
-into their text.
+The routines of a source, and what the passes read of their trees and write into
+their text.
 
 Each function takes a parsed tree (see ``compiler.frontend.syntax``) or the
 lines of the text it was parsed from; none changes a tree.
@@ -47,7 +47,7 @@ from compiler.resident.editing import (
 class Place(TypedDict):
     """
     What the record of a pass is about: a statement or a construct of a
-    procedure, by its first line.
+    routine, by its first line.
     """
 
     procedure: str
@@ -212,7 +212,7 @@ def list_names_in(node: Any) -> list[str]:
 
 @dataclass
 class Procedure:
-    """A procedure with the scopes its names can come from, innermost first."""
+    """A routine with the scopes its names can come from, innermost first."""
 
     # Its name after its module's and its hosts', in lower case, such as
     # ``flow::scale::inner`` (see ``collect_unit_names``).
@@ -254,7 +254,7 @@ class Procedure:
 
 def read_heading(node: Base) -> Base:
     """
-    Read the statement that opens a procedure or a main program.
+    Read the statement that opens a routine or a main program.
 
     Raises ``ValueError`` for a node that has none.
     """
@@ -284,7 +284,7 @@ def has_entry_statement(node: Base) -> bool:
 
 def list_dummy_names(node: Base) -> tuple[str, ...]:
     """
-    List the lower-case names of the dummy arguments of a procedure.
+    List the lower-case names of the dummy arguments of a routine.
 
     For ``subroutine Scale(Arr, val, n)`` they are ``arr``, ``val`` and ``n``.
     A main program has none.
@@ -297,7 +297,7 @@ def list_dummy_names(node: Base) -> tuple[str, ...]:
 
 def collect_escaping_names(node: Base) -> set[str]:
     """
-    Collect the lower-case names through which a procedure's values leave it.
+    Collect the lower-case names through which a routine's values leave it.
 
     They are its dummy arguments and, for a function, its result.
     """
@@ -310,11 +310,11 @@ def collect_escaping_names(node: Base) -> set[str]:
 
 def collect_unit_names(text: str) -> set[str]:
     """
-    Collect the first parts of the names that select procedures of ``text``.
+    Collect the first parts of the names that select routines of ``text``.
 
-    A module's procedures are ``module::name``, an external procedure is
+    A module's routines are ``module::name``, an external routine is
     ``$external::name`` and a named main program ``$program::name``; internal
-    procedures add ``::name`` to their host's.
+    routines add ``::name`` to their host's.
     """
     return {
         "$external",
@@ -341,7 +341,7 @@ def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
     Collect the units of a text and the names it declares.
 
     The units are those of ``collect_unit_names``; the names are those of its
-    procedures and programs, in lower case.
+    routines and programs, in lower case.
     """
     return frozenset(collect_unit_names(text)), frozenset(
         name.lower() for name in _DECLARED.findall(text)
@@ -351,12 +351,12 @@ def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
 @dataclass(frozen=True)
 class Selected:
     """
-    The procedures that patterns over qualified names stand for.
+    The routines that patterns over qualified names stand for.
 
     A pattern is ``module::name`` or a glob over such names (see
     ``collect_unit_names`` for what stands in place of the module), in lower
     case.
-    ``qualified in selected`` says whether a procedure is one of them.
+    ``qualified in selected`` says whether a routine is one of them.
     """
 
     patterns: tuple[str, ...]
@@ -400,12 +400,12 @@ class Selected:
 
     def may_hold(self, text: str) -> bool:
         """
-        Check whether ``text`` may hold a selected procedure, without parsing.
+        Check whether ``text`` may hold a selected routine, without parsing.
 
         A pattern's first part matches a unit of the text and, where a plain
-        name follows it, the text declares a procedure or program of that
-        name. That keeps a pattern for a procedure of whichever module,
-        ``*::name``, from holding in every text.
+        name follows it, the text declares a routine or program of that name.
+        That keeps a pattern for a routine of whichever module, ``*::name``,
+        from holding in every text.
         """
         units, declared = _collect_declared(text)
         return any(
@@ -415,13 +415,13 @@ class Selected:
         )
 
     def select_from(self, tree: Base) -> Iterator[Procedure]:
-        """List the selected procedures of a parsed source."""
+        """List the selected routines of a parsed source."""
         return (
             scope for scope in list_procedures(tree) if scope.qualified in self
         )
 
     def extend_with(self, patterns: Iterable[str]) -> Selected:
-        """Make a selection of these procedures and those of more patterns."""
+        """Make a selection of these routines and those of more patterns."""
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
@@ -460,7 +460,7 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
             container.content if container is not None else (), name, (module,)
         )
 
-    # Program units of their own: external procedures and the main program.
+    # Program units of their own: external routines and the main program.
     yield from list_subprograms(tree.content, "$external", ())
     for program in (
         node for node in tree.content if kind_of(node) == "Main_Program"
@@ -758,7 +758,7 @@ class TypeDeclaration(NamedTuple):
 
 def list_type_declarations(node: Base) -> Iterator[TypeDeclaration]:
     """
-    List the type declaration statements that a procedure or a module specifies.
+    List the type declaration statements that a routine or a module specifies.
     """
     return (
         TypeDeclaration.read(statement)
@@ -788,8 +788,8 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
     """
     Read what declarations say of each entity, by its lower-case name.
 
-    They are the type declarations of a procedure or a module, or the
-    component definitions of a derived type.
+    They are the type declarations of a routine or a module, or the component
+    definitions of a derived type.
     """
     found: dict[str, Declaration] = {}
     for declaration in (
@@ -813,7 +813,7 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
 
 def find_declarations_end(node: Base) -> int:
     """
-    Find the last line of a procedure's heading and specifications.
+    Find the last line of a routine's heading and specifications.
 
     What is declared anew goes after it.
     """
@@ -828,9 +828,9 @@ def find_declarations_end(node: Base) -> int:
 
 def read_heading_margin(node: Base, lines: Sequence[str]) -> str:
     """
-    Read what the declarations of a procedure are indented by.
+    Read what the declarations of a routine are indented by.
 
-    It is taken from the last line of the procedure's heading (see
+    It is taken from the last line of the routine's heading (see
     ``make_margin``).
     """
     return make_margin(lines[read_line_span(read_heading(node))[1] - 1])
@@ -844,11 +844,11 @@ def declare(
     wrap: bool = False,
 ) -> Edit:
     """
-    Make the edit that puts ``declarations`` after a procedure's specifications.
+    Make the edit that puts ``declarations`` after a routine's specifications.
 
     Each goes on a line of its own, indented by ``margin`` or, without one,
-    as the procedure's declarations are. With ``wrap``, one that is long goes
-    on in the lines after it.
+    as the routine's declarations are. With ``wrap``, one that is long goes on
+    in the lines after it.
     """
     margin = read_heading_margin(node, lines) if margin is None else margin
     written = (
@@ -862,7 +862,7 @@ def declare(
 @dataclass
 class Rewrite:
     """
-    A pass over one source: the procedures it rewrites, and the edits it makes
+    A pass over one source: the routines it rewrites, and the edits it makes
     against the lines it parsed.
     """
 
@@ -884,7 +884,7 @@ class Rewrite:
         """
         Begin the pass over ``text``.
 
-        Returns None where the text can hold no selected procedure, or has no
+        Returns None where the text can hold no selected routine, or has no
         ``marker`` where one is given.
         """
         selected = Selected.make(procedures)
@@ -900,8 +900,8 @@ class Rewrite:
 
     def list_procedures(self) -> Iterator[tuple[Procedure, Base]]:
         """
-        List the selected procedures that have statements, each with its
-        execution part.
+        List the selected routines that have statements, each with its execution
+        part.
         """
         for scope in self.selected.select_from(self.tree):
             if (
@@ -918,7 +918,7 @@ class Rewrite:
     ) -> None:
         """
         Declare ``declarations``, if there are any, after the specifications of
-        a procedure (see ``declare``).
+        a routine (see ``declare``).
         """
         if declarations:
             self.edits.append(

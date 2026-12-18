@@ -1,20 +1,19 @@
 """
-Calls that would hand a procedure a copy of an array where the procedure sees to
-the array itself.
+Calls that would hand a routine a copy of an array where the routine sees to the
+array itself.
 
-A dummy array that is CONTIGUOUS, of explicit shape or of assumed size takes
-an actual argument that is not known to be contiguous through a copy: the
-caller packs the array into a temporary before the call and unpacks it after.
+A dummy array that is CONTIGUOUS, of explicit shape or of assumed size takes an
+actual argument that is not known to be contiguous through a copy: the caller
+packs the array into a temporary before the call and unpacks it after.
 gfortran 11 does so for a CONTIGUOUS dummy even where the array is contiguous
-when the program runs. A procedure that sees to its own arrays (a selected or
-a followed one, or a host procedure that only hands its arrays on to them) is
-then handed the temporary, of which the domain knows nothing: its statements
-take their values from the host, where they may be stale, its entries bind the
-temporary, and what they leave of it on the device is lost when the temporary
-is unpacked from the host's values, while the domain keeps a registration at
-storage that is freed. The audit counts an array handed whole to such a
-procedure as the procedure's business, which holds only where no copy is
-made.
+when the program runs. A routine that sees to its own arrays (a selected or a
+followed one, or a host routine that only hands its arrays on to them) is then
+handed the temporary, of which the domain knows nothing: its statements take
+their values from the host, where they may be stale, its entries bind the
+temporary, and what they leave of it on the device is lost when the temporary is
+unpacked from the host's values, while the domain keeps a registration at
+storage that is freed. The audit counts an array handed whole to such a routine
+as the routine's business, which holds only where no copy is made.
 
 ``find_copied_calls`` finds such calls, which ``compiler.resident.copies``
 writes anew in the resident sources (see there): where the arrays turn out
@@ -117,7 +116,7 @@ class CopiedArgument(TypedDict):
 
 class CopiedCall(TypedDict):
     """
-    A statement whose call hands procedures that see to their arrays copies, and
+    A statement whose call hands routines that see to their arrays copies, and
     what stands in for them.
     """
 
@@ -160,7 +159,7 @@ class _Actual(NamedTuple):
 
 class _Handed(NamedTuple):
     """
-    An actual argument that a procedure the call may reach takes through a copy.
+    An actual argument that a routine the call may reach takes through a copy.
     """
 
     actual: _Actual
@@ -216,7 +215,7 @@ def _find_array(
     analysis: SourceEffects, routine: Routine, scope: Scope, name: Base
 ) -> Binding | None:
     """
-    Find the array that a name of a procedure stands for.
+    Find the array that a name of a routine stands for.
 
     An associate name stands for the array it is associated with. None for a
     name that stands for no array.
@@ -413,11 +412,11 @@ def _find_reached_procedures(
     facts: ExportFacts, routine: Routine, node: Base, names: Iterable[str]
 ) -> Iterator[tuple[str, list[_Association]]]:
     """
-    Find each procedure that a call or a reference may reach.
+    Find each routine that a call or a reference may reach.
 
     Yields its name, with the actual arguments and the dummies they are for. One
-    that the arguments do not fit is left out. ``names`` are the procedures that
-    a call may reach other than through a type-bound procedure.
+    that the arguments do not fit is left out. ``names`` are the routines that a
+    call may reach other than through a type-bound procedure.
     """
     analysis = facts.analysis
     designator = node.items[0]
@@ -452,13 +451,13 @@ def _find_handing_calls(
     launching: Collection[str],
 ) -> Iterator[CopiedCall]:
     """
-    Find the calls of the callers that hand a wanted procedure a copy.
+    Find the calls of the callers that hand a wanted routine a copy.
 
-    Yields the record of each call and reference that hands a procedure of
+    Yields the record of each call and reference that hands a routine of
     ``wanted`` a copy that matters. That is any array a dummy takes through a
     copy, where it is not contiguous by its declaration, and a section of one
-    that a procedure in whose call entries may run (``launching``) only reads:
-    one it may change makes the stay on the device end before the call (see
+    that a routine in whose call entries may run (``launching``) only reads: one
+    it may change makes the stay on the device end before the call (see
     ``HostAudit``).
     """
     analysis = facts.analysis
@@ -514,13 +513,13 @@ def find_copied_calls(
     forwarders: Mapping[str, HostRecord],
 ) -> list[CopiedCall]:
     """
-    Find the calls that would hand copies to procedures seeing to their arrays.
+    Find the calls that would hand copies to routines seeing to their arrays.
 
-    Returns one record per call's text. ``seeing`` are the procedures that see
-    to their own arrays: the selected and the followed ones. A host procedure
-    behind their calls (``forwarders``) that hands arrays on to them, in turn,
-    is handed copies the same way. Looked at are the calls in all these
-    procedures, which may run while values are kept on the device.
+    Returns one record per call's text. ``seeing`` are the routines that see to
+    their own arrays: the selected and the followed ones. A host routine behind
+    their calls (``forwarders``) that hands arrays on to them, in turn, is
+    handed copies the same way. Looked at are the calls in all these routines,
+    which may run while values are kept on the device.
 
     For ``call smooth(a, n)``, where the caller declares
     ``real(8), intent(inout) :: a(:)`` and ``smooth`` takes it as
@@ -543,8 +542,8 @@ def find_copied_calls(
     """
     chosen = set(seeing)
 
-    # What each host procedure behind the calls reaches through the host
-    # procedures it calls, itself among them.
+    # What each host routine behind the calls reaches through the host routines
+    # it calls, itself among them.
     reach = {
         name: set(
             compute_closure(
@@ -564,7 +563,7 @@ def find_copied_calls(
         name for name, reached in reach.items() if reached & set(launching)
     }
 
-    # Calls of one text in one procedure are written alike: where the first is
+    # Calls of one text in one routine are written alike: where the first is
     # found, so are the others.
     calls: dict[tuple[str, str], CopiedCall] = {}
     for record in _find_handing_calls(

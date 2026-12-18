@@ -1,9 +1,9 @@
 """
-Which procedures of the sources a call may reach.
+Which routines of the sources a call may reach.
 
-A call names its procedure, goes through a binding of a derived type, or
-through a dummy procedure. Each is resolved as far as the sources say, and
-never to less than the call reaches.
+A call names its routine, goes through a binding of a derived type, or through a
+dummy procedure. Each is resolved as far as the sources say, and never to less
+than the call reaches.
 """
 
 from __future__ import annotations
@@ -36,9 +36,8 @@ def find_bound_targets(
     """
     Find what a call through the binding ``name`` of an object may reach.
 
-    ``declared`` is the declared type of the object. Returns the procedures,
-    each with whether the object is passed as its first argument, or None if
-    unknown.
+    ``declared`` is the declared type of the object. Returns the routines, each
+    with whether the object is passed as its first argument, or None if unknown.
 
     The object may be of the declared type, where the binding may be inherited
     from any type it extends, or of a type that extends it and binds the name
@@ -81,7 +80,7 @@ def find_bound_targets(
 
 def find_procedure(analysis: SourceEffects, name: str | None) -> Routine | None:
     """
-    Find the procedure of the sources that a qualified name names.
+    Find the routine of the sources that a qualified name names.
 
     Returns None where it names none, and for no name.
     """
@@ -183,8 +182,8 @@ def list_assigning_routines(
 
 def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     """
-    Tell whether a call that did not resolve may still reach a procedure of
-    the sources.
+    Tell whether a call that did not resolve may still reach a routine of the
+    sources.
 
     A routine given as a dummy argument may be any of them, and so may a
     pointer at a routine. Another name is one of them only if the sources
@@ -202,15 +201,14 @@ def list_given_procedures(
     facts: ExportFacts, routine: Routine, name: str
 ) -> tuple[str, ...]:
     """
-    List the procedures that a dummy procedure of ``routine`` stands for.
+    List the routines that a dummy procedure of ``routine`` stands for.
 
-    They are what each call of the routine gives it, sorted. The sources are
-    the whole application, so the calls of a procedure are all in them,
-    whatever name a USE or a generic interface calls it by. Empty where a
-    call gives something other than the name of one procedure of the sources,
-    where no call is found, where a call may reach the routine through a
-    binding of a type, or where the routine is given to another procedure,
-    which may then call it with anything.
+    They are what each call of the routine gives it, sorted. The sources are the
+    whole application, so the calls of a routine are all in them, whatever name
+    a USE or a generic interface calls it by. Empty where a call gives something
+    other than the name of one routine of the sources, where no call is found,
+    where a call may reach the routine through a binding of a type, or where the
+    routine is given to another routine, which may then call it with anything.
     """
     if (
         name not in routine.arguments
@@ -341,7 +339,7 @@ def find_object_type(
 
 def list_callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
     """
-    List the procedures of the sources that a call may reach, where known.
+    List the routines of the sources that a call may reach, where known.
 
     ``call`` is a CALL statement or a function reference. The answer is kept
     with the node.
@@ -353,7 +351,7 @@ def list_callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
 
 def list_call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
     """
-    List the calls and references in the statements of a procedure.
+    List the calls and references in the statements of a routine.
 
     They come in their order, each with what it may reach.
     """
@@ -379,7 +377,7 @@ def list_call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
 
 def list_called(facts: ExportFacts, name: str) -> list[str]:
     """
-    List what a procedure calls or references, by whatever call.
+    List what a routine calls or references, by whatever call.
 
     The result is in the order of its statements, and empty for a name
     without statements of the sources.
@@ -434,11 +432,11 @@ def _resolve_callees(
 
 def is_followable(analysis: SourceEffects, name: str) -> bool:
     """
-    Tell whether the statements of a procedure that selected code calls can be
+    Tell whether the statements of a routine that selected code calls can be
     looked at where they stand.
 
-    They can in a procedure of a module or inside one, with statements, that
-    may call the residency domain: one that is neither PURE nor ELEMENTAL.
+    They can in a routine of a module or inside one, with statements, that may
+    call the residency domain: one that is neither PURE nor ELEMENTAL.
     """
     routine = analysis.routines.get(name)
     if (

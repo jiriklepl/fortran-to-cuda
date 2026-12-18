@@ -1,11 +1,10 @@
 """
 Write the loops of a region, and the helpers they call, as an entry holds them.
 
-An entry is a procedure of its own. What the loops name comes to it as
-arguments under names of its own, arrays with their lower bounds beside them,
-and the helpers the loops call stand in it as copies. ``Interface`` says what
-an entry is given and how it names it; ``Rewriter`` writes the statements
-accordingly.
+An entry is a routine of its own. What the loops name comes to it as arguments
+under names of its own, arrays with their lower bounds beside them, and the
+helpers the loops call stand in it as copies. ``Interface`` says what an entry
+is given and how it names it; ``Rewriter`` writes the statements accordingly.
 """
 
 from __future__ import annotations
@@ -678,7 +677,7 @@ class Rewriter:
     def _rewrite_assignment(self, value: Base, owner: Routine) -> object | None:
         """
         Rewrite an assignment to a stored LOGICAL word, and one of whole
-        sections in the region's procedure.
+        sections in the region's routine.
 
         The first becomes the IF construct that stores the word. The second,
         such as ``a(:, i) = b(i)``, becomes loops over the sections.
@@ -953,9 +952,9 @@ class Rewriter:
         differently.
 
         MIN and MAX of more than two operands take two at a time:
-        ``max(a, b, c)`` becomes ``MAX(MAX(a, b), c)``. LBOUND, UBOUND and
-        SIZE are answered by ``_rewrite_inquiry``. Raises an error where a
-        procedure of the source has the name of the intrinsic function.
+        ``max(a, b, c)`` becomes ``MAX(MAX(a, b), c)``. LBOUND, UBOUND and SIZE
+        are answered by ``_rewrite_inquiry``. Raises an error where a routine of
+        the source has the name of the intrinsic function.
         """
         intrinsic = str(value.items[0]).lower()
         if is_intrinsic_shadowed(self.analysis, owner, intrinsic):

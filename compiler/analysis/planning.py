@@ -49,12 +49,12 @@ from .semantics import validate_block, validate_function
 
 class ProofCache:
     """
-    The proofs of the nests of one procedure, kept while its statements are
+    The proofs of the nests of one routine, kept while its statements are
     rearranged.
 
-    Planning the procedure again after two of its nests are joined asks most
-    of the questions it asked before: of the same nest, under the same number,
-    with the same values known before it and the same scalars read after it.
+    Planning the routine again after two of its nests are joined asks most of
+    the questions it asked before: of the same nest, under the same number, with
+    the same values known before it and the same scalars read after it.
     """
 
     def __init__(self) -> None:

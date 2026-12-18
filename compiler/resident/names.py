@@ -1,11 +1,11 @@
 """
-What the names in a procedure stand for: its own declarations, its hosts', and
+What the names in a routine stand for: its own declarations, its hosts', and
 those of the modules it uses.
 
 The passes that rewrite statements ask whether a name is a scalar or an array,
-of which rank, and with which attributes. ``Names`` answers for one procedure
-from the project's sources; ``Unchanged`` says why something cannot be told,
-and with it why a statement stays as it is.
+of which rank, and with which attributes. ``Names`` answers for one routine from
+the project's sources; ``Unchanged`` says why something cannot be told, and with
+it why a statement stays as it is.
 Which scope a name means is the resolver's answer (see
 ``resolver.Resolver.find_meaning``); this reads the declarations there.
 """
@@ -1296,8 +1296,8 @@ class Names:
 
     def _find_one_call_variable(self, name: str) -> Declaration | None:
         """
-        Find the declaration of a variable of the procedure's own that lives
-        for one call.
+        Find the declaration of a variable of the routine's own that lives for
+        one call.
 
         Returns None for any other name, and for one that a statement besides
         its type declaration and a DIMENSION statement names: one that gives it
@@ -1330,7 +1330,7 @@ class Names:
 
     def is_private(self, name: str) -> bool:
         """
-        Check whether ``name`` is an array of the procedure's own, with no life
+        Check whether ``name`` is an array of the routine's own, with no life
         beyond one call.
 
         Such an array is working storage of the host statements around it; a
@@ -1388,8 +1388,8 @@ class Names:
 
     def is_own_scalar(self, name: str) -> bool:
         """
-        Check whether the lower-case ``name`` is a scalar of the procedure's
-        own, with no life beyond one call.
+        Check whether the lower-case ``name`` is a scalar of the routine's own,
+        with no life beyond one call.
         """
         found = self._find_one_call_variable(name)
         return found is not None and found.bounds is None
