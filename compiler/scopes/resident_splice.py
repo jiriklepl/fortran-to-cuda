@@ -1776,6 +1776,14 @@ def _write_precise_block(
             item["field"] or _holds_fields(item["resource"], bound),
         )
 
+    # A changed array of derived type that is not there yet may be given
+    # elements whose lists stand where a dead table's did.
+    body += [
+        f"{margin}  if ({_HOST} .and. .not. {find_flag(item)}) call resident%host_gives_elements()"
+        for item in objects
+        if item.get("exists") and not item["field"] and item["access"] != "read"
+    ]
+
     for item in pointing:
         body += _write_objects_taken(
             margin + "  ",

@@ -1315,6 +1315,54 @@ def test_guard_list_gathers_handles_dummy_and_skips_local_table():
     assert guard_list_gathers(changed_local, records_local) == changed_local
 
 
+def test_change_of_unallocated_table_moves_key_of_gathered_copies(tmp_path):
+    # A routine outside the sources builds each step's table while it has
+    # none: the table may stand where the last step's did.
+    walls = DUMMY_TABLE.replace(
+        "contains",
+        dedent("""\
+            interface
+              subroutine build(t, v)
+                import :: point
+                type(point), allocatable, intent(inout) :: t(:)
+                real(8), intent(in) :: v
+              end subroutine
+            end interface
+            contains
+            subroutine step(v)
+              real(8), intent(in) :: v
+              type(point), allocatable :: a(:)
+              call build(a, v)
+              call interpolate(a)
+            end subroutine
+            subroutine drive()
+              !$fort enter
+              call step(1.0d0)
+              call step(2.0d0)
+              !$fort leave
+            end subroutine"""),
+        1,
+    )
+    path = tmp_path / "walls.f90"
+    path.write_text(walls)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::drive"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    step = text[text.index("subroutine step") : text.index("call build(a, v)")]
+    assert [line.strip() for line in step.splitlines()][-5:-1] == [
+        "fort_host1 = allocated(a)",
+        "fort_host1 = fort_host1 .and. fort_host",
+        "if (fort_host1) call resident%host_objects(.true.)",
+        "if (fort_host .and. .not. fort_host1) call resident%host_gives_elements()",
+    ]
+
+
 def test_guard_list_gathers_does_not_cache_unallocated_module_table():
     from compiler.resident.list_gathers import guard_list_gathers
 

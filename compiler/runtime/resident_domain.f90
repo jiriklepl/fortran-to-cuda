@@ -130,6 +130,7 @@ module fort_resident_domain
     procedure :: written
     procedure :: host_takes
     procedure :: host_objects
+    procedure :: host_gives_elements
     procedure :: release
     procedure :: lent_bytes
     procedure :: work_real32_3
@@ -1028,6 +1029,16 @@ contains
     else
       call self%observe(pack(self%mirrors%handle,shares))
     endif
+  end subroutine
+
+  ! A host statement is about to change an array of derived type that is not
+  ! allocated or associated, and may give it elements. No copy stands in them,
+  ! but their lists may stand where a dead table's lists stood: list_stamp
+  ! advances, so that gathered copies of those lists are not taken for theirs.
+  subroutine host_gives_elements(self)
+    class(resident_domain), intent(inout) :: self
+    self%stamp=self%stamp+1
+    self%list_stamp=self%stamp
   end subroutine
 
   ! The field copies marked: back into their structures, unregistered, and freed.

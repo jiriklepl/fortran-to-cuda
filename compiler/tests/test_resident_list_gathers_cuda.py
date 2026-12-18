@@ -399,6 +399,63 @@ def test_dummy_table_refreshes_when_different_tables_passed(tmp_path):
     assert _count_launches(run.trace) == 2
 
 
+def test_table_built_anew_where_the_last_one_stood_is_gathered_again(tmp_path):
+    # Each step builds its table while it has none, and the table goes at the
+    # end of the step: the next one may stand at the same address with the
+    # same bounds.
+    walls = DUMMY_TABLE.replace(
+        "end module",
+        dedent("""\
+            subroutine step(v)
+              real(8), intent(in) :: v
+              type(point), allocatable :: a(:)
+              call build(a, v)
+              call interpolate(a)
+            end subroutine
+            subroutine build(t, v)
+              type(point), allocatable, intent(inout) :: t(:)
+              real(8), intent(in) :: v
+              integer :: i
+              allocate(t(3))
+              do i = 1, 3
+                t(i)%n = 1
+                allocate(t(i)%ip(1))
+                t(i)%ip(1) = stencil_point(i, v)
+              end do
+            end subroutine
+            subroutine drive()
+              !$fort enter
+              call step(1.0d0)
+              !$fort observe(w)
+              print '(3f8.2)', w
+              call step(2.0d0)
+              !$fort leave
+              print '(3f8.2)', w
+            end subroutine
+            end module"""),
+    )
+    program = dedent("""\
+        program rebuilt
+        use walls
+        implicit none
+        integer :: i
+        allocate(u(6), w(3))
+        u = [(1.0d0 * i, i = 1, 6)]
+        call drive()
+        !$fort close
+        end program
+        """)
+    run = _run_interpolating(
+        tmp_path, walls, program, also_select=("walls::drive",)
+    )
+    assert (
+        "host_gives_elements"
+        in (tmp_path / "prepared/sources/walls.f90").read_text()
+    )
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 2
+
+
 def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
     tmp_path,
 ):
