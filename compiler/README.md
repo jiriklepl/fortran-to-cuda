@@ -893,7 +893,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   reads is checked too, under the same rules: it may name the element that
   its own iteration writes, but none that another iteration writes. The nest
   stays on the host where such a read stands in other loops than the writes
-  or in a helper. A nest that only reads the array runs in a
+  or in a helper, and where an array or field that the checks of the nest
+  read is a dummy argument or has the TARGET or POINTER attribute: host code
+  that changes it through a pointer makes no host access, so no write version
+  moves. A nest that only reads the array runs in a
   launch of its own. In a loop that an OpenMP directive calls parallel, the
   promise covers the reads.
   A tuple is checked only in the iterations that reach it: the check tests
