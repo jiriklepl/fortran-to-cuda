@@ -417,30 +417,31 @@ def test_a_variable_that_a_statement_stores_is_none_of_one_call():
     assert names.find_reach("v") is Reach.ANYTHING
 
 
-KEYED = """module settings
-implicit none
-integer :: mode = 1
-contains
-subroutine set()
-mode = 2
-end subroutine
-end module
-module config
-use settings, only: m2 => mode
-implicit none
-contains
-subroutine step(k)
-integer :: k
-call inner()
-contains
-subroutine inner()
-use outside, only: other
-integer :: j
-j = k + m2 + other
-end subroutine
-end subroutine
-end module
-"""
+KEYED = dedent("""\
+    module settings
+    implicit none
+    integer :: mode = 1
+    contains
+    subroutine set()
+    mode = 2
+    end subroutine
+    end module
+    module config
+    use settings, only: m2 => mode
+    implicit none
+    contains
+    subroutine step(k)
+    integer :: k
+    call inner()
+    contains
+    subroutine inner()
+    use outside, only: other
+    integer :: j
+    j = k + m2 + other
+    end subroutine
+    end subroutine
+    end module
+    """)
 
 
 def test_variable_is_keyed_by_declaring_scope_and_its_name_there():
