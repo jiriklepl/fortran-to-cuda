@@ -1471,12 +1471,13 @@ def _find_whole_field(
         return None
 
     binding = analysis._find_binding(routine.scope, reference.items[0])
-    if binding is None or binding.rank != 1:
+    if binding is None or binding.rank < 1:
         return None
+    subscripts = ",".join("1" * binding.rank)
     return find_known_access(
         analysis,
         routine.scope,
-        Data_Ref(f"{reference.items[0]}(1) % {reference.items[1]}"),
+        Data_Ref(f"{reference.items[0]}({subscripts}) % {reference.items[1]}"),
     )
 
 
@@ -1564,6 +1565,12 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
                 if "element_field" in binding.attributes
                 else {"object": uses.objects[root]}
                 if root in uses.objects
+                else {}
+            ),
+            **(
+                {"object_rank": binding.component_object.rank}
+                if "element_field" in binding.attributes
+                and binding.component_object.rank > 1
                 else {}
             ),
             "exists": sorted(

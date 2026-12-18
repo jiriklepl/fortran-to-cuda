@@ -505,6 +505,11 @@ class _ProcedureScan:
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
             **(
+                {"object_rank": binding.component_object.rank}
+                if element and binding.component_object.rank > 1
+                else {}
+            ),
+            **(
                 {"pointer": True}
                 if is_askable_pointer(owner, self.facts.assigned_pointers)
                 else {}

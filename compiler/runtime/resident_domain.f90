@@ -60,6 +60,7 @@ module fort_resident_domain
   type :: field_mirror
     integer(c_intptr_t) :: first=0
     integer(c_size_t) :: stride=0, count=0, bytes=0
+    integer(c_size_t), allocatable :: extents(:)
     integer(c_int) :: element_type=0
     integer(c_int64_t) :: handle=0
     logical :: written=.false.
@@ -829,14 +830,15 @@ contains
     enddo
   end subroutine
 
-  ! Bind one field of every element of a rank-one array of derived type.
+  ! Bind one field of every element of an array of derived type.
   ! first is the address of the field in the first element, stride the size of
   ! one element in bytes. A field that is a vector has extent values in each
-  ! element and is bound as an array of two axes, the vector's first. The
-  ! values are copied from the structures when the field is first bound and
-  ! stay bound until the next publication, or until the field is bound in
-  ! another way: the handle a caller holds then names nothing (see kept).
-  function bind_field(self, first, stride, count, element_type, writing, origin, extent) result(handle)
+  ! element and is bound with the vector's axis first. An array of rank two or
+  ! more passes its extents. The values are copied from the structures when
+  ! the field is first bound and stay bound until the next publication, or
+  ! until the field is bound in another way: the handle a caller holds then
+  ! names nothing (see kept).
+  function bind_field(self, first, stride, count, element_type, writing, origin, extent, extents) result(handle)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
     integer(c_size_t), intent(in) :: stride, count
@@ -844,10 +846,12 @@ contains
     logical, intent(in) :: writing
     character(*), optional, intent(in) :: origin
     integer(c_size_t), optional, intent(in) :: extent
+    integer(c_size_t), optional, intent(in) :: extents(:)
     integer(c_int64_t) :: handle
     type(field_mirror) :: item
     ! The values of the field in one element, and the bytes of one value.
     integer(c_size_t) :: each, one
+    integer(c_size_t), allocatable :: dims(:)
     ! Memory one binding may set aside while it looks for a block no registration covers.
     integer(c_size_t), parameter :: avoided_limit=1073741824_c_size_t
     integer(c_size_t) :: set_aside
@@ -856,6 +860,19 @@ contains
     each=1
     if (present(extent)) each=extent
     if (count==0 .or. each==0 .or. .not. c_associated(first)) error stop 'invalid or empty resident field'
+    if (present(extents)) then
+      if (size(extents)==0 .or. any(extents==0)) error stop 'invalid or empty resident field'
+      if (product(extents)/=count) error stop 'invalid or empty resident field'
+      if (present(extent)) then
+        dims=[each,extents]
+      else
+        dims=extents
+      endif
+    else if (present(extent)) then
+      dims=[each,count]
+    else
+      dims=[count]
+    endif
     select case(element_type)
     case(FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL32)
       one=4
@@ -871,13 +888,15 @@ contains
       ! Bound in another way than before: see forget_fields.
       if (self%mirrors(i)%stride/=stride .or. self%mirrors(i)%count/=count .or. &
           self%mirrors(i)%element_type/=element_type .or. self%mirrors(i)%bytes/=one*each) cycle
+      if (size(self%mirrors(i)%extents)/=size(dims)) cycle
+      if (any(self%mirrors(i)%extents/=dims)) cycle
       self%mirrors(i)%written=self%mirrors(i)%written .or. writing
       handle=self%mirrors(i)%handle
       return
     enddo
     call forget_fields(self,item%first,stride,count,one*each,origin)
     item%stride=stride; item%count=count; item%element_type=element_type; item%written=writing
-    item%bytes=one*each
+    item%bytes=one*each; item%extents=dims
     if (stride<item%bytes) error stop 'invalid resident field stride'
     set_aside=0
     do
@@ -890,13 +909,8 @@ contains
         allocate(item%doubles(count*each))
       end select
       call copy_field(item,.true.)
-      if (present(extent)) then
-        item%handle=self%register_storage(mirror_address(item),[each,count],[1_c_int64_t,1_c_int64_t], &
-                                          element_type,one,.true.,.false.,origin,binding_probe)
-      else
-        item%handle=self%register_storage(mirror_address(item),[count],[1_c_int64_t],element_type,one, &
-                                          .true.,.false.,origin,binding_probe)
-      endif
+      item%handle=self%register_storage(mirror_address(item),dims,[(1_c_int64_t, i=1,size(dims))], &
+                                        element_type,one,.true.,.false.,origin,binding_probe)
       if (item%handle /= 0) exit
       ! The allocator returned memory that is still registered for an array its
       ! owner has freed. The copy is the domain's own, so it can live anywhere:

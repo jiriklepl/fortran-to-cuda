@@ -149,11 +149,11 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     its extent or its bounds.
 
     That is as the first argument of SIZE without DIM, or of SIZE, LBOUND or
-    UBOUND along its one dimension: ``size(cells)`` or ``ubound(cells, 1)``.
+    UBOUND along one of its dimensions: ``size(cells)`` or ``ubound(cells, 1)``.
     """
     parent = getattr(getattr(reference, "parent", None), "parent", None)
     if not (
-        binding.rank == 1
+        binding.rank >= 1
         and str(binding.dtype).lower().startswith("type")
         and (kind_of(reference) == "Name" or "list" in binding.attributes)
         and kind_of(parent) == "Intrinsic_Function_Reference"
@@ -167,10 +167,14 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     if not arguments or arguments[0] is not reference:
         return False
 
-    return (intrinsic == "size" and len(arguments) == 1) or (
+    if intrinsic == "size" and len(arguments) == 1:
+        return True
+
+    dimension = str(arguments[1]).strip() if len(arguments) == 2 else ""
+    return (
         intrinsic in {"size", "lbound", "ubound"}
-        and len(arguments) == 2
-        and str(arguments[1]) == "1"
+        and dimension.isdigit()
+        and 1 <= int(dimension) <= binding.rank
     )
 
 
@@ -1010,10 +1014,15 @@ class Rewriter:
         if original_array is not None and is_element_count(
             original_array, arguments[0]
         ):
-            # Every element field has the extent of its array of derived type,
-            # along its last axis: a vector field has its own axis ahead of it.
+            # Every element field has the shape of its array of derived type,
+            # after a vector field's own axis.
+            # Prefer a scalar element field when one is present.
             fields = sorted(
-                (name, captures[root].rank)
+                (
+                    "vector_field" in captures[root].attributes,
+                    name,
+                    captures[root].rank,
+                )
                 for root, name in names.items()
                 if getattr(captures[root], "component_object", None) is not None
                 and captures[root].component_object.root == original_array.root
@@ -1024,19 +1033,32 @@ class Rewriter:
                     "SIZE of an array of derived type needs one of its fields in the entry nests"
                 )
 
-            name, rank = fields[0]
+            is_vector, name, field_rank = fields[0]
+            offset = 1 if is_vector else 0
+            if intrinsic == "size" and len(arguments) == 1:
+                if not is_vector:
+                    expression = f"SIZE({name})"
+                elif original_array.rank == 1:
+                    expression = f"SIZE({name},2)"
+                else:
+                    expression = f"(SIZE({name}) / SIZE({name},1))"
+                return parse_alone(F.Intrinsic_Function_Reference, expression)
+
+            axis = offset + int(str(arguments[1]).strip())
             if intrinsic == "size":
                 return parse_alone(
                     F.Intrinsic_Function_Reference,
-                    f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})",
+                    f"SIZE({name})"
+                    if field_rank == 1
+                    else f"SIZE({name},{axis})",
                 )
 
             # The field is given the bounds of its array along that axis.
-            lower = self.interface.lowers[name, rank]
+            lower = self.interface.lowers[name, axis]
             return (
                 F.Name(lower)
                 if intrinsic == "lbound"
-                else _build_last_index(lower, name, rank)
+                else _build_last_index(lower, name, axis)
             )
 
         if (
