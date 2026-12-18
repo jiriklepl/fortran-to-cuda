@@ -1005,6 +1005,86 @@ def test_assignment_to_a_function_reference_is_rejected(
     assert failure.value.location.line == lines.index(statement) + 1
 
 
+def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
+    """
+    Lower an entry that assigns `reference`, a reference to a **Helper**, to
+    each element of `a`, and return its loop.
+
+    The Helpers are `twice(y)`, which returns `2 * y`, and `subtract(x, y)`,
+    which returns `x - y`.
+    """
+    path = write_source_file(
+        tmp_path,
+        dedent(f"""\
+            ! kernel
+            subroutine entry(a, n)
+                real(knd), intent(inout) :: a(:)
+                integer, intent(in) :: n
+                integer :: i
+                do i = 1, n
+                    a(i) = {reference}
+                end do
+            end subroutine entry
+            pure real(knd) function twice(y)
+                real(knd), intent(in) :: y
+                twice = 2 * y
+            end function twice
+            pure real(knd) function subtract(x, y)
+                real(knd), intent(in) :: x, y
+                subtract = x - y
+            end function subtract
+            """),
+    )
+    loop = lower_file(path, "entry").body.statements[0]
+    assert isinstance(loop, Loop)
+    return loop
+
+
+@pytest.mark.parametrize(
+    ("keyword", "positional"),
+    [
+        ("twice(y=a(i))", "twice(a(i))"),
+        ("subtract(y=a(1), x=a(i))", "subtract(a(i), a(1))"),
+        ("subtract(a(i), y=a(1))", "subtract(a(i), a(1))"),
+        # fparser reads a reference with a REAL literal argument as a structure
+        # constructor too, because no subscript can be one.
+        ("subtract(a(i), 1.0_knd)", "subtract(a(i), (1.0_knd))"),
+    ],
+)
+def test_reference_read_as_structure_constructor_lowers_as_positional(
+    tmp_path: Path, keyword: str, positional: str
+) -> None:
+    assert lower_reference_loop(tmp_path, keyword) == lower_reference_loop(
+        tmp_path, positional
+    )
+
+
+def test_structure_constructor_of_derived_type_is_rejected(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "kernels.f90"
+    path.write_text(
+        dedent("""\
+            module example
+            implicit none
+            type point
+                real(8) :: x
+            end type point
+            contains
+            subroutine entry(a)
+                real(8), intent(inout) :: a(:)
+                a(1) = point(x=a(1))
+            end subroutine entry
+            end module example
+            """)
+    )
+    with pytest.raises(
+        CompilationError,
+        match=r"unsupported expression Structure_Constructor: point\(x = a\(1\)\)",
+    ):
+        lower_file(path, "entry")
+
+
 @pytest.mark.parametrize(
     ("action", "message"),
     [("a(1)=missing", "unknown or undeclared"), ("n=0", "cannot write INTENT")],

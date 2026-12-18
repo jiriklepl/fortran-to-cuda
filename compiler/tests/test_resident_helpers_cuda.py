@@ -12,6 +12,10 @@ from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_helpers import COUNTED, VECTORS, WALLS
+from compiler.tests.test_resident_index_reads_cuda import (
+    build_and_run,
+    list_launches,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -122,3 +126,56 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
         )
         == 3
     )
+
+
+# Functions that a loop references with keywords, which fparser reads as
+# structure constructors, one of them in another order than its dummy
+# arguments.
+KEYWORDS = """module k
+implicit none
+contains
+subroutine entry(a, n)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  integer :: i
+  do i = 1, n
+    a(i) = subtract(y=0.25d0, x=twice(y=a(i)))
+  end do
+end subroutine entry
+
+pure real(8) function twice(y)
+  real(8), intent(in) :: y
+  twice = 2 * y
+end function twice
+
+pure real(8) function subtract(x, y)
+  real(8), intent(in) :: x, y
+  subtract = x - y
+end function subtract
+end module k
+"""
+
+KEYWORDS_PROGRAM = """program keywords
+use k
+implicit none
+real(8), allocatable :: a(:)
+integer :: i
+allocate(a(100))
+a = [(0.1d0 * i, i = 1, 100)]
+!$fort enter
+call entry(a, 100)
+!$fort leave
+print '(2es25.17)', sum(a), a(100)
+!$fort close
+end program
+"""
+
+
+def test_functions_referenced_with_keywords_run_on_device_with_host_results(
+    tmp_path,
+):
+    device, native = build_and_run(
+        tmp_path, KEYWORDS, KEYWORDS_PROGRAM, "k::entry"
+    )
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 1

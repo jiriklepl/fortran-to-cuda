@@ -31,6 +31,7 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
     find_part,
     get_result_name,
     kind_of,
@@ -280,7 +281,7 @@ def _walk_variable_names(node: Any) -> Iterator[Base]:
         return
 
     if kind in {
-        "Actual_Arg_Spec",
+        *KEYWORD_ARGUMENTS,
         "Intrinsic_Function_Reference",
         "Nonlabel_Do_Stmt",
     }:

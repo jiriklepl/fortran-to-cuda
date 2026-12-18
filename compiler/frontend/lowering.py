@@ -23,7 +23,6 @@ from compiler.frontend.arguments import (
     MisplacedArgument,
     find_sole_actual,
     match_actuals_to_dummies,
-    read_keyword,
 )
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
@@ -37,6 +36,8 @@ from compiler.frontend.syntax import (
     get_result_name,
     kind_of,
     list_children,
+    read_keyword,
+    read_reference_name,
     require_part,
     run_parser,
     walk_ancestors,
@@ -4371,6 +4372,13 @@ class _Lowerer:
         if kind == "Intrinsic_Function_Reference":
             return self.lower_intrinsic_reference(node, bindings, location)
 
+        # A structure constructor, such as `twice(y=a(i))`, that names a Helper
+        # is a function reference (see `KEYWORD_ARGUMENTS`).
+        if kind == "Structure_Constructor" and self.is_helper_name(
+            read_reference_name(node)
+        ):
+            return self.lower_function_reference(node, location)
+
         # fparser gives each operator its own kind of node, such as
         # `Level_2_Expr` for `a + b` and `Or_Operand` for `a .and. b`.
         # So an operator is found by its items: `-x` has ("-", x), and `a + b`
@@ -4581,12 +4589,16 @@ class _Lowerer:
                 location,
             )
 
-        if (
-            self.find_callee_key(name, self.active_frames[-1].routine)
-            is not None
-        ):
+        if self.is_helper_name(name):
             return self.lower_function_reference(node, location)
         return self.lower_intrinsic_call(node, bindings, location)
+
+    def is_helper_name(self, name: str) -> bool:
+        """Tell whether the routine being lowered can call a Helper `name`."""
+        return (
+            self.find_callee_key(name, self.active_frames[-1].routine)
+            is not None
+        )
 
     def lower_unary_operator(
         self,

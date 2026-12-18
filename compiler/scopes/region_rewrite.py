@@ -19,6 +19,7 @@ from typing import Any, ClassVar, NamedTuple, overload
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
 
+from compiler.frontend.arguments import find_sole_actual
 from compiler.frontend.component_bindings import (
     find_component_access,
     find_source_scope,
@@ -32,7 +33,10 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_alone,
+    read_argument_list,
+    read_designator,
     read_header_prefix,
+    read_reference_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -857,13 +861,40 @@ class Rewriter:
     def _rewrite_helper_reference(
         self, value: Base, owner: Routine
     ) -> object | None:
-        """Rewrite a reference of a helper function to name its copy."""
+        """
+        Rewrite a reference of a helper function to name its Embedded helper,
+        and `ieee_is_nan(x=...)` as `_rewrite_nan_test` does.
+        """
         helper, _ = resolve_helper_actuals(self.analysis, owner, value)
-        return (
-            None
-            if helper is None
-            else self._rewrite_helper_call(value, helper, owner)
+        if helper is None:
+            return self._rewrite_nan_test(value, owner)
+        return self._rewrite_helper_call(value, helper, owner)
+
+    def _rewrite_nan_test(self, value: Base, owner: Routine) -> object | None:
+        """
+        Rewrite `ieee_is_nan(x)` of the module IEEE_ARITHMETIC as
+        `((x) /= (x))`, the comparison that only a NaN fails.
+
+        The module is the intrinsic one, or a source module that stands in for
+        it where the compiler has none.
+        Returns None for a reference of anything else.
+        """
+        argument = find_sole_actual(read_argument_list(value), "x")
+        if read_reference_name(value) != "ieee_is_nan" or argument is None:
+            return None
+
+        found = self.analysis._list_candidates(
+            find_source_scope(self.analysis, value, owner.scope),
+            read_designator(value),
         )
+        if not found or not all(
+            item.removeprefix("$intrinsic::").startswith("ieee_arithmetic::")
+            for item in found
+        ):
+            return None
+
+        operand = str(self.rewrite(argument, owner))
+        return parse_alone(F.Expr, f"(({operand}) /= ({operand}))")
 
     def _rewrite_data_ref(self, value: Base, owner: Routine) -> object:
         """
@@ -1109,28 +1140,9 @@ class Rewriter:
         # What is left may be a reference of an intrinsic function.
         if not captured_array and not own_array:
             name = str(value.items[0]).lower()
-            found = (
-                self.analysis._list_candidates(
-                    find_source_scope(self.analysis, value, owner.scope),
-                    value.items[0],
-                )
-                if name == "ieee_is_nan"
-                and len(list_children(value.items[1])) == 1
-                else ()
-            )
-            if found and all(
-                item.removeprefix("$intrinsic::").startswith(
-                    "ieee_arithmetic::"
-                )
-                for item in found
-            ):
-                # IEEE_IS_NAN of IEEE_ARITHMETIC, the intrinsic module or a
-                # source module that stands in for it where the compiler has
-                # none: the comparison that only a NaN fails.
-                operand = str(
-                    self.rewrite(list_children(value.items[1])[0], owner)
-                )
-                return parse_alone(F.Expr, f"(({operand}) /= ({operand}))")
+            nan_test = self._rewrite_nan_test(value, owner)
+            if nan_test is not None:
+                return nan_test
 
             if is_intrinsic_shadowed(self.analysis, owner, name):
                 raise CompilationError(
@@ -1271,6 +1283,7 @@ class Rewriter:
         "Comment": _keep,
         "End_Do_Stmt": _copy,
         "Actual_Arg_Spec": _rewrite_second_item,
+        "Component_Spec": _rewrite_second_item,
         "Nonlabel_Do_Stmt": _rewrite_second_item,
         "Intrinsic_Function_Reference": _rewrite_intrinsic,
         "Part_Ref": _rewrite_part_ref,

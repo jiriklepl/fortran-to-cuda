@@ -22,20 +22,24 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
     find_part,
     is_declared_pure,
     kind_of,
-    list_children,
+    list_actual_arguments,
+    read_designator,
+    read_keyword_argument,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
+from compiler.scopes.resident_syntax import FUNCTION_NAMES
 
-# The nodes that may call a procedure of the sources.
-_CALLS = frozenset({"Call_Stmt", "Part_Ref", "Function_Reference"})
-
-# Those, with the node that may construct an object or, by its looks, call a
-# function.
-_REFERENCES = _CALLS | {"Structure_Constructor"}
+# The nodes that may call a Routine of the sources.
+# A structure constructor may be a reference with keyword arguments (see
+# `KEYWORD_ARGUMENTS`).
+_CALLS = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
 
 
 def find_helper_of(
@@ -77,7 +81,10 @@ def _is_named_call(node: object) -> bool:
     Tell whether a node is a call or a reference of something that a plain name
     stands for.
     """
-    return kind_of(node) in _CALLS and kind_of(node.items[0]) == "Name"
+    return (
+        kind_of(node) in _CALLS
+        and kind_of(read_designator(node)) in FUNCTION_NAMES
+    )
 
 
 # Statements a PURE procedure may not hold, or that act on storage beyond the
@@ -283,17 +290,10 @@ def resolve_helper_actuals(
     missing argument, and for arguments that cannot be matched to the dummy
     arguments.
     """
-    if kind_of(node) == "Call_Stmt":
-        name, arguments = node.items
-    elif kind_of(node) in _REFERENCES:
-        name, arguments = node.items[:2]
-    else:
+    if not _is_named_call(node):
         return None, ()
 
-    if kind_of(name) != "Name":
-        return None, ()
-
-    helper = find_helper_of(analysis, routine, name)
+    helper = find_helper_of(analysis, routine, read_designator(node))
     if helper is None:
         return None, ()
 
@@ -304,10 +304,10 @@ def resolve_helper_actuals(
     seen: set[str] = set()
 
     positional = 0
-    for value in list_children(arguments):
-        keyword = kind_of(value) == "Actual_Arg_Spec"
-        if keyword:
-            dummy, value = str(value.items[0]).lower(), value.items[1]
+    for value in list_actual_arguments(node):
+        keyword_argument = read_keyword_argument(value)
+        if keyword_argument is not None:
+            dummy, value = keyword_argument.name, keyword_argument.value
         else:
             if seen or positional >= len(helper.arguments):
                 raise CompilationError(
@@ -323,7 +323,7 @@ def resolve_helper_actuals(
             )
 
         actuals[dummy] = value
-        if keyword:
+        if keyword_argument is not None:
             seen.add(dummy)
 
     missing = set(helper.arguments) - set(actuals)
@@ -406,8 +406,14 @@ def is_handed_on(
     goes on as it came, and the helper that is handed it addresses the same
     elements as in the source.
     """
+    # The call holds the argument in its list, after a keyword or without one.
     above = name.parent
-    if kind_of(above) in {"Actual_Arg_Spec_List", "Section_Subscript_List"}:
+    while kind_of(above) in {
+        *KEYWORD_ARGUMENTS,
+        "Actual_Arg_Spec_List",
+        "Component_Spec_List",
+        "Section_Subscript_List",
+    }:
         above = above.parent
 
     if not _is_named_call(above) or above.items[0] is name:
@@ -448,7 +454,7 @@ def collect_helper_closure(
             if id(item) in component_selectors:
                 continue
 
-            if kind_of(item) not in _REFERENCES:
+            if kind_of(item) not in _CALLS:
                 continue
 
             helper, _ = resolve_helper_actuals(analysis, owner, item)
