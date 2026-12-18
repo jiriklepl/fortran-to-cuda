@@ -433,6 +433,33 @@ contains
 end module
 """
 
+# Without IMPLICIT NONE, `x` is a local of `step`, typed implicitly; in `run`
+# it would be the local `x` of `run`.
+IMPLICIT_LOCAL = """module config
+contains
+  subroutine step(v)
+    real, intent(inout) :: v(:)
+    x = 5
+    v(1) = x
+  end subroutine
+  subroutine run(v)
+    real, intent(inout) :: v(:)
+    x = 1.5
+    call step(v)
+    v(2) = x
+  end subroutine
+end module
+"""
+
+IMPLICIT_LOCAL_MAIN = """program main
+  use config, only: run
+  real :: v(2)
+  v = 0
+  call run(v)
+  print '(2f4.1)', v
+end program
+"""
+
 # The declaration of `t` stands in `run` for the local that `t` becomes.
 KIND_USE = """module unrelated
   integer, parameter :: rk = 4
@@ -519,6 +546,12 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
             RUN_V_MAIN,
             "the caller brings rk from unrelated",
             ["1024"],
+        ),
+        (
+            IMPLICIT_LOCAL,
+            IMPLICIT_LOCAL_MAIN,
+            "its local x has no type declaration",
+            ["5.0", "1.5"],
         ),
         (
             KIND_USE,

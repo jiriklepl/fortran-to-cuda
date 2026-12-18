@@ -940,6 +940,8 @@ def _check_names_keep_meaning(
     by a USE statement (see ``resolver.Resolver.find_meaning``).
     Only a USE statement that brings the entity that the callee means leaves
     the name as it is.
+    A local of the callee that implicit typing declares is refused too: where
+    the call stands, it would be a variable of the caller.
     In::
 
         module config
@@ -970,6 +972,14 @@ def _check_names_keep_meaning(
     ]
 
     for name in sorted(callee.free):
+        # A name that no scope of the callee names and that its statements
+        # change is a local that IMPLICIT typing declares.
+        if (
+            name in callee.assigned
+            and resolver.find_meaning(callee.scope.chain, name) is None
+        ):
+            raise Unchanged(f"its local {name} has no type declaration")
+
         found = resolver.find_meaning(around, name)
         if found is None:
             continue
