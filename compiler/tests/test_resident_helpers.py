@@ -1817,24 +1817,27 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
     ] == [("forces::force", "law::stress", "stress_fort_1")]
 
 
-def _write_scaled_module(statements: str, scaled: str, uses: str = "") -> str:
+def _write_scaled_module(statements: str, routines: str, uses: str = "") -> str:
     """
-    Write the module `example`, whose routine `step` runs `statements` for
-    each element of `a` and opens with the USE statements `uses`, followed by
-    `scaled`.
+    Write the module `example`, whose routine `step` opens with the USE
+    statements `uses` and runs `statements` for each element of `a`, followed
+    by `routines`.
     """
     return f"""\
 module example
 implicit none
 contains
 subroutine step(a, n)
-{uses}  real(8), intent(inout) :: a(:)
+{uses}
+  real(8), intent(inout) :: a(:)
   integer, intent(in) :: n
   integer :: i
   do i = 1, n
-{statements}  end do
+{statements}
+  end do
 end subroutine
-{scaled}end module
+{routines}
+end module
 """
 
 
@@ -1890,14 +1893,21 @@ end function
         pytest.param("  integer, save :: calls = 0\n", id="save_attribute"),
         pytest.param("  integer :: calls = 0\n", id="initialized"),
         pytest.param(
-            "  integer :: calls\n  save :: calls\n  data calls /0/\n",
+            """\
+  integer :: calls
+  save :: calls
+  data calls /0/
+""",
             id="save_and_data_statements",
         ),
     ],
 )
 def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
     text = _write_scaled_module(
-        "    a(i) = scaled(a(i))\n    a(i) = scaled(a(i), 2.0d0)\n",
+        """\
+    a(i) = scaled(a(i))
+    a(i) = scaled(a(i), 2.0d0)
+""",
         SAVED_COUNTER.replace("  integer, save :: calls = 0\n", kept),
     )
     prepared, records = prepare_helpers(text, ["example::step"])
@@ -1914,8 +1924,9 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
         ]
 
 
-# A function with a second entry, which its body reaches without `factor`.
-ENTERED = """\
+# A function with an ENTRY statement, `doubled`, which its body reaches without
+# `factor`.
+ENTRY_SCALED = """\
 function scaled(x, factor) result(r)
   real(8), intent(in) :: x
   real(8), intent(in), optional :: factor
@@ -1931,7 +1942,7 @@ end function
 
 
 def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
-    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTERED)
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
         "example::scaled has an ENTRY statement",
@@ -2274,7 +2285,7 @@ end module
 
 # `step` in another source, whose call of the generic name chooses the routine
 # for an INTEGER.
-STRETCHED = """\
+STRETCHING_CALLER = """\
 module example
 use stretching, only: stretch
 implicit none
@@ -2294,7 +2305,7 @@ end module
 
 
 def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
-    texts = {"stretching": STRETCHING, "example": STRETCHED}
+    texts = {"stretching": STRETCHING, "example": STRETCHING_CALLER}
     prepared, records = prepare_helpers_across(texts, ["example::step"])
     assert [record.get("reason") for _source, record in records] == [
         "stretch is a generic name of stretching, which may mean another "
@@ -2342,7 +2353,7 @@ def test_record_names_generic_that_caller_brings():
         pytest.param("  use omp_lib\n", id="intrinsic_module_of_openmp"),
     ],
 )
-def test_caller_using_unseen_module_whole_gets_no_pruned_copy(uses):
+def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
     # The module may bring a routine `scaled` of its own.
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", PLAIN_SCALED, uses)
     _prepared, records = prepare_helpers(text, ["example::step"])
