@@ -16,9 +16,9 @@ import pytest
 from compiler.resident.yields import compute_yield
 from compiler.tests.resident_application_support import find_fortran_compiler
 from scripts.check_elmm import (
+    CANNOT_COMPARE,
     OTHER_ENTRIES,
     SAME,
-    SETUP_FAILURE,
     WORSE,
     SetupError,
     Side,
@@ -27,7 +27,8 @@ from scripts.check_elmm import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECK_SCRIPT = ROOT / "scripts" / "check_elmm.py"
+# The command, relative to a repository.
+CHECK_SCRIPT = Path("scripts/check_elmm.py")
 CDU = "benchmarks/cdu/cdu.toml"
 
 # The tests that prepare run the compiler's preprocessing.
@@ -231,7 +232,7 @@ class Repository:
     def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         """Run the command in the repository with `arguments`."""
         return subprocess.run(
-            [sys.executable, str(CHECK_SCRIPT), *arguments],
+            [sys.executable, str(self.folder / CHECK_SCRIPT), *arguments],
             cwd=self.folder,
             capture_output=True,
             text=True,
@@ -241,7 +242,10 @@ class Repository:
 
 
 def make_repository(folder: Path) -> Repository:
-    """Make a repository whose one commit holds the compiler and benchmarks."""
+    """
+    Make a repository whose one commit holds the compiler, the benchmarks and
+    the command.
+    """
     subprocess.run(
         ["git", "init", "-q", "-b", "main", str(folder)],
         check=True,
@@ -261,6 +265,8 @@ def make_repository(folder: Path) -> Repository:
         shutil.copytree(
             ROOT / "benchmarks" / benchmark, folder / "benchmarks" / benchmark
         )
+    (folder / CHECK_SCRIPT).parent.mkdir()
+    shutil.copy(ROOT / CHECK_SCRIPT, folder / CHECK_SCRIPT)
     repository.commit("base")
     return repository
 
@@ -276,13 +282,20 @@ def test_commit_with_itself_exits_0_and_working_folder_stays(
 ):
     commit = repository.run_git("rev-parse", "HEAD")
 
-    # A change that is not committed, which would cost a nest its parallel
-    # loop, does not count.
+    # Changes that are not committed do not count: one that would cost a nest
+    # its parallel loop, and one to the compiler's comparison.
     repository.replace(
         "benchmarks/cdu/src/cdu.f90",
         "          arr(i,j,k) = val\n",
         "          arr(i,j,k) = val + 0 * arr(i-1,j,k)\n",
     )
+    with (repository.folder / "compiler/resident/yields.py").open("a") as file:
+        file.write(
+            "\n\n_compare = compare\n\n\n"
+            "def compare(*arguments):\n"
+            "    worse, better = _compare(*arguments)\n"
+            '    return [*worse, "uncommitted"], better\n'
+        )
     (repository.folder / "notes.txt").write_text("not added\n")
     status = repository.run_git("status", "--porcelain")
 
@@ -357,12 +370,18 @@ def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
         str(report),
     )
 
-    assert result.returncode == SETUP_FAILURE, result.stdout + result.stderr
+    assert result.returncode == CANNOT_COMPARE, result.stdout + result.stderr
     assert result.stderr.startswith(
         f"check_elmm: the preparation of base {base} ({base}) failed with "
         f"exit status 5; its report is in {report / 'base'}"
     )
     assert not (report / "head" / "preparation").exists()
+
+
+def make_empty_folder(folder: Path) -> Path:
+    """Make an empty folder, which is no git checkout."""
+    folder.mkdir()
+    return folder
 
 
 def make_other_checkout(folder: Path) -> Path:
@@ -396,7 +415,7 @@ def make_other_checkout(folder: Path) -> Path:
     [
         (None, "Missing --input PoisFFT=PATH, the path of a checkout of "),
         (
-            lambda folder: folder.mkdir() or folder,
+            make_empty_folder,
             "Input PoisFFT must be a git checkout",
         ),
         (make_other_checkout, "Input PoisFFT must be based on "),
@@ -417,7 +436,7 @@ def test_wrong_input_exits_3_before_preparing(
         "--base", "main", "--report", str(report), *inputs
     )
 
-    assert result.returncode == SETUP_FAILURE, result.stdout + result.stderr
+    assert result.returncode == CANNOT_COMPARE, result.stdout + result.stderr
     assert result.stderr.startswith(f"check_elmm: {message}")
     assert not (report / "base" / "preparation").exists()
 
@@ -425,12 +444,12 @@ def test_wrong_input_exits_3_before_preparing(
 def test_wrong_command_line_exits_3(repository):
     result = repository.run_check("--variant", "dp")
 
-    assert result.returncode == SETUP_FAILURE
+    assert result.returncode == CANNOT_COMPARE
     assert "--base" in result.stderr
 
 
 def test_unknown_base_exits_3(repository):
     result = repository.run_check("--base", "no-such-branch")
 
-    assert result.returncode == SETUP_FAILURE
+    assert result.returncode == CANNOT_COMPARE
     assert "this repository has no commit `no-such-branch`" in result.stderr

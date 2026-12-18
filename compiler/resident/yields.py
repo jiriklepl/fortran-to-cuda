@@ -330,15 +330,15 @@ def count_entry_keys(
 
 
 def compare_entries(
-    before: Iterable[Mapping[str, Any]], found: Iterable[Mapping[str, Any]]
+    before: Counter[EntryKey], found: Counter[EntryKey]
 ) -> EntryChanges:
     """
-    Compare the **Entries** of the packages ``found`` with those ``before``.
+    Compare the **Entries** ``found`` with those ``before``, each counted by
+    its key (see ``count_entry_keys``).
 
     An **Entry** that ``found`` has twice and ``before`` once is added once.
     """
-    now, earlier = count_entry_keys(found), count_entry_keys(before)
     return EntryChanges(
-        added=sorted((now - earlier).elements()),
-        removed=sorted((earlier - now).elements()),
+        added=sorted((found - before).elements()),
+        removed=sorted((before - found).elements()),
     )

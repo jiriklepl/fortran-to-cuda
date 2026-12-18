@@ -41,6 +41,8 @@ It exits with:
   preparation that failed or is incomplete, saying which.
 """
 
+from __future__ import annotations
+
 import argparse
 import io
 import json
@@ -51,27 +53,13 @@ import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-# The compiler beside this script reads the description and compares.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from compiler.resident.application import (  # noqa: E402
-    HOST_ACCESSES,
-    RESIDENT,
-    check_inputs,
-    load,
-)
-from compiler.resident.project import PACKAGES, PREPARED  # noqa: E402
-from compiler.resident.yields import (  # noqa: E402
-    EntryKey,
-    Yield,
-    collect_reasons,
-    collect_statements,
-    compare,
-    compare_entries,
-    count_entry_keys,
-)
+# HEAD's compiler reads the description and compares, from HEAD's export, so
+# that uncommitted changes do not count (see `use_compiler_of`).
+# The functions that need it import it where they run.
+if TYPE_CHECKING:
+    from compiler.resident.yields import EntryKey, Yield
 
 DESCRIPTION = Path("benchmarks/elmm/master.toml")
 VARIANT = "dp"
@@ -80,7 +68,7 @@ VARIANT = "dp"
 SAME = 0
 WORSE = 1
 OTHER_ENTRIES = 2
-SETUP_FAILURE = 3
+CANNOT_COMPARE = 3
 
 # The lines of a failed preparation's log that the message repeats.
 LOG_TAIL = 20
@@ -124,15 +112,13 @@ class Preparation(NamedTuple):
 
     yields: Yield
 
-    # The parsed `packages.json`.
-    packages: list[dict[str, Any]]
-
+    # The **Entries** of its `packages.json`, by key.
     entries: Counter[EntryKey]
 
-    # Why **Nests** stay on the host, by procedure (see `collect_reasons`).
+    # Why **Nests** stay on the host, by routine name (see `collect_reasons`).
     reasons: dict[str, list[str]]
 
-    # The **Host accesses**, by procedure (see `collect_statements`).
+    # The **Host accesses**, by routine name (see `collect_statements`).
     statements: dict[str, list[str]]
 
 
@@ -169,7 +155,7 @@ def resolve_revision(root: Path, revision: str) -> str:
     except SetupError:
         raise SetupError(
             f"this repository has no commit `{revision}`; "
-            "fetch it first, such as with `git fetch origin main`"
+            "fetch it from the remote that has it first"
         ) from None
     return commit.strip()
 
@@ -222,6 +208,15 @@ def read_inputs(items: Sequence[str]) -> dict[str, Path]:
     return given
 
 
+def use_compiler_of(side: Side) -> None:
+    """
+    Make the compiler of the side's export the one that this process imports.
+
+    Only committed files count, as in the pre-push hook.
+    """
+    sys.path.insert(0, str(side.export))
+
+
 def check_description(
     side: Side, description: Path, variant: str, given: Mapping[str, Path]
 ) -> dict[str, Path]:
@@ -230,6 +225,8 @@ def check_description(
 
     Returns the resolved path of each input.
     """
+    from compiler.resident.application import check_inputs, load
+
     try:
         application = load(side.export / description)
     except (OSError, ValueError) as error:
@@ -311,6 +308,14 @@ def read_json(path: Path) -> Any:
 
 def read_preparation(side: Side) -> Preparation:
     """Read what the side prepared, from the records in its folder."""
+    from compiler.resident.application import HOST_ACCESSES, RESIDENT
+    from compiler.resident.project import PACKAGES, PREPARED
+    from compiler.resident.yields import (
+        collect_reasons,
+        collect_statements,
+        count_entry_keys,
+    )
+
     folder = side.preparation
     try:
         record = read_json(folder / PREPARED)
@@ -325,7 +330,6 @@ def read_preparation(side: Side) -> Preparation:
         audit = read_json(folder / HOST_ACCESSES)
         return Preparation(
             record["yields"],
-            packages,
             count_entry_keys(packages),
             collect_reasons(selection),
             collect_statements(audit),
@@ -364,13 +368,15 @@ def compare_preparations(
     Print how the preparation `found` of `head` differs from `before`, that of
     `base`; return the exit status.
     """
+    from compiler.resident.yields import compare, compare_entries
+
     print_totals(base, before.entries)
     print_totals(head, found.entries)
 
     worse, better = compare(
         before.yields, found.yields, found.reasons, found.statements
     )
-    added, removed = compare_entries(before.packages, found.packages)
+    added, removed = compare_entries(before.entries, found.entries)
 
     print_lines(f"Better than {base}", better)
     print_lines(f"Worse than {base}", worse)
@@ -422,10 +428,10 @@ def check(arguments: argparse.Namespace) -> int:
     print(f"Report: {report}", flush=True)
     base = Side(f"base {arguments.base}", base_commit, report / "base")
     head = Side("HEAD", head_commit, report / "head")
-    for side in (base, head):
-        export_revision(root, side)
-
+    export_revision(root, head)
+    use_compiler_of(head)
     inputs = check_description(head, description, arguments.variant, given)
+    export_revision(root, base)
 
     # One after the other: the machine may be shared.
     for side in (base, head):
@@ -441,7 +447,15 @@ def check(arguments: argparse.Namespace) -> int:
     return compare_sides(base, head)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def count_jobs(text: str) -> int:
+    """Read `--jobs`: a count of one or more."""
+    jobs = int(text)
+    if jobs < 1:
+        raise ValueError(text)
+    return jobs
+
+
+def main() -> int:
     """Run the comparison that the command line asks for."""
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -468,7 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--jobs",
-        type=int,
+        type=count_jobs,
         default=2,
         help="entries compiled at a time in each preparation; 2 by default",
     )
@@ -483,16 +497,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="a new folder for the report; a new temporary one by default",
     )
     try:
-        arguments = parser.parse_args(argv)
+        arguments = parser.parse_args()
     except SystemExit as stop:
         # A wrong command line, or --help.
-        return SETUP_FAILURE if stop.code else SAME
+        return CANNOT_COMPARE if stop.code else SAME
 
     try:
         return check(arguments)
     except SetupError as error:
         print(f"check_elmm: {error}", file=sys.stderr)
-        return SETUP_FAILURE
+        return CANNOT_COMPARE
 
 
 if __name__ == "__main__":

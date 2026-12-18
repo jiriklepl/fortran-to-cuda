@@ -14,6 +14,7 @@ from compiler.resident.yields import (
     compare,
     compare_entries,
     compute_yield,
+    count_entry_keys,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
@@ -193,7 +194,9 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
         },
         {"entries": [make_entry("m::step", (10, 20), directory="/other")]},
     ]
-    assert compare_entries(before, elsewhere) == ([], [])
+    assert compare_entries(
+        count_entry_keys(before), count_entry_keys(elsewhere)
+    ) == ([], [])
 
     # As many nests in the routine as before, in other entries.
     split = [
@@ -205,7 +208,9 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
             ]
         }
     ]
-    assert compare_entries(before, split) == (
+    assert compare_entries(
+        count_entry_keys(before), count_entry_keys(split)
+    ) == (
         [EntryKey("m::walls", ((5, 8),)), EntryKey("m::walls", ((9, 12),))],
         [EntryKey("m::walls", ((5, 8), (9, 12)))],
     )
@@ -219,11 +224,11 @@ def test_entry_that_appears_more_often_is_added():
     once = [{"entries": [make_entry("m::step", (10, 20))]}]
     twice = [{"entries": [make_entry("m::step", (10, 20))] * 2}]
 
-    assert compare_entries(once, twice) == (
+    assert compare_entries(count_entry_keys(once), count_entry_keys(twice)) == (
         [EntryKey("m::step", ((10, 20),))],
         [],
     )
-    assert compare_entries(twice, once) == (
+    assert compare_entries(count_entry_keys(twice), count_entry_keys(once)) == (
         [],
         [EntryKey("m::step", ((10, 20),))],
     )
