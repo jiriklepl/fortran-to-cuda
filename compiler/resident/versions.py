@@ -11,7 +11,10 @@ own that shares nothing with the original:
 - the routine has no ENTRY statement, which the copy would define a second
   time;
 - it keeps no values between calls, which the original and the copy would
-  keep apart.
+  keep apart;
+- a function whose result goes by the function's name names itself as no
+  keyword: the copy names itself wherever the function does (see
+  ``rename_in_copy``).
 
 And the call calls the routine only where its name means the routine there,
 as the resolver finds it (see ``resolver.Resolver.find_meaning``): the
@@ -22,20 +25,26 @@ their own, nor bring another routine of the name by a USE statement.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
+    get_routine_name,
+    has_result_clause,
     kind_of,
     list_children,
     read_assignment_target,
     read_reference_name,
 )
+from compiler.resident.editing import Code, rename_in_lines
+from compiler.resident.names import Unchanged
 from compiler.resident.procedures import (
     Procedure,
     read_declarations,
+    read_heading,
     read_routine_name,
 )
 
@@ -60,6 +69,60 @@ def find_reason_against_copy(routine: Procedure) -> str | None:
     if _keeps_values(routine.node):
         return f"{routine.qualified} keeps values between calls"
     return None
+
+
+def rename_in_copy(
+    copy: Sequence[str], routine: Procedure, name: str
+) -> list[str]:
+    """
+    Write the lines of a copy of a routine with the copy's name ``name``
+    where the routine names itself.
+
+    ``copy`` holds the copy's header, which names the copy already, then its
+    other lines.
+    An END statement that names the routine names the copy, and the result of
+    a function that goes by the function's name goes by the copy's, where a
+    line names it outside its comment and its character constants:
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f
+          f = 2 * x
+        end function f
+
+    becomes, for the function ``f``,
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f_fort_1
+          f_fort_1 = 2 * x
+        end function f_fort_1
+
+    Raises ``Unchanged`` where the function names itself as a keyword, as in
+    ``keep(f=f)``: the copy would name a keyword that ``keep`` does not take.
+    """
+    header = read_heading(routine.node)
+    original = get_routine_name(header)
+    ending = re.sub(
+        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
+        + re.escape(original)
+        + r"\b",
+        lambda found: found.group(1) + name,
+        copy[-1],
+    )
+    renamed = [*copy[:-1], ending]
+    if kind_of(header) != "Function_Stmt" or has_result_clause(header):
+        return renamed
+
+    renamed = [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
+
+    # No source has the copy's name: it stands where the function names
+    # itself, and before ``=`` in a list it is a keyword.
+    # Character constants and the ``&`` of continued lines are blanked.
+    code = Code(renamed[1:]).masked.replace("&", " ")
+    if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
+        raise Unchanged(f"{routine.qualified} names itself as a keyword")
+    return renamed
 
 
 def find_reason_in_caller(

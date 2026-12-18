@@ -151,7 +151,6 @@ from compiler.resident.procedures import (
     read_entity_name,
     read_heading,
     read_line_span,
-    rename_in_copy,
 )
 
 from .associations import write_out_association
@@ -169,7 +168,11 @@ from .names import (
     list_subscripts,
 )
 from .specialize import Decider, Folder
-from .versions import find_reason_against_copy, find_reason_in_caller
+from .versions import (
+    find_reason_against_copy,
+    find_reason_in_caller,
+    rename_in_copy,
+)
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
@@ -304,6 +307,8 @@ def _copy(
     Returns None where that is not exact: the header is not found on its
     lines, or the statements name an absent dummy once the branches are
     folded.
+    Raises ``Unchanged`` where the function names itself as a keyword (see
+    ``versions.rename_in_copy``).
     """
     _first, last = read_line_span(scope.node)
     heading = read_heading(scope.node)
@@ -414,7 +419,7 @@ def _copy(
         )
         rest = [*lines[covered : start - 1], *folded, *lines[stop:last]]
 
-    output = rename_in_copy([*output, *rest], scope.node, name)
+    output = rename_in_copy([*output, *rest], scope, name)
 
     used = compile_name_pattern(sorted(absent))
     if any(used.search(read_code(line)) for line in output[1:]):

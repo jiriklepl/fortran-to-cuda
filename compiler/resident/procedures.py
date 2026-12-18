@@ -21,7 +21,6 @@ from compiler.frontend.syntax import (
     find_part,
     get_result_name,
     get_routine_name,
-    has_result_clause,
     kind_of,
     list_actual_arguments,
     list_children,
@@ -40,7 +39,6 @@ from compiler.resident.editing import (
     find_closing_parenthesis,
     find_top_level_parts,
     make_margin,
-    rename_in_lines,
     wrap_statement,
 )
 
@@ -968,47 +966,6 @@ class Rewrite:
         return "".join(
             apply_edits(self.lines, self.edits, ties_by_text=ties_by_text)
         )
-
-
-def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
-    """
-    Write the lines of a copy of a routine with the copy's name ``name``
-    where the routine names itself.
-
-    ``copy`` holds the copy's header, which names the copy already, then its
-    other lines.
-    An END statement that names the routine names the copy, and the result of
-    a function that goes by the function's name goes by the copy's, where a
-    line names it outside its comment and its character constants:
-
-        function f_fort_1(x)
-          real(8), intent(in) :: x
-          real(8) :: f
-          f = 2 * x
-        end function f
-
-    becomes, for the function ``f``,
-
-        function f_fort_1(x)
-          real(8), intent(in) :: x
-          real(8) :: f_fort_1
-          f_fort_1 = 2 * x
-        end function f_fort_1
-    """
-    header = read_heading(routine)
-    original = get_routine_name(header)
-    ending = re.sub(
-        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
-        + re.escape(original)
-        + r"\b",
-        lambda found: found.group(1) + name,
-        copy[-1],
-    )
-    renamed = [*copy[:-1], ending]
-    if kind_of(header) != "Function_Stmt" or has_result_clause(header):
-        return renamed
-
-    return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
 
 
 # The nodes that may call a routine: a CALL statement, and the references with

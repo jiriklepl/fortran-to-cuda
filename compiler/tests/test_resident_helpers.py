@@ -2028,3 +2028,67 @@ def test_call_of_name_caller_gives_another_meaning_stays(tmp_path, text, main):
         assert _run_with_main(
             tmp_path / directory, [OTHER_SCALED, built], main
         ) == ["-1.0", "-1.0", "-1.0"]
+
+
+# A function that hands its result to a function whose dummy has its name.
+KEYWORD_SCALED = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  scaled = keep(scaled=scaled)
+  if (present(factor)) scaled = scaled * factor
+end function
+real(8) function keep(scaled)
+  real(8), intent(in) :: scaled
+  keep = 3 * scaled
+end function
+"""
+
+# A function that tests a module variable against a character constant that
+# holds its name.
+NAMED_IN_CONSTANT = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  if (mode == 'scaled') scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled names itself as a keyword"
+    ]
+
+    # A copy would rename the keyword, which `keep` does not take.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "3.0",
+            "3.0",
+            "3.0",
+        ]
+
+
+def test_pruned_copy_keeps_its_name_in_character_constant(tmp_path):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT
+    ).replace(
+        "implicit none\n",
+        "implicit none\ncharacter(len=6) :: mode = 'scaled'\n",
+        1,
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+    assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "2.0",
+            "2.0",
+            "2.0",
+        ]

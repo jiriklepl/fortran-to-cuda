@@ -163,11 +163,11 @@ from compiler.resident.procedures import (
     read_heading,
     read_line_span,
     read_routine_name,
-    rename_in_copy,
 )
 from compiler.resident.versions import (
     find_reason_against_copy,
     find_reason_in_caller,
+    rename_in_copy,
 )
 
 # The attributes that keep a dummy argument from standing for an element: the
@@ -1063,15 +1063,7 @@ def write_element_version(
             *lines[stop:routine_last],
         ]
 
-    version = rename_in_copy([*output, *rest], node, name)
-
-    # No source has the version's name: it stands where the routine names
-    # itself, and before ``=`` in a list it is a keyword.
-    if re.search(
-        rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])",
-        _read_plain_code(Code(version[1:])),
-    ):
-        raise Unchanged(f"{callee.qualified} names itself as a keyword")
+    version = rename_in_copy([*output, *rest], callee, name)
 
     # A word that the code has as no name, ``then`` or ``do``, may be the
     # dummy's name all the same: the version writes an element there.
