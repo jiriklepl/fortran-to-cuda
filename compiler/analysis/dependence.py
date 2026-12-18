@@ -2358,13 +2358,6 @@ def _find_promise(
     )
 
 
-# One call of an inlined-through chain, as the location of the statements that
-# the call brought keeps it: the caller, the path and line of the call, and the
-# callee.
-# For example ``CDU at cdu.f90:128 -> CDUadv``.
-_INLINED_CALL = re.compile(r" at (?P<path>.+):(?P<line>\d+) -> ")
-
-
 def _find_line_in(location: SourceLocation, path: str) -> int:
     """
     Find the line of the source at ``path`` that a statement stands for.
@@ -2373,16 +2366,12 @@ def _find_line_in(location: SourceLocation, path: str) -> int:
     inlined. Returns 0 where that line is in another source.
     """
     outermost_call = location.get_outermost_call()
-    if outermost_call is None:
-        file_line = location.file_line
-        return file_line.line if file_line.path == path else 0
-
-    call = _INLINED_CALL.search(outermost_call)
-    return (
-        int(call.group("line"))
-        if call is not None and call.group("path") == path
-        else 0
+    file_line = (
+        location.file_line
+        if outermost_call is None
+        else outermost_call.call_file_line
     )
+    return file_line.line if file_line.path == path else 0
 
 
 def _note_promise(region: ParallelRegion, loop: Loop) -> ParallelRegion:

@@ -6,7 +6,12 @@ from textwrap import dedent
 import pytest
 
 from compiler.frontend import lower_file
-from compiler.ir import CompilationError, FileLine, SourceLocation
+from compiler.ir import (
+    CompilationError,
+    FileLine,
+    InlinedCall,
+    SourceLocation,
+)
 
 
 def write_nested_calls(path: Path, depth: int) -> None:
@@ -90,8 +95,11 @@ def test_calls_nested_9_deep_are_rejected_at_the_last_call(
     assert failure.value.location == SourceLocation(
         FileLine(str(path), find_line(path, "call helper_9(a)")),
         tuple(
-            f"{caller} at {path}:{find_line(path, f'call {callee}(a)')}"
-            f" -> {callee}"
+            InlinedCall(
+                caller,
+                FileLine(str(path), find_line(path, f"call {callee}(a)")),
+                callee,
+            )
             for caller, callee in zip(callers, callees, strict=True)
         ),
     )

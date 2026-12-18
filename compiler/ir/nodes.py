@@ -33,27 +33,43 @@ class FileLine:
 
 
 @dataclass(frozen=True)
+class InlinedCall:
+    """
+    One call of an inlined-through chain.
+
+    For example ``CDU at cdu.f90:128 -> CDUadv``: caller ``CDU``, callee
+    ``CDUadv``.
+    """
+
+    caller: str
+    call_file_line: FileLine
+    callee: str
+
+    def __str__(self) -> str:
+        call = self.call_file_line
+        return f"{self.caller} at {call.path}:{call.line} -> {self.callee}"
+
+
+@dataclass(frozen=True)
 class SourceLocation:
     file_line: FileLine
 
-    # The inlined-through chain of the line, the outermost call first, such as
-    # ``("CDU at cdu.f90:128 -> CDUadv",)``.
+    # The inlined-through chain of the line, the outermost call first.
     # Empty for a line of the entry itself.
-    inlined_through_chain: tuple[str, ...]
+    inlined_through_chain: tuple[InlinedCall, ...]
 
     def __str__(self) -> str:
         origin = f"{self.file_line.path}:{self.file_line.line}"
-        return origin + (
-            f" (inlined through {' -> '.join(self.inlined_through_chain)})"
-            if self.inlined_through_chain
-            else ""
-        )
+        if not self.inlined_through_chain:
+            return origin
 
-    def get_outermost_call(self) -> str | None:
+        calls = " -> ".join(str(call) for call in self.inlined_through_chain)
+        return f"{origin} (inlined through {calls})"
+
+    def get_outermost_call(self) -> InlinedCall | None:
         """
         Get the first call of the inlined-through chain.
 
-        For example ``CDU at cdu.f90:128 -> CDUadv``.
         None for a line of the entry itself.
         """
         if not self.inlined_through_chain:

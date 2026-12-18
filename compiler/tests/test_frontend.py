@@ -14,7 +14,9 @@ from compiler.ir import (
     Assignment,
     Binary,
     CompilationError,
+    FileLine,
     If,
+    InlinedCall,
     Literal,
     Loop,
     Reference,
@@ -152,8 +154,9 @@ end subroutine entry""",
     assert isinstance(first_t.value, Binary)
     assert isinstance(first_t.value.left, ArrayAccess)
     assert first_t.value.left.symbol is first_out.target.symbol
-    assert "entry at" in first_t.location.inlined_through_chain[0]
-    assert "helper" in first_t.location.inlined_through_chain[0]
+    (first_call,) = first_t.location.inlined_through_chain
+    assert first_call.caller == "entry"
+    assert first_call.callee == "helper"
     assert (
         first_t.location.inlined_through_chain
         != second_t.location.inlined_through_chain
@@ -1150,7 +1153,9 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
     assert location.file_line.path == str(path)
     assert location.file_line.line == source.index(statement) + 1
     assert location.inlined_through_chain == (
-        f"entry at {path}:{source.index(call) + 1} -> helper",
+        InlinedCall(
+            "entry", FileLine(str(path), source.index(call) + 1), "helper"
+        ),
     )
 
 
