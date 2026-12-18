@@ -2220,20 +2220,30 @@ _TYPE_NAME = re.compile(r"(?i)\btype\s*\(\s*(\w+)\s*\)")
 def _collect_gathered_fields(
     reads: Mapping[str, _Read], names: Names
 ) -> list[str]:
-    """
-    Collect gathered fields as ``list_type%field`` matching ``resource["of"]``.
-    """
+    """Identify a field by its list type in the module defining that type."""
     fields: set[str] = set()
     for read in reads.values():
-        list_decl = names.find_component(
+        located = names.locate_component(
             [read.lists.table, read.lists.component]
         )
-        if list_decl is None:
-            continue
+        assert located is not None
+        matched = _TYPE_NAME.search(located.declaration.dtype)
+        assert matched is not None
+        name = matched.group(1).lower()
+        declared = (
+            names.resolver.find_within(located.module, name, type_name=True)
+            if located.module
+            else names.resolver.find_declared(names.chain, name, type_name=True)
+        )
+        if isinstance(declared, Declared):
+            name = declared.name
+            module = (
+                declared.module or names.modules.read_declaring(declared).module
+            )
+        else:
+            module = located.module
 
-        matched = _TYPE_NAME.search(list_decl.dtype)
-        if matched is not None:
-            fields.add(f"{matched.group(1).lower()}%{read.field}")
+        fields.add(f"{module or ''}::{name}%{read.field}")
     return sorted(fields)
 
 

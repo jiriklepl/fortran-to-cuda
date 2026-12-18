@@ -1159,6 +1159,47 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
     assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
 
 
+@pytest.mark.parametrize("renamed", [False, True])
+def test_device_writer_matches_the_declared_list_type(tmp_path, renamed):
+    declaration = (
+        "use walls, only: sample => stencil_point"
+        if renamed
+        else dedent("""\
+            type stencil_point
+              real(8) :: coef
+            end type
+            """)
+    )
+    writer = dedent("""\
+        module other
+        {declaration}
+        contains
+        subroutine change(values)
+          type({type_name}), intent(inout), contiguous :: values(:)
+          integer :: j
+          do j = 1, size(values)
+            values(j)%coef = 2.0d0
+          end do
+        end subroutine
+        end module
+        """).format(
+        declaration=declaration,
+        type_name="sample" if renamed else "stencil_point",
+    )
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS + writer)
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("walls::interpolate", "other::change"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] == (not renamed)
+    assert prepared["selection"]["entries"] >= 1
+
+
 def test_host_writes_to_gathered_table_without_bound_field_emit_access(
     tmp_path,
 ):

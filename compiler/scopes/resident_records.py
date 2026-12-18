@@ -43,6 +43,9 @@ class ResourceRecord(BindingRecord):
     # statement runs.
     conditional: NotRequired[bool]
 
+    # The field under the type's defining name, even after a USE rename.
+    field_origin: NotRequired[str]
+
 
 class Structure(TypedDict):
     """

@@ -60,7 +60,11 @@ from compiler.resident.storage import (
     lend_storage,
     make_arrays_addressable,
 )
-from compiler.resident.switches import find_switch_branches, write_switch
+from compiler.resident.switches import (
+    SwitchBranches,
+    find_switch_branches,
+    write_switch,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -1009,6 +1013,21 @@ def _settle_array_statements(
     return package
 
 
+class _GatherSwitch(NamedTuple):
+    """The decision on a gather and where each alternative stands."""
+
+    record: dict[str, Any]
+    branches: SwitchBranches
+
+    def find_idle_span(self) -> tuple[int, int]:
+        """Return the lines of the branch that will not run."""
+        return (
+            self.branches.original
+            if self.record["compiled"]
+            else self.branches.rewritten
+        )
+
+
 def _settle_gathers(
     package: dict[str, Any],
     gathered: Iterable[dict[str, Any]],
@@ -1027,14 +1046,13 @@ def _settle_gathers(
     Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
     it is not.
     """
-    records = list(gathered)
-    branch_map: dict[int, Any] = {}
-    for record in records:
+    switches: list[_GatherSwitch] = []
+    for record in gathered:
         routine = record["procedure"]
         branches = find_switch_branches(
             sources.texts[record["source"]], record["tag"]
         )
-        branch_map[id(record)] = branches
+        switches.append(_GatherSwitch(record, branches))
         failed = [
             item
             for key in ("rejected", "descended")
@@ -1054,7 +1072,8 @@ def _settle_gathers(
                 )
             )
 
-    changed = True
+    # Turning a switch off can expose another writer in the original nest.
+    changed = bool(switches)
     while changed:
         changed = False
         written_fields: set[str] = set()
@@ -1063,25 +1082,33 @@ def _settle_gathers(
             if any(
                 _stands_in(
                     entry_nests,
-                    record["procedure"],
-                    branch_map[id(record)].original
-                    if record["compiled"]
-                    else branch_map[id(record)].rewritten,
+                    switch.record["procedure"],
+                    switch.find_idle_span(),
                 )
-                for record in records
+                for switch in switches
             ):
                 continue
 
             written = set(entry_nests["written_resources"])
             for resource in entry_nests["resources"]:
                 if resource["resource"] in written and "of" in resource:
-                    written_fields.add(resource["of"])
+                    written_fields.add(
+                        resource.get("field_origin", resource["of"])
+                    )
 
-        for record in records:
+        for switch in switches:
+            record = switch.record
             if not record["compiled"]:
                 continue
 
-            overlap = sorted(set(record.get("fields", ())) & written_fields)
+            overlap = sorted(
+                {
+                    field.split("::")[-1]
+                    for field in record["fields"]
+                    if field in written_fields
+                    or field.split("::")[-1] in written_fields
+                }
+            )
             if overlap:
                 record["compiled"] = False
                 record["reason"] = (
@@ -1090,10 +1117,9 @@ def _settle_gathers(
                 )
                 changed = True
 
-    for record in records:
-        routine = record["procedure"]
-        branches = branch_map[id(record)]
-        idle = branches.original if record["compiled"] else branches.rewritten
+    for switch in switches:
+        routine = switch.record["procedure"]
+        idle = switch.find_idle_span()
         package = {
             **package,
             **{
