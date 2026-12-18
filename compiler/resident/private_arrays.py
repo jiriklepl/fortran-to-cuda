@@ -955,13 +955,13 @@ def _extend(
                 )
             )
             records += [
-                {
-                    "procedure": scope.qualified,
-                    "array": name,
-                    "line": first,
-                    "expanded": True,
-                    "loops": len(chain),
-                }
+                PrivateArrayRecord(
+                    procedure=scope.qualified,
+                    array=name,
+                    line=first,
+                    expanded=True,
+                    loops=len(chain),
+                )
                 for name in mine
             ]
     return _Extended(rewrite.write_result(), plans, records)
