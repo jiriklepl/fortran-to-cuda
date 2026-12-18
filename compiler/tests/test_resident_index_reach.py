@@ -38,7 +38,7 @@ def read_check(prepared):
     return Path(source["resident"]).read_text()
 
 
-def test_tuple_is_checked_under_the_condition_that_reaches_it(tmp_path):
+def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
     prepared = prepare_source(tmp_path, FIRST_TWO, "m::step")
     (entry,) = read_entries(tmp_path)
     assert [
@@ -249,7 +249,7 @@ end module
 """
 
 
-def test_tuple_only_read_is_checked_under_the_condition_that_reaches_it(
+def test_tuple_only_read_is_checked_under_condition_that_reaches_it(
     tmp_path,
 ):
     prepared = prepare_source(tmp_path, FIRST_TWO_READ, "m::fill")

@@ -1304,7 +1304,7 @@ def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
 @pytest.mark.parametrize(
     "moved", READ_BY_DUMMY.values(), ids=list(READ_BY_DUMMY)
 )
-def test_a_read_through_a_dummy_argument_stays_on_the_host(tmp_path, moved):
+def test_read_through_dummy_argument_stays_on_host(tmp_path, moved):
     # The actual argument may be what a pointer is associated with.
     prepared = prepare_source(
         tmp_path,
