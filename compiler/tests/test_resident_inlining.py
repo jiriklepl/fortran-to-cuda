@@ -394,6 +394,66 @@ def test_helper_name_that_caller_gives_another_meaning_keeps_call(
     ]
 
 
+NAMED_BY_CALLER = """module m
+implicit none
+integer :: n = 3
+contains
+subroutine callee(a)
+real, intent(inout) :: a(:)
+integer :: i
+do i = 1, n
+  a(i) = 0
+end do
+end subroutine
+subroutine host(y)
+real :: y(10)
+call caller(y, 2)
+contains
+subroutine caller(y, lo)
+real :: y(10)
+integer :: lo
+call callee(y)
+end subroutine
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        # A **Dummy argument** of the caller.
+        (
+            "subroutine caller(y, lo)\nreal :: y(10)\ninteger :: lo\n",
+            "subroutine caller(y, n)\nreal :: y(10)\ninteger :: n\n",
+            "the caller declares n itself",
+        ),
+        # A routine that the caller writes.
+        (
+            "call callee(y)\nend subroutine\n",
+            "call callee(y)\ncontains\nsubroutine n()\nend subroutine\n"
+            "end subroutine\n",
+            "the caller declares n itself",
+        ),
+        # A variable of the caller's host.
+        (
+            "subroutine host(y)\nreal :: y(10)\n",
+            "subroutine host(y)\nreal :: y(10)\ninteger :: n\n",
+            "the caller's host declares n itself",
+        ),
+    ],
+)
+def test_helper_name_that_caller_scopes_name_keeps_call(old, new, reason):
+    assert old in NAMED_BY_CALLER
+    source = NAMED_BY_CALLER.replace(old, new)
+    assert inline_calls(NAMED_BY_CALLER, ["m::host::caller"], ["m::callee"])[1][
+        0
+    ].get("inlined")
+    text, records = inline_calls(source, ["m::host::caller"], ["m::callee"])
+    assert records[0].get("reason") == reason
+    assert "call callee(y)" in text
+
+
 CONSTANTS = """module consts
   integer, parameter :: flag = 2
 end module

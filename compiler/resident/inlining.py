@@ -911,8 +911,10 @@ def _find_capture(
             continue
         if found is UNKNOWN:
             return f"the sources do not show what {name} means in the caller"
-        if found.module is None:
+        if found.node is caller.node:
             return f"the caller declares {name} itself"
+        if found.module is None:
+            return f"the caller's host declares {name} itself"
         if found != resolver.find_meaning(callee.scope.chain, name):
             return f"the caller brings {name} from {found.module}"
     return None
