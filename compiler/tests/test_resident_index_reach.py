@@ -485,10 +485,9 @@ UNREACHABLE_READS = {
 def test_nest_reading_under_condition_check_cannot_test_stays_on_host(
     tmp_path, source
 ):
-    prepared = prepare_source(tmp_path, source, "m::fill")
-    assert prepared["selection"]["entries"] == 0
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "possible loop-carried conflict" in rejected["reason"]
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, source, "m::fill"), tmp_path
+    )
 
 
 # Nests whose check could test the conditions of a tuple only in iterations
