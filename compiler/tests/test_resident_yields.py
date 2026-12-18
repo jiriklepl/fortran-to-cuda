@@ -8,10 +8,13 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.resident.yields import (
+    EntryKey,
     collect_reasons,
     collect_statements,
     compare,
+    compare_entries,
     compute_yield,
+    count_entry_keys,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
@@ -153,6 +156,82 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
     # statement it was.
     reworded = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
     assert compare(before, reworded, {}) == ([], [])
+
+
+def make_entry(procedure, *spans, directory="/out"):
+    """
+    Make an entry of `packages.json` whose **Entry nests** have `spans`.
+
+    Its paths and generated names lie in `directory`.
+    """
+    return {
+        "region": {
+            "procedure": procedure,
+            "source": f"{directory}/configured/a1_step.f90",
+            "input_path": f"{directory}/extracted/fort_inline_a1.f90",
+            "entry": "fort_inline_a1::region",
+            "source_loop_spans": [list(span) for span in spans],
+        },
+        "directory": f"{directory}/entries/a1",
+        "entry": {"region_execution": []},
+    }
+
+
+def test_entries_compare_by_routine_key_and_spans_without_paths():
+    before = [
+        {
+            "entries": [
+                make_entry("m::step", (10, 20)),
+                make_entry("m::walls", (5, 8), (9, 12)),
+            ]
+        }
+    ]
+    elsewhere = [
+        {
+            "entries": [
+                make_entry("m::walls", (5, 8), (9, 12), directory="/other"),
+            ]
+        },
+        {"entries": [make_entry("m::step", (10, 20), directory="/other")]},
+    ]
+    assert compare_entries(
+        count_entry_keys(before), count_entry_keys(elsewhere)
+    ) == ([], [])
+
+    # As many nests in the routine as before, in other entries.
+    split = [
+        {
+            "entries": [
+                make_entry("m::step", (10, 20)),
+                make_entry("m::walls", (5, 8)),
+                make_entry("m::walls", (9, 12)),
+            ]
+        }
+    ]
+    assert compare_entries(
+        count_entry_keys(before), count_entry_keys(split)
+    ) == (
+        [EntryKey("m::walls", ((5, 8),)), EntryKey("m::walls", ((9, 12),))],
+        [EntryKey("m::walls", ((5, 8), (9, 12)))],
+    )
+    assert (
+        EntryKey("m::walls", ((5, 8), (9, 12))).format()
+        == "m::walls, lines 5-8, 9-12"
+    )
+
+
+def test_entry_that_appears_more_often_is_added():
+    once = [{"entries": [make_entry("m::step", (10, 20))]}]
+    twice = [{"entries": [make_entry("m::step", (10, 20))] * 2}]
+
+    assert compare_entries(count_entry_keys(once), count_entry_keys(twice)) == (
+        [EntryKey("m::step", ((10, 20),))],
+        [],
+    )
+    assert compare_entries(count_entry_keys(twice), count_entry_keys(once)) == (
+        [],
+        [EntryKey("m::step", ((10, 20),))],
+    )
 
 
 @pytest.mark.skipif(
