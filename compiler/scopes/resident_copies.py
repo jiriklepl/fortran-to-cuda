@@ -53,6 +53,7 @@ from compiler.frontend.syntax import (
     list_children,
     read_item_span,
 )
+from compiler.scopes.associate_names import find_associated_array
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
@@ -70,7 +71,7 @@ from compiler.scopes.resident_syntax import (
     normalize_text_of,
     write_text_of,
 )
-from compiler.scopes.resident_uses import _takes_sections, find_associated_array
+from compiler.scopes.resident_uses import _takes_sections
 
 # The types of the arrays a call copies into a temporary of its own, or points
 # at, declared as ``type(kind(array))``.

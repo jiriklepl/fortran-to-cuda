@@ -752,18 +752,31 @@ def build_host_procedure_records(
             return None
 
         try:
-            arrays, calls, elsewhere, written, released, _sections = (
-                collect_array_uses(
-                    facts, routine, tuple(list_children(routine.execution))
-                )
+            uses = collect_array_uses(
+                facts, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
-            arrays, calls, elsewhere, written, released, _sections = ArrayUses(
-                {}, {OPAQUE}, set(), set(), set(), set()
+            uses = ArrayUses(
+                arrays={},
+                calls={OPAQUE},
+                elsewhere=set(),
+                written=set(),
+                released=set(),
+                sections=set(),
+                objects={},
+                through=set(),
+                pointers=set(),
             )
 
+        calls = uses.calls
+
         outside: dict[str, OutsideArray] = {}
-        for root, binding in arrays.items():
+        for root, binding in uses.arrays.items():
+            # A pointer of its own may point at anything: what a write through
+            # it changes, the callers cannot name.
+            if root.startswith(name + "::") and root in uses.through:
+                calls = calls | {OPAQUE}
+
             # An array of an object the procedure is handed is the object's:
             # whoever hands it on names it.
             entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
@@ -773,26 +786,23 @@ def build_host_procedure_records(
             if own:
                 continue
 
-            # A variable of a module, or an array component of one object of a
-            # module, is everyone's; any other is the host procedure's.
-            variable = (
-                root.split("%", 1)[0]
-                if "element_field" not in binding.attributes
-                else root
-            )
+            # A variable of a module is everyone's, and so is an array
+            # component of one object of a module, or an element field of an
+            # array of a module.
+            # Any other is the host routine's.
+            variable = root.split("%", 1)[0]
             host = (
                 None
                 if variable.count("::") == 1
                 and variable.split("::", 1)[0] in analysis.modules
-                and "%" not in variable
                 else name.rsplit("::", 1)[0]
             )
             outside[root] = {
                 "binding": binding,
                 "host": host,
-                "passed": root not in elsewhere,
-                "written": root in written,
-                "released": root in released,
+                "passed": root not in uses.elsewhere,
+                "written": root in uses.written,
+                "released": root in uses.released,
             }
 
         try:
@@ -803,7 +813,7 @@ def build_host_procedure_records(
             inside, calls = [], calls | {OPAQUE}
 
         records[name] = {
-            "used": sorted(elsewhere),
+            "used": sorted(uses.elsewhere),
             "calls": sorted(calls - {OPAQUE}),
             "opaque": OPAQUE in calls,
             "outside": outside,
