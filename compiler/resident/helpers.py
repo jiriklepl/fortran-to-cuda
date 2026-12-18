@@ -104,7 +104,7 @@ from itertools import product
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import (
     Resolver,
@@ -317,7 +317,7 @@ def _copy(
     lines, or the statements name an absent dummy once the branches are
     folded.
     Raises ``Unchanged`` where the function names itself as a keyword (see
-    ``versions.rename_in_copy``).
+    ``versions.rename_in_copy``), and where the copy would not parse.
     """
     _first, last = read_line_span(scope.node)
     heading = read_heading(scope.node)
@@ -437,6 +437,15 @@ def _copy(
     used = compile_name_pattern(sorted(absent))
     if any(used.search(read_code(line)) for line in output[1:]):
         return None
+
+    # A header that the rewrite leaves in a form no check foresaw would stop
+    # the preparation where the source is parsed next.
+    try:
+        parse_fortran_once("".join(output))
+    except FortranSyntaxError:
+        raise Unchanged(
+            f"a copy of {scope.qualified} would not parse"
+        ) from None
     return output
 
 
