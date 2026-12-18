@@ -49,6 +49,17 @@ class SourceLocation:
             else ""
         )
 
+    def get_outermost_call(self) -> str | None:
+        """
+        Get the first call of the inlined-through chain.
+
+        For example ``CDU at cdu.f90:128 -> CDUadv``.
+        None for a line of the entry itself.
+        """
+        if not self.inlined_through_chain:
+            return None
+        return self.inlined_through_chain[0]
+
 
 class CompilationError(Exception):
     def __init__(self, message: str, location: SourceLocation | None = None):

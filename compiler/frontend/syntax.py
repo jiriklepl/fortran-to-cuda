@@ -939,6 +939,17 @@ def read_item_span(node: Base) -> tuple[int, int]:
     return node.item.span
 
 
+def get_first_line(node: object) -> int | None:
+    """
+    Get the first source line of a statement or comment.
+
+    None for what has no source lines of its own: a construct, a node made from
+    a string, or a part of a node that is not a node, such as a string.
+    """
+    span = getattr(getattr(node, "item", None), "span", None)
+    return span[0] if span else None
+
+
 def walk_ancestors(node: Base) -> Iterator[Base]:
     """Walk what a node stands in, from its parent out to the whole tree."""
     while getattr(node, "parent", None) is not None:

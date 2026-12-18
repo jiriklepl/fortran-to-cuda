@@ -2372,11 +2372,12 @@ def _find_line_in(location: SourceLocation, path: str) -> int:
     That is its own line, or that of the outermost call through which it was
     inlined. Returns 0 where that line is in another source.
     """
-    if not location.inlined_through_chain:
+    outermost_call = location.get_outermost_call()
+    if outermost_call is None:
         file_line = location.file_line
         return file_line.line if file_line.path == path else 0
 
-    call = _INLINED_CALL.search(location.inlined_through_chain[0])
+    call = _INLINED_CALL.search(outermost_call)
     return (
         int(call.group("line"))
         if call is not None and call.group("path") == path

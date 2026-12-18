@@ -32,6 +32,7 @@ from compiler.frontend.kinds import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_first_line,
     get_header_suffix,
     get_result_name,
     kind_of,
@@ -860,13 +861,13 @@ class _Lowerer:
         source lines of their own and take those of the enclosing parser node.
         """
         for child in _walk_nodes(node):
-            span = getattr(getattr(child, "item", None), "span", None)
-            if span:
-                return FileLine(self.path, span[0])
+            first_line = get_first_line(child)
+            if first_line is not None:
+                return FileLine(self.path, first_line)
         for parent in walk_ancestors(node):
-            span = getattr(getattr(parent, "item", None), "span", None)
-            if span:
-                return FileLine(self.path, span[0])
+            first_line = get_first_line(parent)
+            if first_line is not None:
+                return FileLine(self.path, first_line)
         return FileLine(self.path)
 
     def read_location(
