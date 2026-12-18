@@ -659,11 +659,8 @@ def _analyse(
     reductions: dict[str, str] = {}
     for name, statements in assigned.items():
         found = {_read_operator(statement, name) for statement in statements}
-        operator = (
-            _OPERATORS.get(next(iter(found)))
-            if len(found) == 1 and None not in found
-            else None
-        )
+        written = next(iter(found)) if len(found) == 1 else None
+        operator = _OPERATORS.get(written) if written is not None else None
 
         # Every mention of the variable is its own accumulation: the target, and
         # itself once on the right.
