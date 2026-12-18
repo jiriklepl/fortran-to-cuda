@@ -1,0 +1,100 @@
+# Tests each open pull request again, merged with main, whenever main changes.
+# A pull request's own run (hooks.yml) tests its merge with main as main was then.
+# A pull request merged since can break it without a conflict, as when one renames
+# a function that the other calls.
+# Each result is a commit status, "main-merge", on the pull request's head commit.
+# A change to this workflow runs it on its own pull request too.
+name: Open pull requests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [.github/workflows/open-prs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+# A newer main makes a run on the older one moot.
+concurrency:
+  group: open-prs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    name: list the open pull requests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      numbers: ${{ steps.list.outputs.numbers }}
+    steps:
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Drafts are left out: they are not up for merging.
+          numbers=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --state open \
+            --json number,isDraft --jq '[.[] | select(.isDraft | not) | .number]')
+          echo "Open pull requests: $numbers"
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+
+  merged:
+    name: "#${{ matrix.number }} merged with main"
+    needs: list
+    if: needs.list.outputs.numbers != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        number: ${{ fromJSON(needs.list.outputs.numbers) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ matrix.number }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge the pull request into main
+        id: merge
+        run: |
+          git fetch --quiet origin "pull/$NUMBER/head"
+          head=$(git rev-parse FETCH_HEAD)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$head" -f state=pending \
+            -f context=main-merge -f target_url="$RUN_URL" \
+            -f description="Testing the merge with main $(git rev-parse --short HEAD)"
+          git -c user.name=ci -c user.email=ci@localhost merge --quiet --no-edit "$head"
+      - uses: ./.github/actions/hooks-environment
+        with:
+          compilers: "true"
+      - name: Run the pre-commit hook
+        run: scripts/pre-commit
+      - name: Run the pre-push hook
+        run: |
+          commit=$(git rev-parse HEAD)
+          echo "refs/heads/ci $commit refs/heads/ci 0000000000000000000000000000000000000000" |
+            scripts/pre-push
+      - name: Report the result on the pull request
+        if: always() && steps.merge.outputs.head != ''
+        env:
+          HEAD_SHA: ${{ steps.merge.outputs.head }}
+          MERGED: ${{ steps.merge.outcome }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [ "$MERGED" != success ]; then
+            state=failure description="Conflicts with main"
+          elif [ "$OUTCOME" = cancelled ]; then
+            state=error description="Cancelled: main changed again"
+          elif [ "$OUTCOME" = success ]; then
+            state=success description="The merge with main passes the hooks"
+          else
+            state=failure description="The merge with main fails the hooks"
+          fi
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" \
+            -f context=main-merge -f target_url="$RUN_URL" -f description="$description"
