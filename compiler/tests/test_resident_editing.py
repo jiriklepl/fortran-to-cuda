@@ -10,6 +10,7 @@ from fparser.two.utils import walk
 
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_begun_by,
     find_reference_begun_by,
     find_statement_of,
     get_parent,
@@ -245,6 +246,17 @@ def test_a_node_knows_its_statement_and_what_it_stands_in():
     assert tree in list(walk_ancestors(assignment))
     loops = [node for node in walk(tree) if kind_of(node) == LOOP]
     assert find_index_of(loops, loops[1]) == 1
+
+
+def test_name_finds_reference_it_begins():
+    tree = parse_fortran_once(SOURCE)
+    target = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    ).items[0]
+    array, subscripts = target.items
+    assert find_parent_begun_by(array, "Part_Ref") is target
+    assert find_parent_begun_by(array, "Data_Ref") is None
+    assert find_parent_begun_by(subscripts.items[0], "Part_Ref") is None
 
 
 def test_a_node_knows_its_parent_its_reference_and_its_one_line_if():
