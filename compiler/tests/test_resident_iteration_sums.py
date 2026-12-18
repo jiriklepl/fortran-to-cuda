@@ -3,7 +3,7 @@
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import (
-    read_compiler_report,
+    read_execution_plans,
     require_fortran,
 )
 
@@ -189,10 +189,7 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
     assert [record["arrays"] for record in result["element_sums"]] == [
         ["fort_acc1", "fort_acc2"]
     ]
-    plans = [
-        read_compiler_report(entry)["execution_plan"]
-        for entry in result["entries"]
-    ]
+    plans = read_execution_plans(result)
 
     # The terms are added by a thread for each line of each plane, where it was
     # one for each plane.

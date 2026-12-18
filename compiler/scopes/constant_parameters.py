@@ -34,7 +34,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     read_intrinsic_type_spec,
 )
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer, write_integer
 from compiler.scopes.numerical import (
     DEFAULT_INTEGER,
@@ -232,7 +232,9 @@ def _read_parameter_declaration(
                     )
 
                 base, width = read_intrinsic_type_spec(
-                    dtype, scope.kinds, SourceLocation(str(scope.path))
+                    dtype,
+                    scope.kinds,
+                    SourceLocation(FileLine(str(scope.path)), ()),
                 )
                 if (base, width) != (binding.dtype, binding.kind):
                     raise CompilationError(
@@ -622,7 +624,8 @@ class _Outline:
                 "(kind="
                 + str(
                     scope.kinds.evaluate_constant(
-                        value.items[1], SourceLocation(str(scope.path))
+                        value.items[1],
+                        SourceLocation(FileLine(str(scope.path)), ()),
                     )
                 )
                 + ")",

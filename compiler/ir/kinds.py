@@ -21,6 +21,14 @@ KIND_OF = {
 }
 REAL_TYPES = frozenset({ScalarType.REAL32, ScalarType.REAL})
 
+# A type spec of each scalar type.
+TYPE_SPEC_OF = {
+    ScalarType.INTEGER: "INTEGER",
+    ScalarType.REAL32: "REAL(4)",
+    ScalarType.REAL: "REAL(8)",
+    ScalarType.LOGICAL: "LOGICAL",
+}
+
 # The REAL type of each supported REAL kind.
 REAL_OF_KIND = {
     KIND_OF[dtype]: dtype for dtype in (ScalarType.REAL32, ScalarType.REAL)

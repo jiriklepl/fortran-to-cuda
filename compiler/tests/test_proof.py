@@ -19,6 +19,7 @@ from compiler.ir import (
     Binary,
     Block,
     CompilationError,
+    FileLine,
     FunctionIR,
     If,
     Literal,
@@ -29,7 +30,7 @@ from compiler.ir import (
     Symbol,
 )
 
-LOCATION = SourceLocation("proof_fixture.f90", 12)
+LOCATION = SourceLocation(FileLine("proof_fixture.f90", 12), ())
 A = Symbol(0, "a", ScalarType.INTEGER, rank=1, intent="inout", parameter=True)
 SOURCE = Symbol(
     1, "source", ScalarType.INTEGER, rank=1, intent="in", parameter=True
@@ -56,7 +57,7 @@ def build_function_with_assignment(target, value):
         (A, SOURCE, INDICES, N),
         (A, SOURCE, INDICES, N, ITERATOR, TEMP),
         Block((loop,)),
-        LOCATION.path,
+        LOCATION.file_line.path,
     )
 
 

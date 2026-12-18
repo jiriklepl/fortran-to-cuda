@@ -23,6 +23,7 @@ from compiler.ir import (
     Binary,
     Block,
     CompilationError,
+    FileLine,
     FunctionIR,
     Literal,
     Loop,
@@ -32,7 +33,7 @@ from compiler.ir import (
     Symbol,
 )
 
-LOCATION = SourceLocation("analysis_fixture.f90", 12)
+LOCATION = SourceLocation(FileLine("analysis_fixture.f90", 12), ())
 
 
 def make_integer(value):
@@ -46,7 +47,7 @@ def make_function(body, symbols, dummy_arguments):
         tuple(dummy_arguments),
         tuple(symbols),
         Block(tuple(body)),
-        LOCATION.path,
+        LOCATION.file_line.path,
     )
 
 

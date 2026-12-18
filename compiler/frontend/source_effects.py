@@ -57,7 +57,7 @@ from compiler.frontend.uses import (
     UseStatement,
     read_use_statement,
 )
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FileLine, SourceLocation
 
 if TYPE_CHECKING:
     from compiler.scopes.resident_entries import _BoundProcedures
@@ -297,7 +297,7 @@ def _read_declared_type(spec: Base, scope: Scope) -> tuple[str, int | None]:
     """
     try:
         return read_intrinsic_type_spec(
-            spec, scope.kinds, SourceLocation(str(scope.path))
+            spec, scope.kinds, SourceLocation(FileLine(str(scope.path)), ())
         )
     except CompilationError:
         return str(spec.items[0]).lower(), None

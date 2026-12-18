@@ -5,14 +5,16 @@ iteration.
 """
 
 import json
-from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_compiler_reports,
+    require_fortran,
+)
 
 # Each point writes its cell from the cells of its neighbours.
 FILL = """module walls
@@ -60,14 +62,6 @@ def list_read_requirements(tmp_path):
         requirement
         for requirement in entry["region"]["injective"]
         if requirement.get("read_only")
-    ]
-
-
-def read_reports(prepared):
-    """Read the compiler's reports of the prepared entries."""
-    return [
-        json.loads((Path(entry) / "compiler-report.json").read_text())
-        for entry in prepared["entries"]
     ]
 
 
@@ -168,7 +162,7 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
 
     # Joined, the read would meet the writes of other iterations, which nothing
     # checked: the nests stay two regions.
-    (report,) = read_reports(prepared)
+    (report,) = read_compiler_reports(prepared)
     assert len(report["scoped"]["region_execution"]) == 2
 
 
@@ -216,7 +210,7 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
     ]
     assert all(
         len(report["scoped"]["region_execution"]) == 1
-        for report in read_reports(prepared)
+        for report in read_compiler_reports(prepared)
     )
 
 

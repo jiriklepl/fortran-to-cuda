@@ -12,7 +12,7 @@ import pytest
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    read_compiler_report,
+    read_execution_plans,
     require_fortran,
 )
 
@@ -549,10 +549,7 @@ def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once
     # stays on the host.
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (4, [])
-    plans = [
-        read_compiler_report(entry)["execution_plan"]
-        for entry in result["entries"]
-    ]
+    plans = read_execution_plans(result)
     schedules = [
         names.split(",")
         for plan in plans
@@ -687,10 +684,7 @@ def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(
     # The copies and the filtering run all their loops at once, and so do the
     # two that close a line at a boundary of the field: their conditions are
     # those of the whole call, and stand outside the loops.
-    plans = [
-        read_compiler_report(entry)["execution_plan"]
-        for entry in result["entries"]
-    ]
+    plans = read_execution_plans(result)
     schedules = [
         len(names.split(","))
         for plan in plans

@@ -2112,3 +2112,565 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
         for item in prepared["helpers"]
         if "version" in item
     ] == [("forces::force", "law::stress", "stress_fort_1")]
+
+
+def _write_scaled_module(statements: str, routines: str, uses: str = "") -> str:
+    """
+    Write the module `example`, whose routine `step` opens with the USE
+    statements `uses` and runs `statements` for each element of `a`, followed
+    by `routines`.
+    """
+    return f"""\
+module example
+implicit none
+contains
+subroutine step(a, n)
+{uses}
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  integer :: i
+  do i = 1, n
+{statements}
+  end do
+end subroutine
+{routines}
+end module
+"""
+
+
+# The program that sets `a` to three ones, calls `step` and prints `a`.
+SCALED_MAIN = """\
+program main
+use example, only: step
+implicit none
+real(8) :: a(3)
+a = 1
+call step(a, 3)
+print '(3f6.1)', a
+end program
+"""
+
+
+def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
+    """
+    Build `texts` with the program `main`, run it, and return the words it
+    prints.
+    """
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join([*texts, main]))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout.split()
+
+
+# A function that counts its calls in a local that keeps its value.
+SAVED_COUNTER = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  integer, save :: calls = 0
+  calls = calls + 1
+  scaled = x * calls
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        pytest.param("  integer, save :: calls = 0\n", id="save_attribute"),
+        pytest.param("  integer :: calls = 0\n", id="initialized"),
+        pytest.param(
+            """\
+  integer :: calls
+  save :: calls
+  data calls /0/
+""",
+            id="save_and_data_statements",
+        ),
+    ],
+)
+def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
+    text = _write_scaled_module(
+        """\
+    a(i) = scaled(a(i))
+    a(i) = scaled(a(i), 2.0d0)
+""",
+        SAVED_COUNTER.replace("  integer, save :: calls = 0\n", kept),
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled keeps values between calls"
+    ]
+
+    # The original and the prepared source count the calls together.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "4.0",
+            "24.0",
+            "60.0",
+        ]
+
+
+# A function with an ENTRY statement, `doubled`, which its body reaches without
+# `factor`.
+ENTRY_SCALED = """\
+function scaled(x, factor) result(r)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  if (present(factor)) then
+    r = x * factor
+    return
+  end if
+entry doubled(x) result(r)
+  r = 2 * x
+end function
+"""
+
+
+def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an ENTRY statement",
+        "an ENTRY statement may stand in no branch",
+    ]
+
+    # A copy would define `doubled` again, and a branch could not hold the
+    # ENTRY statement: gfortran would reject either.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "2.0",
+            "2.0",
+            "2.0",
+        ]
+
+
+# A module whose `scaled` negates, beside the plain `scaled` of `example`.
+OTHER_SCALED = """\
+module other
+implicit none
+contains
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = -x
+  if (present(factor)) scaled = scaled * factor
+end function
+end module
+"""
+
+PLAIN_SCALED = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
+# program that hands it the `scaled` of `other`.
+HANDED_SCALED = """\
+module example
+implicit none
+contains
+subroutine step(a, n, scaled)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  interface
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+    end function
+  end interface
+  integer :: i
+  do i = 1, n
+    a(i) = scaled(a(i))
+  end do
+end subroutine
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  if (present(factor)) scaled = scaled * factor
+end function
+end module
+"""
+HANDED_MAIN = """\
+program main
+use example, only: step
+use other, only: negated => scaled
+implicit none
+real(8) :: a(3)
+a = 1
+call step(a, 3, negated)
+print '(3f6.1)', a
+end program
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "main"),
+    [
+        pytest.param(
+            _write_scaled_module(
+                "    a(i) = scaled(a(i))\n",
+                PLAIN_SCALED,
+                "  use other, only: scaled\n",
+            ),
+            SCALED_MAIN,
+            id="use_statement",
+        ),
+        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_argument"),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    block
+      use other, only: scaled
+      a(i) = scaled(a(i))
+    end block
+""",
+                PLAIN_SCALED,
+            ),
+            SCALED_MAIN,
+            id="block_use_statement",
+        ),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    associate (scaled => -a)
+      a(i) = scaled(i)
+    end associate
+""",
+                PLAIN_SCALED,
+            ),
+            SCALED_MAIN,
+            id="associate_name",
+        ),
+    ],
+)
+def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
+    tmp_path, text, main
+):
+    prepared, records = prepare_helpers(
+        text, ["example::step"], others=[OTHER_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "example::step gives scaled a meaning of its own"
+    ]
+
+    # `step` calls the `scaled` of `other`.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(
+            tmp_path / directory, [OTHER_SCALED, built], main
+        ) == ["-1.0", "-1.0", "-1.0"]
+
+
+# A function that hands its result to a function whose dummy has its name.
+KEYWORD_SCALED = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  scaled = keep(scaled=scaled)
+  if (present(factor)) scaled = scaled * factor
+end function
+real(8) function keep(scaled)
+  real(8), intent(in) :: scaled
+  keep = 3 * scaled
+end function
+"""
+
+# A function that tests a variable against a character constant that holds
+# its name.
+NAMED_IN_CONSTANT = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  character(len=6) :: mode
+  mode = 'scaled'
+  scaled = x
+  if (mode == 'scaled') scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled names itself as a keyword"
+    ]
+
+    # A copy would rename the keyword, which `keep` does not take.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "3.0",
+            "3.0",
+            "3.0",
+        ]
+
+
+def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+    assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "2.0",
+            "2.0",
+            "2.0",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "scaled", "printed"),
+    [
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="function",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) result(r) bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="result",
+        ),
+        pytest.param(
+            "    call scaled(a(i))\n",
+            """\
+pure subroutine scaled(r, factor) bind(c, name='x')
+  real(8), intent(inout) :: r
+  real(8), intent(in), optional :: factor
+  r = r + 2
+  if (present(factor)) r = r * factor
+end subroutine
+""",
+            ["3.0", "3.0", "3.0"],
+            id="subroutine",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) bind(c)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="lone_bind",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure real(8) function scaled(x, factor) &
+    bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = 2 * x
+  if (present(factor)) scaled = scaled * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="continued",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) &
+    & bind(c, name='x') &
+    & result(r)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="continued_before_result",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            """\
+pure function scaled(x, factor) result(r) & ! the C name (x) isn't Fortran's
+    ! as bind(c) alone would give
+    bind(c, name='x')
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  r = 2 * x
+  if (present(factor)) r = r * factor
+end function
+""",
+            ["2.0", "2.0", "2.0"],
+            id="commented",
+        ),
+    ],
+)
+def test_pruned_copy_leaves_c_name_to_original(
+    tmp_path, statement, scaled, printed
+):
+    text = _write_scaled_module(statement, scaled)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+
+    # The original stays as it is, with the BIND clause for its C callers, and
+    # the copy after it has none.
+    _before, copy = prepared.split(scaled)
+    assert "bind(" not in copy
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert (
+            _run_with_main(tmp_path / directory, [built], SCALED_MAIN)
+            == printed
+        )
+
+
+# A generic name of a module, which one of its routines has too.
+STRETCHING = """\
+module stretching
+implicit none
+interface stretch
+  module procedure stretch, stretch_whole
+end interface
+contains
+subroutine stretch(x, factor)
+  real(8), intent(inout) :: x
+  real(8), intent(in), optional :: factor
+  x = 2 * x
+  if (present(factor)) x = x * factor
+end subroutine
+subroutine stretch_whole(k, factor)
+  integer, intent(inout) :: k
+  real(8), intent(in), optional :: factor
+  k = -k
+  if (present(factor)) k = int(k * factor)
+end subroutine
+end module
+"""
+
+# `step` in another source, whose call of the generic name chooses the routine
+# for an INTEGER.
+STRETCHING_CALLER = """\
+module example
+use stretching, only: stretch
+implicit none
+contains
+subroutine step(a, n)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  integer :: i, k
+  do i = 1, n
+    k = i
+    call stretch(k)
+    a(i) = k
+  end do
+end subroutine
+end module
+"""
+
+
+def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
+    texts = {"stretching": STRETCHING, "example": STRETCHING_CALLER}
+    prepared, records = prepare_helpers_across(texts, ["example::step"])
+    assert [record.get("reason") for _source, record in records] == [
+        "stretch is a generic name of stretching, which may mean another "
+        "routine"
+    ]
+
+    for directory, built in (("before", texts), ("after", prepared)):
+        assert _run_with_main(
+            tmp_path / directory, list(built.values()), SCALED_MAIN
+        ) == ["-1.0", "-2.0", "-3.0"]
+
+
+# A module whose generic name `scaled` takes an INTEGER.
+GENERIC_SCALED = """\
+module third
+implicit none
+interface scaled
+  module procedure scaled_whole
+end interface
+contains
+real(8) function scaled_whole(k)
+  integer, intent(in) :: k
+  scaled_whole = -k
+end function
+end module
+"""
+
+
+def test_record_names_generic_that_caller_brings():
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n", PLAIN_SCALED, "  use third\n"
+    )
+    _prepared, records = prepare_helpers(
+        text, ["example::step"], others=[GENERIC_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "scaled is a generic name of third, which may mean another routine"
+    ]
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        pytest.param("  use foreign\n", id="module_of_no_source"),
+        pytest.param("  use omp_lib\n", id="intrinsic_module_of_openmp"),
+    ],
+)
+def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
+    # The module may bring a routine `scaled` of its own.
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", PLAIN_SCALED, uses)
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "the sources do not show what scaled means in example::step"
+    ]
+
+
+def test_helper_with_include_line_gets_no_pruned_copy():
+    # The file may keep values or hold an ENTRY statement.
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        SAVED_COUNTER.replace(
+            "  integer, save :: calls = 0\n", "  include 'counter.inc'\n"
+        ),
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an INCLUDE line"
+    ]

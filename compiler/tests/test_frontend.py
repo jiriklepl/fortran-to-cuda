@@ -14,7 +14,9 @@ from compiler.ir import (
     Assignment,
     Binary,
     CompilationError,
+    FileLine,
     If,
+    InlinedThroughCall,
     Literal,
     Loop,
     Reference,
@@ -104,8 +106,8 @@ def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
     assignment = loop.body.statements[0]
     assert isinstance(assignment, Assignment)
     assert assignment.target.symbol is function.parameters[0]
-    assert assignment.location.path == str(path)
-    assert assignment.location.line == 12
+    assert assignment.location.file_line.path == str(path)
+    assert assignment.location.file_line.line == 12
     with pytest.raises(FrozenInstanceError):
         function.name = "changed"  # type: ignore[misc]
 
@@ -152,9 +154,13 @@ end subroutine entry""",
     assert isinstance(first_t.value, Binary)
     assert isinstance(first_t.value.left, ArrayAccess)
     assert first_t.value.left.symbol is first_out.target.symbol
-    assert "entry at" in first_t.location.call_stack[0]
-    assert "helper" in first_t.location.call_stack[0]
-    assert first_t.location.call_stack != second_t.location.call_stack
+    (first_call,) = first_t.location.inlined_through_chain
+    assert first_call.caller == "entry"
+    assert first_call.callee == "helper"
+    assert (
+        first_t.location.inlined_through_chain
+        != second_t.location.inlined_through_chain
+    )
 
 
 @pytest.mark.parametrize("offset", [0, -1, 1])
@@ -195,7 +201,7 @@ end subroutine entry""",
         return
     with pytest.raises(CompilationError, match="RAW|WAR") as failure:
         build_execution_plan(function)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
     assert "helper" in str(failure.value)
     assert "inlined through entry at" in str(failure.value)
     assert "witness" in str(failure.value)
@@ -441,8 +447,8 @@ def test_unsupported_constructs_have_source_locations(
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
     assert failure.value.location is not None
-    assert failure.value.location.path == str(path)
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.path == str(path)
+    assert failure.value.location.file_line.line > 1
 
 
 @pytest.mark.parametrize(
@@ -498,7 +504,7 @@ end subroutine
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_readonly_actual_cannot_be_passed_to_writable_dummy_argument(
@@ -541,7 +547,7 @@ def test_recursive_inline_cycle(tmp_path: Path) -> None:
         CompilationError, match="recursive kernel call"
     ) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_unused_unsupported_routine_does_not_change_entry(
@@ -584,7 +590,7 @@ def test_unsupported_called_declaration_has_inlined_through_chain(
     )
     with pytest.raises(CompilationError, match="writable scalar") as failure:
         lower_file(path, "entry")
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
     assert "entry at" in str(failure.value)
 
 
@@ -633,7 +639,7 @@ def test_repository_stencils_lower_to_four_ordered_loop_regions(
     )
     for statement in function.body.statements:
         if isinstance(statement, Loop):
-            assert statement.location.call_stack
+            assert statement.location.inlined_through_chain
         else:
             assert isinstance(statement.target, Reference)
 
@@ -764,8 +770,8 @@ def test_invalid_loop_strides_have_source_locations(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.path == str(path)
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.path == str(path)
+    assert failure.value.location.file_line.line > 1
 
 
 def test_target_attribute_does_not_change_storage_identity(
@@ -917,7 +923,7 @@ def test_size_without_dimension_requires_an_array(tmp_path: Path) -> None:
         CompilationError, match="SIZE requires an array"
     ) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.line > 1
+    assert failure.value.location.file_line.line > 1
 
 
 def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
@@ -975,7 +981,7 @@ def test_helper_without_intent_cannot_write_through_readonly_actual(
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
-    assert failure.value.location.call_stack
+    assert failure.value.location.inlined_through_chain
 
 
 def test_assignment_to_a_function_reference_is_rejected(
@@ -1002,7 +1008,7 @@ def test_assignment_to_a_function_reference_is_rejected(
         lower_file(path, "entry")
 
     lines = [line.strip() for line in path.read_text().splitlines()]
-    assert failure.value.location.line == lines.index(statement) + 1
+    assert failure.value.location.file_line.line == lines.index(statement) + 1
 
 
 def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
@@ -1102,12 +1108,12 @@ def test_single_line_action_errors_retain_enclosing_source_line(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.path == str(path)
+    assert failure.value.location.file_line.path == str(path)
     assert (
-        failure.value.location.line
+        failure.value.location.file_line.line
         == path.read_text().splitlines().index(statement) + 1
     )
-    assert failure.value.location.call_stack == ()
+    assert failure.value.location.inlined_through_chain == ()
 
 
 @pytest.mark.parametrize(
@@ -1144,10 +1150,12 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
         helper_if = entry_if.then_body.statements[0]
         location = helper_if.then_body.statements[0].location
     source = path.read_text().splitlines()
-    assert location.path == str(path)
-    assert location.line == source.index(statement) + 1
-    assert location.call_stack == (
-        f"entry at {path}:{source.index(call) + 1} -> helper",
+    assert location.file_line.path == str(path)
+    assert location.file_line.line == source.index(statement) + 1
+    assert location.inlined_through_chain == (
+        InlinedThroughCall(
+            "entry", FileLine(str(path), source.index(call) + 1), "helper"
+        ),
     )
 
 
