@@ -91,7 +91,7 @@ class _IndexedTuple(NamedTuple):
     indexed: set[str]
 
 
-class _Reach(NamedTuple):
+class _TupleConditions(NamedTuple):
     """
     The conditions under which a nest reaches the references with one subscript
     tuple, as the check of the tuple tests them.
@@ -126,13 +126,13 @@ def list_indirect_writes(
     analysis: SourceEffects,
     routine: Routine,
     loops: Sequence[Base],
-    region: RegionRecord,
+    entry: RegionRecord,
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
     index values.
 
-    ``region`` is the record of the entry of the nests: what it binds and what
+    ``entry`` is the record of the entry of the nests: what it binds and what
     the nests write.
 
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
@@ -184,7 +184,7 @@ def list_indirect_writes(
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
-      reaches it (see ``_find_reach``);
+      reaches it (see ``_find_tuple_conditions``);
     - the nests read it through index values, and the check reads an array
       or a field that the entry binds and that a pointer may be associated
       with.
@@ -222,7 +222,7 @@ def list_indirect_writes(
     read_by_checks: dict[str, set[str]] = {}
 
     # The arrays and fields that the entry binds.
-    bound = {record["resource"] for record in region["resources"]}
+    bound = {record["resource"] for record in entry["resources"]}
 
     # Whether the nests stand in a loop, which the host runs around them.
     in_loop = any(
@@ -343,10 +343,10 @@ def list_indirect_writes(
 
             for text, references, indexed in by_tuple:
                 read_only = text not in item["written"]
-                reach = _find_reach(
+                tuple_conditions = _find_tuple_conditions(
                     analysis, routine, references, loop, unchanged
                 )
-                if reach is None:
+                if tuple_conditions is None:
                     refused.add(root)
                     continue
 
@@ -378,7 +378,7 @@ def list_indirect_writes(
                 # they read otherwise.
                 conditions: list[Base] = []
                 condition_scalars: set[str] = set()
-                for condition in reach.conditions:
+                for condition in tuple_conditions.conditions:
                     before = _list_forwarded_before(
                         analysis, routine, unchanged, condition
                     )
@@ -480,8 +480,16 @@ def list_indirect_writes(
                             *(passed or ()),
                         }
                     ),
-                    **({"guards": reach.guards} if any(reach.guards) else {}),
-                    **({"ways": reach.ways} if reach.ways else {}),
+                    **(
+                        {"guards": tuple_conditions.guards}
+                        if any(tuple_conditions.guards)
+                        else {}
+                    ),
+                    **(
+                        {"ways": tuple_conditions.ways}
+                        if tuple_conditions.ways
+                        else {}
+                    ),
                     **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
@@ -498,7 +506,7 @@ def list_indirect_writes(
             for root in roots
         }
 
-    refused |= _find_changed_checks(read_by_checks, region)
+    refused |= _find_changed_checks(read_by_checks, entry)
 
     # Where the check of an array fails the rules, the array loses its
     # requirements, and so do the arrays that its nest also reads.
@@ -545,7 +553,7 @@ def list_indirect_writes(
     ]
     if any(
         resource in bound
-        and _read_storage(resource, region["resources"]).pointed
+        and _read_storage(resource, entry["resources"]).pointed
         for requirement in kept
         for resource in requirement["index_resources"]
     ):
@@ -686,24 +694,24 @@ def _may_change(written: _Storage, read: _Storage) -> bool:
 
 
 def _find_changed_checks(
-    read: Mapping[str, Collection[str]], region: RegionRecord
+    inputs: Mapping[str, Collection[str]], entry: RegionRecord
 ) -> set[str]:
     """
     Find the arrays whose check reads what the nests of an entry may write.
 
-    ``read`` has the arrays and fields that the check of each array reads, by
-    the array, and ``region`` is the record of the entry.
+    ``inputs`` has the arrays and fields that the check of each array reads, by
+    the array, and ``entry`` is the record of the entry.
 
     An array that the entry does not bind, such as ``counts`` where the entry
     is passed ``counts(1)`` as a value, the nests do not name: they may write
     it only through a part of it that the entry binds, or through a name that
     a pointer may be associated with.
     """
-    records = region["resources"]
+    records = entry["resources"]
     bound = {record["resource"] for record in records}
     written = [
         _read_storage(resource, records)
-        for resource in region["written_resources"]
+        for resource in entry["written_resources"]
     ]
 
     def may_be_written(resource: str) -> bool:
@@ -720,7 +728,7 @@ def _find_changed_checks(
 
     return {
         root
-        for root, resources in read.items()
+        for root, resources in inputs.items()
         if any(map(may_be_written, resources))
     }
 
@@ -799,13 +807,13 @@ def _list_reach_conditions(
     return [item for conditions in reversed(found) for item in conditions]
 
 
-def _find_reach(
+def _find_tuple_conditions(
     analysis: SourceEffects,
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
     forwarded: Mapping[str, Base],
-) -> _Reach | None:
+) -> _TupleConditions | None:
     """
     Find the conditions under which a nest reaches any of the references with
     one subscript tuple, for the check of the tuple in the loops around the
@@ -860,7 +868,7 @@ def _find_reach(
             )
 
         if not way:
-            return _Reach([[] for _ in loops], [], [])
+            return _TupleConditions([[] for _ in loops], [], [])
         ways.append(way)
 
     def list_tested(way: Sequence[_Guard]) -> list[tuple[int, str]]:
@@ -903,7 +911,7 @@ def _find_reach(
         ):
             return None
 
-    return _Reach(
+    return _TupleConditions(
         guards,
         [[guard.text for guard in way] for way in rest],
         [
