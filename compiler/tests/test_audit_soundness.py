@@ -23,6 +23,7 @@ from compiler.frontend.component_bindings import (
     register_associates,
 )
 from compiler.frontend.source_effects import SourceEffects
+from compiler.frontend.source_scopes import Binding
 from compiler.frontend.syntax import is_declared_pure, parse_fortran
 from compiler.ir import (
     Assignment,
@@ -42,7 +43,7 @@ from compiler.resident.build import (
     write_cmake_lists,
     write_cmake_path,
 )
-from compiler.resident.editing import rename_in_lines
+from compiler.resident.editing import Edit, rename_in_lines
 from compiler.resident.helpers import (
     _replace_element_pointer,
     _rewrite_select_case,
@@ -56,6 +57,7 @@ from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import specialize
 from compiler.scopes.resident_entries import export_resident_entries
+from compiler.tests.ir_support import narrow
 from compiler.transforms.fusion import optimize_function
 
 
@@ -461,7 +463,8 @@ end module
 """)
     analysis = SourceEffects([source])
     scope = analysis.routines["m::s"].scope
-    assert analysis._find_binding(scope, "ieee_scale").root == "m::ieee_scale"
+    binding = narrow(analysis._find_binding(scope, "ieee_scale"), Binding)
+    assert binding.root == "m::ieee_scale"
     assert analysis._list_candidates(scope, "ieee_helper") == ["m::ieee_helper"]
     assert analysis._list_candidates(scope, "ieee_is_nan")[0].endswith(
         "ieee_arithmetic::ieee_is_nan"
@@ -471,7 +474,7 @@ end module
 def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     tmp_path: Path,
 ):
-    from compiler.frontend.component_bindings import find_member
+    from compiler.frontend.component_bindings import Member, find_member
 
     source = tmp_path / "m.f90"
     source.write_text("""module m
@@ -485,7 +488,10 @@ end module
 """)
     analysis = SourceEffects([source])
     assert [
-        find_member(analysis, analysis.modules["m"], "type(t)", name).rank
+        narrow(
+            find_member(analysis, analysis.modules["m"], "type(t)", name),
+            Member,
+        ).rank
         for name in "wvas"
     ] == [1, 2, 3, 0]
 
@@ -697,7 +703,7 @@ end module
     lines = src.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran(src)))
     assert _replace_element_pointer(scope, lines) is None
-    _first, _last, case_lines = _rewrite_select_case(scope, lines)
+    _first, _last, case_lines = narrow(_rewrite_select_case(scope, lines), Edit)
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
 
 
@@ -894,8 +900,12 @@ contains
   end subroutine
 end module
 """
-    _first, _last, out = _rewrite_select_case(
-        next(list_procedures(parse_fortran(src))), src.splitlines(keepends=True)
+    _first, _last, out = narrow(
+        _rewrite_select_case(
+            next(list_procedures(parse_fortran(src))),
+            src.splitlines(keepends=True),
+        ),
+        Edit,
     )
     assert "".join(out).count("1.0 ! continued") == 1
     shared = src.replace(

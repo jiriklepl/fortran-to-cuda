@@ -17,6 +17,7 @@ from compiler.ir import (
     IntrinsicCall,
     Literal,
     Loop,
+    PrivateArrayOrigin,
     Reference,
     ScalarType,
     walk_expr,
@@ -87,9 +88,10 @@ enddo""",
         symbol for symbol in function.symbols if symbol.private_array_origin
     ]
     assert len(private) == 4
-    assert {symbol.private_array_origin.bounds for symbol in private} == {
-        ((-2, 1),)
-    }
+    assert {
+        narrow(symbol.private_array_origin, PrivateArrayOrigin).bounds
+        for symbol in private
+    } == {((-2, 1),)}
     assert all(symbol.dtype is dtype for symbol in private)
     assert all(
         not getattr(item.value, "elements", None)
@@ -172,7 +174,9 @@ enddo""",
     ]
     assert max(snapshot_positions) < min(index for index, _ in shifted)
     assert [
-        item.target.symbol.private_array_origin.element_offset
+        narrow(
+            item.target.symbol.private_array_origin, PrivateArrayOrigin
+        ).element_offset
         for _, item in writes[7:11]
     ] == [3, 2, 1, 0]
     assert len(build_execution_plan(function).regions) == 1
