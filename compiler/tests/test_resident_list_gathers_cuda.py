@@ -251,10 +251,44 @@ def test_repeated_calls_without_list_change_upload_copies_once(tmp_path):
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
+
     # One upload each for u, points%n, start1, coef, and xi across all 10 calls.
     assert _count_uploads(run.trace) == 5, "\n".join(
         line for line in run.trace if "upload" in line
     )
+
+
+def test_refreshing_one_gather_does_not_invalidate_another(tmp_path):
+    loop = WALLS[WALLS.index("  do i =") : WALLS.index("end subroutine")]
+    walls = WALLS.replace("end subroutine", loop + "end subroutine")
+    program = dedent("""\
+        program repeated
+        use walls
+        implicit none
+        integer :: step
+        allocate(points(1), u(1), w(1))
+        u = 2
+        points(1)%n = 1
+        allocate(points(1)%ip(2))
+        points(1)%ip = stencil_point(1, 0.25d0)
+        !$fort enter
+        call interpolate()
+        points(1)%n = 2
+        do step = 1, 5
+          call interpolate()
+        end do
+        !$fort leave
+        print '(f10.4)', w
+        !$fort close
+        end program
+        """)
+    run = _run_interpolating(tmp_path, walls, program)
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 12
+
+    # Each gather uploads three copies twice. The entries share u and n,
+    # and the write to points invalidates n once.
+    assert _count_uploads(run.trace) == 15
 
 
 def test_host_mutations_in_one_stay_without_bound_element_field(tmp_path):

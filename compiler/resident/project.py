@@ -347,10 +347,14 @@ class HostAudit:
     ) -> None:
         self.selected = selected
         self.bound = collect_bound_resources(packages)
+        gathered = [record for record in gathered if record.get("compiled")]
+        self.gatherers = {
+            f"{record['procedure']}::{record['tag'].removesuffix('_')}"
+            for record in gathered
+        }
         self.gathered_tables = {
             table["resource"]
             for record in gathered
-            if record.get("compiled")
             for table in record.get("tables", ())
         }
 
@@ -637,7 +641,12 @@ class HostAudit:
                             "text": statement["text"],
                             "access": need.access,
                         },
-                        {**statement, "arrays": need.records},
+                        {
+                            **statement,
+                            "arrays": need.records,
+                            "gathering": statement["procedure"]
+                            in self.gatherers,
+                        },
                     )
                 )
         return found

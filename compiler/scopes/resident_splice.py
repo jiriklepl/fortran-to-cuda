@@ -1597,6 +1597,7 @@ def _write_precise_block(
     active: str,
     opening: bool,
     bound: Collection[str] = (),
+    gathering: bool = False,
 ) -> list[str]:
     """
     Write a block that announces each array's **Host access** before the
@@ -1651,8 +1652,11 @@ def _write_precise_block(
             [item for item in items if not item.get("exists")],
             *([item] for item in items if item.get("exists")),
         ]
+        extra = (
+            ", gathering=.true." if gathering and action == "host_takes" else ""
+        )
         return [
-            f"{margin}  if ({find_flag(group[0])}) call resident%{action}([ &\n{write_handles(group)}])"
+            f"{margin}  if ({find_flag(group[0])}) call resident%{action}([ &\n{write_handles(group)}]{extra})"
             for group in groups
             if group
         ]
@@ -1930,6 +1934,7 @@ def write_host_access_block(
             active,
             opening,
             bound,
+            gathering=code.get("gathering", False),
         )
     else:
         body = _write_domain_block(margin, active, "publish", not opening)

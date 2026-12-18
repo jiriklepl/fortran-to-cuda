@@ -83,6 +83,9 @@ module fort_resident_domain
     ! It can also keep it while generation is unchanged and so is the write
     ! version of the arrays it read, which the function ``written`` gives.
     integer(c_int64_t) :: stamp=0
+    ! The last stamp that may have changed a table. Refreshing the copies
+    ! changes their values for index checks but cannot change other lists.
+    integer(c_int64_t) :: list_stamp=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
     integer, private :: outer_threads=0
@@ -951,16 +954,21 @@ contains
   ! nothing that comes back, and what they write defines no value for the
   ! device. A field copy among the arrays goes back into its structures and
   ! is forgotten (see host_objects). One request begins all the arrays.
-  subroutine host_takes(self, handles)
+  subroutine host_takes(self, handles, gathering)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handles(:)
+    logical, optional, intent(in) :: gathering
     integer(c_int64_t), allocatable :: bound(:), forgotten(:)
     type(fort_scope_plan_binding), allocatable, target :: bindings(:)
     logical, allocatable :: copies(:)
+    logical :: writing_copies
     integer :: i
     bound=distinct_handles(handles)
     if (size(bound)==0) return
     self%stamp=self%stamp+1
+    writing_copies=.false.
+    if (present(gathering)) writing_copies=gathering
+    if (.not. writing_copies) self%list_stamp=self%stamp
     if (allocated(self%mirrors)) then
       copies=[(any(bound==self%mirrors(i)%handle), i=1,size(self%mirrors))]
       if (any(copies)) then
@@ -997,7 +1005,10 @@ contains
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: address
     integer :: i
-    if (writing) self%stamp=self%stamp+1
+    if (writing) then
+      self%stamp=self%stamp+1
+      self%list_stamp=self%stamp
+    endif
     if (.not. allocated(self%mirrors)) return
     if (size(self%mirrors)==0) return
     allocate(shares(size(self%mirrors)))
@@ -1293,6 +1304,7 @@ contains
     integer :: i
     if (.not. allocated(self%storage)) return
     self%stamp=self%stamp+1
+    self%list_stamp=self%stamp
     handles=pack(self%storage%handle,.not. self%storage%persistent)
     call self%observe(handles)
     do i=1,size(handles)

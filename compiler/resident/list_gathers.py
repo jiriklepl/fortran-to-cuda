@@ -2372,121 +2372,78 @@ def _find_preparation_span(
     return None
 
 
+def _write_dummy_key(routine: str, table: Mapping[str, Any], slot: int) -> str:
+    """Identify a contiguous dummy by its address and bounds on every axis."""
+    name = table["name"]
+    last = slot + 2 * table["rank"]
+    probe = dedent(f"""\
+        if (size({name}) > 0) then
+          if (is_contiguous({name})) then
+            {routine}_now({slot}) = transfer(c_loc({name}), 0_c_int64_t)
+            {routine}_now({slot + 1}:{last}) = [lbound({name}, kind=c_int64_t), ubound({name}, kind=c_int64_t)]
+          else
+            {routine}_cacheable = .false.
+          end if
+        else
+          {routine}_cacheable = .false.
+        end if""")
+    if not table["allocatable"]:
+        return probe
+
+    return dedent("""\
+        if (allocated({name})) then
+        {probe}
+        else
+          {routine}_cacheable = .false.
+        end if""").format(name=name, probe=indent(probe, "  "), routine=routine)
+
+
 def _write_refresh_block(
     routine: str,
     tables: Sequence[Mapping[str, Any]],
     prep_lines: Sequence[str],
     margin: str,
 ) -> list[str]:
-    """Write the SAVE-keyed refresh block around ``prep_lines``."""
-    inner = margin + "  "
-    body = "".join(indent(line, "  ") for line in prep_lines).removesuffix("\n")
-    dummies = [table for table in tables if table["dummy"]]
-    allocatable_globals = [
-        table for table in tables if not table["dummy"] and table["allocatable"]
-    ]
-    if not dummies and not allocatable_globals:
-        text = dedent(f"""\
-            {margin}block
-            {margin}  use, intrinsic :: iso_c_binding, only: c_int64_t
-            {margin}  use fort_resident_application, only: resident
-            {margin}  integer(c_int64_t), save :: {routine}_key(2) = -1_c_int64_t
-            {margin}  if (.not. resident%active .or. any({routine}_key /= [resident%generation, resident%stamp])) then
-            {body}
-            {margin}    if (resident%active) then
-            {margin}      {routine}_key = [resident%generation, resident%stamp]
-            {margin}    else
-            {margin}      {routine}_key = -1_c_int64_t
-            {margin}    end if
-            {margin}  end if
-            {margin}end block
-            """)
-        return text.splitlines(keepends=True)
-
-    key_len = 2 + sum(1 + 2 * table["rank"] for table in dummies)
-    imports = "c_int64_t, c_loc" if dummies else "c_int64_t"
-    probes: list[str] = [
-        f"{inner}{routine}_cacheable = resident%active",
-        f"{inner}{routine}_now = 0_c_int64_t",
-        f"{inner}{routine}_now(1) = resident%generation",
-        f"{inner}{routine}_now(2) = resident%stamp",
-    ]
-    for table in allocatable_globals:
-        name = table["name"]
-        probes.append(
-            f"{inner}if (.not. allocated({name})) {routine}_cacheable = .false."
-        )
-
-    slot = 3
-    for table in dummies:
-        name, rank = table["name"], table["rank"]
-        first_indices = ", ".join(
-            f"lbound({name}, {axis})" for axis in range(1, rank + 1)
-        )
-        checks: list[str] = [
-            f"{routine}_now({slot}) = transfer(c_loc({name}({first_indices})), 0_c_int64_t)"
-        ]
-        slot += 1
-        for axis in range(1, rank + 1):
-            checks.append(
-                f"{routine}_now({slot}) = int(lbound({name}, {axis}), c_int64_t)"
+    """Reuse the copies while the same tables have had no possible write."""
+    length = 2
+    probes: list[str] = []
+    for table in tables:
+        if table["dummy"]:
+            probes.append(_write_dummy_key(routine, table, length + 1))
+            length += 1 + 2 * table["rank"]
+        elif table["allocatable"]:
+            probes.append(
+                f"if (.not. allocated({table['name']})) {routine}_cacheable = .false."
             )
-            slot += 1
-            checks.append(
-                f"{routine}_now({slot}) = int(ubound({name}, {axis}), c_int64_t)"
-            )
-            slot += 1
-        block_lines = "\n".join(checks)
-        contig_block = dedent(f"""\
-            if (is_contiguous({name})) then
-            {indent(block_lines, "  ")}
-            else
-              {routine}_cacheable = .false.
-            end if""")
-        sized_block = dedent(f"""\
-            if (size({name}) > 0) then
-            {indent(contig_block, "  ")}
-            else
-              {routine}_cacheable = .false.
-            end if""")
-        if table["allocatable"]:
-            table_block = dedent(f"""\
-                if (allocated({name})) then
-                {indent(sized_block, "  ")}
-                else
-                  {routine}_cacheable = .false.
-                end if""")
-        else:
-            table_block = sized_block
-        probes.append(indent(table_block, inner))
 
-    probe_text = "\n".join(probes)
-    stored = (
-        f"[resident%generation, resident%stamp, {routine}_now(3:)]"
-        if dummies
-        else "[resident%generation, resident%stamp]"
+    # The gather can run outside a stay or publish the domain. Store its
+    # final key only for copies that a later call may reuse.
+    block = dedent("""\
+        block
+          use, intrinsic :: iso_c_binding, only: {imports}
+          use fort_resident_application, only: resident
+          integer(c_int64_t), save :: {routine}_key({length}) = -1_c_int64_t
+          integer(c_int64_t) :: {routine}_now({length})
+          logical :: {routine}_cacheable
+          {routine}_cacheable = resident%active
+          {routine}_now = 0_c_int64_t
+          {routine}_now(1:2) = [resident%generation, resident%list_stamp]
+        {probes}
+          if (.not. {routine}_cacheable .or. any({routine}_key /= {routine}_now)) then
+        {preparation}
+            if (resident%active .and. {routine}_cacheable) then
+              {routine}_key = {routine}_now
+              {routine}_key(1:2) = [resident%generation, resident%list_stamp]
+            else
+              {routine}_key = -1_c_int64_t
+            end if
+          end if
+        end block
+        """).format(
+        routine=routine,
+        imports="c_int64_t, c_loc" if length > 2 else "c_int64_t",
+        length=length,
+        probes=indent("\n".join(probes), "  "),
+        preparation=indent(dedent("".join(prep_lines)).rstrip(), "    "),
     )
-    text = (
-        dedent(f"""\
-            {margin}block
-            {margin}  use, intrinsic :: iso_c_binding, only: {imports}
-            {margin}  use fort_resident_application, only: resident
-            {margin}  integer(c_int64_t), save :: {routine}_key({key_len}) = -1_c_int64_t
-            {margin}  integer(c_int64_t) :: {routine}_now({key_len})
-            {margin}  logical :: {routine}_cacheable
-            """)
-        + probe_text
-        + "\n"
-        + dedent(f"""\
-            {margin}  if (.not. ({routine}_cacheable .and. all({routine}_key == {routine}_now))) then
-            {body}
-            {margin}    if (resident%active .and. {routine}_cacheable) then
-            {margin}      {routine}_key = {stored}
-            {margin}    else
-            {margin}      {routine}_key = -1_c_int64_t
-            {margin}    end if
-            {margin}  end if
-            {margin}end block
-            """)
-    )
-    return text.splitlines(keepends=True)
+    return indent(block, margin).splitlines(keepends=True)
