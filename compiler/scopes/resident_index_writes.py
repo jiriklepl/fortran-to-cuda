@@ -355,10 +355,8 @@ def list_indirect_writes(
                     continue
 
                 reference = references[0]
-                enclosing = [
-                    read_do_statement(node)
-                    for node in _list_enclosing_loops(reference, loop)
-                ]
+                around = _list_enclosing_loops(reference, loop)
+                enclosing = [read_do_statement(node) for node in around]
                 subscripts = list_subscripts_of(reference)
                 read = (
                     *enclosing,
@@ -373,9 +371,7 @@ def list_indirect_writes(
                         )
                     ),
                 )
-                scalars = _list_integer_scalars(
-                    analysis, routine, read, enclosing
-                )
+                scalars = _list_integer_scalars(analysis, routine, read, around)
 
                 # The conditions, with the values of the forwarded scalars that
                 # the check writes out in them, and the integer scalars that
@@ -397,7 +393,7 @@ def list_indirect_writes(
                     condition_scalars.update(
                         name
                         for name in _list_integer_scalars(
-                            analysis, routine, evaluated_condition, enclosing
+                            analysis, routine, evaluated_condition, around
                         )
                         if name.lower() not in before
                     )
@@ -416,7 +412,7 @@ def list_indirect_writes(
                 # subscripts and in the conditions after it, but not in the DO
                 # statements.
                 as_written = _list_integer_scalars(
-                    analysis, routine, enclosing, enclosing
+                    analysis, routine, enclosing, around
                 )
                 set_scalars = {
                     name.lower()
@@ -439,7 +435,7 @@ def list_indirect_writes(
 
                 evaluated = (*read, *conditions)
                 passed = _list_passed_elements(
-                    analysis, routine, evaluated, enclosing, bound, arrays_set
+                    analysis, routine, evaluated, around, bound, arrays_set
                 )
                 if (
                     passed is None
@@ -1309,7 +1305,7 @@ def _list_passed_elements(
     the key holds its value, in source text. For ``do j = 1, counts(1)``,
     where the entry binds no part of ``counts``, it is ``counts(1)``. A named
     constant needs no key. ``bound`` holds the resources of what the entry
-    binds, and ``loops`` are the DO statements of the check. Returns None
+    binds, and ``loops`` are the DO constructs of the check. Returns None
     where no value keys such an element: it is no integer, its subscripts read
     a variable of ``loops``, it is a field, such as ``origin(1) % many``, or
     its array is one of ``arrays_set``, the names of the arrays that the nest
@@ -1469,12 +1465,9 @@ def _list_names_set_otherwise(loop: Base) -> set[str]:
     For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
     ``k``.
     """
-    variables = (
-        read_counted_loop(node)[0]
-        for node in walk(loop)
-        if kind_of(node) == DO_CONSTRUCT
+    found = _list_loop_variables(
+        node for node in walk(loop) if kind_of(node) == DO_CONSTRUCT
     )
-    found = {name for name in variables if name is not None}
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
             keyword = read_keyword_argument(argument)
@@ -1520,7 +1513,7 @@ def _list_integer_scalars(
     """
     List the integer scalars of the procedure that ``nodes`` read.
 
-    The variables of ``loops``, which are DO statements, are left out.
+    The variables of ``loops``, which are DO constructs, are left out.
     Returns the names, sorted.
     """
     variables = _list_loop_variables(loops)
@@ -1544,10 +1537,11 @@ def _list_integer_scalars(
 
 def _list_loop_variables(loops: Iterable[Base]) -> set[str]:
     """
-    List the variables, in lower case, of DO statements: ``i`` for
+    List the variables, in lower case, of DO constructs: ``i`` for
     ``DO i = 1, n``.
     """
-    return {str(statement.items[1].items[1][0]).lower() for statement in loops}
+    variables = (read_counted_loop(loop)[0] for loop in loops)
+    return {variable for variable in variables if variable is not None}
 
 
 def _find_forwarded_scalars(
