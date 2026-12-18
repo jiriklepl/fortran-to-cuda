@@ -26,6 +26,7 @@ from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_begun_by,
     get_assignment_target,
     get_assignment_value,
     get_reference_name,
@@ -490,23 +491,15 @@ def list_indirect_writes(
                             *(passed or ()),
                         }
                     ),
-                    **(
-                        {"guards": tuple_conditions.guards}
-                        if any(tuple_conditions.guards)
-                        else {}
-                    ),
-                    **(
-                        {"ways": tuple_conditions.ways}
-                        if tuple_conditions.ways
-                        else {}
-                    ),
-                    **({"read_only": True} if read_only else {}),
-                    **(
-                        {"there": list(condition_keys.there)}
-                        if condition_keys.there
-                        else {}
-                    ),
                 }
+                if any(tuple_conditions.guards):
+                    requirement["guards"] = tuple_conditions.guards
+                if tuple_conditions.ways:
+                    requirement["ways"] = tuple_conditions.ways
+                if read_only:
+                    requirement["read_only"] = True
+                if condition_keys.there:
+                    requirement["there"] = list(condition_keys.there)
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
 
@@ -1404,8 +1397,9 @@ def _is_field_element(
     Tell whether a ``Part_Ref`` is the element of an array of derived type whose
     field a ``%`` reads, as ``points(i)`` in ``points(i)%left``.
     """
-    return _stands_before_field(reference) and bool(
-        collect_structure_fields(analysis, routine.scope, reference.parent)
+    field = find_parent_begun_by(reference, "Data_Ref")
+    return field is not None and bool(
+        collect_structure_fields(analysis, routine.scope, field)
     )
 
 
@@ -1452,10 +1446,11 @@ def _is_passed_to_call(reference: Base) -> bool:
     ``call put(v(k) + 1)`` passes a value instead.
     """
     argument = reference.parent
-    if kind_of(argument) == "Actual_Arg_Spec":
+    if argument is not None and kind_of(argument) == "Actual_Arg_Spec":
         argument = argument.parent
     return (
-        kind_of(argument) == "Actual_Arg_Spec_List"
+        argument is not None
+        and kind_of(argument) == "Actual_Arg_Spec_List"
         and kind_of(argument.parent) == "Call_Stmt"
     )
 
@@ -1573,7 +1568,7 @@ def _list_integer_scalars(
                 and str(name).lower() not in variables
                 and not (
                     kind_of(name.parent) == "Data_Ref"
-                    and name.parent.items[0] is not name
+                    and find_parent_begun_by(name, "Data_Ref") is None
                 )
             ):
                 found.add(binding.name)
@@ -1686,6 +1681,9 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     body of the loop that holds it.
     """
     loop = assignment.parent
+
+    # An assignment of a loop's body stands in the loop.
+    assert loop is not None
     node = next(
         (
             item

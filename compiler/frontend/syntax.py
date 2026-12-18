@@ -1122,6 +1122,19 @@ def find_statement_of(node: Base) -> Base:
     return node
 
 
+def find_parent_begun_by(node: Base, kind: str) -> Base | None:
+    """
+    Find the parent of the given kind that a node stands first in, or None.
+
+    For ``a`` of ``a(i)`` and the kind ``Part_Ref`` it is ``a(i)``; for ``i``
+    it is None.
+    """
+    parent = node.parent
+    if parent is None or kind_of(parent) != kind or parent.items[0] is not node:
+        return None
+    return parent
+
+
 def is_inside(node: Base, kinds: Collection[str], top: Base) -> bool:
     """
     Tell whether ``node`` stands in a construct of one of ``kinds`` below

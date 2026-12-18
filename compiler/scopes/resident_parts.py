@@ -23,7 +23,12 @@ from compiler.frontend.source_effects import (
     Scope,
     SourceEffects,
 )
-from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
+from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    kind_of,
+    list_children,
+    walk_ancestors,
+)
 from compiler.scopes.numerical import NUMERIC_TYPES
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
@@ -105,10 +110,7 @@ def is_one_index(
 
         if (
             kind == "Name"
-            and not (
-                kind_of(node.parent) == "Part_Ref"
-                and node.parent.items[0] is node
-            )
+            and find_parent_begun_by(node, "Part_Ref") is None
             and (binding := analysis._find_binding(scope, node)) is not None
             and binding.rank
         ):
@@ -124,18 +126,19 @@ def is_handed(
     of a function.
     """
     above = reference.parent
-    if kind_of(above) == "Actual_Arg_Spec":
+    if above is not None and kind_of(above) == "Actual_Arg_Spec":
         above = above.parent
 
     if kind_of(above) in {"Actual_Arg_Spec_List", "Call_Stmt"}:
         return True
 
-    if kind_of(above) == "Section_Subscript_List":
+    if above is not None and kind_of(above) == "Section_Subscript_List":
         above = above.parent
 
     # A function of the sources is written like an element of an array.
     return (
-        kind_of(above) == "Part_Ref"
+        above is not None
+        and kind_of(above) == "Part_Ref"
         and above.items[0] is not reference
         and kind_of(above.items[0]) == "Name"
         and analysis._find_binding(routine.scope, above.items[0]) is None
@@ -212,7 +215,7 @@ def _stays(
     ``assigned``, and of the bounds and sizes of arrays in one dimension.
     """
     kind = kind_of(node)
-    if kind == "Name":
+    if isinstance(node, Base) and kind == "Name":
         scalar = analysis._find_binding(routine.scope, node)
         return (
             str(node).lower() not in assigned
@@ -221,7 +224,7 @@ def _stays(
             and scalar.dtype == "integer"
         )
 
-    if kind == "Intrinsic_Function_Reference":
+    if isinstance(node, Base) and kind == "Intrinsic_Function_Reference":
         return _read_inquiry(analysis, routine, node) is not None
 
     if kind not in PLAIN:
@@ -324,6 +327,9 @@ def find_fixed_sections(
                 continue
 
             root, reference = binding.root, name.parent
+
+            # A name below a statement stands in it.
+            assert reference is not None
             if (
                 root not in handed
                 or binding.rank < 2
@@ -350,10 +356,11 @@ def find_fixed_sections(
                 refused.add(root)
                 continue
 
-            question = getattr(reference, "parent", None)
+            question = reference.parent
             inquired = (
                 _read_inquiry(analysis, routine, question)
-                if kind_of(question) == "Intrinsic_Function_Reference"
+                if question is not None
+                and kind_of(question) == "Intrinsic_Function_Reference"
                 else None
             )
             if inquired is not None and inquired[0] is name:
@@ -371,7 +378,7 @@ def find_fixed_sections(
             parts = (
                 list_children(subscripts)
                 if kind_of(subscripts) == SUBSCRIPTS
-                else ()
+                else []
             )
             if len(parts) != binding.rank or not _stays(
                 analysis, routine, parts[-1], assigned
@@ -439,6 +446,9 @@ def rewrite_as_sections(
     for number, (root, references) in enumerate(sorted(parts.items()), 1):
         name = f"{PART_NAME}{number}"
         binding = analysis._find_binding(routine.scope, references[0].items[0])
+
+        # ``find_fixed_sections`` found each array by its binding.
+        assert binding is not None
         edits.bind(
             Binding(
                 name,
@@ -464,6 +474,7 @@ def rewrite_as_sections(
             if kind_of(reference) == "Name":
                 # The array in a question about a dimension of the part.
                 asking, new = reference.parent, Name(name)
+                assert asking is not None
                 new.parent = asking
                 edits.set_items(
                     asking, replace_part(asking.items, reference, new)

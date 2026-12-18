@@ -46,7 +46,12 @@ from compiler.scopes.resident_followed import (
     find_reached_selection,
     find_stay_spans,
 )
-from compiler.scopes.resident_records import RetriedExport, Temporary
+from compiler.scopes.resident_records import (
+    Rejection,
+    RetriedExport,
+    Temporary,
+    is_described,
+)
 from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
@@ -194,31 +199,30 @@ def _keep_unnamed_fields_on_host(
         for entry in export.entries:
             reached = sorted(
                 {
-                    resource["of"]
+                    of
                     for resource in entry.get("resources", ())
-                    if resource.get("of") in unnamed
+                    if (of := resource.get("of")) in unnamed
                 }
             )
             if not reached or entry.get("descends"):
                 kept.append(entry)
                 continue
 
-            export.rejected.append(
-                {
-                    "procedure": entry["procedure"],
-                    "source": entry["source"],
-                    "first_line": entry["first_line"],
-                    "last_line": entry["last_line"],
-                    "reason": "host code that the selection calls reaches fields the entry would keep where no access "
-                    "names them: " + ", ".join(reached),
-                    **(
-                        {"alternative_of": entry["alternative_of"]}
-                        if "alternative_of" in entry
-                        else {}
-                    ),
-                    **entry["host_code"],
-                }
-            )
+            rejection: Rejection = {
+                "procedure": entry["procedure"],
+                "source": entry["source"],
+                "first_line": entry["first_line"],
+                "last_line": entry["last_line"],
+                "reason": "host code that the selection calls reaches fields the entry would keep where no access "
+                "names them: " + ", ".join(reached),
+            }
+            if "alternative_of" in entry:
+                rejection["alternative_of"] = entry["alternative_of"]
+
+            host_code = entry["host_code"]
+            if is_described(host_code):
+                rejection = {**rejection, **host_code}
+            export.rejected.append(rejection)
 
         export.entries[:] = kept
 

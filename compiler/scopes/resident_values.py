@@ -201,6 +201,12 @@ def replace_with_scalars(
                 normalize_text_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
             )
             binding = analysis._find_binding(routine.scope, reference.items[0])
+            parent = reference.parent
+
+            # ``find_fixed_elements`` finds elements of known arrays, inside
+            # the nests.
+            assert binding is not None
+            assert parent is not None
             edits.bind(
                 Binding(
                     name,
@@ -213,8 +219,8 @@ def replace_with_scalars(
 
             values[routine.qualified + "::" + name] = write_text_of(reference)
             new = Name(name)
-            new.parent = reference.parent
-            edits.put(reference.parent, reference, new)
+            new.parent = parent
+            edits.put(parent, reference, new)
     return values
 
 
@@ -317,14 +323,17 @@ class DecidedBranches:
         For the ELSE of ``if (flag) then``, ``else if (n > 3) then``, ``else``,
         the condition is ``.not. ((flag) .or. (n > 3))``.
         """
+        owner = header.parent
+
+        # A statement stands in a construct or a routine.
+        assert owner is not None
         if kind_of(header) == "If_Stmt":
             return (
-                _Branch(header.parent, [header], write_text_of(header.items[0]))
+                _Branch(owner, [header], write_text_of(header.items[0]))
                 if self.is_fixed(header.items[0])
                 else None
             )
 
-        owner = header.parent
         places = [
             index
             for index, item in enumerate(owner.content)

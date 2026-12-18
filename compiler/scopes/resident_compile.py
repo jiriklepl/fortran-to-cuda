@@ -16,9 +16,11 @@ import islpy as isl
 from compiler.ir import CompilationError
 from compiler.scopes.resident_records import (
     CompiledEntry,
+    EntryRegion,
     HostCode,
     HostStatement,
     Rejection,
+    is_described,
 )
 from compiler.scopes.resident_syntax import ID_LENGTH
 
@@ -306,7 +308,7 @@ def _make_job(
 
 def _judge(
     report: dict[str, Any] | None, reason: str | None
-) -> dict[str, Any] | None:
+) -> Rejection | None:
     """
     Judge whether an entry is kept, from what came of compiling it.
 
@@ -314,6 +316,8 @@ def _judge(
     on the host. Returns None where it is kept.
     """
     if report is None:
+        # An entry that does not compile comes with why.
+        assert reason is not None
         return {"reason": reason}
 
     unavailable = [
@@ -333,7 +337,7 @@ def _compile_pending(
     extracted: Mapping[str, Any],
     directory: Path,
     host_threads: int,
-    expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None,
+    expand: Callable[[EntryRegion], Mapping[str, Any]] | None,
     attempts: _Attempts,
 ) -> _Compiled:
     """
@@ -345,7 +349,7 @@ def _compile_pending(
     nests that share an entry; any other entry that fails is rejected.
     """
     compiled = _Compiled()
-    pending: list[dict[str, Any]] = list(extracted["entries"])
+    pending: list[EntryRegion] = list(extracted["entries"])
     for region in pending:
         attempts.start(_make_job(region, directory, host_threads))
 
@@ -355,17 +359,14 @@ def _compile_pending(
             continue
 
         job = _make_job(region, directory, host_threads)
-        span = {
+        span: Rejection = {
             "procedure": region["procedure"],
             "source": region["source"],
             "first_line": region["first_line"],
             "last_line": region["last_line"],
-            **(
-                {"alternative_of": region["alternative_of"]}
-                if "alternative_of" in region
-                else {}
-            ),
         }
+        if "alternative_of" in region:
+            span["alternative_of"] = region["alternative_of"]
         key = _Span(
             region["procedure"], region["first_line"], region["last_line"]
         )
@@ -373,6 +374,8 @@ def _compile_pending(
         report, reason = attempts.wait_for_result(job)
         failure = _judge(report, reason)
         if failure is None:
+            # A kept entry compiled, and so has its report.
+            assert report is not None
             compiled.entries.append(
                 {
                     "region": region,
@@ -400,9 +403,11 @@ def _compile_pending(
             compiled.expanded_rejected += more["rejected"]
             compiled.expanded_host_statements += more["host_statements"]
         else:
-            compiled.rejected.append(
-                {**span, **failure, **region.get("host_code", {})}
-            )
+            rejection: Rejection = {**span, **failure}
+            host_code = region.get("host_code", {})
+            if is_described(host_code):
+                rejection = {**rejection, **host_code}
+            compiled.rejected.append(rejection)
     return compiled
 
 
@@ -502,7 +507,7 @@ def compile_resident_entries(
     directory: Path,
     *,
     host_threads: int = HOST_THREADS,
-    expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None = None,
+    expand: Callable[[EntryRegion], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
     """

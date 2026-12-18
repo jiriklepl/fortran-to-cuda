@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
     Assignment_Stmt,
@@ -43,6 +43,7 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_parent_begun_by,
     find_part,
     get_assignment_target,
     get_designator,
@@ -447,14 +448,12 @@ class _ArrayUses:
         binding = (
             self.find_binding(name) if id(name) not in self.others else None
         )
-        parent = getattr(name, "parent", None)
         if (
             binding is None
             or binding.rank
             or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None
-            or kind_of(parent) == "Data_Ref"
-            and parent.items[0] is name
-            or kind_of(parent) == "Procedure_Designator"
+            or find_parent_begun_by(name, "Data_Ref") is not None
+            or kind_of(name.parent) == "Procedure_Designator"
         ):
             return []
         return list_array_components(self.analysis, scope, binding, scope)
@@ -636,9 +635,9 @@ class _ArrayUses:
         It does so by the array's name, or as a component of one object
         (``faces%flux``).
         """
-        return (
-            kind_of(node) == "Name"
-            or kind_of(node) == "Data_Ref"
+        return kind_of(node) == "Name" or (
+            node is not None
+            and kind_of(node) == "Data_Ref"
             and kind_of(node.items[-1]) == "Name"
             and self._find_held_array(node) is not None
         )
@@ -1516,6 +1515,14 @@ def rename_field_as_written(binding: Binding, owner: Base) -> Binding:
     return renamed
 
 
+class _ArrayMarks(TypedDict, total=False):
+    """The keys of an ``ArrayItem`` that some arrays have and others do not."""
+
+    section: bool
+    object: str
+    pointer: bool
+
+
 def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
     """
     List the records of the arrays that host code touches, sorted by resource.
@@ -1550,26 +1557,30 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
             "handed": root not in uses.elsewhere,
             # Handed as a section: only a routine with entries sees to it.
             **(
-                {"section": True}
+                _ArrayMarks(section=True)
                 if root in uses.sections and root not in uses.elsewhere
-                else {}
+                else _ArrayMarks()
             ),
             # What must hold for the array to exist when the statements start:
             # for a field of the elements of an array of derived type, of that
             # array, and through an associate name, of the array it stands for.
             **(
-                {"object": binding.component_object.name}
+                _ArrayMarks(object=binding.component_object.name)
                 if "element_field" in binding.attributes
-                else {"object": uses.objects[root]}
+                else _ArrayMarks(object=uses.objects[root])
                 if root in uses.objects
-                else {}
+                else _ArrayMarks()
             ),
             "exists": sorted(
                 EXISTS[name]
                 for name in _find_owner(binding).attributes
                 if name in EXISTS
             ),
-            **({"pointer": True} if root in uses.pointers else {}),
+            **(
+                _ArrayMarks(pointer=True)
+                if root in uses.pointers
+                else _ArrayMarks()
+            ),
             "access": "release"
             if root in uses.released
             else "write"

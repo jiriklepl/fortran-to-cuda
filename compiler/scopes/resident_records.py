@@ -8,7 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
 
@@ -192,6 +192,14 @@ class HostCode(HostUses, StatementForm):
     """
 
     runs: NotRequired[str]
+
+
+def is_described(host_code: HostCode | dict[str, Any]) -> TypeGuard[HostCode]:
+    """
+    Tell whether host code is described, rather than ``{}`` where how it
+    touches arrays is unknown.
+    """
+    return bool(host_code)
 
 
 class HostStatement(HostCode):

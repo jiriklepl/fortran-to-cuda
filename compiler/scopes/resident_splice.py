@@ -1867,10 +1867,15 @@ def write_host_access_block(
     # The access of a one-line IF belongs to its action where the condition
     # reads none of the arrays: a condition that is rarely true must not bring
     # arrays back, nor end the stay on the device.
-    inner = condition is not None and not {
-        item["name"].split("%", 1)[0].lower() for item in arrays
-    } & set(code["condition_names"])
-    margin = "      " if inner else "    "
+    # The condition the access then stands in, or None.
+    inner = (
+        condition
+        if condition is not None
+        and not {item["name"].split("%", 1)[0].lower() for item in arrays}
+        & set(code["condition_names"])
+        else None
+    )
+    margin = "      " if inner is not None else "    "
 
     # A loop that has no iteration needs nothing.
     active = "resident%active" + (
@@ -1884,8 +1889,8 @@ def write_host_access_block(
         body = _write_domain_block(margin, active, "end_epoch", False)
         return (
             "\n".join(
-                _wrap_in_condition(condition, [*body, ORIGINAL])
-                if inner
+                _wrap_in_condition(inner, [*body, ORIGINAL])
+                if inner is not None
                 else body
             )
             + "\n"
@@ -1907,7 +1912,10 @@ def write_host_access_block(
     else:
         body = _write_domain_block(margin, active, "publish", not opening)
     return (
-        "\n".join(_wrap_in_condition(condition, body) if inner else body) + "\n"
+        "\n".join(
+            _wrap_in_condition(inner, body) if inner is not None else body
+        )
+        + "\n"
     )
 
 

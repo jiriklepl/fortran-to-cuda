@@ -195,10 +195,14 @@ def write_loop_control(
         raise refusal
 
     def find_root(loop: Base) -> str:
-        return analysis._find_binding(
+        binding = analysis._find_binding(
             find_source_scope(analysis, loop, routine.scope),
             read_loop_iterator(loop)[0],
-        ).root
+        )
+
+        # The effects of the region refuse an undeclared DO variable.
+        assert binding is not None
+        return binding.root
 
     def write_control(
         loop: Base, enclosing: frozenset[str], depth: int
