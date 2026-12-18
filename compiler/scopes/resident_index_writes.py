@@ -849,9 +849,9 @@ def _find_tuple_conditions(
     loop.
 
     Returns None where the check cannot test the conditions as the nest does:
-    where one stands in a loop that the first reference does not stand in, or
-    where the ways part before a loop whose DO statement reads index values,
-    which the check would then read in iterations that the nest does not.
+    where a reference stands in other loops than the first, or where the ways
+    part before a loop whose DO statement reads index values, which the check
+    would then read in iterations that the nest does not.
     """
     loops = _list_enclosing_loops(references[0], loop)
     statements = [write_text_of(read_do_statement(node)) for node in loops]
@@ -859,27 +859,21 @@ def _find_tuple_conditions(
     # The ways, each as the conditions with their loops that tell it apart.
     ways: list[list[_Guard]] = []
     for reference in references:
-        shared = _count_shared_start(
-            [
-                write_text_of(read_do_statement(node))
-                for node in _list_enclosing_loops(reference, loop)
-            ],
-            statements,
-        )
+        # The loops of the check run the iterations of the first reference
+        # only.
+        if [
+            write_text_of(read_do_statement(node))
+            for node in _list_enclosing_loops(reference, loop)
+        ] != statements:
+            return None
 
         way: list[_Guard] = []
         for condition, holds in _list_reach_conditions(reference, loop):
             level = len(_list_enclosing_loops(condition, loop)) - 1
-            if level >= shared:
-                return None
-
             text = _write_condition(analysis, routine, forwarded, condition)
             way.append(
                 _Guard(level, text if holds else f".not. ({text})", condition)
             )
-
-        if not way:
-            return _TupleConditions([[] for _ in loops], [], [])
         ways.append(way)
 
     def list_tested(way: Sequence[_Guard]) -> list[tuple[int, str]]:
