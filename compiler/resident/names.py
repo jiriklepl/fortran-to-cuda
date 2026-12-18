@@ -129,7 +129,7 @@ ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
 # binding or a USE statement writes it: ``operator(+)`` or ``assignment(=)``.
 _GENERIC_SPEC = re.compile(r"(?i)\b(operator|assignment)\s*\(\s*([^)\s]+)\s*\)")
 
-# The relational operators that have two spellings, by the one with dots.
+# The relational operators that have two forms, by the one with dots.
 _RELATIONAL = {
     ".eq.": "==",
     ".ne.": "/=",
@@ -538,6 +538,15 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         not_variables=names.not_variables,
         includes=names.includes,
     )
+
+
+def is_intrinsic_type(type_spec: str) -> bool:
+    """
+    Tell whether a **Type spec** is of an intrinsic type, such as
+    ``real(8)``, which no generic interface gives an assignment or an
+    operator of its own.
+    """
+    return _INTRINSIC_TYPE.match(normalize(type_spec)) is not None
 
 
 def read_generic_specs(text: str) -> frozenset[str]:

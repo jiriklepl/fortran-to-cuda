@@ -26,19 +26,25 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
     find_part,
+    get_assignment_target,
+    get_assignment_value,
     get_bound_name,
     get_call_receiver,
     get_designator,
+    get_extended_type,
     get_generic_name,
     get_header_binding,
     get_module_name,
     get_operator,
+    get_pointer_initializer,
+    get_reference_name,
     get_result_name,
     get_routine_name,
     kind_of,
     list_actual_arguments,
     list_children,
     list_declared_names,
+    list_operands,
     list_prefix_specs,
     list_procedure_names,
     list_reference_parts,
@@ -53,8 +59,10 @@ from compiler.resident.associations import Scopes
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Modules,
+    Named,
     Names,
     Redefinitions,
+    is_intrinsic_type,
     list_subscripts,
     read_generic_specs,
     read_path,
@@ -71,8 +79,8 @@ from compiler.resident.procedures import (
     read_routine_name,
 )
 
-# The qualified name that stands for all **Outside code**: what it may run is
-# what the routines of the sources that it holds change.
+# The qualified name that stands for all **Outside code**.
+# It calls each routine of the sources that the sources hand it.
 OUTSIDE = "$outside"
 
 # The prefix of the qualified names that stand for intrinsic routines:
@@ -91,6 +99,9 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 _POINTER = re.compile(r"\bpointer\b")
+
+# A line that includes a file: ``include 'grid.inc'``.
+_INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
 
 # What gives a derived type a routine of defined input or output:
 # ``generic :: write(formatted) => write_point`` or
@@ -113,12 +124,13 @@ class IntrinsicRoutine(NamedTuple):
     handed: frozenset[str] = frozenset()
 
 
-def _write_intrinsic(
+def _declare_intrinsic(
     dummies: str, changed: str, handed: str = ""
 ) -> IntrinsicRoutine:
     """
-    Write an intrinsic routine from its dummy arguments, each list in one
-    string: ``_write_intrinsic("from to stat errmsg", "from to stat errmsg")``.
+    Declare an intrinsic routine by its dummy arguments, each list in one
+    string: ``_declare_intrinsic("cptr fptr", "fptr")`` for
+    ``c_f_procpointer``.
     """
     return IntrinsicRoutine(
         tuple(dummies.split()),
@@ -127,9 +139,9 @@ def _write_intrinsic(
     )
 
 
-_ATOMIC = _write_intrinsic("atom value stat", "atom stat")
-_FETCHING = _write_intrinsic("atom value old stat", "atom old stat")
-_COLLECTIVE = _write_intrinsic("a result_image stat errmsg", "a stat errmsg")
+_ATOMIC = _declare_intrinsic("atom value stat", "atom stat")
+_FETCHING = _declare_intrinsic("atom value old stat", "atom old stat")
+_COLLECTIVE = _declare_intrinsic("a result_image stat errmsg", "a stat errmsg")
 
 # The intrinsic subroutines of the standard (Fortran 2023, 16.9), those of
 # its intrinsic modules, and the functions of ``iso_c_binding`` that hand
@@ -137,7 +149,7 @@ _COLLECTIVE = _write_intrinsic("a result_image stat errmsg", "a stat errmsg")
 INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
     "atomic_add": _ATOMIC,
     "atomic_and": _ATOMIC,
-    "atomic_cas": _write_intrinsic(
+    "atomic_cas": _declare_intrinsic(
         "atom old compare new stat", "atom old stat"
     ),
     "atomic_define": _ATOMIC,
@@ -146,73 +158,73 @@ INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
     "atomic_fetch_or": _FETCHING,
     "atomic_fetch_xor": _FETCHING,
     "atomic_or": _ATOMIC,
-    "atomic_ref": _write_intrinsic("value atom stat", "value stat"),
+    "atomic_ref": _declare_intrinsic("value atom stat", "value stat"),
     "atomic_xor": _ATOMIC,
-    "co_broadcast": _write_intrinsic(
+    "co_broadcast": _declare_intrinsic(
         "a source_image stat errmsg", "a stat errmsg"
     ),
     "co_max": _COLLECTIVE,
     "co_min": _COLLECTIVE,
-    "co_reduce": _write_intrinsic(
+    "co_reduce": _declare_intrinsic(
         "a operation result_image stat errmsg", "a stat errmsg"
     ),
     "co_sum": _COLLECTIVE,
-    "cpu_time": _write_intrinsic("time", "time"),
-    "date_and_time": _write_intrinsic(
+    "cpu_time": _declare_intrinsic("time", "time"),
+    "date_and_time": _declare_intrinsic(
         "date time zone values", "date time zone values"
     ),
-    "event_query": _write_intrinsic("event count stat", "count stat"),
-    "execute_command_line": _write_intrinsic(
+    "event_query": _declare_intrinsic("event count stat", "count stat"),
+    "execute_command_line": _declare_intrinsic(
         "command wait exitstat cmdstat cmdmsg", "exitstat cmdstat cmdmsg"
     ),
-    "fail_image": _write_intrinsic("", ""),
-    "get_command": _write_intrinsic(
+    "fail_image": _declare_intrinsic("", ""),
+    "get_command": _declare_intrinsic(
         "command length status errmsg", "command length status errmsg"
     ),
-    "get_command_argument": _write_intrinsic(
+    "get_command_argument": _declare_intrinsic(
         "number value length status errmsg", "value length status errmsg"
     ),
-    "get_environment_variable": _write_intrinsic(
+    "get_environment_variable": _declare_intrinsic(
         "name value length status trim_name errmsg",
         "value length status errmsg",
     ),
-    "move_alloc": _write_intrinsic(
+    "move_alloc": _declare_intrinsic(
         "from to stat errmsg", "from to stat errmsg"
     ),
-    "mvbits": _write_intrinsic("from frompos len to topos", "to"),
-    "random_init": _write_intrinsic("repeatable image_distinct", ""),
-    "random_number": _write_intrinsic("harvest", "harvest"),
-    "random_seed": _write_intrinsic("size put get", "size get"),
-    "split": _write_intrinsic("string set pos back", "pos"),
-    "system_clock": _write_intrinsic(
+    "mvbits": _declare_intrinsic("from frompos len to topos", "to"),
+    "random_init": _declare_intrinsic("repeatable image_distinct", ""),
+    "random_number": _declare_intrinsic("harvest", "harvest"),
+    "random_seed": _declare_intrinsic("size put get", "size get"),
+    "split": _declare_intrinsic("string set pos back", "pos"),
+    "system_clock": _declare_intrinsic(
         "count count_rate count_max", "count count_rate count_max"
     ),
     # Both forms: ``tokens`` and ``separator``, or ``first`` and ``last``.
-    "tokenize": _write_intrinsic(
+    "tokenize": _declare_intrinsic(
         "string set tokens separator first last",
         "tokens separator first last",
     ),
     # iso_c_binding
-    "c_f_pointer": _write_intrinsic("cptr fptr shape lower", "fptr"),
-    "c_f_procpointer": _write_intrinsic("cptr fptr", "fptr"),
-    "c_f_strpointer": _write_intrinsic("cstrarray fstrptr nchars", "fstrptr"),
-    "c_funloc": _write_intrinsic("x", "", "x"),
-    "c_loc": _write_intrinsic("x", "", "x"),
+    "c_f_pointer": _declare_intrinsic("cptr fptr shape lower", "fptr"),
+    "c_f_procpointer": _declare_intrinsic("cptr fptr", "fptr"),
+    "c_f_strpointer": _declare_intrinsic("cstrarray fstrptr nchars", "fstrptr"),
+    "c_funloc": _declare_intrinsic("x", "", "x"),
+    "c_loc": _declare_intrinsic("x", "", "x"),
     # ieee_arithmetic and ieee_exceptions
-    "ieee_get_flag": _write_intrinsic("flag flag_value", "flag_value"),
-    "ieee_get_halting_mode": _write_intrinsic("flag halting", "halting"),
-    "ieee_get_modes": _write_intrinsic("modes", "modes"),
-    "ieee_get_rounding_mode": _write_intrinsic(
+    "ieee_get_flag": _declare_intrinsic("flag flag_value", "flag_value"),
+    "ieee_get_halting_mode": _declare_intrinsic("flag halting", "halting"),
+    "ieee_get_modes": _declare_intrinsic("modes", "modes"),
+    "ieee_get_rounding_mode": _declare_intrinsic(
         "round_value radix", "round_value"
     ),
-    "ieee_get_status": _write_intrinsic("status_value", "status_value"),
-    "ieee_get_underflow_mode": _write_intrinsic("gradual", "gradual"),
-    "ieee_set_flag": _write_intrinsic("flag flag_value", ""),
-    "ieee_set_halting_mode": _write_intrinsic("flag halting", ""),
-    "ieee_set_modes": _write_intrinsic("modes", ""),
-    "ieee_set_rounding_mode": _write_intrinsic("round_value radix", ""),
-    "ieee_set_status": _write_intrinsic("status_value", ""),
-    "ieee_set_underflow_mode": _write_intrinsic("gradual", ""),
+    "ieee_get_status": _declare_intrinsic("status_value", "status_value"),
+    "ieee_get_underflow_mode": _declare_intrinsic("gradual", "gradual"),
+    "ieee_set_flag": _declare_intrinsic("flag flag_value", ""),
+    "ieee_set_halting_mode": _declare_intrinsic("flag halting", ""),
+    "ieee_set_modes": _declare_intrinsic("modes", ""),
+    "ieee_set_rounding_mode": _declare_intrinsic("round_value radix", ""),
+    "ieee_set_status": _declare_intrinsic("status_value", ""),
+    "ieee_set_underflow_mode": _declare_intrinsic("gradual", ""),
 }
 
 
@@ -257,8 +269,8 @@ _LATER_INTRINSIC_FUNCTIONS = frozenset(
 class Callee(NamedTuple):
     """A routine that a call may run."""
 
-    # Its qualified name (see ``change_summaries.ChangeSummaries``), or one
-    # that ``INTRINSIC`` starts.
+    # Its qualified name (see ``procedures.Procedure``), or one that
+    # ``INTRINSIC`` starts.
     routine: str
 
     # The **Dummy argument** that the object of a type-bound call is for:
@@ -274,6 +286,10 @@ class OutsideCode(NamedTuple):
     # arguments** INTENT or VALUE.
     # None where no interface of the sources tells them.
     interface: Base | None = None
+
+    # Whether it may change the **Actual arguments** where no interface
+    # tells: the operands of an operation it may run it only keeps.
+    changes_arguments: bool = True
 
 
 class Callees(NamedTuple):
@@ -314,7 +330,7 @@ def join_callees(found: Iterable[Callees]) -> Callees:
 class SourceRoutines(NamedTuple):
     """
     What a call needs to know of the routines of the sources, each by its
-    qualified name (see ``change_summaries.ChangeSummaries``).
+    qualified name (see ``procedures.Procedure``).
     """
 
     # The lower-case names of the **Dummy arguments** of each routine, in
@@ -328,9 +344,17 @@ class SourceRoutines(NamedTuple):
     # output, which a READ, WRITE or PRINT statement may run.
     defines_io: bool
 
-    # The routines with BIND(C), by their binding labels: ``{"step":
-    # ("config::step",)}`` for ``subroutine step() bind(c)``.
+    # The routines with BIND(C), which **Outside code** may call.
+    bound_to_c: frozenset[str] = frozenset()
+
+    # Those whose binding labels a literal gives, by their labels:
+    # ``{"step": ("config::step",)}`` for ``subroutine step() bind(c)``.
     labels: Mapping[str, tuple[str, ...]] = {}
+
+    # The routines that a procedure pointer points to as its declaration
+    # makes it, ``procedure(f), pointer :: pp => f``.
+    # **Outside code** that is handed the pointer may call them.
+    pointer_targets: frozenset[str] = frozenset()
 
     # What a type-bound call of each binding name runs: every binding of the
     # name in the derived types of the sources.
@@ -339,16 +363,26 @@ class SourceRoutines(NamedTuple):
     # The names of the procedure pointer components of those types.
     pointer_components: frozenset[str] = frozenset()
 
+    # Whether a derived type of the sources extends one that no source
+    # defines, whose bindings are **Outside code**.
+    extends_outside: bool = False
+
+    # Whether a source includes a file, which may define derived types.
+    includes: bool = False
+
     # What each operator and assignment runs, by its generic spec (see
     # ``names.read_generic_specs``): the routines of all its interfaces and
     # generic bindings in the sources.
     operators: Mapping[str, Callees] = {}
 
+    # Whether a polymorphic object may have a type with a FINAL binding that
+    # no scope around it shows: one that extends another, or any where a
+    # source declares ``class(*)``.
+    finalizes_unseen: bool = False
+
 
 def read_source_routines(
-    texts: Sequence[str],
-    routines: Sequence[tuple[Procedure, Names]],
-    modules: Modules,
+    texts: Sequence[str], routines: Sequence[Scopes], modules: Modules
 ) -> SourceRoutines:
     """
     Read what calls need to know of the routines ``routines`` of the sources
@@ -361,44 +395,70 @@ def read_source_routines(
                 for name, routine in INTRINSIC_ROUTINES.items()
             },
             **{
-                routine.qualified: list_dummy_names(routine.node)
-                for routine, _ in routines
+                scopes.routine.qualified: list_dummy_names(scopes.routine.node)
+                for scopes in routines
             },
         },
         pointer_results=frozenset(
-            routine.qualified
-            for routine, names in routines
-            if _has_pointer_result(names)
+            scopes.routine.qualified
+            for scopes in routines
+            if _has_pointer_result(scopes.names)
         ),
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
-        labels=_collect_labels(routine for routine, _ in routines),
+        bound_to_c=frozenset(
+            scopes.routine.qualified
+            for scopes in routines
+            if _binds_to_c(read_heading(scopes.routine.node))
+        ),
+        labels=_collect_labels(scopes.routine for scopes in routines),
+        includes=any(_INCLUDE.search(text) for text in texts),
+    )
+    return _read_derived_types(
+        known,
+        [
+            *(
+                _Lookup.look_in_module(module, modules)
+                for text in texts
+                for module in parse_fortran(text).content
+                if kind_of(module) == "Module"
+            ),
+            *(_Lookup.look_in_routine(scopes.names) for scopes in routines),
+        ],
+        "class(*)" in "".join(normalize(text) for text in texts),
     )
 
-    # The specification parts of the modules and of the routines, each with
-    # where its names are looked up.
-    parts = [
-        *(
-            (
-                find_part(module, "Specification_Part"),
-                _Lookup.of_module(module, modules),
-            )
-            for text in texts
-            for module in parse_fortran(text).content
-            if kind_of(module) == "Module"
-        ),
-        *(
-            (find_part(routine.node, "Specification_Part"), _Lookup.of(names))
-            for routine, names in routines
-        ),
-    ]
+
+def _read_derived_types(
+    known: SourceRoutines, lookups: Sequence[_Lookup], unlimited: bool
+) -> SourceRoutines:
+    """
+    Read the bindings of the derived types, the interfaces of operators and
+    assignment, and the initial targets of procedure pointers that the
+    specification parts of the scopes of ``lookups`` give.
+
+    ``unlimited`` tells whether a source declares ``class(*)``.
+    """
     bound: dict[str, list[Callees]] = {}
     generic: dict[str, set[str]] = {}
-    pointer_components: set[str] = set()
     operators: dict[str, list[Callees]] = {}
-    for part, lookup in parts:
+    pointer_components: set[str] = set()
+    pointer_targets: set[str] = set()
+    types: set[str] = set()
+    parents: set[str] = set()
+    finalizing: list[bool] = []
+    for lookup in lookups:
+        part = find_part(lookup.read_scope(), "Specification_Part")
         for item in walk(part) if part is not None else ():
             kind = kind_of(item)
-            if kind == "Specific_Binding":
+            if kind == "Derived_Type_Def":
+                header = require_part(item, "Derived_Type_Stmt")
+                types.update(list_declared_names(header))
+                parent = get_extended_type(header)
+                if parent is not None:
+                    parents.add(parent)
+                if any(kind_of(node) == "Final_Binding" for node in walk(item)):
+                    finalizing.append(parent is not None)
+            elif kind == "Specific_Binding":
                 binding = read_specific_binding(item)
                 if "deferred" not in binding.attributes:
                     found = _resolve_name(
@@ -415,6 +475,17 @@ def read_source_routines(
                     generic.setdefault(spec, set()).update(binding.bindings)
             elif kind == "Proc_Component_Def_Stmt":
                 pointer_components.update(list_declared_names(item))
+            elif kind == "Proc_Decl":
+                target = get_pointer_initializer(item)
+                if kind_of(target) == "Name":
+                    pointer_targets.update(
+                        callee.routine
+                        for callee in _resolve_name(
+                            str(target).lower(), lookup, known
+                        ).routines
+                        if callee.routine in known.dummy_names
+                        and not callee.routine.startswith(INTRINSIC)
+                    )
             elif kind == "Interface_Block":
                 for spec in read_generic_specs(
                     str(require_part(item, "Interface_Stmt"))
@@ -444,11 +515,21 @@ def read_source_routines(
                 [bindings.get(name, Callees()), *found]
             )
     return known._replace(
+        pointer_targets=frozenset(pointer_targets),
         bindings=bindings,
         pointer_components=frozenset(pointer_components),
+        extends_outside=bool(parents - types),
         operators={
             spec: join_callees(found) for spec, found in operators.items()
         },
+        finalizes_unseen=any(finalizing) or (bool(finalizing) and unlimited),
+    )
+
+
+def _binds_to_c(header: Base) -> bool:
+    """Tell whether a **Header** has a BIND clause; a main program's none."""
+    return (
+        kind_of(header) in _HEADERS and get_header_binding(header) is not None
     )
 
 
@@ -464,7 +545,10 @@ def _has_pointer_result(names: Names) -> bool:
 def _collect_labels(
     routines: Iterable[Procedure],
 ) -> dict[str, tuple[str, ...]]:
-    """Collect the routines with BIND(C) by their binding labels."""
+    """
+    Collect the routines with BIND(C) whose binding labels a literal gives,
+    by their labels.
+    """
     labels: dict[str, tuple[str, ...]] = {}
     for routine in routines:
         label = read_label(read_heading(routine.node))
@@ -558,17 +642,17 @@ class _Lookup(NamedTuple):
     modules: Modules
 
     @classmethod
-    def of(cls, names: Names) -> _Lookup:
+    def look_in_routine(cls, names: Names) -> _Lookup:
         """Look names up in a routine."""
         return cls((), tuple(names.chain), names.qualified, names.modules)
 
     @classmethod
-    def of_module(cls, module: Base, modules: Modules) -> _Lookup:
+    def look_in_module(cls, module: Base, modules: Modules) -> _Lookup:
         """Look names up in a module."""
         return cls((), (module,), get_module_name(module), modules)
 
     @classmethod
-    def at(cls, at: Base, scopes: Scopes) -> _Lookup:
+    def look_at(cls, at: Base, scopes: Scopes) -> _Lookup:
         """Look names up at the node ``at`` of a routine."""
         return cls(
             tuple(list_blocks_around(at, scopes)),
@@ -577,17 +661,17 @@ class _Lookup(NamedTuple):
             scopes.names.modules,
         )
 
+    def list_scopes(self) -> tuple[Base, ...]:
+        """List these scopes, innermost first."""
+        return (*self.blocks, *self.chain)
+
     def find_meaning(self, name: str) -> Resolution:
         """Find what ``name`` means here."""
-        return self.modules.resolver.find_meaning(
-            (*self.blocks, *self.chain), name
-        )
+        return self.modules.resolver.find_meaning(self.list_scopes(), name)
 
     def find_origins(self, name: str) -> Origins | None:
         """Find each meaning that ``name`` may have here."""
-        return self.modules.resolver.find_origins(
-            (*self.blocks, *self.chain), name
-        )
+        return self.modules.resolver.find_origins(self.list_scopes(), name)
 
     def read_scope_name(self, found: Declared) -> str:
         """Read the name of the scope where a name was found here."""
@@ -607,11 +691,11 @@ class _Lookup(NamedTuple):
                 self.qualified.rsplit("::", place)[0],
                 self.modules,
             )
-        return _Lookup.of_module(node, self.modules)
+        return _Lookup.look_in_module(node, self.modules)
 
     def read_scope(self) -> Base:
         """Read the innermost scope of these."""
-        return (*self.blocks, *self.chain)[0]
+        return self.list_scopes()[0]
 
 
 class Call(NamedTuple):
@@ -674,7 +758,10 @@ def list_calls(
         return [Call(found, actuals)]
 
     found = _resolve_name(
-        str(designator).lower(), _Lookup.at(node, scopes), routines, call=node
+        str(designator).lower(),
+        _Lookup.look_at(node, scopes),
+        routines,
+        call=node,
     )
     return [Call(found, actuals)]
 
@@ -745,56 +832,127 @@ def resolve_name_at(
         scopes.names.modules.read_declaring(found).not_variables
     ):
         return None
-    return _resolve_name(name, _Lookup.at(at, scopes), routines)
+    return _resolve_name(name, _Lookup.look_at(at, scopes), routines)
 
 
-def resolve_hidden_calls(
+def read_redefinitions(
+    scopes: Scopes, blocks: Iterable[Base], routines: SourceRoutines
+) -> Redefinitions:
+    """
+    Read what may run, in the routine of ``scopes`` and in its BLOCK
+    constructs ``blocks``, a routine that no name shows (see
+    ``names.Redefinitions``).
+
+    A FINAL binding that no scope shows counts (see
+    ``SourceRoutines.finalizes_unseen``).
+    """
+    modules = scopes.names.modules
+    redefinitions = modules.read_redefinitions(scopes.routine)
+    for block in blocks:
+        redefinitions = redefinitions.join(modules.read_redefinitions_in(block))
+    return redefinitions.join(
+        Redefinitions(finalizes=routines.finalizes_unseen)
+    )
+
+
+def list_hidden_calls(
     statement: Base,
     parts: Iterable[Base],
     scopes: Scopes,
     routines: SourceRoutines,
-) -> Callees:
+) -> list[Call]:
     """
-    Resolve the calls of a statement that no name shows: the routines of the
-    generic interfaces of assignment and of intrinsic operators, FINAL
-    bindings and **Outside code** (see ``names.Redefinitions``).
+    List the calls of a statement that no name shows: of the routines of the
+    generic interfaces of assignment and of intrinsic operators, of FINAL
+    bindings and of **Outside code** (see ``read_redefinitions``).
 
     The operations of ``parts`` count: all of the statement but a statement
     that it holds.
+    Under ``interface assignment(=)``, ``a = b + c`` calls its routines.
     """
-    modules = scopes.names.modules
-    redefinitions = modules.read_redefinitions(scopes.routine)
-    for block in list_blocks_around(statement, scopes):
-        redefinitions = redefinitions.join(modules.read_redefinitions_in(block))
+    redefinitions = read_redefinitions(
+        scopes, list_blocks_around(statement, scopes), routines
+    )
     if not redefinitions.may_run():
-        return Callees()
+        return []
 
-    specs = {
-        spec
+    operations = [
+        node
         for part in parts
         for node in walk(part)
         if isinstance(node, BinaryOpBase | UnaryOpBase)
         and kind_of(node) not in DEFINED_OPERATIONS
-        for spec in read_generic_specs(f"operator({get_operator(node)})")
+    ]
+    specs = {
+        spec
+        for operation in operations
+        for spec in read_generic_specs(f"operator({get_operator(operation)})")
     }
+    operands = [
+        operand
+        for operation in operations
+        for operand in list_operands(operation)
+    ]
     if kind_of(statement) == "Assignment_Stmt":
         specs.add("assignment(=)")
-    return join_callees(
+        operands += [
+            get_assignment_target(statement),
+            get_assignment_value(statement),
+        ]
+    operands = [
+        operand
+        for operand in operands
+        if _may_have_derived_type(operand, statement, scopes)
+    ]
+
+    found = join_callees(
         [
             *(
                 routines.operators[spec]
                 for spec in sorted(specs & redefinitions.specs)
                 if spec in routines.operators
             ),
-            read_unnamed_runs(redefinitions),
+            resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
+    )
+    if not redefinitions.outside:
+        return [Call(found, [])]
+
+    # **Outside code** that the operations may run may keep their operands.
+    outside = Callees(outside=(OutsideCode(changes_arguments=False),))
+    return [Call(found, []), Call(outside, operands)]
+
+
+def _may_have_derived_type(operand: Base, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether an operand at ``at`` may be of a derived type, whose
+    assignment or operators **Outside code** may define: anything but a
+    literal and a variable that its type declaration gives an intrinsic
+    type.
+    """
+    kind = kind_of(operand)
+    if kind.endswith("_Literal_Constant"):
+        return False
+    if kind not in {"Name", "Part_Ref"}:
+        return True
+
+    found = scopes.find(
+        get_reference_name(operand)
+        if kind == "Part_Ref"
+        else str(operand).lower(),
+        at,
+    )
+    return not (
+        isinstance(found, Named)
+        and found.type_spec is not None
+        and is_intrinsic_type(found.type_spec)
     )
 
 
-def read_unnamed_runs(redefinitions: Redefinitions) -> Callees:
+def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
     """
-    Read what a statement may run by finalization and by **Outside code**
-    that no name shows.
+    Resolve what any statement may run by finalization and by **Outside
+    code** that no name shows (see ``read_redefinitions``).
     """
     return Callees(
         outside=(OutsideCode(),) if redefinitions.outside else (),
@@ -805,12 +963,24 @@ def read_unnamed_runs(redefinitions: Redefinitions) -> Callees:
 def _resolve_binding(name: str, routines: SourceRoutines) -> Callees:
     """
     Resolve a type-bound call to every binding of its name in the sources.
+
+    A binding of a type that no source defines is **Outside code**: where
+    no type of the sources has the name, and where a type of the sources
+    extends such a type.
     """
     if name in routines.pointer_components:
         return Callees(reason=f"calls the procedure pointer component {name}")
-    return routines.bindings.get(name) or Callees(
-        reason=f"calls the binding {name}, which no source gives"
-    )
+
+    found = routines.bindings.get(name)
+    if found is None and routines.includes:
+        return Callees(
+            reason=f"calls the binding {name}, which no source shows"
+        )
+    if found is None or routines.extends_outside:
+        return join_callees(
+            [found or Callees(), Callees(outside=(OutsideCode(),))]
+        )
+    return found
 
 
 def _resolve_name(
@@ -830,7 +1000,7 @@ def _resolve_name(
     """
     found = lookup.find_meaning(name)
     if found is None:
-        return _resolve_undeclared(name, routines)
+        return _resolve_undeclared(name, routines, call)
     if isinstance(found, Declared):
         return _resolve_declared(found, lookup, routines, call, specific)
 
@@ -845,38 +1015,75 @@ def _resolve_name(
                 _resolve_declared(each, lookup, routines, call, specific)
                 for each in origins.declared
             ),
-            _resolve_intrinsic(name) if origins.intrinsic else Callees(),
+            _resolve_intrinsic(name, call, standard=True)
+            if origins.intrinsic
+            else Callees(),
             Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
         ]
     )
 
 
-def _resolve_undeclared(name: str, routines: SourceRoutines) -> Callees:
+def _resolve_undeclared(
+    name: str, routines: SourceRoutines, call: Base | None
+) -> Callees:
     """
     Resolve a called name that no scope names: an intrinsic routine, else an
     external routine.
-    """
-    if (
-        name in INTRINSIC_ROUTINES
-        or name in INTRINSIC_FUNCTIONS
-        or name in _LATER_INTRINSIC_FUNCTIONS
-    ):
-        return _resolve_intrinsic(name)
 
+    A CALL statement calls no intrinsic function: ``call scale(x)`` calls an
+    external subroutine ``scale``.
+    """
+    if name in INTRINSIC_ROUTINES or (
+        not _is_subroutine_call(call) and _is_intrinsic_function(name)
+    ):
+        return _resolve_intrinsic(name, call)
+
+    return _resolve_external(name, routines) or Callees(
+        reason=f"calls {name}, which no source defines"
+    )
+
+
+def _resolve_external(name: str, routines: SourceRoutines) -> Callees | None:
+    """
+    Resolve the name of an external routine of the sources; None where no
+    source defines one.
+    """
     external = f"$external::{name}"
     if external in routines.dummy_names:
         return Callees((Callee(external),))
-    return Callees(reason=f"calls {name}, which no source defines")
+    return None
 
 
-def _resolve_intrinsic(name: str) -> Callees:
+def _is_subroutine_call(call: Base | None) -> bool:
+    """Tell whether a call is a CALL statement."""
+    return call is not None and kind_of(call) == "Call_Stmt"
+
+
+def _is_intrinsic_function(name: str) -> bool:
+    """Tell whether the standard defines an intrinsic function ``name``."""
+    return name in INTRINSIC_FUNCTIONS or name in _LATER_INTRINSIC_FUNCTIONS
+
+
+def _resolve_intrinsic(
+    name: str, call: Base | None, *, standard: bool = False
+) -> Callees:
     """
     Resolve the name of an intrinsic routine: one of ``INTRINSIC_ROUTINES``,
-    or a function, which changes nothing.
+    or a function of the standard, which changes nothing.
+
+    A ``standard`` name is one that an intrinsic module brings: a function
+    of it changes nothing too.
+    Any other gives a reason.
     """
     if name in INTRINSIC_ROUTINES:
         return Callees((Callee(INTRINSIC + name),))
-    return Callees()
+    if not _is_subroutine_call(call) and (
+        standard or _is_intrinsic_function(name)
+    ):
+        return Callees()
+    return Callees(
+        reason=f"calls the intrinsic {name}, which the summary does not know"
+    )
 
 
 def _resolve_declared(
@@ -892,7 +1099,7 @@ def _resolve_declared(
     node = modules.resolver.find_declaring_node(found)
     scope = modules.read_declaring(found)
     if _declares_intrinsic(found, node):
-        return _resolve_intrinsic(name)
+        return _resolve_intrinsic(name, call)
     if not specific and modules.resolver.is_generic(found):
         return _resolve_generic(found, lookup.enter(node), routines, ())
     if name in scope.types or (
@@ -910,10 +1117,9 @@ def _resolve_declared(
     if not _declares_external(found, node, scope.variables.get(name)):
         return Callees(reason=f"calls {name}, which no source defines")
 
-    external = f"$external::{name}"
-    if external in routines.dummy_names:
-        return Callees((Callee(external),))
-    return _resolve_interface(name, _find_interface_body(node, name), routines)
+    return _resolve_external(name, routines) or _resolve_interface(
+        name, _find_interface_body(node, name), routines
+    )
 
 
 def _resolve_interface(
@@ -987,6 +1193,18 @@ def _resolve_generic(
         )
     if origins.outside:
         found_here.append(Callees(outside=(OutsideCode(),)))
+
+    # A generic interface of a host's, or an intrinsic routine of the name,
+    # stays a candidate (Fortran 2018, 15.5.5.2).
+    outer = resolver.find_origins(lookup.list_scopes()[1:], found.name)
+    for around in () if outer is None else outer.declared:
+        if around not in seen and resolver.is_generic(around):
+            inner = lookup.enter(resolver.find_declaring_node(around))
+            found_here.append(
+                _resolve_generic(around, inner, routines, (*seen, found))
+            )
+    if found.name in INTRINSIC_ROUTINES:
+        found_here.append(_resolve_intrinsic(found.name, None))
     return join_callees(found_here)
 
 
@@ -1156,7 +1374,7 @@ def find_meaning_at(
     Find what ``name`` means at the node ``at`` of a routine: what the BLOCK
     constructs around it make it, else what the routine's scopes make it.
     """
-    return _Lookup.at(at, scopes).find_meaning(name)
+    return _Lookup.look_at(at, scopes).find_meaning(name)
 
 
 def find_origins_at(name: str, at: Base, scopes: Scopes) -> Origins | None:
@@ -1164,7 +1382,7 @@ def find_origins_at(name: str, at: Base, scopes: Scopes) -> Origins | None:
     Find each meaning that ``name`` may have at the node ``at`` of a routine
     (see ``resolver.Resolver.find_origins``).
     """
-    return _Lookup.at(at, scopes).find_origins(name)
+    return _Lookup.look_at(at, scopes).find_origins(name)
 
 
 def is_block_local(found: Declared) -> bool:
