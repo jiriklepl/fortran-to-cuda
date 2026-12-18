@@ -32,6 +32,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
+from compiler.scopes.resident_syntax import FUNCTION_NAMES
 
 # The nodes that may call a Routine of the sources.
 # A structure constructor may be a reference with keyword arguments (see
@@ -80,10 +81,10 @@ def _is_named_call(node: object) -> bool:
     Tell whether a node is a call or a reference of something that a plain name
     stands for.
     """
-    return kind_of(node) in _CALLS and kind_of(node.items[0]) in {
-        "Name",
-        "Type_Name",
-    }
+    return (
+        kind_of(node) in _CALLS
+        and kind_of(read_designator(node)) in FUNCTION_NAMES
+    )
 
 
 # Statements a PURE procedure may not hold, or that act on storage beyond the
