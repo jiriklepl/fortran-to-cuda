@@ -19,12 +19,12 @@ Run every command from the repository root, in the virtual environment of the [R
 | An ELMM run on the GPU | `python -m compiler.resident` or `./run_on_node.sh` | ELMM's pinned inputs and the CUDA tools |
 | Any push | The pre-push hook runs the tests | As for the tests |
 
-The CUDA tools are those of the README's [Setup](../README.md#setup): GNU Fortran, a C++ compiler, the CUDA toolkit (`nvcc`), CMake 3.24 or newer and Ninja.
+The CUDA tools are those that the README's [Setup](../README.md#setup) lists for building an application.
 Tests that run CUDA programs also need a device.
 `FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
 The pre-push hook tests the commit of each pushed ref, not the working folder.
-It runs every test when a push changes `compiler/`, `benchmarks/`, `containers/`, `run_on_node.sh` or `pyproject.toml`, only `scripts/tests` when it changes only `scripts/`, and nothing otherwise.
+It runs fewer tests, or none, when a push changes only files that few tests or none check.
 `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets its number of test workers.
 The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
 
@@ -37,11 +37,11 @@ The README's [Development setup](../README.md#development-setup) says more, and 
 | --- | --- | --- |
 | `python scripts/check_standards.py` | New findings in staged modules | Each finding |
 | `python scripts/check_standards.py --summary` | New findings in staged modules | A summary |
-| `python scripts/check_standards.py --all` | Every finding in the working tree | Each finding |
-| `python scripts/check_standards.py --all --summary` | Every finding in the working tree | A summary |
+| `python scripts/check_standards.py --all` | Every finding in the working folder | Each finding |
+| `python scripts/check_standards.py --all --summary` | Every finding in the working folder | A summary |
 
 Without `--all` it compares the staged modules with `HEAD`, as the pre-commit hook does, and a finding that only moved does not count.
-With `--all` it reads every module in the working tree that Git does not ignore, including changes not staged and files not added.
+With `--all` it reads every module in the working folder that Git does not ignore, including changes not staged and files not added.
 A finding prints as `compiler/module.py:12: wrap at 80 columns`: its file, line and correction.
 The summary counts the violations and the files that have them for each rule, then in total:
 
@@ -54,8 +54,10 @@ total                                  4      2
 files scanned: 284
 ```
 
-The files scanned are all the modules it read, with findings or without; a file with findings of two rules counts once in the total.
-It exits with 0 when it finds nothing, 1 when it finds something, and 2 when it cannot check, such as for a module that does not parse.
+The files scanned are the modules it checked, with findings or without: the staged modules it compared, or with `--all` every module.
+A file with findings of two rules counts once in the total.
+It exits with 0 when it finds nothing, 1 when it finds something, and 2 when it cannot check.
+A module that does not parse or is not UTF-8 is not scanned: it is named and the exit status is 2.
 
 ## Supplying inputs
 
@@ -97,11 +99,13 @@ Building ELMM compiles both executables and needs the CUDA tools.
 ## Passed or skipped
 
 A test whose tools or inputs are missing skips instead of failing, so a passing run may not have tested everything.
-Every pytest run ends with a list of the tests it skipped and why.
+A pytest run that you start ends with a list of the tests it skipped and why.
+The pre-push hook lists only failures and errors, so run the tests yourself to see what skipped.
 The usual reasons are a missing `nvcc` or CUDA device, a missing GNU Fortran or C++ compiler, and a missing PolyBench archive without network.
 `-m "not cuda"` leaves out the tests marked as needing CUDA, when you know your machine has none.
 
-GitHub runs both hooks with every test on every pull request and every push to `main` ([`.github/workflows/hooks.yml`](../.github/workflows/hooks.yml)).
+GitHub runs both hooks on every pull request and every push to `main` ([`.github/workflows/hooks.yml`](../.github/workflows/hooks.yml)).
+Its runners have no GPU, so the tests marked `cuda` skip there.
 
 ## Types
 
