@@ -131,8 +131,6 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran_once,
     read_assignment_target,
-    read_generic_name,
-    read_module_name,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -148,8 +146,6 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import (
-    Entity,
-    Modules,
     Names,
     Unchanged,
     list_subscripts,
@@ -161,7 +157,6 @@ from compiler.resident.procedures import (
     find_line_span,
     is_derived_array_of_rank_one,
     list_dummy_names,
-    list_written_in,
     map_actual_arguments,
     normalize,
     read_called_name,
@@ -170,7 +165,10 @@ from compiler.resident.procedures import (
     read_routine_name,
     rename_in_copy,
 )
-from compiler.resident.versions import find_reason_against_copy
+from compiler.resident.versions import (
+    find_reason_against_copy,
+    find_reason_in_caller,
+)
 
 # The attributes that keep a dummy argument from standing for an element: the
 # version could not read the element where the routine reads the dummy.
@@ -418,10 +416,12 @@ def _list_handing(
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
         reason = (
-            _find_reason_in_caller(
-                scope, written.lower(), callee, read_names(scope).modules
+            find_reason_in_caller(
+                scope,
+                written.lower(),
+                callee,
+                read_names(scope).modules.resolver,
             )
-            or _find_reason_in_interfaces(scope, written.lower(), callee)
             or _find_reason_in_names(scope, [item.given for item in handed])
             or _find_reason_in_directives(
                 scope, _list_names_of_arrays(handed, read_names(scope))
@@ -460,110 +460,6 @@ def _list_handing(
             # calls: the inner one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
-
-
-def _find_reason_in_caller(
-    scope: Procedure, name: str, callee: Procedure, modules: Modules
-) -> str | None:
-    """
-    Find why the routine ``scope``, or a routine that holds it, may give the
-    name of the routine ``callee`` a meaning of its own.
-
-    One may where ``name`` is one of its dummy arguments, where its
-    specification part names it (an interface, a PROCEDURE statement, a
-    declaration), where its statements define a statement function of the
-    name, or where another routine of the name is written inside it.
-    A USE statement that brings the name, as ``modules`` show, hides
-    ``callee`` where it is of the module of ``scope``.
-    Where it is of another module, the nearest scope that brings the name
-    must bring ``callee`` with each USE statement that brings the name, and
-    some scope must bring it: its module may keep it PRIVATE.
-    Returns None where none may.
-    """
-    reason = f"{scope.qualified} gives {name} a meaning of its own"
-    module, _separator, routine = callee.qualified.partition("::")
-    own = module == scope.qualified.split("::")[0]
-    for node in (scope.node, *scope.hosts):
-        imports = read_imports(node)
-        brought = any(name in item.names for item in imports) or modules.holds(
-            imports, name
-        )
-        if kind_of(node) != "Module":
-            named = {
-                str(item).lower()
-                for statement in list_children(
-                    find_part(node, "Specification_Part")
-                )
-                if kind_of(statement) != "Use_Stmt"
-                for item in walk(statement, Name)
-            } | _list_statement_functions(node)
-            named |= {
-                read_routine_name(written)
-                for written in list_written_in(node)
-                if written is not callee.node
-            }
-            if (
-                name in named
-                or name in list_dummy_names(node)
-                or (own and brought)
-            ):
-                return reason
-
-        if brought and not own:
-            origins = {modules.find_origin([item], name) for item in imports}
-            return (
-                None
-                if origins - {None} == {Entity(module, routine)}
-                else reason
-            )
-    return None if own else f"{scope.qualified} does not see {callee.qualified}"
-
-
-def _list_statement_functions(node: Base) -> set[str]:
-    """
-    List the lower-case names that the statements of a routine may define as
-    statement functions: ``{"f"}`` for ``f(x) = 2 * x``.
-
-    The parser reads such a statement as an assignment to an element.
-    """
-    return {
-        read_reference_name(target)
-        for statement in list_children(find_part(node, "Execution_Part"))
-        if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
-    }
-
-
-def _find_reason_in_interfaces(
-    scope: Procedure, name: str, callee: Procedure
-) -> str | None:
-    """
-    Find why a call of the routine ``callee`` by ``name``, in the routine
-    ``scope``, may be of another routine.
-
-    It may where the module of ``scope`` gives ``name`` to an interface block,
-    or the module of ``callee`` the name of ``callee``: the arguments of the
-    call then choose among the routines of the block.
-    Returns None where neither does.
-    """
-    for routine, generic in (
-        (scope, name),
-        (callee, read_routine_name(callee.node)),
-    ):
-        for module in routine.hosts[-1:]:
-            if kind_of(module) == "Module" and any(
-                kind_of(block) == "Interface_Block"
-                and read_generic_name(block) == generic
-                for block in list_children(
-                    find_part(module, "Specification_Part")
-                )
-            ):
-                return (
-                    f"{generic} is a generic name of "
-                    f"{read_module_name(module)}, which may mean another "
-                    "routine"
-                )
-    return None
 
 
 def _list_names_of_arrays(

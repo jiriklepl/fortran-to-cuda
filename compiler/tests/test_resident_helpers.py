@@ -1819,22 +1819,21 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
 
 # The routine `step` of a module, which calls `scaled` for each element of
 # `a`: `scaled` is written after `step` and takes an optional `factor`.
-def _write_scaled_module(
-    statements: str, scaled: str, declarations: str = ""
-) -> str:
+def _write_scaled_module(statements: str, scaled: str, uses: str = "") -> str:
     """
     Write the module `example`, whose routine `step` runs `statements` for
-    each element of `a` and declares `declarations`, followed by `scaled`.
+    each element of `a` and opens with the USE statements `uses`, followed by
+    `scaled`.
     """
     return f"""\
 module example
 implicit none
 contains
 subroutine step(a, n)
-  real(8), intent(inout) :: a(:)
+{uses}  real(8), intent(inout) :: a(:)
   integer, intent(in) :: n
   integer :: i
-{declarations}  do i = 1, n
+  do i = 1, n
 {statements}  end do
 end subroutine
 {scaled}end module
@@ -1942,3 +1941,90 @@ def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
             "2.0",
             "2.0",
         ]
+
+
+# A module whose `scaled` negates, beside the plain `scaled` of `example`.
+OTHER_SCALED = """\
+module other
+implicit none
+contains
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = -x
+  if (present(factor)) scaled = scaled * factor
+end function
+end module
+"""
+
+PLAIN_SCALED = """\
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  if (present(factor)) scaled = scaled * factor
+end function
+"""
+
+# `step` of `example` with a dummy procedure `scaled`, and the program that
+# hands it the `scaled` of `other`.
+HANDED_SCALED = """\
+module example
+implicit none
+contains
+subroutine step(a, n, scaled)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  interface
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+    end function
+  end interface
+  integer :: i
+  do i = 1, n
+    a(i) = scaled(a(i))
+  end do
+end subroutine
+real(8) function scaled(x, factor)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  scaled = x
+  if (present(factor)) scaled = scaled * factor
+end function
+end module
+"""
+HANDED_MAIN = SCALED_MAIN.replace(
+    "use example, only: step\n",
+    "use example, only: step\nuse other, only: negated => scaled\n",
+).replace("call step(a, 3)", "call step(a, 3, negated)")
+
+
+@pytest.mark.parametrize(
+    ("text", "main"),
+    [
+        pytest.param(
+            _write_scaled_module(
+                "    a(i) = scaled(a(i))\n",
+                PLAIN_SCALED,
+                "  use other, only: scaled\n",
+            ),
+            SCALED_MAIN,
+            id="use_statement",
+        ),
+        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_procedure"),
+    ],
+)
+def test_call_of_name_caller_gives_another_meaning_stays(tmp_path, text, main):
+    prepared, records = prepare_helpers(
+        text, ["example::step"], others=[OTHER_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "example::step gives scaled a meaning of its own"
+    ]
+
+    # `step` calls the `scaled` of `other`.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(
+            tmp_path / directory, [OTHER_SCALED, built], main
+        ) == ["-1.0", "-1.0", "-1.0"]

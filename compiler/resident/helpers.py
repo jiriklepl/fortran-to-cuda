@@ -169,7 +169,7 @@ from .names import (
     list_subscripts,
 )
 from .specialize import Decider, Folder
-from .versions import find_reason_against_copy
+from .versions import find_reason_against_copy, find_reason_in_caller
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
@@ -1662,6 +1662,7 @@ def _make_optional_versions(
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
     versioning = _Versioning(lines, versions, others)
+    resolver = Resolver.read((text, *others))
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1734,6 +1735,13 @@ def _make_optional_versions(
                 )
                 continue
 
+            reason = find_reason_in_caller(
+                scope, name.lower(), callee, resolver
+            )
+            if reason is not None:
+                records.append({**record, "reason": reason})
+                continue
+
             try:
                 version = versioning.ensure_version(callee, absent, optional)
             except (Unchanged, ValueError) as error:
@@ -1783,6 +1791,11 @@ def _make_optional_versions(
                             "reason": "one statement leaves out different arguments of it",
                         }
                     )
+                    continue
+
+                reason = find_reason_in_caller(scope, name, callee, resolver)
+                if reason is not None:
+                    records.append({**record, "reason": reason})
                     continue
 
                 try:
