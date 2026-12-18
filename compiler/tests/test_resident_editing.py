@@ -10,11 +10,14 @@ from fparser.two.utils import walk
 
 from compiler.frontend.syntax import (
     find_index_of,
+    find_reference_begun_by,
     find_statement_of,
+    get_parent,
     is_inside,
     kind_of,
     parse_fortran_once,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     Code,
@@ -242,6 +245,23 @@ def test_a_node_knows_its_statement_and_what_it_stands_in():
     assert tree in list(walk_ancestors(assignment))
     loops = [node for node in walk(tree) if kind_of(node) == LOOP]
     assert find_index_of(loops, loops[1]) == 1
+
+
+def test_a_node_knows_its_parent_its_reference_and_its_one_line_if():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(get_parent(counting)) == LOOP
+    with pytest.raises(ValueError, match="stands in nothing"):
+        get_parent(tree)
+
+    assert kind_of(widen_to_one_line_if(guarded)) == "If_Stmt"
+    assert widen_to_one_line_if(counting) is counting
+
+    element = guarded.items[0]
+    assert find_reference_begun_by(element.items[0]) is element
+    assert find_reference_begun_by(counting.items[0]) is None
 
 
 def test_declarations_and_calls_of_a_procedure():
