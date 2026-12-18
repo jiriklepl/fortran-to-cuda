@@ -526,6 +526,43 @@ def test_helper_name_that_caller_scopes_name_keeps_call(names, reason):
     assert "call callee(y)" in text
 
 
+@pytest.mark.parametrize(
+    ("caller_line", "type_spec"),
+    [
+        # A module that no source holds may bring any name, but a type spec
+        # without a selector takes none from the callee's scopes.
+        ("use omp_lib", "real"),
+        ("integer :: kind, len", "real(kind=rk)"),
+    ],
+)
+def test_keywords_of_helper_type_specs_keep_call_inlined(
+    caller_line, type_spec
+):
+    source = dedent(f"""\
+        module m
+        implicit none
+        integer, parameter :: rk = 8
+        contains
+        subroutine callee(a)
+        real(rk), intent(inout) :: a(:)
+        integer :: i
+        {type_spec} :: t
+        t = 1
+        do i = 1, 2
+          a(i) = t
+        end do
+        end subroutine
+        subroutine caller(y)
+        {caller_line}
+        real(8) :: y(10)
+        call callee(y)
+        end subroutine
+        end module
+        """)
+    _text, records = inline_calls(source, ["m::caller"], ["m::callee"])
+    assert records[0].get("inlined")
+
+
 CONSTANTS = """module consts
   integer, parameter :: flag = 2
 end module

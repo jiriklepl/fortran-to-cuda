@@ -107,7 +107,8 @@ from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
 
-# A name in the bounds of an array: a variable, an inquiry or a named constant.
+# A name in the bounds of an array or in the selector of a type spec: a
+# variable, an inquiry or a named constant.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
@@ -284,22 +285,39 @@ class _Callee:
             if name not in self.dummies
         }
 
-        # The bounds of an array dummy stand in the caller's statements where
-        # the call gives the dummy a section, and the type spec of a local in
-        # the caller's declaration of it.
-        declared = {
-            name.lower()
-            for text in (
-                *(found.bounds or "" for found in self.declared.values()),
-                *self.locals.values(),
-            )
-            for name in _BOUND_NAME.findall(text)
+        # The bounds of an array dummy are read in the caller's names, and the
+        # type spec of a local stands in the caller's declaration of it.
+        declaration_names = {
+            *(
+                name.lower()
+                for found in self.declared.values()
+                for name in _BOUND_NAME.findall(found.bounds or "")
+            ),
+            *(
+                name
+                for type_spec in self.locals.values()
+                for name in _list_selector_names(type_spec)
+            ),
         }
         self.free = (
-            {*list_names_in(self.execution), *declared}
+            {*list_names_in(self.execution), *declaration_names}
             - set(self.dummies)
             - set(self.locals)
         )
+
+
+def _list_selector_names(type_spec: str) -> list[str]:
+    """
+    List the lower-case names in what a type spec selects, its kind, length or
+    derived type: ``["rk"]`` for ``real(kind=rk)``, none for ``INTEGER``.
+    """
+    _type, _, selector = type_spec.partition("(")
+    return [
+        name.lower()
+        for name in _BOUND_NAME.findall(
+            re.sub(r"(?i)\b(kind|len)\s*=", "", selector)
+        )
+    ]
 
 
 @dataclass
