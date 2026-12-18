@@ -71,10 +71,10 @@ class SourceLocation:
 
     def get_entry_file_line(self) -> FileLine:
         """
-        Get the line of the entry that the location stands for.
+        Get the line of the entry that leads to this location.
 
-        For a line of a helper, that is the line of the entry's call through
-        which it was inlined.
+        For ``cdu.f90:40 (inlined through CDU at cdu.f90:128 -> CDUadv)``, that
+        is ``cdu.f90:128``.
         """
         if not self.inlined_through_chain:
             return self.file_line
