@@ -237,6 +237,12 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
 void note_write(Context &c,Buffer &b) noexcept {
     b.written=++c.write_clock;
 }
+// The buffer's values are dead and the context forgets them, which is a write to it.
+void forget_values(Context &c,Buffer &b) {
+    b.initialized.clear(); b.host_current.clear(); b.device_current.clear();
+    changed(b);
+    note_write(c,b);
+}
 void touch_device(Context &c,Buffer &b) noexcept {
     if (c.residency_clock==std::numeric_limits<uint64_t>::max()) {
         for (auto &entry : c.buffers) entry.second->last_device_use=0;
@@ -1813,7 +1819,7 @@ extern "C" int fort_scope_discard_v1(fort_scope_t h, fort_buffer_t handle) {
         require(!b.prepared, FORT_SCOPE_STATE, "discard during a prepared buffer access");
         // Storage remains live and future kernels share the stream. Forgetting
         // dead values needs neither publication nor completion of old writes.
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b); note_write(c,b);
+        forget_values(c,b);
         trace(c,"discard",&b);
     });
 }
@@ -1831,7 +1837,7 @@ extern "C" int fort_scope_recycle_v1(fort_scope_t h, fort_buffer_t handle) {
         require(!b.prepared, FORT_SCOPE_STATE, "recycle during a prepared buffer access");
         if (b.queued) { trace(c,"recycle_queued",&b); return; }
         if (b.device_whole && b.host_current.empty()) { trace(c,"recycle_kept",&b); return; }
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b); note_write(c,b);
+        forget_values(c,b);
         trace(c,"discard",&b);
     });
 }
