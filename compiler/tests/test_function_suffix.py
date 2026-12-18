@@ -107,6 +107,7 @@ class BindingCase(NamedTuple):
     # Expected syntax class of `HeaderBinding.name`, or None without a C name.
     name_kind: str | None = None
 
+    # Routine keyword: "function" or "subroutine".
     kind: str = "function"
 
 

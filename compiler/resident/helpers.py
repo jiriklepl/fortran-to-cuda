@@ -334,6 +334,7 @@ def _copy(
         for item in match.group(3).replace("&", " ").split(",")
         if item.strip() and item.strip().lower() not in absent
     ]
+
     suffix = text[match.end() :]
     if get_header_binding(heading) is not None:
         # Only rewritten Fortran calls call a **Pruned copy**: the original
@@ -344,6 +345,7 @@ def _copy(
             and has_result_clause(heading)
             else "\n"
         )
+
     header = (
         text[: match.start()]
         + match.group(1)

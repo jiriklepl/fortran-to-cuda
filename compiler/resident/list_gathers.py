@@ -346,8 +346,7 @@ _INPUT_OUTPUT_STATEMENTS = frozenset(
 # ``_is_entry_kind``).
 _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
-# The type spec of a derived type, as a declaration or a function's header
-# writes it.
+# The type spec of a derived type, as a declaration writes it.
 _DERIVED_TYPE_SPEC = re.compile(r"(?i)\b(?:type|class)\s*\(")
 
 # The references that a name is a part of without naming an object of its own,
