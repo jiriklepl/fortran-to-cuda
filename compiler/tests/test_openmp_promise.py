@@ -5,14 +5,16 @@ decide, through subscripts it does not know, and for nothing else.
 """
 
 import json
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
 from compiler.resident.configure import find_procedures_without_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_execution_plans,
+    require_fortran,
+)
 
 # The temperature of a list of solid cells: each cell takes the mean of its free
 # neighbours (ELMM's FillSolidTemperature).
@@ -70,15 +72,6 @@ def prepare_source(tmp_path, source, procedure):
     )
 
 
-def read_plans(result):
-    return [
-        json.loads((Path(entry) / "compiler-report.json").read_text())[
-            "execution_plan"
-        ]
-        for entry in result["entries"]
-    ]
-
-
 def list_reasons(result):
     return [item["reason"] for item in result["selection"]["rejected"]]
 
@@ -89,7 +82,7 @@ def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
     result = prepare_source(tmp_path, write_fill_source(), "solid::fill")
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
-    (plan,) = read_plans(result)
+    (plan,) = read_execution_plans(result)
     assert "1 mapped dimensions" in plan
     assert (
         "independence: promised by the OpenMP directive of the loop at" in plan
@@ -119,7 +112,7 @@ def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
     assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
     assert (
         "independence: promised by the OpenMP directive of the loop at"
-        in read_plans(result)[0]
+        in read_execution_plans(result)[0]
     )
 
 
@@ -156,7 +149,7 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     # iteration writes.
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
-    (plan,) = read_plans(result)
+    (plan,) = read_execution_plans(result)
     assert "promised by the OpenMP directive" not in plan
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     (entry,) = package[0]["entries"]
@@ -228,7 +221,7 @@ def test_the_promise_covers_the_loops_the_directive_covers(
     result = prepare_source(
         tmp_path, ROWS.format(collapse=collapse), "rows::add"
     )
-    (plan,) = read_plans(result)
+    (plan,) = read_execution_plans(result)
     assert f"{mapped} mapped dimensions" in plan
     assert "independence: promised by the OpenMP directive" in plan
 
@@ -261,7 +254,7 @@ end module
 
 def test_promised_loops_are_not_joined_on_their_promises(tmp_path):
     result = prepare_source(tmp_path, PAIR, "pair::both")
-    (plan,) = read_plans(result)
+    (plan,) = read_execution_plans(result)
     assert plan.count("parallel legality PROVEN") == 2
     assert plan.count("independence: promised by the OpenMP directive") == 2
 
