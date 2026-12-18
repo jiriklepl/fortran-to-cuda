@@ -697,13 +697,13 @@ end module
 
 # Choices of the flag that the program makes 1, then 2, and that no check keys.
 UNKEYED_FLAGS = {
-    "a component of a structure in a condition": Varied(
+    "a real component of a structure in a condition": Varied(
         declaration=dedent("""\
             type choice
-              integer :: pick
+              real(8) :: pick
             end type
             type(choice) :: chosen"""),
-        value="chosen%pick",
+        value="nint(chosen%pick)",
         before="chosen%pick = 1",
         between="chosen%pick = 2",
     ),
@@ -734,6 +734,22 @@ KEYED_FLAGS = {
         value="nint(pick)",
         before="pick = 1",
         between="pick = 2",
+    ),
+    "a component of a structure in a condition": Varied(
+        declaration=dedent("""\
+            type choice
+              integer :: pick
+            end type
+            type(choice) :: chosen"""),
+        value="chosen%pick",
+        before="chosen%pick = 1",
+        between="chosen%pick = 2",
+    ),
+    "the size of an allocatable array in a condition": Varied(
+        declaration="integer, allocatable :: picks(:)",
+        value="size(picks)",
+        before="allocate(picks(1))",
+        between="deallocate(picks)\nallocate(picks(2))",
     ),
 }
 
@@ -812,6 +828,14 @@ KEYS_OF_FLAGS = {
         ["transfer(pick, 0_c_int64_t)"],
         ["walls::points%flags", "walls::points%left"],
     ),
+    "a component of a structure in a condition": (
+        ["chosen % pick"],
+        ["walls::points%flags", "walls::points%left"],
+    ),
+    "the size of an allocatable array in a condition": (
+        ["SIZE(picks)"],
+        ["walls::points%flags", "walls::points%left"],
+    ),
 }
 
 
@@ -866,6 +890,14 @@ KEYS_BESIDE = {
     ),
     "a real scalar in a condition": (
         ["transfer(pick, 0_c_int64_t)"],
+        ["walls::points%flags", "walls::points%wi"],
+    ),
+    "a component of a structure in a condition": (
+        ["chosen % pick"],
+        ["walls::points%flags", "walls::points%wi"],
+    ),
+    "the size of an allocatable array in a condition": (
+        ["SIZE(picks)"],
         ["walls::points%flags", "walls::points%wi"],
     ),
 }

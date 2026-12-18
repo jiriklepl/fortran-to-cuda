@@ -884,7 +884,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   statement may change without the nest assigning it, keeps the nest on the
   host. So does a check that reads anything but integer scalars, constants,
   elements and fields of arrays, and the bounds of those arrays and of the
-  arrays checked, besides LOGICAL scalars and REAL scalars of 4 or 8 bytes in
+  arrays checked, besides LOGICAL scalars, REAL scalars of 4 or 8 bytes,
+  INTEGER components of scalar structures and the bounds of other arrays in
   its conditions, or one that reads a name that a BLOCK or ASSOCIATE construct
   declares; and so does a nest that changes what a check reads, or that stands
   in a loop where a check reads a scalar variable. A tuple that the nest only

@@ -61,9 +61,14 @@ def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
 # Each iteration adds through its index value where the conditions let it.
 STEP = """module m
 implicit none
+type settings
+  integer :: limit
+end type
 real(8) :: level
 real :: coarse
 logical :: enabled
+type(settings) :: cfg
+integer, allocatable :: spare(:, :)
 contains
 pure subroutine halve(k)
   integer, intent(inout) :: k
@@ -315,6 +320,11 @@ UNREACHABLE = {
     if (reached) a(idx(i)) = a(idx(i)) + 1
   end do
 """),
+    "the size of an array along a dimension that the nest varies": write_step("""\
+  do i = 1, 4
+    if (i <= size(spare, i)) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
 }
 
 
@@ -328,16 +338,17 @@ def test_nest_whose_check_cannot_test_its_conditions_stays_on_host(
 
 
 class Keyed(NamedTuple):
-    """A nest under a condition on a scalar, and what the check keys."""
+    """A nest under a condition, and what the check keys."""
 
     source: str
     guards: list[list[str]]
 
-    # The integers that the key holds the scalar as.
+    # What the key holds of what the condition reads.
     values: list[str]
 
 
-# Conditions on LOGICAL and REAL scalars that the nest does not set.
+# Conditions on what the nest does not set, other than integer scalars and
+# index values.
 KEYED = {
     "a logical scalar": Keyed(
         write_step("""\
@@ -366,17 +377,67 @@ KEYED = {
         [["coarse > 0.5"]],
         ["transfer(coarse, 0_c_int32_t)"],
     ),
+    "an integer component of a scalar structure": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (i <= cfg%limit) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [["i <= cfg % limit"]],
+        ["cfg % limit"],
+    ),
+    "the size of an array that the nest does not read": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (i <= size(jdx)) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [["i <= SIZE(jdx)"]],
+        ["SIZE(jdx)"],
+    ),
+    "the upper bound of an array that the nest does not read": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (idx(i) <= ubound(jdx, 1)) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [["idx(i) <= UBOUND(jdx, 1)"]],
+        ["UBOUND(jdx, 1)"],
+    ),
 }
 
 
 @pytest.mark.parametrize("keyed", KEYED.values(), ids=list(KEYED))
-def test_check_keys_logical_and_real_scalars_of_its_conditions(tmp_path, keyed):
+def test_check_keys_what_its_conditions_read_by_value(tmp_path, keyed):
     prepare_source(tmp_path, keyed.source, "m::step")
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["guards"], requirement["values"])
         for requirement in entry["region"]["injective"]
     ] == [(keyed.guards, keyed.values)]
+
+
+def test_check_asks_whether_array_whose_size_it_keys_is_there(tmp_path):
+    prepared = prepare_source(
+        tmp_path,
+        write_step("""\
+  do i = 1, 4
+    if (i <= size(spare)) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        "m::step",
+    )
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (requirement["values"], requirement["there"])
+        for requirement in entry["region"]["injective"]
+    ] == [(["SIZE(spare)"], ["allocated(spare)"])]
+
+    # The key asks for the size only where the array is allocated.
+    check = read_check(prepared)
+    assert check.index("fort_resident = allocated(spare)") < check.index(
+        "int(SIZE(spare), c_int64_t)"
+    )
 
 
 # Each point writes its cell, and reads the cell on its left where a condition

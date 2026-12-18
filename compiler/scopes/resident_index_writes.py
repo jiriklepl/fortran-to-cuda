@@ -13,6 +13,8 @@ from typing import NamedTuple, TypedDict
 from fparser.two.Fortran2003 import (
     Assignment_Stmt,
     Call_Stmt,
+    Data_Ref,
+    Intrinsic_Function_Reference,
     Intrinsic_Name,
     Name,
     Part_Ref,
@@ -31,7 +33,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
-from compiler.scopes.numerical import ARRAY_INQUIRIES
+from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
     IndexRequirement,
@@ -39,7 +41,9 @@ from compiler.scopes.resident_records import (
     ResourceRecord,
 )
 from compiler.scopes.resident_syntax import (
+    ABSENT,
     DO_CONSTRUCT,
+    EXISTS,
     collect_inquired_arguments,
     collect_other_names,
     list_actual_arguments,
@@ -398,9 +402,13 @@ def list_indirect_writes(
                         if name.lower() not in before
                     )
 
-                # The LOGICAL and REAL scalars that the conditions read.
-                condition_keys = _write_scalar_keys(
-                    analysis, routine, conditions
+                # What the conditions read besides integer scalars and index
+                # values.
+                beside = _collect_index_resources(
+                    analysis, routine, (*enclosing, *conditions)
+                )
+                condition_keys = _write_condition_keys(
+                    analysis, routine, conditions, {root, *indexed, *beside}
                 )
 
                 # The nest may set the scalars only by the assignment of a
@@ -412,14 +420,18 @@ def list_indirect_writes(
                 )
                 set_scalars = {
                     name.lower()
-                    for name in (*scalars, *condition_scalars, *condition_keys)
+                    for name in (
+                        *scalars,
+                        *condition_scalars,
+                        *condition_keys.variables,
+                    )
                 } & set_otherwise
                 set_as_written = {
                     name.lower()
                     for name in (
                         *as_written,
                         *condition_scalars,
-                        *condition_keys,
+                        *condition_keys.variables,
                     )
                 } & computed
                 if set_scalars or set_as_written:
@@ -432,7 +444,7 @@ def list_indirect_writes(
                 if (
                     passed is None
                     or not _reads_only_keyed_values(
-                        analysis, routine, evaluated, condition_keys
+                        analysis, routine, evaluated, condition_keys.names
                     )
                     or any(
                         _is_declared_by_construct(analysis, routine, name)
@@ -443,12 +455,11 @@ def list_indirect_writes(
                     unkeyed.add(root)
 
                 inquired.setdefault(root, set()).update(
-                    _collect_inquired_arrays(analysis, routine, evaluated)
+                    _collect_inquired_arrays(
+                        analysis, routine, evaluated, condition_keys.names
+                    )
                 )
 
-                beside = _collect_index_resources(
-                    analysis, routine, (*enclosing, *conditions)
-                )
                 read_by_checks.setdefault(root, set()).update(
                     {*indexed, *beside}
                 )
@@ -476,7 +487,7 @@ def list_indirect_writes(
                                 if name.lower() not in forwarded
                             ),
                             *condition_scalars,
-                            *condition_keys.values(),
+                            *condition_keys.values,
                             *(passed or ()),
                         }
                     ),
@@ -491,6 +502,11 @@ def list_indirect_writes(
                         else {}
                     ),
                     **({"read_only": True} if read_only else {}),
+                    **(
+                        {"there": list(condition_keys.there)}
+                        if condition_keys.there
+                        else {}
+                    ),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
@@ -1058,22 +1074,23 @@ def _reads_only_keyed_values(
     analysis: SourceEffects,
     routine: Routine,
     nodes: Iterable[Base],
-    keyed: Collection[str],
+    keyed: Collection[int],
 ) -> bool:
     """
     Tell whether a check reads nothing but what its answer is keyed on.
 
     ``nodes`` are what the check evaluates: its DO statements, the subscripts,
     the values of forwarded scalars and the conditions. They may read integer
-    scalars, the scalars named in lower case in ``keyed``, constants, index
-    values (elements of numeric arrays and fields of elements) and, through
-    ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of arrays. Nothing else is
-    keyed: no other REAL or LOGICAL scalar, no component of a scalar
-    structure, no array named whole, no function that is no intrinsic one.
+    scalars, the variables of the names whose ids ``keyed`` holds (see
+    ``_write_condition_keys``), constants, index values (elements of numeric
+    arrays and fields of elements) and, through ``SIZE``, ``LBOUND`` and
+    ``UBOUND``, the bounds of arrays. Nothing else is keyed: no other REAL or
+    LOGICAL scalar, no other component of a scalar structure, no array named
+    whole, no function that is no intrinsic one.
 
     ``points(i)%left + k`` passes with ``k`` an integer scalar, and
     ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar
-    that ``keyed`` does not name.
+    that ``keyed`` does not hold.
     """
     for node in nodes:
         others = collect_other_names(node)
@@ -1096,10 +1113,10 @@ def _reads_only_keyed_values(
             if binding is None:
                 return False
 
-            if id(name) in inquired_names and binding.rank:
+            if id(name) in keyed:
                 continue
 
-            if binding.name.lower() in keyed:
+            if id(name) in inquired_names and binding.rank:
                 continue
 
             if "parameter" not in binding.attributes and (
@@ -1114,42 +1131,167 @@ def _reads_only_keyed_values(
 _BITS_OF_REAL = {4: "c_int32_t", 8: "c_int64_t"}
 
 
-def _write_scalar_keys(
-    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
-) -> dict[str, str]:
+class _ConditionKeys(NamedTuple):
     """
-    Write the integers that a key holds the LOGICAL and REAL scalars that
-    ``nodes`` read as, by the name of each scalar in lower case.
-
-    For ``logical :: on`` it is ``merge(1_c_int64_t, 0_c_int64_t, on)``, and
-    for ``real(8) :: level`` it is ``transfer(level, 0_c_int64_t)``: equal
-    bits give equal answers. A REAL of a kind of another size gets none, and
-    neither does a named constant, which needs no key.
+    What the key of a check holds of the values that its conditions read
+    besides integer scalars and index values.
     """
-    found: dict[str, str] = {}
-    for node in nodes:
-        others = collect_other_names(node)
-        for name in walk(node, Name):
-            if id(name) in others:
-                continue
 
+    # As the caller evaluates them, such as ``size(jdx)``.
+    values: set[str]
+
+    # The variables whose values those read, in lower case.
+    variables: set[str]
+
+    # The ids of the names in the conditions whose values the key holds.
+    names: set[int]
+
+    # The inquiries whether the arrays that ``values`` ask the bounds of are
+    # there, such as ``allocated(jdx)``, in the order in which they are asked.
+    there: dict[str, None]
+
+
+def _write_condition_keys(
+    analysis: SourceEffects,
+    routine: Routine,
+    conditions: Iterable[Base],
+    bounded: Collection[str],
+) -> _ConditionKeys:
+    """
+    Write what the key of a check holds of the values that its conditions read
+    besides integer scalars and index values.
+
+    The key holds:
+
+    - a LOGICAL scalar ``on`` as ``merge(1_c_int64_t, 0_c_int64_t, on)``;
+    - a REAL scalar ``level`` of kind 8 as ``transfer(level, 0_c_int64_t)``,
+      as equal bits give equal answers, and none of a kind of another size;
+    - an INTEGER component of a scalar structure, such as ``cfg%limit``, as it
+      is;
+    - an inquiry of the bounds of an array, such as ``size(jdx)``, as it is,
+      where the key holds the bounds of no resource of ``bounded``, those of
+      the arrays and fields whose bounds the key holds otherwise.
+
+    A named constant needs no key.
+    An array that may not be there is asked whether it is before its bounds
+    (see ``_find_inquired_array``).
+    """
+    found = _ConditionKeys(set(), set(), set(), {})
+
+    def add(value: str, binding: Binding, name: Base) -> None:
+        """Add a value that reads the variable of ``binding`` by ``name``."""
+        found.values.add(value)
+        found.variables.add(binding.name.lower())
+        found.names.add(id(name))
+
+    for condition in conditions:
+        others = collect_other_names(condition)
+        for name in walk(condition, Name):
             binding = analysis._find_binding(routine.scope, name)
             if (
-                binding is None
+                id(name) in others
+                or binding is None
                 or binding.rank
                 or "parameter" in binding.attributes
             ):
                 continue
 
             if binding.dtype == "logical":
-                found[binding.name.lower()] = (
-                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})"
+                add(
+                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})",
+                    binding,
+                    name,
                 )
             elif binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
-                found[binding.name.lower()] = (
-                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})"
+                add(
+                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})",
+                    binding,
+                    name,
+                )
+
+        for reference in walk(condition, Data_Ref):
+            component = _find_integer_component(analysis, routine, reference)
+            if component is not None:
+                add(write_text_of(reference), component, reference.items[0])
+
+        for reference in walk(condition, Intrinsic_Function_Reference):
+            array = _find_inquired_array(analysis, routine, reference)
+            if array is not None and not any(
+                item == array.root or item.startswith(array.root + "%")
+                for item in bounded
+            ):
+                name = list_actual_arguments(reference)[0]
+                add(write_text_of(reference), array, name)
+                found.there.update(
+                    (f"{EXISTS[flag]}({name})", None)
+                    for flag in ("optional", "pointer", "allocatable")
+                    if flag in array.attributes
                 )
     return found
+
+
+def _find_integer_component(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> Binding | None:
+    """
+    Find the scalar structure of an INTEGER scalar component that a
+    ``Data_Ref`` names, such as ``cfg`` of ``cfg%limit``.
+
+    Returns None for a component of an array or of what may not be there.
+    """
+    if any(kind_of(part) != "Name" for part in reference.items):
+        return None
+
+    structure = analysis._find_binding(routine.scope, reference.items[0])
+    access = find_known_access(analysis, routine.scope, reference)
+    if (
+        structure is None
+        or structure.rank
+        or structure.attributes & (ABSENT | {"parameter"})
+        or access is None
+        or access.binding.rank
+        or access.binding.dtype != "integer"
+        or access.binding.attributes & ABSENT
+    ):
+        return None
+    return structure
+
+
+def _find_inquired_array(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> Binding | None:
+    """
+    Find the array whose bounds an inquiry asks for by its name, such as
+    ``jdx`` of ``ubound(jdx, 1)``.
+
+    Its other arguments may read only constants: the key is evaluated before
+    the nest sets any variable.
+    An array that may not be there, such as an allocatable, is found too: its
+    inquiry is evaluated only where it is there, and where it is not, the entry
+    leaves the nest to the host.
+    Returns None for any other function.
+    """
+    arguments = list_actual_arguments(reference)
+    if (
+        read_reference_name(reference) not in ARRAY_INQUIRIES
+        or not arguments
+        or kind_of(arguments[0]) != "Name"
+    ):
+        return None
+
+    others = collect_other_names(reference)
+    if any(
+        id(name) not in others
+        and not _is_constant(analysis, routine, str(name))
+        for argument in arguments[1:]
+        for name in walk(argument, Name)
+    ):
+        return None
+
+    array = analysis._find_binding(routine.scope, arguments[0])
+    if array is None or not array.rank:
+        return None
+    return array
 
 
 def _list_passed_elements(
@@ -1207,13 +1349,18 @@ def _list_passed_elements(
 
 
 def _collect_inquired_arrays(
-    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+    analysis: SourceEffects,
+    routine: Routine,
+    nodes: Iterable[Base],
+    keyed: Collection[int],
 ) -> set[str]:
     """
     Collect the resources of the arrays whose bounds ``nodes`` ask for, through
     ``SIZE``, ``LBOUND`` and ``UBOUND``.
 
     For ``DO i = 1, SIZE(points)`` it is ``points``.
+    The names whose ids ``keyed`` holds are left out: the key holds the value
+    of their inquiries.
     """
     found: set[str] = set()
     for node in nodes:
@@ -1221,7 +1368,7 @@ def _collect_inquired_arrays(
         for name in walk(node, Name):
             binding = (
                 analysis._find_binding(routine.scope, name)
-                if id(name) in inquired_names
+                if id(name) in inquired_names and id(name) not in keyed
                 else None
             )
             if binding is not None and binding.rank:

@@ -1070,7 +1070,17 @@ def _write_distinct_block(
             *(f"int({value}, c_int64_t)" for value in values),
         ]
     )
+
+    # An array whose bounds the key holds may not be there: then the original
+    # statements run.
+    there = dict.fromkeys(
+        inquiry for check in checks for inquiry in check.get("there", ())
+    )
     code = [
+        *(
+            f"      if ({_RESIDENT}) {_RESIDENT} = {inquiry}"
+            for inquiry in there
+        ),
         f"      if ({_RESIDENT}) then",
         f"        if (any({_CHECKED} /= [{check_key}])) then",
     ]
