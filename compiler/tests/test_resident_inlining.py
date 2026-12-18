@@ -335,6 +335,61 @@ end program
 """
 
 
+# The lower bound of `a` stands in `run` where `a(1)` is written as an element
+# of `u`.
+BOUND_USE = """module unrelated
+  integer, parameter :: lo = 0
+end module
+module config
+  integer, parameter :: lo = 1
+contains
+  subroutine step(a)
+    real, intent(inout) :: a(lo:)
+    a(1) = 5
+  end subroutine
+  subroutine run(u)
+    use unrelated, only: lo
+    real, intent(inout) :: u(:, :)
+    integer :: j
+    do j = 1, 2
+      call step(u(:, j))
+    end do
+  end subroutine
+end module
+"""
+
+BOUND_USE_MAIN = """program main
+  use config, only: run
+  real :: u(2, 2)
+  u = 0
+  call run(u)
+  print '(4f4.1)', u
+end program
+"""
+
+
+# The declaration of `t` stands in `run` for the local that `t` becomes.
+KIND_USE = """module unrelated
+  integer, parameter :: rk = 4
+end module
+module config
+  integer, parameter :: rk = 8
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    real(rk) :: t
+    t = huge(t)
+    v(1) = exponent(t)
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: rk
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+
 def run_before_and_after(tmp_path, source, main, inlined_text):
     """
     Build `source` and `inlined_text`, each with the program `main`, by GNU
@@ -375,6 +430,18 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
             INTRINSIC_USE_MAIN,
             "the sources do not show what error_unit means in the caller",
             ["2", "1"],
+        ),
+        (
+            BOUND_USE,
+            BOUND_USE_MAIN,
+            "the caller brings lo from unrelated",
+            ["5.0", "0.0", "5.0", "0.0"],
+        ),
+        (
+            KIND_USE,
+            CALLER_USE_MAIN,
+            "the caller brings rk from unrelated",
+            ["1024"],
         ),
     ],
 )

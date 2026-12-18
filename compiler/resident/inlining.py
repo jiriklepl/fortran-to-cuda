@@ -156,8 +156,9 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
-    # The names the statements take from where the callee stands: its module's,
-    # or its host's.
+    # The names that its statements, the bounds of its array dummies and the
+    # type specs of its locals take from where the callee stands: its
+    # module's, or its host's.
     free: set[str]
 
     execution: Base | None
@@ -279,8 +280,20 @@ class _Callee:
             for name, found in self.declared.items()
             if name not in self.dummies
         }
+
+        # The bounds of an array dummy stand in the caller's statements where
+        # the call gives the dummy a section, and the type spec of a local in
+        # the caller's declaration of it.
+        declared = {
+            name.lower()
+            for text in (
+                *(found.bounds or "" for found in self.declared.values()),
+                *self.locals.values(),
+            )
+            for name in _BOUND_NAME.findall(text)
+        }
         self.free = (
-            set(list_names_in(self.execution))
+            {*list_names_in(self.execution), *declared}
             - set(self.dummies)
             - set(self.locals)
         )
