@@ -394,6 +394,49 @@ def test_helper_name_that_caller_gives_another_meaning_keeps_call(
     ]
 
 
+CONSTANTS = """module consts
+  integer, parameter :: flag = 2
+end module
+"""
+
+# `run` brings the `flag` that `step` means.
+SHARED_USE = """module config
+  use consts
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == flag) v(1) = flag
+  end subroutine
+  subroutine run(m, v)
+    use consts, only: flag
+    integer, intent(in) :: m
+    integer, intent(inout) :: v(:)
+    call step(m, v)
+  end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize("use", ["use consts, only: flag", "use consts"])
+def test_helper_name_that_caller_brings_from_same_module_is_inlined(use):
+    source = SHARED_USE.replace("use consts, only: flag", use)
+    constants = collect_integer_constants([CONSTANTS, source])
+    text, records = inline_calls(
+        source, ["config::run"], ["config::step"], constants, [CONSTANTS]
+    )
+    assert records[0].get("inlined")
+    assert "    if (m == flag) v(1) = flag\n" in text
+
+    # Without the source of `consts`, its USE statements may bring any `flag`.
+    _text, records = inline_calls(
+        source, ["config::run"], ["config::step"], constants
+    )
+    assert records[0].get("reason") == (
+        "the sources do not show what flag means in the caller"
+    )
+
+
 # Two modules give `k` two types: the INTEGER of `ints` is not the `k` that
 # `config` uses.
 KINDS = """module ints
