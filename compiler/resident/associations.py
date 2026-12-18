@@ -113,9 +113,7 @@ from compiler.resident.names import (
     Named,
     Names,
     Reach,
-    list_brought_from,
     list_path_parts,
-    read_imports,
     read_path,
 )
 from compiler.resident.procedures import (
@@ -953,16 +951,10 @@ class _Scopes:
     def gives_anew(self, block: Base, name: str) -> bool:
         """
         Tell whether a BLOCK construct gives ``name`` a meaning of its own: it
-        names it itself or brings it by a USE statement.
-
-        A module that no source holds may bring any name, an intrinsic one too
-        (see ``uses.is_intrinsic_module``).
+        names it itself or brings it by a USE statement (see
+        ``Names.find_named_in``).
         """
-        modules = self.names.modules
-        return self.names.find_named_in(block, name) is not None or any(
-            modules.read_used(brought) is None
-            for brought in list_brought_from(read_imports(block), name)
-        )
+        return self.names.find_named_in(block, name) is not None
 
 
 class _Associated(NamedTuple):

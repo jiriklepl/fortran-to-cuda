@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import IntrinsicKind, read_intrinsic_kind_imports
-from compiler.frontend.source_scopes import Binding, Scope, is_exported
+from compiler.frontend.resolver import list_listed_names, list_whole_uses
+from compiler.frontend.source_scopes import (
+    Binding,
+    Scope,
+    is_exported,
+    list_use_sources,
+)
 from compiler.frontend.syntax import find_part, kind_of, list_children
 from compiler.ir import CompilationError
 
@@ -170,40 +176,45 @@ class KindImports:
         Intrinsic kinds have no ordinary storage Binding. Follow their
         exact original module exports without inventing a PARAMETER or
         selecting one of several distinct/unknown declarations.
+        Which scope gives the name its meaning is the resolver's rule (see
+        ``resolver.Resolver.find_in_scope``): a name that the scope names
+        without a binding, a module that no source holds, and an INCLUDE line
+        block the name.
         """
         binding = owner.bindings.get(name)
         if binding is not None:
             return _Found({id(binding)}, False)
 
-        if (
-            name in owner.ambiguous_imports
-            or name in owner.procedures
-            or name in owner.generics
-            or name in owner.externals
-            or name in owner.procedure_arguments
-        ):
+        names = self.analysis.resolver.find_scope_names(owner.node)
+        if name in owner.ambiguous_imports or names.mentions(name):
             return _Found(set(), True)
 
         identities: set[_Identity] = set(
             self.collect_direct_kinds(owner).get(name, ())
         )
+        sources = list_use_sources(owner, name)
+        if sources is None:
+            return _Found(set(), True)
+
         blocked = False
-        explicit = owner.imports.get(name)
-        sources = ([explicit] if explicit is not None else []) + [
-            (module, name)
-            for module in owner.wildcards
-            if name not in owner.wildcard_exclusions.get(module, ())
-        ]
-        for module, remote in sources:
-            target = self.analysis.modules.get(module)
+        for brought in sources:
+            target = self.analysis.modules.get(brought.module)
             if target is None:
+                blocked |= self.analysis.resolver.may_bring_any_name(brought)
+            elif self.analysis.resolver.find_scope_names(target.node).includes:
+                # An included file may make the name private, or declare it.
                 blocked = True
-            elif is_exported(target, remote):
-                child = self._lookup(target, remote, active, done)
+            elif is_exported(target, brought.original_name):
+                child = self._lookup(
+                    target, brought.original_name, active, done
+                )
                 identities.update(child.identities)
                 blocked |= child.blocked
-            elif explicit == (module, remote):
+            elif brought.listed:
                 blocked = True
+
+        # An included file may declare the name.
+        blocked |= not identities and names.includes
 
         # A USE-associated entity shadows a host-associated entity.
         # Consult the host only after proving no local entity exists.
@@ -253,11 +264,11 @@ class KindImports:
 
         names = (
             set(target.bindings)
-            | set(target.imports)
+            | set(list_listed_names(target.imports))
             | set(self.collect_direct_kinds(target))
         )
-        for parent in target.wildcards:
-            names.update(self.collect_exports(parent, visited | {module}))
+        for used in list_whole_uses(target.imports):
+            names.update(self.collect_exports(used, visited | {module}))
         result = {name for name in names if is_exported(target, name)}
         if len(self._exports) < _KEPT_EXPORTS:
             self._exports[lookup_key] = result
@@ -279,13 +290,18 @@ class KindImports:
         active = active | {id(scope)}
         modules = self.analysis.modules
         imported: list[str] = []
-        for local, (module, remote) in scope.imports.items():
-            target = modules.get(module)
-            if target is not None and is_exported(target, remote):
-                imported.append(local)
-        for module in scope.wildcards:
-            if modules.get(module):
-                imported += sorted(self.collect_exports(module))
+        for item in scope.imports:
+            target = modules.get(item.module)
+            if target is None:
+                continue
+
+            imported += [
+                local
+                for local, remote in item.names.items()
+                if is_exported(target, remote)
+            ]
+            if not item.only:
+                imported += sorted(self.collect_exports(item.module))
         for local in [
             *sorted(
                 set(self.collect_direct_kinds(scope))

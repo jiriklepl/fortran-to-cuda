@@ -1826,7 +1826,8 @@ end module
 
 def test_a_selector_that_calls_a_function_named_like_an_intrinsic_one_stays():
     # MAX is the intrinsic function, which gives the same value at each use.
-    # The parser writes the name of an intrinsic function in upper case.
+    # The parser writes the name of an intrinsic function in upper case, and
+    # that of the module's function `count` as the source has it.
     text, records = expand_associations(
         """module m
   use arrays
@@ -1861,7 +1862,7 @@ end module
         {
             "procedure": "m::step",
             "line": 18,
-            "reason": "the selector of p may call a function: v(COUNT(i))",
+            "reason": "the selector of p may call a function: v(count(i))",
         },
     ]
 

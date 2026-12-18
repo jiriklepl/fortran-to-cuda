@@ -1,0 +1,370 @@
+"""
+The pre-push hook `scripts/pre-push`, run on pushes from a temporary repository.
+
+The repository's `.venv/bin/python` stands in for the tests: it records where
+and how the hook ran them, and the code it found there.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+
+HOOK = Path(__file__).resolve().parents[1] / "pre-push"
+
+# The object of a ref that the remote does not have, in git's push lines.
+ABSENT = "0" * 40
+
+# The hook's line on the test workers that the available memory holds.
+WORKERS_LINE = re.compile(
+    r"pre-push: (\d+) MB available hold (\d+) test workers of (\d+) MB\."
+)
+
+# Records one run of the tests as a line of JSON, then exits with `status`.
+STAND_IN = """\
+#!{python}
+import json
+import os
+import sys
+from pathlib import Path
+
+record = {{
+    "folder": os.getcwd(),
+    "arguments": sys.argv[1:],
+    "auto_workers": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
+    "code": Path("compiler/code.py").read_text(),
+}}
+with open({log!r}, "a") as log:
+    log.write(json.dumps(record) + "\\n")
+sys.exit({status})
+"""
+
+
+class Run(NamedTuple):
+    """One run of the tests, as the stand-in recorded it."""
+
+    # The folder the tests ran in.
+    folder: str
+
+    # The arguments of `python`, such as `["-m", "pytest", "-n", "auto"]`.
+    arguments: list[str]
+
+    # PYTEST_XDIST_AUTO_NUM_WORKERS, or None when it was not set.
+    auto_workers: str | None
+
+    # The text of `compiler/code.py` in `folder`.
+    code: str
+
+
+class Repository:
+    """A repository whose `.venv/bin/python` stands in for the tests."""
+
+    def __init__(self, folder: Path, log: Path):
+        self.folder = folder
+        self.log = log
+
+    def run_git(self, *arguments: str) -> str:
+        """Run git in the repository and return what it printed."""
+        return subprocess.run(
+            ["git", "-C", str(self.folder), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=read_environment(),
+        ).stdout.strip()
+
+    def commit(self, path: str, text: str) -> str:
+        """Write `text` to the file `path`, commit it and return the commit."""
+        file = self.folder / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        self.run_git("add", path)
+        self.run_git("commit", "-q", "-m", f"Change {path}")
+        return self.run_git("rev-parse", "HEAD")
+
+    def write_stand_in(self, status: int) -> None:
+        """Make the tests that the stand-in runs exit with `status`."""
+        python = self.folder / ".venv/bin/python"
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text(
+            STAND_IN.format(
+                python=sys.executable, log=str(self.log), status=status
+            )
+        )
+        python.chmod(0o755)
+
+    def push(
+        self,
+        *lines: str,
+        remote: str | None = "origin",
+        auto_workers: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """
+        Run the hook as git does for a push of `lines` to `remote`.
+
+        A line names a ref and its commit here and on the remote:
+        `refs/heads/topic 1a2b... refs/heads/topic 0000...`.
+        Without `remote`, the hook runs as GitHub's workflow runs it.
+        `auto_workers` sets PYTEST_XDIST_AUTO_NUM_WORKERS.
+        """
+        arguments = [str(HOOK)]
+        if remote is not None:
+            arguments += [remote, f"https://example.invalid/{remote}.git"]
+
+        environment = read_environment()
+        if auto_workers is not None:
+            environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = auto_workers
+
+        return subprocess.run(
+            arguments,
+            cwd=self.folder,
+            input="".join(f"{line}\n" for line in lines),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=environment,
+            timeout=60,
+        )
+
+    def read_runs(self) -> list[Run]:
+        """Read the runs of the tests that the stand-in recorded."""
+        if not self.log.exists():
+            return []
+
+        return [
+            Run(**json.loads(line))
+            for line in self.log.read_text().splitlines()
+        ]
+
+
+def read_environment() -> dict[str, str]:
+    """
+    Read this process's environment without the variables the hook reads.
+
+    The suite itself may run inside the hook, where GIT_DIR names another
+    repository and PYTEST_XDIST_AUTO_NUM_WORKERS may be set.
+    """
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("GIT_")
+        and name != "PYTEST_XDIST_AUTO_NUM_WORKERS"
+    }
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Repository:
+    """A repository on `main`, whose tests pass."""
+    folder = tmp_path / "repository"
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", str(folder)],
+        check=True,
+        env=read_environment(),
+    )
+
+    repository = Repository(folder, tmp_path / "runs.jsonl")
+    repository.run_git("config", "user.name", "Test")
+    repository.run_git("config", "user.email", "test@example.com")
+    repository.run_git("config", "commit.gpgsign", "false")
+    repository.run_git("config", "tag.gpgsign", "false")
+    repository.write_stand_in(status=0)
+    repository.commit("compiler/code.py", "first")
+    return repository
+
+
+def test_tests_pushed_commit_not_working_folder(repository):
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "pushed")
+    repository.run_git("switch", "-q", "main")
+    (repository.folder / "compiler/code.py").write_text("uncommitted")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.code == "pushed"
+
+
+def test_removes_export_after_tests(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert not Path(run.folder).exists()
+
+
+def test_failing_tests_stop_push(repository):
+    repository.write_stand_in(status=1)
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode != 0
+    assert f"pre-push: the tests of {pushed} failed" in result.stderr
+    (run,) = repository.read_runs()
+    assert not Path(run.folder).exists()
+
+
+def test_tests_commit_of_two_refs_once(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("tag", "-a", "-m", "Release", "release")
+    tag = repository.run_git("rev-parse", "release")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}",
+        f"refs/tags/release {tag} refs/tags/release {ABSENT}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_deleting_branch_runs_no_tests(repository):
+    deleted = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(f"(delete) {ABSENT} refs/heads/topic {deleted}")
+
+    assert result.returncode == 0, result.stderr
+    assert repository.read_runs() == []
+
+
+def test_skips_ref_changing_no_tested_file(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: refs/heads/main changes none of" in result.stderr
+    assert repository.read_runs() == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "compiler/other.py",
+        "benchmarks/a.toml",
+        "containers/runs.py",
+        "run_on_node.sh",
+        "pyproject.toml",
+        "scripts/pre-push",
+    ],
+)
+def test_tests_ref_changing_tested_file(repository, path):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit(path, "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_tests_ref_whose_remote_commit_is_unknown(repository):
+    unknown = "1" * 40
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {unknown}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_new_branch_compares_with_merge_base_of_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: refs/heads/topic changes none of" in result.stderr
+    assert repository.read_runs() == []
+
+
+@pytest.mark.parametrize("remote_is_parent", [False, True])
+def test_tests_every_commit_without_remote(repository, remote_is_parent):
+    parent = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", parent)
+    pushed = repository.commit("README.md", "changed")
+    remote = parent if remote_is_parent else ABSENT
+
+    result = repository.push(
+        f"refs/heads/ci {pushed} refs/heads/ci {remote}", remote=None
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_tests_new_branch_when_remote_main_is_unknown(repository):
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_available_memory_limits_workers(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    match = WORKERS_LINE.search(result.stderr)
+    assert match, result.stderr
+    available, workers, worker_memory = map(int, match.groups())
+
+    # As many workers as fit, and one when none does.
+    assert workers == 1 or workers * worker_memory <= available
+    assert (workers + 1) * worker_memory > available
+
+    # pytest-xdist starts one per CPU, but no more than the hook allows.
+    (run,) = repository.read_runs()
+    assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
+    assert f"--maxprocesses={workers}" in run.arguments
+
+
+def test_auto_workers_variable_sets_workers(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}", auto_workers="3"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not WORKERS_LINE.search(result.stderr)
+    (run,) = repository.read_runs()
+    assert run.auto_workers == "3"
+    assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
+    assert not any(
+        argument.startswith("--maxprocesses") for argument in run.arguments
+    )
