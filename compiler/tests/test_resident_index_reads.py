@@ -749,7 +749,9 @@ KEYED_FLAGS = {
         declaration="integer, allocatable :: picks(:)",
         value="size(picks)",
         before="allocate(picks(1))",
-        between="deallocate(picks)\nallocate(picks(2))",
+        between=dedent("""\
+            deallocate(picks)
+            allocate(picks(2))"""),
     ),
 }
 
