@@ -44,14 +44,14 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_assignment_target,
+    get_designator,
+    get_keyword_argument,
+    get_reference_name,
     kind_of,
     list_children,
     list_names_given_values,
     list_reference_parts,
-    read_assignment_target,
-    read_designator,
-    read_keyword_argument,
-    read_reference_name,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.associate_names import (
@@ -772,9 +772,8 @@ class _ArrayUses:
                 self.note_written_arguments(candidates[0], reference.items[1])
             elif (
                 not candidates
-                and read_reference_name(reference)
-                in self.facts.routine_pointers
-                and analysis._find_binding(scope, read_designator(reference))
+                and get_reference_name(reference) in self.facts.routine_pointers
+                and analysis._find_binding(scope, get_designator(reference))
                 is None
             ):
                 # A function that a pointer at a routine points at, which
@@ -785,7 +784,7 @@ class _ArrayUses:
             assigning = list_assigning_routines(
                 self.facts,
                 self.routine,
-                self.find_target_binding(read_assignment_target(statement)),
+                self.find_target_binding(get_assignment_target(statement)),
             )
             self.calls.update(
                 assigning if assigning is not None else (UNRESOLVED, OPAQUE)
@@ -1144,7 +1143,7 @@ def _associate_arguments(
     ``arr``, and ``m`` with ``n``.
     """
     for position, argument in enumerate(list_children(arguments), first):
-        keyword_argument = read_keyword_argument(argument)
+        keyword_argument = get_keyword_argument(argument)
         if keyword_argument is not None:
             dummy_name, value = keyword_argument.name, keyword_argument.value
         else:

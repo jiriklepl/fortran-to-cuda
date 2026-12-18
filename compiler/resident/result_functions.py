@@ -43,10 +43,10 @@ from compiler.frontend.resolver import Declared, Resolution
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_assignment_target,
+    get_reference_name,
     get_result_name,
     kind_of,
-    read_assignment_target,
-    read_reference_name,
 )
 from compiler.resident.names import (
     CALL_REFERENCES,
@@ -255,9 +255,9 @@ class ResultFunctions:
             if (variable is not None and variable not in assignable) or (
                 kind_of(item) == "Assignment_Stmt"
                 and (
-                    list_names_in(read_assignment_target(item))[0]
+                    list_names_in(get_assignment_target(item))[0]
                     not in assignable
-                    or _reaches_out(read_assignment_target(item), names)
+                    or _reaches_out(get_assignment_target(item), names)
                 )
             ):
                 return False
@@ -294,13 +294,13 @@ class ResultFunctions:
                 return None
 
             if kind in CALL_REFERENCES or kind == "Call_Stmt":
-                calls.append(_Call(read_reference_name(item), item))
+                calls.append(_Call(get_reference_name(item), item))
             elif kind == "Intrinsic_Function_Reference":
-                name = read_reference_name(item)
+                name = get_reference_name(item)
                 if self._find(name, caller) is not None:
                     calls.append(_Call(name, item))
             elif names.is_call(item):
-                calls.append(_Call(read_reference_name(item), item))
+                calls.append(_Call(get_reference_name(item), item))
         return calls
 
     def _find(self, name: str, caller: Procedure) -> _Held | None:

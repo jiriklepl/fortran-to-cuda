@@ -101,15 +101,16 @@ from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_assignment_target,
+    get_assignment_value,
+    get_header_prefix,
+    get_reference_name,
     get_result_name,
     is_inside,
     kind_of,
     list_children,
     parse_alone,
     parse_fortran_once,
-    read_assignment_target,
-    read_assignment_value,
-    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -320,7 +321,7 @@ def _find_declaration(name: str, scope: Base, *, own: bool) -> _Declared | None:
     """
     statement = find_part(scope, "Function_Stmt")
     if statement is not None:
-        prefix = statement.items[0]
+        prefix = get_header_prefix(statement)
         typed = next(
             (
                 item
@@ -1980,7 +1981,7 @@ def _loops_count_alike(
     (``ResultFunctions``): each copy calls it again.
     """
     assigned = {
-        list_names_in(read_assignment_target(item))[0]
+        list_names_in(get_assignment_target(item))[0]
         for item in statements
         if kind_of(item) == "Assignment_Stmt"
     }
@@ -2000,9 +2001,9 @@ def _collect_computed_scalars(statements: Iterable[Base]) -> set[str]:
     ``t`` for ``t = abs(b(i))``; none for ``r(i) = t``.
     """
     return {
-        str(read_assignment_target(item)).lower()
+        str(get_assignment_target(item)).lower()
         for item in statements
-        if kind_of(read_assignment_target(item)) == "Name"
+        if kind_of(get_assignment_target(item)) == "Name"
     }
 
 
@@ -2016,13 +2017,13 @@ def _carries_scalars(
     """
     unassigned = set(scalars)
     for item in statements:
-        target = list_names_in(read_assignment_target(item))
+        target = list_names_in(get_assignment_target(item))
         if (
-            set(target[1:]) | set(list_names_in(read_assignment_value(item)))
+            set(target[1:]) | set(list_names_in(get_assignment_value(item)))
         ) & unassigned:
             return True
 
-        if kind_of(read_assignment_target(item)) == "Name":
+        if kind_of(get_assignment_target(item)) == "Name":
             unassigned.discard(target[0])
     return False
 
@@ -2046,8 +2047,8 @@ def _is_plain_element(names: Names, target: Base) -> bool:
     """
     return (
         kind_of(target) == "Part_Ref"
-        and names.is_array(read_reference_name(target))
-        and _is_unaliased(names, read_reference_name(target))
+        and names.is_array(get_reference_name(target))
+        and _is_unaliased(names, get_reference_name(target))
     )
 
 
@@ -2096,7 +2097,7 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
     ``p`` changes the bound ``nx`` of a loop (see ``Names.find_entity``).
     """
     written = {
-        list_names_in(read_assignment_target(item))[0]
+        list_names_in(get_assignment_target(item))[0]
         for item in walk(nest)
         if kind_of(item) == "Assignment_Stmt"
     } | {
@@ -2531,14 +2532,14 @@ def _divide_scattered_additions(
         return None
 
     additions = [
-        item for item in body if kind_of(read_assignment_target(item)) != "Name"
+        item for item in body if kind_of(get_assignment_target(item)) != "Name"
     ]
     arrays = {
-        list_names_in(read_assignment_target(item))[0] for item in additions
+        list_names_in(get_assignment_target(item))[0] for item in additions
     }
     tuples: dict[str, list[Base]] = {}
     for item in additions:
-        tuples.setdefault(normalize(read_assignment_target(item)), []).append(
+        tuples.setdefault(normalize(get_assignment_target(item)), []).append(
             item
         )
     names = result_functions.names
@@ -2548,7 +2549,7 @@ def _divide_scattered_additions(
         or not all(
             any(_is_chosen(subscript, computed) for subscript in subscripts)
             for subscripts in (
-                list_subscripts(read_assignment_target(item))
+                list_subscripts(get_assignment_target(item))
                 for item in additions
             )
         )
@@ -2559,9 +2560,9 @@ def _divide_scattered_additions(
         return None
 
     for item in body:
-        target = list_names_in(read_assignment_target(item))
-        read = set(target[1:]) | set(list_names_in(read_assignment_value(item)))
-        if kind_of(read_assignment_target(item)) == "Name":
+        target = list_names_in(get_assignment_target(item))
+        read = set(target[1:]) | set(list_names_in(get_assignment_value(item)))
+        if kind_of(get_assignment_target(item)) == "Name":
             if read & arrays:
                 return None
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
@@ -2570,7 +2571,7 @@ def _divide_scattered_additions(
     # A function that reads a scalar that the nest computes would read, in the
     # first iteration of a later nest, what the earlier nest left.
     if not all(
-        _is_plain_element(names, read_assignment_target(item))
+        _is_plain_element(names, get_assignment_target(item))
         for item in additions
     ) or not all(
         result_functions.calls_only_results(item, arrays, computed)
@@ -2580,12 +2581,12 @@ def _divide_scattered_additions(
 
     return [
         _Addition(
-            list_names_in(read_assignment_target(group[0]))[0],
+            list_names_in(get_assignment_target(group[0]))[0],
             [
                 item
                 for item in body
                 if any(item is addition for addition in group)
-                or kind_of(read_assignment_target(item)) == "Name"
+                or kind_of(get_assignment_target(item)) == "Name"
             ],
         )
         for group in tuples.values()
@@ -4623,16 +4624,16 @@ def _divide_accumulations(
     for statement in others:
         if (
             kind_of(statement) != "Comment"
-            and kind_of(read_assignment_target(statement)) == "Name"
+            and kind_of(get_assignment_target(statement)) == "Name"
         ):
             scalars.setdefault(
-                str(read_assignment_target(statement)).lower(), []
+                str(get_assignment_target(statement)).lower(), []
             ).append(statement)
     taken = list(accumulations)
     wanted = [
         name
         for item in accumulations
-        for name in list_names_in(read_assignment_value(item))
+        for name in list_names_in(get_assignment_value(item))
         if name in scalars
     ]
     while wanted:
@@ -4641,15 +4642,15 @@ def _divide_accumulations(
             taken.append(statement)
             wanted += [
                 read
-                for read in list_names_in(read_assignment_value(statement))
+                for read in list_names_in(get_assignment_value(statement))
                 if read in scalars
             ]
 
     elements = [
-        read_assignment_target(item)
+        get_assignment_target(item)
         for item in others
         if kind_of(item) != "Comment"
-        and kind_of(read_assignment_target(item)) != "Name"
+        and kind_of(get_assignment_target(item)) != "Name"
     ]
     written = {list_names_in(target)[0] for target in elements}
     # A function that reads a scalar that the nest computes would read one
@@ -4659,7 +4660,7 @@ def _divide_accumulations(
         any(
             name in written
             for statement in taken
-            for name in list_names_in(read_assignment_value(statement))
+            for name in list_names_in(get_assignment_value(statement))
         )
         or not all(_is_plain_element(names, target) for target in elements)
         or not all(

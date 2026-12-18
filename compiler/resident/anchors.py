@@ -15,7 +15,7 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.utils import walk
 
 from compiler.frontend import syntax
-from compiler.frontend.syntax import read_item_span
+from compiler.frontend.syntax import get_item_span, get_routine_name
 
 
 def _sanitize_for_parse(text: str) -> str:
@@ -555,14 +555,14 @@ def find_routine_span(
                 ),
                 None,
             )
-            if stmt is None or end_stmt is None or len(stmt.items) < 2:
+            if stmt is None or end_stmt is None:
                 continue
 
-            if str(stmt.items[1]).lower() != target:
+            if get_routine_name(stmt) != target:
                 continue
 
-            s_line = read_item_span(stmt)[0]
-            e_line = read_item_span(end_stmt)[1]
+            s_line = get_item_span(stmt)[0]
+            e_line = get_item_span(end_stmt)[1]
             char_span = (offsets[s_line][0], offsets[e_line][1])
             all_matches.append(char_span)
             parent_type = type(getattr(node, "parent", None)).__name__

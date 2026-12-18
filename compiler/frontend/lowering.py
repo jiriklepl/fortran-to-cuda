@@ -34,13 +34,16 @@ from compiler.frontend.kinds import (
 from compiler.frontend.syntax import (
     find_part,
     get_first_line,
-    get_header_suffix,
+    get_header_binding,
+    get_header_prefix,
+    get_keyword,
+    get_module_name,
+    get_reference_name,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
-    read_keyword,
-    read_reference_name,
-    require_part,
+    list_dummy_argument_names,
     run_parser,
     walk_ancestors,
 )
@@ -902,7 +905,7 @@ class _Lowerer:
         for module in (
             node for node in list_children(tree) if kind_of(node) == "Module"
         ):
-            module_name = str(require_part(module, "Module_Stmt").items[1])
+            module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part")
             )
@@ -927,7 +930,7 @@ class _Lowerer:
         annotated: bool = False,
     ) -> None:
         statement = _read_heading(node)
-        name = str(statement.items[1]).lower()
+        name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
             raise self.make_error(f"duplicate procedure {name}", statement)
@@ -983,16 +986,12 @@ class _Lowerer:
         declarations of `x` and `twice`, and one statement.
         """
         statement = _read_heading(node)
-        _, name, argument_list, _ = statement.items
+        name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
         prefix = self.read_prefix(statement)
 
-        arguments = (
-            tuple(str(value).lower() for value in argument_list.items)
-            if argument_list is not None
-            else ()
-        )
+        arguments = tuple(list_dummy_argument_names(statement))
         if len(set(arguments)) != len(arguments):
             raise self.make_error("duplicate dummy argument names", statement)
 
@@ -1049,7 +1048,7 @@ class _Lowerer:
             )
 
         return _Routine(
-            str(name),
+            name,
             module,
             arguments,
             tuple(declarations),
@@ -1081,10 +1080,10 @@ class _Lowerer:
 
     def check_subroutine_suffix(self, statement: Base) -> None:
         """
-        Reject a subroutine's suffix, such as `bind(c)` in
+        Reject a subroutine's BIND clause, its only suffix: `bind(c)` in
         `subroutine scale(x) bind(c)`.
         """
-        if get_header_suffix(statement) is not None:
+        if get_header_binding(statement) is not None:
             raise self.make_error(
                 "BIND and other subroutine suffixes are unsupported", statement
             )
@@ -1096,11 +1095,7 @@ class _Lowerer:
 
         `result(y)` is accepted, but not `result(y) bind(c)`.
         """
-        # `bind(c)` is the whole suffix, or a part of it beside RESULT.
-        if any(
-            kind_of(node) == "Language_Binding_Spec"
-            for node in _walk_nodes(get_header_suffix(statement))
-        ):
+        if get_header_binding(statement) is not None:
             raise self.make_error(
                 "BIND function suffixes are unsupported", statement
             )
@@ -1113,7 +1108,7 @@ class _Lowerer:
         spec of a function's result.
         Anything else is rejected.
         """
-        prefix = statement.items[0]
+        prefix = get_header_prefix(statement)
         result_type = next(
             (
                 value
@@ -2801,13 +2796,13 @@ class _Lowerer:
         keywords = [
             keyword
             for node in actual_nodes
-            if (keyword := read_keyword(node)) is not None
+            if (keyword := get_keyword(node)) is not None
         ]
 
         # Keyword arguments, after the positional ones, name the dummies they
         # are for.
         if keywords and any(
-            read_keyword(node) is None
+            get_keyword(node) is None
             for node in actual_nodes[len(actual_nodes) - len(keywords) :]
         ):
             raise CompilationError(
@@ -4414,7 +4409,7 @@ class _Lowerer:
         # A structure constructor, such as `twice(y=a(i))`, that names a Helper
         # is a function reference (see `KEYWORD_ARGUMENTS`).
         if kind == "Structure_Constructor" and self.is_helper_name(
-            read_reference_name(node)
+            get_reference_name(node)
         ):
             return self.lower_function_reference(node, location)
 
@@ -4916,7 +4911,7 @@ def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
         candidates.append(
             EntryCandidate(
                 module,
-                str(statement.items[1]),
+                get_routine_name(statement, lower=False),
                 index.read_file_line(statement),
                 key in index.annotated,
                 reason is None,

@@ -26,12 +26,12 @@ from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
+    get_assignment_target,
+    get_assignment_value,
+    get_reference_name,
     kind_of,
     list_children,
     list_reference_parts,
-    read_assignment_target,
-    read_assignment_value,
-    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -388,7 +388,7 @@ def list_indirect_writes(
                     evaluated_condition = (
                         condition,
                         *(
-                            read_assignment_value(assignment)
+                            get_assignment_value(assignment)
                             for assignment in before.values()
                         ),
                     )
@@ -1273,7 +1273,7 @@ def _find_inquired_array(
     """
     arguments = list_actual_arguments(reference)
     if (
-        read_reference_name(reference) not in ARRAY_INQUIRIES
+        get_reference_name(reference) not in ARRAY_INQUIRIES
         or not arguments
         or kind_of(arguments[0]) != "Name"
     ):
@@ -1336,7 +1336,7 @@ def _list_passed_elements(
 
             if (
                 binding.dtype != "integer"
-                or read_reference_name(reference) in arrays_set
+                or get_reference_name(reference) in arrays_set
                 or any(
                     str(name).lower() in variables
                     for name in walk(list_subscripts_of(reference), Name)
@@ -1528,9 +1528,9 @@ def _list_arrays_set(loop: Base) -> set[str]:
     statements pass an element or a section of. For ``idx(1) = k`` and
     ``call shift(jdx(i))``, they are ``idx`` and ``jdx``.
     """
-    targets = map(read_assignment_target, walk(loop, Assignment_Stmt))
+    targets = map(get_assignment_target, walk(loop, Assignment_Stmt))
     found = {
-        read_reference_name(target)
+        get_reference_name(target)
         for target in targets
         if kind_of(target) == "Part_Ref"
     }
@@ -1539,7 +1539,7 @@ def _list_arrays_set(loop: Base) -> set[str]:
             keyword = read_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Part_Ref":
-                found.add(read_reference_name(value))
+                found.add(get_reference_name(value))
     return found
 
 

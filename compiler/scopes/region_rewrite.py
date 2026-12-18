@@ -27,16 +27,16 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    get_argument_list,
+    get_designator,
+    get_header_prefix,
+    get_reference_name,
     get_routine_name,
     has_result_clause,
     is_declared_pure,
     kind_of,
     list_children,
     parse_alone,
-    read_argument_list,
-    read_designator,
-    read_header_prefix,
-    read_reference_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -498,7 +498,7 @@ class Rewriter:
             helper.scope.node, "Subroutine_Stmt"
         ) or require_part(helper.scope.node, "Function_Stmt")
         header = copy.copy(statement)
-        prefix = self.rewrite(read_header_prefix(statement), helper)
+        prefix = self.rewrite(get_header_prefix(statement), helper)
         if not is_declared_pure(helper.scope.node):
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(
@@ -879,13 +879,13 @@ class Rewriter:
         it where the compiler has none.
         Returns None for a reference of anything else.
         """
-        argument = find_sole_actual(read_argument_list(value), "x")
-        if read_reference_name(value) != "ieee_is_nan" or argument is None:
+        argument = find_sole_actual(get_argument_list(value), "x")
+        if get_reference_name(value) != "ieee_is_nan" or argument is None:
             return None
 
         found = self.analysis._list_candidates(
             find_source_scope(self.analysis, value, owner.scope),
-            read_designator(value),
+            get_designator(value),
         )
         if not found or not all(
             item.removeprefix("$intrinsic::").startswith("ieee_arithmetic::")

@@ -49,9 +49,9 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_statement_of,
+    get_item_span,
     kind_of,
     list_children,
-    read_item_span,
 )
 from compiler.scopes.associate_names import find_associated_array
 from compiler.scopes.numerical import find_known_access
@@ -587,7 +587,7 @@ def _build_call_record(
     has the temporaries the call manages, or why the stay ends before it.
     """
     statement = find_statement_of(node)
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
 

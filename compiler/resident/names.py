@@ -33,11 +33,13 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_array_specs,
+    get_extended_type,
+    get_module_name,
+    get_reference_name,
     kind_of,
     list_children,
-    read_array_specs,
-    read_module_name,
-    read_reference_name,
+    list_declared_names,
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
@@ -342,7 +344,7 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind in SHAPING:
-            given = read_array_specs(statement)
+            given = get_array_specs(statement)
         elif kind in ELSEWHERE:
             given = dict.fromkeys(
                 str(name).lower()
@@ -387,12 +389,10 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
             continue
 
         statement = require_part(definition, "Derived_Type_Stmt")
-        extended = re.search(
-            r"(?i)\bextends\s*\(\s*(\w+)\s*\)", str(statement.items[0] or "")
-        )
-        found[str(statement.items[1]).lower()] = DerivedType(
+        (name,) = list_declared_names(statement)
+        found[name] = DerivedType(
             read_declarations(definition),
-            extended[1].lower() if extended else None,
+            get_extended_type(statement),
             any(
                 kind_of(item) == "Private_Components_Stmt"
                 for item in list_children(definition)
@@ -420,7 +420,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         },
         imports=names.imports,
         types=read_derived_types(node),
-        module=read_module_name(node) if kind_of(node) == "Module" else None,
+        module=get_module_name(node) if kind_of(node) == "Module" else None,
         arrays=frozenset(
             {
                 name
@@ -675,7 +675,7 @@ def read_path(reference: Base) -> list[str] | None:
         return None
 
     return [
-        read_reference_name(part)
+        get_reference_name(part)
         if kind_of(part) == "Part_Ref"
         else str(part).lower()
         for part in parts
@@ -1121,7 +1121,7 @@ class Names:
                 kind_of(node.parent) != "Data_Ref"
                 or list_children(node.parent)[0] is node
             )
-            and not self.is_array(read_reference_name(node))
+            and not self.is_array(get_reference_name(node))
         )
 
     def read_rank(self, name: str) -> int:

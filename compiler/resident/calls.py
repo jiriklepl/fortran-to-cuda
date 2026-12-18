@@ -9,10 +9,10 @@ from fparser.two.utils import Base
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
+    get_assignment_target,
+    get_reference_name,
     kind_of,
     list_children,
-    read_assignment_target,
-    read_reference_name,
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
@@ -155,8 +155,8 @@ def _list_statement_functions(node: Base) -> set[str]:
     The parser reads such a statement as an assignment to an element.
     """
     return {
-        read_reference_name(target)
+        get_reference_name(target)
         for statement in list_children(find_part(node, "Execution_Part"))
         if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
+        and kind_of(target := get_assignment_target(statement)) == "Part_Ref"
     }

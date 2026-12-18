@@ -8,8 +8,6 @@ never to less than the call reaches.
 
 from __future__ import annotations
 
-import re
-
 from fparser.two.Fortran2003 import (
     Call_Stmt,
     Function_Reference,
@@ -24,7 +22,7 @@ from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     kind_of,
     list_children,
-    read_header_prefix,
+    list_prefix_specs,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
@@ -456,6 +454,4 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         for item in list_children(routine.scope.node)
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
-    return not re.search(
-        r"(?i)\b(pure|elemental)\b", str(read_header_prefix(heading) or "")
-    )
+    return not list_prefix_specs(heading) & {"pure", "elemental"}

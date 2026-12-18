@@ -4,13 +4,26 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
-from fparser.two.Fortran2003 import Function_Stmt, Function_Subprogram
+from fparser.two.Fortran2003 import (
+    Derived_Type_Stmt,
+    Function_Stmt,
+    Function_Subprogram,
+    Module,
+    Subroutine_Stmt,
+)
 from fparser.two.utils import walk
 
 from compiler.frontend import discover_file, lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    HeaderBinding,
+    get_extended_type,
+    get_header_binding,
+    get_module_name,
     get_result_name,
+    get_routine_name,
+    kind_of,
+    list_prefix_specs,
     parse_fortran,
     require_part,
 )
@@ -81,6 +94,115 @@ def test_header_gives_result_name(
     )
     (statement,) = walk(tree, Function_Stmt)
     assert get_result_name(statement) == suffix.result_name
+
+
+class BindingCase(NamedTuple):
+    """Routine suffix, and what `get_header_binding` returns for its header."""
+
+    # Empty for no suffix.
+    suffix: str
+
+    has_binding: bool
+
+    # Expected text of `HeaderBinding.name`, or None without a C name.
+    name_text: str | None = None
+
+    # Expected syntax class of `HeaderBinding.name`, or None without a C name.
+    name_kind: str | None = None
+
+    # Routine keyword: "function" or "subroutine".
+    keyword: str = "function"
+
+
+BINDING_CASES = (
+    BindingCase("", False),
+    BindingCase("result(r)", False),
+    BindingCase("", False, keyword="subroutine"),
+    BindingCase("bind(c)", True),
+    BindingCase("bind(c)", True, keyword="subroutine"),
+    BindingCase("bind(c, name='x')", True, "'x'", "Char_Literal_Constant"),
+    BindingCase('BIND(C,NAME="x")', True, '"x"', "Char_Literal_Constant"),
+    BindingCase("bind(c, name=label)", True, "label", "Name"),
+    BindingCase(
+        "result(r) bind(c, name='x')", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x') result(r)", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x')",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+        keyword="subroutine",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    BINDING_CASES,
+    ids=[
+        f"{case.keyword} {case.suffix or 'no suffix'}" for case in BINDING_CASES
+    ],
+)
+def test_header_gives_binding(case: BindingCase) -> None:
+    tree = parse_fortran(
+        dedent(f"""\
+            {case.keyword} f(i) {case.suffix}
+            end {case.keyword}
+            """)
+    )
+    (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
+    binding = get_header_binding(statement)
+    if not case.has_binding:
+        assert binding is None
+        return
+
+    assert isinstance(binding, HeaderBinding)
+    if case.name_text is None:
+        assert binding.name is None
+    else:
+        assert binding.name is not None
+        assert str(binding.name) == case.name_text
+        assert kind_of(binding.name) == case.name_kind
+
+
+def test_header_gives_binding_across_continuation_lines() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            function f(i) &
+                & result(r) &
+                & bind(c, &
+                & name='x')
+            end function
+            """)
+    )
+    (statement,) = walk(tree, Function_Stmt)
+    binding = get_header_binding(statement)
+    assert isinstance(binding, HeaderBinding)
+    assert binding.name is not None
+    assert str(binding.name) == "'x'"
+    assert kind_of(binding.name) == "Char_Literal_Constant"
+
+
+def test_name_getters_keep_written_case_when_asked() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            module FlowStep
+            contains
+            subroutine ScaleGrid(x)
+                real(8), intent(inout) :: x(:)
+            end subroutine
+            end module
+            """)
+    )
+    (module,) = walk(tree, Module)
+    (statement,) = walk(tree, Subroutine_Stmt)
+    assert get_module_name(module) == "flowstep"
+    assert get_module_name(module, lower=False) == "FlowStep"
+    assert get_routine_name(statement) == "scalegrid"
+    assert get_routine_name(statement, lower=False) == "ScaleGrid"
 
 
 def write_called_function(tmp_path: Path, suffix: FunctionSuffix) -> Path:
@@ -337,3 +459,44 @@ def test_pruned_copy_assigns_to_own_result(
         end function
         """)
     assert pruned_copy in text
+
+
+@pytest.mark.parametrize(
+    ("prefix", "specs"),
+    [
+        ("", set()),
+        ("pure", {"pure"}),
+        ("PURE Elemental", {"pure", "elemental"}),
+        ("recursive integer", {"recursive", "integer"}),
+    ],
+)
+def test_header_lists_prefix_specs(prefix: str, specs: set[str]) -> None:
+    tree = parse_fortran(f"{prefix} function f(i)\nend function\n")
+    (statement,) = walk(tree, Function_Stmt)
+    assert list_prefix_specs(statement) == specs
+
+
+@pytest.mark.parametrize(
+    ("attributes", "extended"),
+    [
+        ("", None),
+        (", public", None),
+        (", public, EXTENDS ( Base )", "base"),
+        (", extends(base), abstract", "base"),
+    ],
+)
+def test_type_statement_gives_extended_type(
+    attributes: str, extended: str | None
+) -> None:
+    tree = parse_fortran(
+        dedent(f"""\
+            module shapes
+            type :: base
+            end type
+            type{attributes} :: point
+            end type
+            end module
+            """)
+    )
+    statement = walk(tree, Derived_Type_Stmt)[-1]
+    assert get_extended_type(statement) == extended

@@ -5,7 +5,6 @@ again.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -15,10 +14,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    get_extended_type,
     kind_of,
     list_attributes,
     list_children,
     list_declared_names,
+    require_part,
 )
 
 
@@ -217,14 +218,11 @@ def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
             if kind_of(definition) != "Derived_Type_Def":
                 continue
 
-            header = definition.content[0]
-            owner = str(header.items[1]).lower()
-            extended = re.search(
-                r"\bextends\s*\(\s*(\w+)\s*\)",
-                str(header.items[0] or "").lower(),
-            )
-            if extended:
-                parents.setdefault(owner, set()).add(extended[1])
+            header = require_part(definition, "Derived_Type_Stmt")
+            (owner,) = list_declared_names(header)
+            extended = get_extended_type(header)
+            if extended is not None:
+                parents.setdefault(owner, set()).add(extended)
             for binding in walk(definition):
                 if kind_of(binding) == "Generic_Binding":
                     names = binding.items[2]

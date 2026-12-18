@@ -19,6 +19,9 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_designator,
+    get_keyword_argument,
+    get_module_name,
     get_result_name,
     get_routine_name,
     kind_of,
@@ -27,9 +30,6 @@ from compiler.frontend.syntax import (
     list_dummy_argument_names,
     list_written_in,
     parse_fortran,
-    read_designator,
-    read_keyword_argument,
-    read_module_name,
     require_part,
     walk_ancestors,
 )
@@ -442,7 +442,7 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
                 continue
 
             scope = Procedure(
-                prefix + "::" + str(statement.items[1]).lower(), node, hosts
+                prefix + "::" + get_routine_name(statement), node, hosts
             )
             yield scope
             yield from list_internal(scope)
@@ -454,7 +454,7 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
             yield from list_internal(internal)
 
     for module in (node for node in tree.content if kind_of(node) == "Module"):
-        name = read_module_name(module)
+        name = get_module_name(module)
         container = find_part(module, "Module_Subprogram_Part")
         yield from list_subprograms(
             container.content if container is not None else (), name, (module,)
@@ -953,7 +953,7 @@ def read_called_name(node: Base) -> str | None:
     if kind_of(node) not in _CALLING:
         return None
 
-    designator = read_designator(node)
+    designator = get_designator(node)
     if kind_of(designator) not in {"Name", "Type_Name"}:
         return None
     return str(designator)
@@ -975,7 +975,7 @@ def map_actual_arguments(
     actuals: dict[str, Base] = {}
     keywords = False
     for position, argument in enumerate(list_actual_arguments(call)):
-        keyword = read_keyword_argument(argument)
+        keyword = get_keyword_argument(argument)
         if keyword is not None:
             keywords = True
             actuals[keyword.name] = keyword.value

@@ -97,15 +97,15 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_assignment_target,
+    get_keyword_argument,
+    get_reference_name,
+    get_specifier,
     is_inside,
     kind_of,
     list_actual_arguments,
     list_children,
     parse_fortran,
-    read_assignment_target,
-    read_keyword_argument,
-    read_reference_name,
-    read_specifier,
     require_part,
     walk_ancestors,
 )
@@ -589,7 +589,7 @@ def _may_repoint(construct: Base, scopes: _Scopes) -> bool:
         isinstance(node, _REASSOCIATING)
         or (
             isinstance(node, Assignment_Stmt)
-            and scopes.may_hold_pointer(read_assignment_target(node), node)
+            and scopes.may_hold_pointer(get_assignment_target(node), node)
         )
         for node in walk(_list_body(construct))
     )
@@ -761,7 +761,7 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
     # alone.
     # A scope that names it makes it a routine of its own, or an array.
     if kind == "Intrinsic_Function_Reference":
-        found = scopes.find(read_reference_name(node), at)
+        found = scopes.find(get_reference_name(node), at)
         return isinstance(found, Named) and not found.is_array
 
     # The parts of a path of components are looked at with the path.
@@ -886,12 +886,12 @@ class _Scopes:
         ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as their
         comments say.
         """
-        name = read_reference_name(reference)
+        name = get_reference_name(reference)
         arguments = list_actual_arguments(reference)
         if self.find(name, at) is not None:
             return self.is_element([name], arguments, at)
 
-        keywords = [read_keyword_argument(argument) for argument in arguments]
+        keywords = [get_keyword_argument(argument) for argument in arguments]
         if name in _INQUIRIES:
             return True
         if name in _REDUCTIONS:
@@ -1266,7 +1266,7 @@ def _collect_changed_names(node: Base) -> set[str]:
         assigned = _find_assigned_unit(node)
         return {_read_base(assigned)} if assigned is not None else set()
     if isinstance(node, _SPECIFIERS):
-        keyword, value = read_specifier(node)
+        keyword, value = get_specifier(node)
         assigns = keyword in _ASSIGNING or (
             kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
         )
@@ -1309,7 +1309,7 @@ def _read_namelist_group(statement: Base) -> str | None:
     for place, specifier in enumerate(
         list_children(find_part(statement, "Io_Control_Spec_List"))
     ):
-        keyword, value = read_specifier(specifier)
+        keyword, value = get_specifier(specifier)
         if keyword == "NML" or (
             keyword is None
             and place == 1
@@ -1334,7 +1334,7 @@ def _find_assigned_unit(statement: Base) -> Base | None:
     unit = next(
         value
         for keyword, value in map(
-            read_specifier, list_children(statement.items[0])
+            get_specifier, list_children(statement.items[0])
         )
         if keyword in {None, "UNIT"}
     )
