@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
 from typing import Any, NamedTuple, TypedDict
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
@@ -265,6 +265,11 @@ def read_routine_name(node: Base) -> str:
     Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
     """
     return get_routine_name(read_heading(node))
+
+
+def has_entry_statement(node: Base) -> bool:
+    """Tell whether a routine has an ENTRY statement."""
+    return any(kind_of(item) == "Entry_Stmt" for item in walk(node))
 
 
 def list_dummy_names(node: Base) -> tuple[str, ...]:

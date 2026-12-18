@@ -146,6 +146,7 @@ from compiler.resident.procedures import (
     declare,
     find_called,
     find_line_span,
+    has_entry_statement,
     list_procedures,
     list_type_declarations,
     map_actual_arguments,
@@ -2407,7 +2408,7 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
 
     # An ENTRY statement may stand in no branch, and the flag would not be set
     # where a call enters there.
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(execution)):
+    if has_entry_statement(step.scope.node):
         return _Rewrite(
             [],
             {
