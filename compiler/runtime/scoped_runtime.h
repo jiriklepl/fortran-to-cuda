@@ -145,7 +145,8 @@ int fort_scope_layout_get(fort_scope_t context, fort_buffer_t buffer, fort_scope
  * and where that wait fails it returns FORT_SCOPE_EXECUTION and fails the
  * context.
  * Device pointer outputs are written only on success and are required for
- * nonempty device batches.
+ * nonempty device batches. Work on them follows the stream rule of
+ * device_begin.
  * An empty batch does not initialize CUDA or wait for unrelated device work.
  * Existing end/cancel calls complete each acquired resource. */
 int fort_scope_access_begin_v1(fort_scope_t context, const fort_scope_plan_binding *bindings,
@@ -240,6 +241,12 @@ int fort_scope_write_version_v1(fort_scope_t context, const fort_buffer_t *buffe
                                 uint64_t *version);
 int fort_scope_host_begin(fort_scope_t context, fort_buffer_t buffer, const fort_scope_access *access);
 int fort_scope_host_end(fort_scope_t context, fort_buffer_t buffer);
+/* Work that reads or writes the device pointer between device_begin and
+ * device_end goes on the context stream that gpu_enter returns: the runtime
+ * queues its transfers and kernels there, before and after the access, and
+ * orders them with nothing else. Work on any other stream, the legacy default
+ * stream included, must start after the context stream has run what
+ * device_begin queued and finish before device_end. */
 int fort_scope_device_begin(fort_scope_t context, fort_buffer_t buffer, const fort_scope_access *access, void **device);
 int fort_scope_device_end(fort_scope_t context, fort_buffer_t buffer);
 /* Reserve an entire task footprint before constructing its kernel arguments.
