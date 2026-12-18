@@ -1005,7 +1005,7 @@ def test_assignment_to_a_function_reference_is_rejected(
     assert failure.value.location.line == lines.index(statement) + 1
 
 
-def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
+def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
     """
     Lower an entry that assigns `reference`, a reference to a **Helper**, to
     each element of `a`, and return its loop.
@@ -1051,9 +1051,9 @@ def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
 def test_keyword_function_reference_lowers_as_positional(
     tmp_path: Path, keyword: str, positional: str
 ) -> None:
-    assert lower_function_reference(
-        tmp_path, keyword
-    ) == lower_function_reference(tmp_path, positional)
+    assert lower_reference_loop(tmp_path, keyword) == lower_reference_loop(
+        tmp_path, positional
+    )
 
 
 def test_structure_constructor_of_derived_type_is_rejected(
