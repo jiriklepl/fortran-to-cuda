@@ -1356,6 +1356,20 @@ end subroutine
 """
 
 
+def _add_input_arrays(text: str, names: list[str]) -> str:
+    """
+    Give the routine `step` of a module that `_write_scaling_module` writes
+    the INTENT(IN) array dummy arguments `names`.
+    """
+    declared = ", ".join(f"{name}(:)" for name in names)
+    return text.replace(
+        "subroutine step(a)", f"subroutine step(a, {', '.join(names)})"
+    ).replace(
+        "real(8), intent(inout) :: a(:)\n",
+        f"real(8), intent(inout) :: a(:)\nreal(8), intent(in) :: {declared}\n",
+    )
+
+
 def _prepare_scaling_module(text: str, directory: Path) -> PreparedProject:
     """Prepare the routine `step` of a module as the only selected one."""
     source = directory / "scaling.f90"
@@ -1464,6 +1478,92 @@ def test_keyword_named_like_named_constant_stays_keyword(tmp_path):
         "a(i) = subtract(a(i), y=y)", "", SUBTRACT
     ).replace(
         "implicit none\n", "implicit none\nreal(8), parameter :: y = 1d0\n"
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+
+# A function that changes its argument, and `h`, which hands it a module
+# variable as `{argument}`.
+BUMP = """real(8) function bump(x)
+real(8), intent(inout) :: x
+x = x + 1
+bump = x
+end function
+real(8) function h(y)
+real(8), intent(in) :: y
+h = y + bump({argument})
+end function
+"""
+
+
+@pytest.mark.parametrize("argument", ["g", "x=g"])
+def test_helper_changing_module_variable_through_function_is_rejected(
+    argument, tmp_path
+):
+    text = _write_scaling_module(
+        "a(i) = h(a(i))", "", BUMP.format(argument=argument)
+    ).replace("implicit none\n", "implicit none\nreal(8) :: g = 0d0\n")
+    result = _prepare_scaling_module(text, tmp_path)
+    assert result["selection"]["entries"] == 0
+    assert result["selection"]["rejected"][0]["reason"] == (
+        "inline numerical helper changes or keeps more than its own arguments"
+        " and locals"
+    )
+
+
+# A function that asks the size of its array dummy argument, which `step`
+# hands an array of another name.
+TOTAL = """pure real(8) function total(arr, k)
+real(8), intent(in) :: arr(:)
+integer, intent(in) :: k
+total = arr(k) * size(arr)
+end function
+"""
+
+
+@pytest.mark.parametrize("argument", ["i", "k=i"])
+def test_size_of_dummy_handed_other_array_is_rejected(argument, tmp_path):
+    text = _add_input_arrays(
+        _write_scaling_module(
+            f"a(i) = total(b, {argument}) + arr(i)", "", TOTAL
+        ),
+        ["arr", "b"],
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert result["selection"]["entries"] == 0
+    assert result["selection"]["rejected"][0]["reason"] == (
+        "inline array inquiry of a helper's dummy needs the array of that name"
+    )
+
+
+# A function whose array dummy argument starts at zero, which it hands whole to
+# another function in `{reference}`.
+SHIFTED = """pure real(8) function first(v, k)
+real(8), intent(in) :: v(:)
+integer, intent(in) :: k
+first = v(k)
+end function
+pure real(8) function shifted(arr, k)
+real(8), intent(in) :: arr(0:)
+integer, intent(in) :: k
+shifted = {reference}
+end function
+"""
+
+
+@pytest.mark.parametrize(
+    "reference", ["first(arr, k + 1)", "first(v=arr, k=k + 1)"]
+)
+def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
+    text = _add_input_arrays(
+        _write_scaling_module(
+            "a(i) = shifted(b, i - 1)", "", SHIFTED.format(reference=reference)
+        ),
+        ["b"],
     )
     result = _prepare_scaling_module(text, tmp_path)
     assert (

@@ -32,11 +32,11 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
 
 # The nodes that may call a procedure of the sources.
-_CALLS = frozenset({"Call_Stmt", "Part_Ref", "Function_Reference"})
-
-# Those, with the node that may construct an object or, by its looks, call a
-# function.
-_REFERENCES = _CALLS | {"Structure_Constructor"}
+# fparser reads `f(n=3)` as a structure constructor, whose name is a
+# `Type_Name`, where it does not know `f`.
+_CALLS = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
 
 
 def find_helper_of(
@@ -78,7 +78,10 @@ def _is_named_call(node: object) -> bool:
     Tell whether a node is a call or a reference of something that a plain name
     stands for.
     """
-    return kind_of(node) in _CALLS and kind_of(node.items[0]) == "Name"
+    return kind_of(node) in _CALLS and kind_of(node.items[0]) in {
+        "Name",
+        "Type_Name",
+    }
 
 
 # Statements a PURE procedure may not hold, or that act on storage beyond the
@@ -284,18 +287,10 @@ def resolve_helper_actuals(
     missing argument, and for arguments that cannot be matched to the dummy
     arguments.
     """
-    if kind_of(node) == "Call_Stmt":
-        name, arguments = node.items
-    elif kind_of(node) in _REFERENCES:
-        name, arguments = node.items[:2]
-    else:
+    if not _is_named_call(node):
         return None, ()
 
-    # fparser reads `f(n=3)` as a structure constructor, whose name is a
-    # `Type_Name`, where it does not know `f`.
-    if kind_of(name) not in {"Name", "Type_Name"}:
-        return None, ()
-
+    name, arguments = node.items[:2]
     helper = find_helper_of(analysis, routine, name)
     if helper is None:
         return None, ()
@@ -410,7 +405,13 @@ def is_handed_on(
     elements as in the source.
     """
     above = name.parent
-    if kind_of(above) in {"Actual_Arg_Spec_List", "Section_Subscript_List"}:
+    if kind_of(above) == "Component_Spec":
+        above = above.parent
+    if kind_of(above) in {
+        "Actual_Arg_Spec_List",
+        "Component_Spec_List",
+        "Section_Subscript_List",
+    }:
         above = above.parent
 
     if not _is_named_call(above) or above.items[0] is name:
@@ -451,7 +452,7 @@ def collect_helper_closure(
             if id(item) in component_selectors:
                 continue
 
-            if kind_of(item) not in _REFERENCES:
+            if kind_of(item) not in _CALLS:
                 continue
 
             helper, _ = resolve_helper_actuals(analysis, owner, item)
