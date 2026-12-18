@@ -3,8 +3,13 @@ A host statement that changes data that entries keep on the device, between
 two calls of an entry: the values are the native program's.
 """
 
+import os
+
 import pytest
 
+from compiler.resident.build import build
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
@@ -25,6 +30,7 @@ from compiler.tests.test_resident_host_writes import (
 from compiler.tests.test_resident_index_reads_cuda import (
     build_and_run,
     list_launches,
+    run_program,
 )
 
 pytestmark = pytest.mark.cuda
@@ -122,4 +128,108 @@ def test_associate_names_of_allocatable_arrays_keep_native_values(tmp_path):
     device, native = build_and_run(
         tmp_path, module, ALLOCATED_ASSOCIATING, "m::s"
     )
+    assert device.output == native.output
+
+
+# A function of another module than the nest that calls it reads the element
+# field ``points%dist``, which the entry ``scale`` writes: an element version
+# of it is called with the element's index in place of ``points(i)``.
+# The STOP keeps the nest of ``sample`` on the host.
+VERSIONED = {
+    "data.f90": """module data
+implicit none
+type point
+  integer :: xi
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+end module
+""",
+    "shapes.f90": """module shapes
+use data
+implicit none
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:)
+  real(8) :: r
+  r = p%dist * f(p%xi)
+end function
+end module
+""",
+    "user.f90": """module user
+use data
+use shapes, only: weighted
+implicit none
+contains
+subroutine scale()
+  integer :: i
+  do i = 1, size(points)
+    points(i)%dist = points(i)%dist * 2
+  end do
+end subroutine
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+    if (w(i) < 0) stop 'neg'
+  end do
+end subroutine
+end module
+""",
+    "main.f90": """program main
+use data
+use user
+implicit none
+integer :: n
+allocate(points(50), u(50), w(50))
+do n = 1, 50
+  points(n) = point(51 - n, 0.5d0 * n)
+  u(n) = n
+end do
+!$fort enter
+do n = 1, 3
+  call scale()
+  call sample()
+end do
+!$fort leave
+print '(es25.17)', sum(w)
+!$fort close
+end program
+""",
+}
+
+
+def test_field_read_through_element_version_of_other_module_is_current(
+    tmp_path,
+):
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
+    sources = []
+    for name, text in VERSIONED.items():
+        sources.append(tmp_path / name)
+        sources[-1].write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            tuple(sources), Selection(("user::scale", "user::sample"))
+        ),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="main",
+        programs={"main": sources[-1]},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
+
+    # Before the nest of ``sample`` the host reads the field the entry wrote.
+    device = run_program(binaries["main"], FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["main-native"])
+    assert float(native.output) == pytest.approx(8.84e4, rel=1e-3)
     assert device.output == native.output
