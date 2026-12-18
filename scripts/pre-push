@@ -6,7 +6,7 @@
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
-# A ref whose push changes only scripts runs only their tests.
+# A ref whose push changes only scripts runs only the scripts' tests.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -28,15 +28,17 @@ log=$(git rev-parse --path-format=absolute --git-path pre-push.log) || exit 1
 
 # Prints the line `$1` to standard error and to the log.
 say() {
-    echo "$1" | tee -a "$log" >&2
+    printf '%s\n' "$1" | tee -a "$log" >&2
 }
 
 # The paths whose change runs every test.
-every_test_paths="compiler benchmarks containers run_on_node.sh pyproject.toml"
+full_run_paths="compiler benchmarks containers run_on_node.sh pyproject.toml"
 
 # The paths that the tests check.
 # No other test needs the scripts, so their change runs only their tests.
-tested_paths="$every_test_paths scripts"
+tested_paths="$full_run_paths scripts"
+
+# The tests of the scripts.
 script_tests="scripts/tests"
 
 # The memory in MB that one test worker may take.
@@ -47,7 +49,8 @@ worker_memory=1500
 commits=
 
 # The pushed commits that run every test, not only the scripts' tests.
-every_test_commits=
+# A commit that two refs push runs every test when one of them needs it.
+full_run_commits=
 
 # Git writes one line per pushed ref to standard input.
 while read -r local_ref local_object _remote_ref remote_object; do
@@ -84,9 +87,9 @@ while read -r local_ref local_object _remote_ref remote_object; do
     *) commits="$commits $commit" ;;
     esac
 
-    # Without a base, every test runs.
-    if [ -z "$base" ] || ! git diff --quiet "$base" "$commit" -- $every_test_paths; then
-        every_test_commits="$every_test_commits $commit"
+    # Without a base, or with a change outside the scripts, every test runs.
+    if [ -z "$base" ] || ! git diff --quiet "$base" "$commit" -- $full_run_paths; then
+        full_run_commits="$full_run_commits $commit"
     fi
 done
 
@@ -134,7 +137,7 @@ for commit in $commits; do
 
     # The tests to run; empty runs every test.
     tests=$script_tests
-    case " $every_test_commits " in
+    case " $full_run_commits " in
     *" $commit "*) tests= ;;
     esac
 
@@ -142,14 +145,16 @@ for commit in $commits; do
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
     # A pipe into `tee` drops the tests' exit status, so a file keeps it.
+    # A missing file counts as failed tests.
+    # `tee -i` stays for pytest's summary after Ctrl-C.
     {
         (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE $tests)
-        echo $? >"$exports/status"
-    } 2>&1 | tee -a "$log"
-    if [ "$(cat "$exports/status")" != 0 ]; then
+        echo $? >"$folder.status"
+    } 2>&1 | tee -i -a "$log"
+    if [ "$(cat "$folder.status" 2>/dev/null)" != 0 ]; then
         say "pre-push: the tests of $commit failed, nothing was pushed."
         exit 1
     fi
 
-    rm -rf "$folder" "$folder.tar"
+    rm -rf "$folder" "$folder.tar" "$folder.status"
 done
