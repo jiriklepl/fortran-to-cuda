@@ -1038,7 +1038,7 @@ class Names:
         if kind_of(node) == "Module":
             return get_module_name(node)
 
-        # Each host drops one part of the key: ``config::step`` of
+        # Each host drops one part of the qualified name: ``config::step`` of
         # ``config::step::inner``.
         for place, scope in enumerate(self.chain):
             if scope is node:

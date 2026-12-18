@@ -9,8 +9,10 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
+from fparser.two.utils import walk
 
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import kind_of, parse_fortran
+from compiler.resident.associations import Scopes
 from compiler.resident.change_summaries import (
     Reason,
     ReasonKind,
@@ -139,9 +141,9 @@ POINTERS = dedent("""\
 def test_store_aliased_counts_against_targets_only():
     summary = summarize_changes([POINTERS])["pointers::store"]
     (store,) = (
-        procedure
-        for procedure in list_procedures(parse_fortran(POINTERS))
-        if procedure.qualified == "pointers::store"
+        routine
+        for routine in list_procedures(parse_fortran(POINTERS))
+        if routine.qualified == "pointers::store"
     )
     names = Names(store, Modules.read(POINTERS, []))
 
@@ -712,6 +714,96 @@ def test_implicit_locals_are_left_out():
     assert summary.variables == set()
 
 
+def test_target_changed_as_actual_argument_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine change(x)
+            integer, intent(out) :: x
+            x = 2
+          end subroutine
+          subroutine caller()
+            call change(t)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.may_change(Variable("m", "p"), aliased=True)
+
+
+def test_line_that_only_openmp_compiles_in_module_gives_reason():
+    source = dedent("""\
+        module n
+          implicit none
+          integer :: k = 0
+        end module
+        module m
+        !$ use n, only: k
+        contains
+          subroutine s()
+            k = 1
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_literal_substring_as_actual_argument_designates_nothing():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine show(text)
+            character(*), intent(inout) :: text
+            text = 'x'
+          end subroutine
+          subroutine caller()
+            call show('abcdef'(2:3))
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == set()
+
+
+def test_two_routines_of_one_qualified_name_are_refused():
+    source = dedent("""\
+        subroutine f()
+        end subroutine
+        """)
+
+    with pytest.raises(ValueError, match=r"\$external::f"):
+        summarize_changes([source, source])
+
+
+def test_statement_changes_follow_calls():
+    summaries = summarize_changes([MUTUAL])
+    (even,) = (
+        routine
+        for routine in list_procedures(parse_fortran(MUTUAL))
+        if routine.qualified == "ping::even"
+    )
+    scopes = Scopes(even, Names(even, summaries.modules))
+    (call,) = (node for node in walk(even.node) if kind_of(node) == "Call_Stmt")
+
+    changes = summaries.list_statement_changes(call, scopes)
+
+    assert changes.variables == {Variable("ping", "a"), Variable("ping", "b")}
+    assert not changes.reasons
+
+
 @pytest.mark.skipif(
     ELMM_CONFIGURED is None, reason="ELMM_CONFIGURED names no sources"
 )
@@ -725,11 +817,11 @@ def test_elmm_assumed_routines_are_unknown_only_by_unresolved_calls():
     )
 
     assumed = [
-        key
+        qualified
         for assumption in description["assume"]
         for name in assumption["procedures"]
-        for key in summaries
-        if key.endswith("::" + name.lower())
+        for qualified in summaries
+        if qualified.endswith("::" + name.lower())
     ]
 
     # Each of them has one summary.
@@ -737,7 +829,11 @@ def test_elmm_assumed_routines_are_unknown_only_by_unresolved_calls():
     assert len(assumed) == sum(
         len(assumption["procedures"]) for assumption in description["assume"]
     )
-    reasons = {reason for key in assumed for reason in summaries[key].reasons}
+    reasons = {
+        reason
+        for qualified in assumed
+        for reason in summaries[qualified].reasons
+    }
     assert all(
         reason.kind == ReasonKind.UNRESOLVED_CALL for reason in reasons
     ), reasons
