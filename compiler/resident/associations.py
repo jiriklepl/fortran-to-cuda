@@ -1649,7 +1649,7 @@ class Changes(NamedTuple):
 
     # The variables of ``objects``, also of those that the routine sees by no
     # name (see ``Names.list_namelist_variables``).
-    object_variables: frozenset[Variable | Unknown | None] = frozenset()
+    object_variables: frozenset[Variable | Unknown | None]
 
     def describe_unknown_groups(self) -> str | None:
         """

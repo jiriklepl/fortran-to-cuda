@@ -527,6 +527,7 @@ def _read_exposures(
         for name, declaration in declared.items()
         if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
     }
+
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind == "Common_Stmt":
