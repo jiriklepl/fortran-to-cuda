@@ -108,6 +108,7 @@ from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
     find_kind_selector,
+    find_parent_past,
     find_part,
     get_assignment_target,
     get_construct_name,
@@ -964,12 +965,7 @@ def _is_inquired(item: Base) -> bool:
     Tell whether an object is an argument of an inquiry about bounds:
     ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
     """
-    holder = item.parent
-    while holder is not None and kind_of(holder) in {
-        "Actual_Arg_Spec",
-        "Actual_Arg_Spec_List",
-    }:
-        holder = holder.parent
+    holder = find_parent_past(item, {"Actual_Arg_Spec", "Actual_Arg_Spec_List"})
     return (
         holder is not None
         and kind_of(holder) == "Intrinsic_Function_Reference"

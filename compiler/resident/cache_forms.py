@@ -61,6 +61,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_parent_begun_by,
+    find_parent_of_kind,
     find_statement_of,
     get_parent,
     kind_of,
@@ -685,10 +686,8 @@ class _Forwarding:
 
                 nest = get_parent(statement)
                 while (
-                    (outer := nest.parent) is not None
-                    and kind_of(outer) == LOOP
-                    and len(Loop(outer).list_body()) == 1
-                ):
+                    outer := find_parent_of_kind(nest, LOOP)
+                ) is not None and len(Loop(outer).list_body()) == 1:
                     nest = outer
 
                 arrays = self.nests.setdefault(

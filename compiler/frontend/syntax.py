@@ -1115,12 +1115,8 @@ def widen_to_one_line_if(statement: Base) -> Base:
 
     ``if (c) a = 1`` for its ``a = 1``; any other statement is its own.
     """
-    parent = statement.parent
-    return (
-        parent
-        if parent is not None and kind_of(parent) == "If_Stmt"
-        else statement
-    )
+    parent = find_parent_of_kind(statement, "If_Stmt")
+    return parent if parent is not None else statement
 
 
 def walk_ancestors(node: Base) -> Iterator[Base]:
@@ -1155,10 +1151,36 @@ def find_parent_begun_by(node: Base, kind: str) -> Base | None:
     For ``a`` of ``a(i)`` and the kind ``Part_Ref`` it is ``a(i)``; for ``i``
     it is None.
     """
+    parent = find_parent_of_kind(node, kind)
+    return parent if parent is not None and parent.items[0] is node else None
+
+
+def find_parent_of_kind(node: Base, kind: str) -> Base | None:
+    """
+    Find the parent of a node where it is of the given kind, or None.
+
+    For ``a = 0`` of ``if (c) a = 0`` and the kind ``If_Stmt`` it is the IF
+    statement.
+    """
     parent = node.parent
-    if parent is None or kind_of(parent) != kind or parent.items[0] is not node:
-        return None
-    return parent
+    return parent if parent is not None and kind_of(parent) == kind else None
+
+
+def find_parent_past(node: Base, kinds: Collection[str]) -> Base | None:
+    """
+    Find the first node above a node that is of none of ``kinds``, or None.
+
+    For ``i`` of ``a(i, j)`` and the kind ``Section_Subscript_List`` it is
+    ``a(i, j)``.
+    """
+    return next(
+        (
+            above
+            for above in walk_ancestors(node)
+            if kind_of(above) not in kinds
+        ),
+        None,
+    )
 
 
 def is_inside(node: Base, kinds: Collection[str], top: Base) -> bool:

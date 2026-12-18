@@ -22,6 +22,7 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_parent_past,
     find_part,
     get_designator,
     get_keyword_argument,
@@ -405,14 +406,15 @@ def is_handed_on(
     elements as in the source.
     """
     # The call holds the argument in its list, after a keyword or without one.
-    above = name.parent
-    while above is not None and kind_of(above) in {
-        *KEYWORD_ARGUMENTS,
-        "Actual_Arg_Spec_List",
-        "Component_Spec_List",
-        "Section_Subscript_List",
-    }:
-        above = above.parent
+    above = find_parent_past(
+        name,
+        {
+            *KEYWORD_ARGUMENTS,
+            "Actual_Arg_Spec_List",
+            "Component_Spec_List",
+            "Section_Subscript_List",
+        },
+    )
 
     if not _is_named_call(above) or above.items[0] is name:
         return False

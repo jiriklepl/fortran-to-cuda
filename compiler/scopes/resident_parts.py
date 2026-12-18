@@ -25,6 +25,9 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_parent_begun_by,
+    find_parent_of_kind,
+    find_parent_past,
+    get_parent,
     kind_of,
     list_children,
     walk_ancestors,
@@ -125,9 +128,7 @@ def is_handed(
     Tell whether a reference stands as an actual argument of a CALL statement or
     of a function.
     """
-    above = reference.parent
-    if above is not None and kind_of(above) == "Actual_Arg_Spec":
-        above = above.parent
+    above = find_parent_past(reference, {"Actual_Arg_Spec"})
 
     if kind_of(above) in {"Actual_Arg_Spec_List", "Call_Stmt"}:
         return True
@@ -326,10 +327,7 @@ def find_fixed_sections(
             if binding is None or not binding.rank:
                 continue
 
-            root, reference = binding.root, name.parent
-
-            # A name below a statement stands in it.
-            assert reference is not None
+            root, reference = binding.root, get_parent(name)
             if (
                 root not in handed
                 or binding.rank < 2
@@ -356,11 +354,12 @@ def find_fixed_sections(
                 refused.add(root)
                 continue
 
-            question = reference.parent
+            question = find_parent_of_kind(
+                reference, "Intrinsic_Function_Reference"
+            )
             inquired = (
                 _read_inquiry(analysis, routine, question)
                 if question is not None
-                and kind_of(question) == "Intrinsic_Function_Reference"
                 else None
             )
             if inquired is not None and inquired[0] is name:
@@ -473,8 +472,7 @@ def rewrite_as_sections(
         for reference in references:
             if kind_of(reference) == "Name":
                 # The array in a question about a dimension of the part.
-                asking, new = reference.parent, Name(name)
-                assert asking is not None
+                asking, new = get_parent(reference), Name(name)
                 new.parent = asking
                 edits.set_items(
                     asking, replace_part(asking.items, reference, new)

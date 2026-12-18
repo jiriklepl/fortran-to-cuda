@@ -11,6 +11,8 @@ from fparser.two.utils import walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_parent_begun_by,
+    find_parent_of_kind,
+    find_parent_past,
     find_statement_of,
     get_parent,
     is_inside,
@@ -256,6 +258,27 @@ def test_name_finds_reference_it_begins():
     assert find_parent_begun_by(array, "Part_Ref") is target
     assert find_parent_begun_by(array, "Data_Ref") is None
     assert find_parent_begun_by(subscripts.items[0], "Part_Ref") is None
+
+
+def test_parent_found_by_kind():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(find_parent_of_kind(guarded, "If_Stmt")) == "If_Stmt"
+    assert find_parent_of_kind(counting, "If_Stmt") is None
+    assert find_parent_of_kind(tree, "If_Stmt") is None
+
+
+def test_parent_found_past_kinds():
+    tree = parse_fortran_once(SOURCE)
+    target = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    ).items[0]
+    row = target.items[1].items[0]
+    assert find_parent_past(row, {"Section_Subscript_List"}) is target
+    assert find_parent_past(row, ()) is target.items[1]
+    assert find_parent_past(tree, ()) is None
 
 
 def test_declarations_and_calls_of_a_procedure():
