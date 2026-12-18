@@ -81,11 +81,8 @@ python -m compiler.resident benchmarks/elmm/master.toml \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 ```
 
-The inputs are checked before anything is copied:
-
-- VkFFT must be a clean checkout of its pinned revision.
-- The other inputs must be checkouts of their pinned revision or of a
-  descendant.
+The inputs are checked before anything is copied: each must be a checkout of
+its pinned revision or of a descendant.
 
 `--variant sp` builds single precision. `--fast-fp` replaces the strict
 options: it allows FMA contraction and fast CUDA division and square root, and
@@ -176,6 +173,43 @@ What the description contains:
 - **The build.** `solver.cmake` adds the solver, with VkFFT, to the
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
+
+### Two revisions of the compiler
+
+`scripts/check_elmm.py` prepares a description with two revisions of the
+compiler and compares what they make of it: a base revision with HEAD, the
+commit checked out. Changes that are not committed do not count.
+
+```bash
+python scripts/check_elmm.py --base main \
+    --input elmm=PATH/elmm --input PoisFFT=PATH/PoisFFT \
+    --input VkFFT=PATH/VkFFT --input solver=PATH/poisson-solver
+```
+
+Its options:
+
+- `--base REVISION`: the revision to compare with, such as `main`; required.
+- `--description PATH`: relative to the repository,
+  `benchmarks/elmm/master.toml` by default.
+- `--variant NAME`: `dp` by default.
+- `--input NAME=PATH`: one for each input the description names.
+- `--jobs N`: entries compiled at a time in each preparation, 2 by default.
+- `--fortran COMPILER`: the compiler that preprocesses the sources,
+  `gfortran` by default.
+- `--report FOLDER`: a new folder for the report, a new temporary one by
+  default.
+
+It prints each revision's entries and the nests they cover, what HEAD yields
+better or worse, and which entries HEAD has that the base has not, and the
+reverse. It builds nothing.
+
+It exits with:
+
+- 0: the same entries, and nothing yields worse;
+- 1: something yields worse, whether or not the entries changed;
+- 2: entries were added or removed, but nothing yields worse;
+- 3: the comparison could not run, such as for a missing input or a failed
+  preparation; the message says which.
 
 ## PolyBench/Fortran
 
