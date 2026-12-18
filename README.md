@@ -45,6 +45,12 @@ python -m ruff format --check .
 python scripts/check_glossary.py GLOSSARY.md
 python scripts/check_standards.py
 ```
+`check_standards.py` checks the whole working tree with `--all`, and prints only how many violations each rule has with `--summary`; both can be combined:
+```bash
+python scripts/check_standards.py --all
+python scripts/check_standards.py --summary
+python scripts/check_standards.py --all --summary
+```
 
 To find the pyright errors that your change adds to the compiler, compare the working folder with a base revision, such as `main` or a commit id:
 ```bash

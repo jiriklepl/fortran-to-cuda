@@ -22,6 +22,8 @@ It checks the 80-column limit with Ruff's W505 and covers exceptions such as tra
 It also flags some positional reads of known fparser fields and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
+`python scripts/check_standards.py --all` checks every module in the working tree, and `--summary` counts the
+violations of each rule; see [verification](docs/verification.md#coding-standards).
 
 ## Names over positions
 
