@@ -12,6 +12,8 @@ source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
+[`docs/verification.md`](docs/verification.md) says which checks fit which change.
+
 Two git hooks check the code.
 The pre-commit hook runs `ruff` (the formatter and linter) and checks `GLOSSARY.md`.
 It also checks staged Python files under `compiler/` for new violations of [coding standards](CODING_STANDARDS.md).

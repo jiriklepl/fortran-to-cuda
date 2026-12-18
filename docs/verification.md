@@ -1,0 +1,109 @@
+# Verifying a change
+
+Which checks fit which change, what each needs, and how to tell a run that passed from one that skipped.
+Each check is documented where it is defined; this guide links there.
+Run every command from the repository root, in the virtual environment of the [README](../README.md#development-setup).
+
+## Which check for which change
+
+| Change | Check | Needs |
+| --- | --- | --- |
+| Any commit | The pre-commit checks: `scripts/pre-commit` | Nothing beyond `pip install --group dev` |
+| Compiler code, while you work | The tests of the area, such as `python -m pytest compiler/tests/test_language.py`; `-n auto` runs them in parallel | GNU Fortran, a C++ compiler or CUDA for some tests, see [Passed or skipped](#passed-or-skipped) |
+| Compiler code, before a pull request | The pyright errors it adds: `python scripts/check_pyright.py main` | `main` fetched |
+| Compiler code, all of it | The coding standards of the whole tree: `python scripts/check_standards.py --all`, see [Coding standards](#coding-standards) | Nothing |
+| Scripts under `scripts/` | `python -m pytest scripts/tests` | Nothing |
+| The ELMM node runner under `containers/` | `python -m pytest containers/tests` | Nothing |
+| What the compiler does with PolyBench | `python -m pytest compiler/tests/test_polybench.py -n auto` | The PolyBench archive and the CUDA tools, see [Supplying inputs](#supplying-inputs) |
+| What the compiler does with ELMM | `python scripts/check_elmm.py`, which prepares but builds nothing, see [ELMM](#elmm-preparation-versus-builds) | ELMM's pinned inputs |
+| An ELMM run on the GPU | `python -m compiler.resident` or `./run_on_node.sh` | ELMM's pinned inputs and the CUDA tools |
+| Any push | The pre-push hook runs the tests | As for the tests |
+
+The CUDA tools are those of the README's [Setup](../README.md#setup): GNU Fortran, a C++ compiler, the CUDA toolkit (`nvcc`), CMake 3.24 or newer and Ninja.
+Tests that run CUDA programs also need a device.
+`FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
+
+The pre-push hook tests the commit of each pushed ref, not the working folder.
+It runs every test when a push changes `compiler/`, `benchmarks/`, `containers/`, `run_on_node.sh` or `pyproject.toml`, only `scripts/tests` when it changes only `scripts/`, and nothing otherwise.
+`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets its number of test workers.
+The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
+
+## Coding standards
+
+[`CODING_STANDARDS.md`](../CODING_STANDARDS.md) holds the rules.
+`scripts/check_standards.py` checks three of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, and Fortran built without `dedent`.
+
+| Command | Checks | Prints |
+| --- | --- | --- |
+| `python scripts/check_standards.py` | New findings in staged modules | Each finding |
+| `python scripts/check_standards.py --summary` | New findings in staged modules | A summary |
+| `python scripts/check_standards.py --all` | Every finding in the working tree | Each finding |
+| `python scripts/check_standards.py --all --summary` | Every finding in the working tree | A summary |
+
+Without `--all` it compares the staged modules with `HEAD`, as the pre-commit hook does, and a finding that only moved does not count.
+With `--all` it reads every module in the working tree that Git does not ignore, including changes not staged and files not added.
+A finding prints as `compiler/module.py:12: wrap at 80 columns`: its file, line and correction.
+The summary counts the violations and the files that have them for each rule, then in total:
+
+```
+rule                          violations  files
+comment and docstring length           3      2
+positional fparser reads               0      0
+Fortran built without dedent           1      1
+total                                  4      2
+files scanned: 284
+```
+
+The files scanned are all the modules it read, with findings or without; a file with findings of two rules counts once in the total.
+It exits with 0 when it finds nothing, 1 when it finds something, and 2 when it cannot check, such as for a module that does not parse.
+
+## Supplying inputs
+
+The tests need no ELMM inputs.
+Inputs are environment variables and command-line flags; no settings file holds them.
+Keep your own paths in your shell, not in a tracked file.
+
+The PolyBench test downloads the suite's archive, or takes it from `POLYBENCH_ARCHIVE`:
+
+```bash
+POLYBENCH_ARCHIVE=/path/to/polybench-fortran-1.0.tar.gz python -m pytest compiler/tests/test_polybench.py -n auto
+```
+
+The archive must match its pinned sha256, see [`benchmarks/README.md`](../benchmarks/README.md).
+Without the archive and without network, its tests skip.
+
+ELMM's inputs are source trees, one `--input NAME=PATH` for each that the description names.
+`benchmarks/elmm/master.toml` names `elmm`, `PoisFFT`, `VkFFT` and `solver`, and each must be a checkout of the revision that the description pins.
+[`containers/README.md`](../containers/README.md) shows how to check them out.
+
+## ELMM: preparation versus builds
+
+Preparing ELMM writes its resident sources and compiles nothing; it needs GNU Fortran and the inputs.
+Comparing what two revisions prepare catches most compiler changes that affect ELMM:
+
+```bash
+python scripts/check_elmm.py --base main \
+    --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
+    --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
+```
+
+It compares the committed `HEAD` with the base and prepares `benchmarks/elmm/master.toml` unless `--description` and `--variant` name others.
+It exits with 0 when nothing changed, 1 when `HEAD` yields something worse, 2 when **Entries** were only added or removed, and 3 when it could not compare; its docstring, at the top of [`scripts/check_elmm.py`](../scripts/check_elmm.py), says more.
+
+Building ELMM compiles both executables and needs the CUDA tools.
+`python -m compiler.resident` prepares and builds from a description, as the README's [Adapting an application](../README.md#adapting-an-application) shows; `--prepare-only` stops after the preparation.
+`./run_on_node.sh` builds and runs ELMM on a GPU node and compares the native and the resident run, see [`containers/README.md`](../containers/README.md).
+
+## Passed or skipped
+
+A test whose tools or inputs are missing skips instead of failing, so a passing run may not have tested everything.
+Every pytest run ends with a list of the tests it skipped and why.
+The usual reasons are a missing `nvcc` or CUDA device, a missing GNU Fortran or C++ compiler, and a missing PolyBench archive without network.
+`-m "not cuda"` leaves out the tests marked as needing CUDA, when you know your machine has none.
+
+GitHub runs both hooks with every test on every pull request and every push to `main` ([`.github/workflows/hooks.yml`](../.github/workflows/hooks.yml)).
+
+## Types
+
+`python scripts/check_pyright.py main` reports the pyright errors that the working folder adds to the compiler since it left `main`; the README's [Development setup](../README.md#development-setup) describes it.
+`[tool.pyright]` in [`pyproject.toml`](../pyproject.toml) holds its settings, and [`typings/fparser-stubs`](../typings/fparser-stubs/README.md) the types it uses for fparser.
