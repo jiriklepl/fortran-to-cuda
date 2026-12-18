@@ -1152,7 +1152,8 @@ def _write_condition_keys(
     """
     Write what the key of a check holds for the values of its conditions.
 
-    Integer scalars and index values the check keys otherwise. The key holds:
+    Integer scalars and index values the check keys otherwise.
+    The key holds:
 
     - a LOGICAL scalar ``on`` as ``merge(1_c_int64_t, 0_c_int64_t, on)``;
     - a REAL scalar ``level`` of kind 8 as ``transfer(level, 0_c_int64_t)``,
