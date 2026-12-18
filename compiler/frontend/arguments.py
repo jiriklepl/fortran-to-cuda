@@ -9,7 +9,7 @@ from enum import Enum, auto
 
 from fparser.two.utils import Base
 
-from compiler.frontend.syntax import kind_of
+from compiler.frontend.syntax import read_keyword
 
 
 class Misplaced(Enum):
@@ -33,18 +33,6 @@ class MisplacedArgument(Exception):
     def __init__(self, reason: Misplaced, name: str = ""):
         super().__init__(reason.name)
         self.reason, self.name = reason, name
-
-
-def read_keyword(actual: Base) -> str | None:
-    """
-    Read the keyword of an actual argument as it is written.
-
-    In ``scale(a, N=3)`` it is ``N`` for ``N=3``, and None for ``a``, which is
-    positional.
-    """
-    return (
-        str(actual.items[0]) if kind_of(actual) == "Actual_Arg_Spec" else None
-    )
 
 
 def find_sole_actual(argument_list: Base | None, keyword: str) -> Base | None:
