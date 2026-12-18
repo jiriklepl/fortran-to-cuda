@@ -839,9 +839,9 @@ assert libc.munmap(pointer,4096)==0
 @pytest.mark.parametrize(
     ("run", "n", "status", "values"),
     [
-        (0, 1, 0, [1, 2, 3, 4, 5, 6, 7, 8]),
+        (0, 1, Status.OK, [1, 2, 3, 4, 5, 6, 7, 8]),
         (1, 1, Status.DECLINED, [1, 2, 3, 4, 5, 6, 7, 8]),
-        (1, 3, 0, [1, 2, 3, 1, 2, 3, 7, 8]),
+        (1, 3, Status.OK, [1, 2, 3, 1, 2, 3, 7, 8]),
     ],
 )
 def test_entry_tests_condition_only_where_if_around_nest_holds(
