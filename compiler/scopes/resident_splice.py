@@ -342,8 +342,10 @@ def _read_guards(requirement: Mapping[str, Any]) -> list[list[str]]:
 
 def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
     """
-    List what decides which iterations of the innermost loop of a tuple's check
-    run: its loops, with the conditions of its ``guards`` between them.
+    List what decides which iterations of the innermost loop of a check run.
+
+    They are the check's loops, with the conditions of its ``guards`` between
+    them.
     """
     loops = requirement["loops"]
     guards = _read_guards(requirement)

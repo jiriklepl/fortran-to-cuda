@@ -936,8 +936,9 @@ def _count_shared_start(
     first: Sequence[object], second: Sequence[object]
 ) -> int:
     """
-    Count the items that two sequences start with alike: 2 for ``[a, b, c]``
-    and ``[a, b, d]``.
+    Count the items that two sequences start with alike.
+
+    It is 2 for ``[a, b, c]`` and ``[a, b, d]``.
     """
     return next(
         (
@@ -989,8 +990,9 @@ def _list_forwarded_before(
 ) -> dict[str, Base]:
     """
     List the forwarded integer scalars that a condition reads after the nest
-    set them, each with its assignment: the check writes out their values.
+    sets them.
 
+    Each comes with its assignment, as the check writes out its value.
     For ``if (diag(k) > 0)`` after ``k = cells(l)`` it is ``k``, and the check
     tests ``diag(int(cells(l), kind(k))) > 0``.
     """
@@ -1154,10 +1156,9 @@ def _write_condition_keys(
     bounded: Collection[str],
 ) -> _ConditionKeys:
     """
-    Write what the key of a check holds of the values that its conditions read
-    besides integer scalars and index values.
+    Write what the key of a check holds for the values of its conditions.
 
-    The key holds:
+    Integer scalars and index values the check keys otherwise. The key holds:
 
     - a LOGICAL scalar ``on`` as ``merge(1_c_int64_t, 0_c_int64_t, on)``;
     - a REAL scalar ``level`` of kind 8 as ``transfer(level, 0_c_int64_t)``,
