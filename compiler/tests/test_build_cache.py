@@ -238,7 +238,7 @@ def test_runtime_import_names_archive_and_modules(tmp_path):
           IMPORTED_LOCATION "{tmp_path}/build/libruntime_objects.a"
           IMPORTED_LINK_INTERFACE_LANGUAGES "CXX;CUDA;Fortran"
           INTERFACE_INCLUDE_DIRECTORIES "{tmp_path}/build/runtime-modules"
-          INTERFACE_LINK_LIBRARIES CUDA::cudart
+          INTERFACE_LINK_LIBRARIES "CUDA::cudart;OpenMP::OpenMP_Fortran"
         )""")
 
 

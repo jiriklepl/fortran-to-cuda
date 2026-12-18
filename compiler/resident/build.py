@@ -693,14 +693,15 @@ def write_runtime_import(library: RuntimeLibrary) -> list[str]:
     Write the CMake lines that import ``library`` as ``resident_runtime``.
 
     A library that links ``resident_runtime`` gets the runtime's objects and
-    Fortran modules, and what they link with. OpenMP comes with the resident
-    library, which links it for its own sources.
+    Fortran modules, and what they link with. The link names OpenMP after the
+    archive: a linker that drops a shared library that nothing before it needs
+    (``--as-needed``) would otherwise drop it where only the runtime calls it.
     """
     properties = {
         "IMPORTED_LOCATION": write_cmake_path(library.archive),
         "IMPORTED_LINK_INTERFACE_LANGUAGES": f'"{RUNTIME_LANGUAGES}"',
         "INTERFACE_INCLUDE_DIRECTORIES": write_cmake_path(library.modules),
-        "INTERFACE_LINK_LIBRARIES": "CUDA::cudart",
+        "INTERFACE_LINK_LIBRARIES": '"CUDA::cudart;OpenMP::OpenMP_Fortran"',
     }
     return [
         f"add_library({RUNTIME_TARGET} STATIC IMPORTED)",
