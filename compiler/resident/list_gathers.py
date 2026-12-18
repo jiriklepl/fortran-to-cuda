@@ -133,6 +133,7 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
+    find_top_level_parts,
     read_indent,
 )
 from compiler.resident.names import (
@@ -186,6 +187,9 @@ class _Lists(NamedTuple):
     # The table and the component, in lower case.
     table: str
     component: str
+
+    # Rank of the table: 1 for ``points(:)``, 2 for ``points(:, :)``.
+    rank: int
 
     # Whether the table is allocatable, and whether it is a TARGET.
     allocatable: bool
@@ -274,12 +278,9 @@ class _Gathering(NamedTuple):
         return f"{self.routine}_"
 
     @property
-    def element(self) -> str:
-        """
-        The variable of the loops of the routines that count and gather, which
-        goes through the elements of a table: ``fort_gath1_e``.
-        """
-        return f"{self.routine}_e"
+    def max_rank(self) -> int:
+        """Largest rank among the gathered tables."""
+        return max(lists.rank for lists in self.copies)
 
     @property
     def totals(self) -> str:
@@ -291,12 +292,31 @@ class _Gathering(NamedTuple):
             list_copies.total for list_copies in self.copies.values()
         )
 
+    def list_elements(self, rank: int) -> tuple[str, ...]:
+        """
+        Return the loop variables that index an element of a table of ``rank``.
+
+        A gathering of rank-one tables alone uses ``fort_gath1_e``.
+        """
+        if self.max_rank == 1:
+            return (f"{self.routine}_e",)
+        return tuple(f"{self.routine}_e{axis}" for axis in range(1, rank + 1))
+
     def write_list(self, lists: _Lists) -> str:
         """
         Write the list of the element that the loops of the routines that count
         and gather are at: ``points(fort_gath1_e)%ip``.
         """
-        return f"{lists.table}({self.element})%{lists.component}"
+        indices = ", ".join(self.list_elements(lists.rank))
+        return f"{lists.table}({indices})%{lists.component}"
+
+    def write_start_element(self, lists: _Lists, list_copies: _Copies) -> str:
+        """
+        Write the start entry of the element that the gathering loop is at:
+        ``fort_gath1_start1(fort_gath1_e)``.
+        """
+        indices = ", ".join(self.list_elements(lists.rank))
+        return f"{list_copies.start}({indices})"
 
 
 class _Reference(NamedTuple):
@@ -468,9 +488,19 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         ):
             continue
 
-        # The element is one of a rank-one table that the nest chooses.
-        subscript, *more = list_subscripts(element_reference)
-        if more or not set(list_names_in(subscript)) & varying:
+        # The element is one of a table of any rank that the nest chooses.
+        element_subscripts = list_subscripts(element_reference)
+        if (
+            not element_subscripts
+            or any(
+                kind_of(item) == "Subscript_Triplet"
+                for item in element_subscripts
+            )
+            or not any(
+                set(list_names_in(item)) & varying
+                for item in element_subscripts
+            )
+        ):
             continue
 
         # A section of a list is no element of it.
@@ -487,8 +517,15 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         field_located = names.locate_component(
             [table, component, str(field).lower()]
         )
+        table_rank = (
+            len(find_top_level_parts(table_declaration.bounds, ","))
+            if table_declaration is not None
+            and table_declaration.bounds is not None
+            else 0
+        )
         if (
             table_declaration is None
+            or table_rank != len(element_subscripts)
             or "pointer" in table_declaration.attributes
             or "*" in (table_declaration.bounds or "")
             or list_declaration is None
@@ -502,6 +539,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             _Lists(
                 table,
                 component,
+                table_rank,
                 "allocatable" in table_declaration.attributes,
                 "target" in table_declaration.attributes,
             ),
@@ -1199,12 +1237,22 @@ def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
     longer fit (see ``storage.write_allocation_lines``).
     """
     start, table, total = list_copies.start, lists.table, list_copies.total
-    lines = write_allocation_lines(
-        start,
-        stale=f"lbound({start}, 1) /= lbound({table}, 1) .or. "
-        f"ubound({start}, 1) /= ubound({table}, 1)",
-        shape=f"lbound({table}, 1):ubound({table}, 1)",
-    )
+    if lists.rank == 1:
+        stale = (
+            f"lbound({start}, 1) /= lbound({table}, 1) .or. "
+            f"ubound({start}, 1) /= ubound({table}, 1)"
+        )
+        shape = f"lbound({table}, 1):ubound({table}, 1)"
+    else:
+        stale = (
+            f"any(lbound({start}) /= lbound({table})) .or. "
+            f"any(ubound({start}) /= ubound({table}))"
+        )
+        shape = ", ".join(
+            f"lbound({table}, {axis}):ubound({table}, {axis})"
+            for axis in range(1, lists.rank + 1)
+        )
+    lines = write_allocation_lines(start, stale=stale, shape=shape)
 
     # A copy of a field has one element at least: the domain keeps no empty
     # array, so the nest would run on the host where all the lists are empty.
@@ -1270,10 +1318,11 @@ def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     declarations: list[str] = []
     for gathering in gatherings:
         declarations.append(write_switch(gathering.tag))
-        for list_copies in gathering.copies.values():
+        for lists, list_copies in gathering.copies.items():
+            colons = ", ".join(":" * lists.rank)
             declarations += [
                 f"integer(c_size_t) :: {list_copies.total}",
-                f"integer, allocatable, save :: {list_copies.start}(:)",
+                f"integer, allocatable, save :: {list_copies.start}({colons})",
                 *(
                     f"{type_spec}, allocatable, save :: {copy}(:)"
                     for copy, type_spec in list_copies.fields.values()
@@ -1342,15 +1391,16 @@ def _write_counter(gathering: _Gathering) -> str:
                 ),
             )
         )
+    elements = ", ".join(gathering.list_elements(gathering.max_rank))
     return dedent("""\
         subroutine {routine}_count({totals})
           integer(c_size_t), intent(out) :: {totals}
-          integer :: {element}
+          integer :: {elements}
         {counts}
         end subroutine {routine}_count""").format(
         routine=gathering.routine,
         totals=gathering.totals,
-        element=gathering.element,
+        elements=elements,
         counts=indent("\n".join(counts), "  "),
     )
 
@@ -1381,29 +1431,29 @@ def _write_gatherer(gathering: _Gathering) -> str:
           end if
         end subroutine fort_gath1
     """
-    element = gathering.element
+    elements = ", ".join(gathering.list_elements(gathering.max_rank))
     index = f"{gathering.routine}_k"
     copied = f"{gathering.routine}_n"
     gathered: list[str] = []
     for lists, list_copies in gathering.copies.items():
         element_list = gathering.write_list(lists)
+        start_element = gathering.write_start_element(lists, list_copies)
         fields = "\n".join(
             f"{field_copy.copy}({copied}) = {element_list}({index})%{field}"
             for field, field_copy in list_copies.fields.items()
         )
         copying = dedent("""\
             if (allocated({element_list})) then
-              {start}({element}) = {copied} + 1 - lbound({element_list}, 1)
+              {start_element} = {copied} + 1 - lbound({element_list}, 1)
               do {index} = lbound({element_list}, 1), ubound({element_list}, 1)
                 {copied} = {copied} + 1
             {fields}
               end do
             else
-              {start}({element}) = 0
+              {start_element} = 0
             end if""").format(
             element_list=element_list,
-            start=list_copies.start,
-            element=element,
+            start_element=start_element,
             index=index,
             copied=copied,
             fields=indent(fields, "    "),
@@ -1421,11 +1471,11 @@ def _write_gatherer(gathering: _Gathering) -> str:
         )
     return dedent("""\
         subroutine {routine}()
-          integer :: {element}, {index}, {copied}
+          integer :: {elements}, {index}, {copied}
         {gathered}
         end subroutine {routine}""").format(
         routine=gathering.routine,
-        element=element,
+        elements=elements,
         index=index,
         copied=copied,
         gathered=indent("\n".join(gathered), "  "),
@@ -1434,8 +1484,8 @@ def _write_gatherer(gathering: _Gathering) -> str:
 
 def _write_element_loop(gathering: _Gathering, lists: _Lists, body: str) -> str:
     """
-    Write a loop of the routines that count and gather, which goes through the
-    elements of the lists' table, around ``body``.
+    Write nested loops of the routines that count and gather, going through the
+    elements of the lists' table in column-major order around ``body``.
 
     For the lists ``points%ip``, with ``e`` short for ``fort_gath1_e``:
 
@@ -1443,9 +1493,15 @@ def _write_element_loop(gathering: _Gathering, lists: _Lists, body: str) -> str:
           ...
         end do
     """
-    return dedent("""\
-        do {element} = lbound({table}, 1), ubound({table}, 1)
-        {body}
-        end do""").format(
-        element=gathering.element, table=lists.table, body=indent(body, "  ")
-    )
+    nested = body
+    for axis, element in enumerate(gathering.list_elements(lists.rank), 1):
+        nested = dedent("""\
+            do {element} = lbound({table}, {axis}), ubound({table}, {axis})
+            {nested}
+            end do""").format(
+            element=element,
+            table=lists.table,
+            axis=axis,
+            nested=indent(nested, "  "),
+        )
+    return nested

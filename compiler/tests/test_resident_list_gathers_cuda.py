@@ -17,11 +17,13 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
+from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.test_resident_list_gathers import (
+    INTERPOLATING,
+    INTERPOLATING_RANK_TWO,
+    WALLS,
+    WALLS_RANK_TWO,
 )
-from compiler.tests.test_resident_list_gathers import INTERPOLATING, WALLS
 
 pytestmark = pytest.mark.cuda
 
@@ -40,7 +42,7 @@ class _Run(NamedTuple):
     trace: list[str]
 
 
-def _run_interpolating(tmp_path, build_cache, walls):
+def _run_interpolating(tmp_path, walls, program_text=INTERPOLATING):
     """
     Prepare, build and run the program that interpolates with the module
     ``walls``, beside its native build.
@@ -48,7 +50,7 @@ def _run_interpolating(tmp_path, build_cache, walls):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
     module.write_text(walls)
-    program.write_text(INTERPOLATING)
+    program.write_text(program_text)
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",
@@ -63,8 +65,7 @@ def _run_interpolating(tmp_path, build_cache, walls):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
+        jobs=min(8, os.cpu_count() or 2),
     )
 
     def run(name, **variables):
@@ -104,10 +105,8 @@ def _count_launches(trace):
     )
 
 
-def test_interpolations_from_gathered_lists_are_the_native_ones(
-    tmp_path, build_cache
-):
-    run = _run_interpolating(tmp_path, build_cache, WALLS)
+def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
+    run = _run_interpolating(tmp_path, WALLS)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -118,7 +117,6 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(
 
 def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     tmp_path,
-    build_cache,
 ):
     # A defined assignment changes a list where the nest names none, and no
     # entry takes it.
@@ -153,9 +151,21 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
                 end module"""),
         )
     )
-    run = _run_interpolating(tmp_path, build_cache, flagging)
+    run = _run_interpolating(tmp_path, flagging)
     assert run.values == run.native_values
     assert [
         record["compiled"] for record in run.prepared["gathered_lists"]
     ] == [False]
     assert _count_launches(run.trace) == 0
+
+
+def test_rank_two_table_interpolations_are_the_native_ones(tmp_path):
+    run = _run_interpolating(tmp_path, WALLS_RANK_TWO, INTERPOLATING_RANK_TWO)
+    assert not run.prepared["selection"]["rejected"]
+    assert [
+        (record["lists"], record["compiled"])
+        for record in run.prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]
+    assert run.values == run.native_values
+    assert len(run.values.splitlines()) == 3
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
