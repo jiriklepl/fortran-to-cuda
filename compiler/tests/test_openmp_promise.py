@@ -155,7 +155,7 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     (entry,) = package[0]["entries"]
     assert {
         requirement.get("read_only", False)
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     } == {False, True}
 
 

@@ -12,7 +12,7 @@ from compiler.frontend.lowering import lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.regions import extract_region
+from compiler.scopes.regions import extract_entry_nests
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -148,7 +148,7 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(
     with pytest.raises(
         CompilationError, match="consecutive original sibling loops"
     ):
-        extract_region(analysis, routine, loops)
+        extract_entry_nests(analysis, routine, loops)
 
 
 def test_an_assumed_size_array_stays_on_the_host(tmp_path):

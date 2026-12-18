@@ -532,7 +532,7 @@ class _StandIns(NamedTuple):
 
 
 def _find_stand_ins(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     bindings: Mapping[str, Mapping[str, Any]],
     written: Collection[str],
@@ -551,7 +551,7 @@ def _find_stand_ins(
     """
     readable = [
         dummy
-        for dummy in region["parameters"]
+        for dummy in entry_nests["parameters"]
         if dummy["rank"]
         and dummy["lower_bound_dimension"] is None
         and dummy["resource"] not in written
@@ -618,12 +618,12 @@ class _Bound:
     it binds the arrays.
     """
 
-    region: Mapping[str, Any]
+    entry_nests: Mapping[str, Any]
 
-    # The records of the region's resources, by resource.
+    # The records of the entry nests' resources, by resource.
     bindings: Mapping[str, Mapping[str, Any]]
 
-    # The resources that the region writes.
+    # The resources that the entry nests write.
     written: Collection[str]
 
     stand_ins: _StandIns
@@ -689,7 +689,7 @@ class _Bound:
         here. A field's array of derived type is all that stands before the
         field: an array, or the list of one element of a table.
         """
-        spelled = self.region.get("spelled", {})
+        spelled = self.entry_nests.get("spelled", {})
         declared = binding["name"]
         element = "element_field" in binding.get("attributes", ())
         cut = (
@@ -780,9 +780,7 @@ class _Bound:
         bounds = ", ".join(
             f"lbound({array},{axis})" for axis in range(1, rank + 1)
         )
-        origin = (
-            f"{self.region['procedure']}::{section.lower().replace(' ', '')}"
-        )
+        origin = f"{self.entry_nests['procedure']}::{section.lower().replace(' ', '')}"
         self.registration.append(f"""\
         {handle}=resident%{method}({section}, &
           [{bounds}],.true., &
@@ -804,7 +802,7 @@ class _Bound:
         domain's copy of it.
         """
         handle = self._add_handle(dummy)
-        origin = self.region["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["procedure"] + "::" + binding["name"]
         kind = _require_kind(binding, "field").field
         self.kinds.add(kind)
         owner = named.owner
@@ -837,7 +835,7 @@ class _Bound:
         it stands.
         """
         handle = self._add_handle(dummy)
-        origin = self.region["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["procedure"] + "::" + binding["name"]
         kind = _require_kind(binding, "array")
         name, resource = named.name, dummy["resource"]
         bind = (
@@ -887,7 +885,7 @@ class _Bound:
 
 
 def _write_call(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     actual: Mapping[str, str],
 ) -> list[str]:
@@ -905,7 +903,9 @@ def _write_call(
 
     # The statements run on the device; DO variables that are read afterwards
     # get their final values here.
-    after = ["        " + line for line in region.get("final_iterators", ())]
+    after = [
+        "        " + line for line in entry_nests.get("final_iterators", ())
+    ]
     if entry.get("conditions"):
         return [
             f"""\
@@ -926,7 +926,7 @@ def _write_call(
 
 
 def _write_residency_conditions(
-    region: Mapping[str, Any], active: str, parts_there: Iterable[str]
+    entry_nests: Mapping[str, Any], active: str, parts_there: Iterable[str]
 ) -> list[str]:
     """
     Write what must hold for the device to run the statements, besides the
@@ -934,7 +934,7 @@ def _write_residency_conditions(
 
     Each condition is asked while all before it hold.
     """
-    structures = region.get("structures", ())
+    structures = entry_nests.get("structures", ())
 
     # An empty array of derived type has no element whose fields could be bound.
     code = [
@@ -968,7 +968,7 @@ def _write_residency_conditions(
     # of one holds, the original statements run.
     code += [
         f"      if ({_RESIDENT}) {_RESIDENT} = .not. ({condition})"
-        for condition in region.get("unless", ())
+        for condition in entry_nests.get("unless", ())
     ]
     return code
 
@@ -1119,7 +1119,7 @@ def _write_distinct_block(
 
 
 def write_entry_call_block(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     kept: Collection[str] = (),
 ) -> str:
@@ -1177,7 +1177,7 @@ def write_entry_call_block(
       the address of its first element and its extents, so an empty array, a
       strided section and a part of an array that is kept as a whole get no
       handle;
-    - where a condition of the region's ``unless`` holds: the nests have a
+    - where a condition of the entry nests' ``unless`` holds: the nests have a
       branch for it that the entry was made without;
     - where one of its ``runtime_guards`` does not hold: the nests are not of
       the shape the entry was compiled for (a tile step that is not positive,
@@ -1186,42 +1186,46 @@ def write_entry_call_block(
       have that part.
 
     They run with the access they need as host code that stays on the host
-    (the region's ``fallback``, as the audit judges it; ``kept`` holds the
+    (the entry nests' ``fallback``, as the audit judges it; ``kept`` holds the
     resources entries bind): the arrays they read come up to date and those
     they change are taken by the host, and nothing else moves.
     """
-    bindings = {binding["resource"]: binding for binding in region["resources"]}
-    written = set(region.get("written_resources", ()))
+    bindings = {
+        binding["resource"]: binding for binding in entry_nests["resources"]
+    }
+    written = set(entry_nests.get("written_resources", ()))
     bound = _Bound(
-        region,
+        entry_nests,
         bindings,
         written,
-        _find_stand_ins(region, entry, bindings, written),
+        _find_stand_ins(entry_nests, entry, bindings, written),
     )
-    for dummy in region["parameters"]:
+    for dummy in entry_nests["parameters"]:
         bound.add(dummy)
 
     registration = bound.registration
-    if region.get("observed"):
+    if entry_nests.get("observed"):
         # The call reads elements of these arrays on the host.
         # Should entries keep one on the device, its values come back first.
         registration.insert(
             0,
             "        call resident%observe(["
-            + ", ".join(f"resident%held({name})" for name in region["observed"])
+            + ", ".join(
+                f"resident%held({name})" for name in entry_nests["observed"]
+            )
             + "])",
         )
 
     conditional = bool(entry.get("conditions"))
-    call = _write_call(region, entry, bound.actual)
+    call = _write_call(entry_nests, entry, bound.actual)
     distinct = _write_distinct_block(
-        region.get("injective", ()), bound.by_resource
+        entry_nests.get("injective", ()), bound.by_resource
     )
 
     # Where no nest of the entry has an iteration, the original statements have
     # nothing to do either.
     active = "resident%active" + (
-        f" .and. ({region['runs']})" if region.get("runs") else ""
+        f" .and. ({entry_nests['runs']})" if entry_nests.get("runs") else ""
     )
 
     constants = ", ".join(
@@ -1242,7 +1246,7 @@ def write_entry_call_block(
         # no name here.
         *(
             f"      use {module}, only: {alias} => {name}"
-            for module, name, alias in region.get("imports", ())
+            for module, name, alias in entry_nests.get("imports", ())
         ),
         *(
             ["      integer(c_int64_t) :: " + ",".join(bound.handles)]
@@ -1253,12 +1257,12 @@ def write_entry_call_block(
         f"      logical :: {_RESIDENT}",
         *([f"      integer(c_int) :: {_STATUS}"] if conditional else []),
         *distinct.declarations,
-        *_write_residency_conditions(region, active, bound.parts_there),
+        *_write_residency_conditions(entry_nests, active, bound.parts_there),
         # Where the shape of the nests is not what the entry was compiled for,
         # the original statements run.
         *(
             f"      if ({_RESIDENT}) {_RESIDENT} = {guard}"
-            for guard in region["runtime_guards"]
+            for guard in entry_nests["runtime_guards"]
         ),
         f"      if ({_RESIDENT}) then",
         *registration,
@@ -1287,7 +1291,7 @@ def write_entry_call_block(
             if conditional
             else ["      else"]
         ),
-        *_write_fallback(region.get("fallback"), kept, active),
+        *_write_fallback(entry_nests.get("fallback"), kept, active),
         ORIGINAL,
         "      endif",
         "    end block",
@@ -1380,7 +1384,7 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     found: set[str] = set()
     for package in packages:
         for item in package["entries"]:
-            for resource in item["region"]["resources"]:
+            for resource in item["entry_nests"]["resources"]:
                 if resource.get("rank", 1):
                     found.add(resource["resource"])
                     found.update(resource.get("may_be", ()))
@@ -1398,7 +1402,7 @@ def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
         resource["of"]
         for package in packages
         for item in package["entries"]
-        for resource in item["region"]["resources"]
+        for resource in item["entry_nests"]["resources"]
         if "of" in resource
     }
 
@@ -2062,7 +2066,7 @@ class _Edit(NamedTuple):
     # ``ACTION`` for the action of an IF.
     code: str
 
-    # The rejected region for which the caller may supply the whole text.
+    # The rejected nests for which the caller may supply the whole text.
     # None for any other edit.
     rejected: dict[str, Any] | None
 
@@ -2131,30 +2135,30 @@ def _collect_edits(
 
     for package in packages:
         for item in package["entries"]:
-            region = item["region"]
-            edits.setdefault(region["source"], []).append(
+            entry_nests = item["entry_nests"]
+            edits.setdefault(entry_nests["source"], []).append(
                 _Edit(
-                    region["first_line"],
-                    region["last_line"],
-                    write_entry_call_block(region, item["entry"], bound),
+                    entry_nests["first_line"],
+                    entry_nests["last_line"],
+                    write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
                 )
             )
 
-        for region in package["rejected"]:
-            block = write_host_access_block(region, bound)
+        for rejected in package["rejected"]:
+            block = write_host_access_block(rejected, bound)
             if block is not None and not _has_statements(block):
                 block += ORIGINAL + "\n"
 
             if block is not None or natives:
-                edits.setdefault(region["source"], []).append(
+                edits.setdefault(rejected["source"], []).append(
                     _Edit(
-                        region["first_line"],
-                        region["last_line"],
+                        rejected["first_line"],
+                        rejected["last_line"],
                         block or ORIGINAL + "\n",
-                        region,
-                        region.get("action"),
+                        rejected,
+                        rejected.get("action"),
                     )
                 )
 
@@ -2193,7 +2197,7 @@ def splice_resident_entries(
     ``packages`` are records from ``compile_resident_entries``. A rejected span
     gets the host access its arrays need (see ``write_host_access_block``), also
     in a routine where no span compiled: its arrays may be ones that entries of
-    other routines keep on the device. ``native(region, original)`` may return
+    other routines keep on the device. ``native(rejected, original)`` may return
     the complete replacement for a rejected span, or None for the default.
     ``host`` lists host statements, as the export records them, that get the
     same access around them; those that share source lines get it together.

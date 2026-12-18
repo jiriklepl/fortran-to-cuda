@@ -46,7 +46,7 @@ def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["loops"], requirement["guards"], requirement["indices"])
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [(["DO i = 1, 4"], [["i <= 2"]], ["idx(i)"])]
 
     # The bounds test reads idx(i) only where the condition holds.
@@ -209,7 +209,7 @@ def test_check_tests_what_nest_tests_on_its_way_to_tuple(tmp_path, reach):
             requirement.get("guards"),
             requirement.get("ways"),
         )
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [(reach.loops, reach.indices, reach.guards, reach.ways)]
 
 
@@ -268,7 +268,7 @@ def test_tuple_only_read_is_checked_under_condition_that_reaches_it(
             requirement["guards"],
             requirement.get("read_only", False),
         )
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [
         (["points(i) % xi"], [["i <= 2"]], False),
         (["points(i) % left"], [["i <= 2"]], True),
@@ -413,7 +413,7 @@ def test_check_keys_what_its_conditions_read_by_value(tmp_path, keyed):
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["guards"], requirement["values"])
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [(keyed.guards, keyed.values)]
 
 
@@ -430,7 +430,7 @@ def test_check_asks_whether_array_whose_size_it_keys_is_there(tmp_path):
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["values"], requirement["there"])
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [(["SIZE(spare)"], ["allocated(spare)"])]
 
     # The key asks for the size only where the array is allocated.

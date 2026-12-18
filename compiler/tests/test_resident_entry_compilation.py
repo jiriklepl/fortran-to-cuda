@@ -73,9 +73,9 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
         (tmp_path / "entries/device-entries.json").read_text()
     ) == json.loads(json.dumps(record))
     (item,) = record["entries"]
-    assert item["region"]["procedure"] == "fields::step"
+    assert item["entry_nests"]["procedure"] == "fields::step"
     directory = Path(item["directory"])
-    assert directory.name == item["region"]["source_identity"][:16]
+    assert directory.name == item["entry_nests"]["source_identity"][:16]
 
     # The entry's own files: the scoped runtime they include is the one the
     # application builds once.
@@ -525,7 +525,7 @@ end subroutine""",
     ] == [(11, 21)]
     assert [
         (item["first_line"], item["reason"]) for item in exported["rejected"]
-    ] == [(22, "inline loop-written scalar is live after the region")]
+    ] == [(22, "inline loop-written scalar is live after the entry nests")]
 
 
 def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
@@ -586,7 +586,7 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     )
     assert exported["entries"] == []
     assert [item["reason"] for item in exported["rejected"]] == [
-        "inline loop-written scalar is live after the region"
+        "inline loop-written scalar is live after the entry nests"
     ]
 
     # One that only reads the result is an entry like any other.

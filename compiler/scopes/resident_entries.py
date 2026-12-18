@@ -2,7 +2,7 @@
 Numerical entries for a caller-owned residency domain.
 
 This producer deliberately has no placement or lifetime policy. It exports
-source-backed numerical regions through the same extraction used by checked
+source-backed numerical entry nests through the same extraction used by checked
 source scopes. The owner retains scalar control flow, native effects and
 allocation epochs. Every exported entry still goes through ordinary numerical
 lowering and dependence analysis before it can execute on a device.

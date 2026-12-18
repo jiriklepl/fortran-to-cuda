@@ -150,7 +150,7 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert {
         resource["name"]
-        for resource in package[0]["entries"][0]["region"]["resources"]
+        for resource in package[0]["entries"][0]["entry_nests"]["resources"]
     } >= {"points%dist", "points%xi", "points%yj", "points%zk"}
 
 

@@ -33,7 +33,7 @@ def make_package(*entries):
     return {
         "entries": [
             {
-                "region": {
+                "entry_nests": {
                     "procedure": procedure,
                     "source_loop_spans": [[1, 2]] * nests,
                 },

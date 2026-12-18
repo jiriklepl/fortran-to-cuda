@@ -39,8 +39,8 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
+    EntryNestsRecord,
     IndexRequirement,
-    RegionRecord,
     ResourceRecord,
 )
 from compiler.scopes.resident_syntax import (
@@ -133,7 +133,7 @@ def list_indirect_writes(
     analysis: SourceEffects,
     routine: Routine,
     loops: Sequence[Base],
-    entry: RegionRecord,
+    entry: EntryNestsRecord,
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
@@ -709,7 +709,7 @@ def _may_change(written: _Storage, read: _Storage) -> bool:
 
 
 def _find_changed_checks(
-    inputs: Mapping[str, Collection[str]], entry: RegionRecord
+    inputs: Mapping[str, Collection[str]], entry: EntryNestsRecord
 ) -> set[str]:
     """
     Find the arrays whose check reads what the nests of an entry may write.

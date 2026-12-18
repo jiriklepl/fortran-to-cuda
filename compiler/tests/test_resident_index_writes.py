@@ -25,7 +25,8 @@ def assert_nest_stays_on_host(prepared, tmp_path):
     (refused,) = [*selection["rejected"], *selection.get("descended", ())]
     assert "possible loop-carried conflict" in refused["reason"]
     assert all(
-        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+        "alternative_of" in entry["entry_nests"]
+        for entry in read_entries(tmp_path)
     )
 
 
@@ -183,10 +184,10 @@ def test_nests_of_entry_changing_what_its_check_reads_are_split(tmp_path):
     assert prepared["selection"]["entries"] == 2
     assert [
         (
-            entry["region"]["written_resources"],
+            entry["entry_nests"]["written_resources"],
             [
                 requirement["index_resources"]
-                for requirement in entry["region"]["injective"]
+                for requirement in entry["entry_nests"]["injective"]
             ],
         )
         for entry in read_entries(tmp_path)
@@ -297,7 +298,8 @@ def test_nest_leaving_what_its_check_reads_is_checked(tmp_path, kept):
     assert prepared["selection"]["entries"] == 1
     (entry,) = read_entries(tmp_path)
     assert [
-        requirement["indices"] for requirement in entry["region"]["injective"]
+        requirement["indices"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [kept.indices]
 
 
@@ -408,7 +410,7 @@ def test_what_check_of_writes_reads_is_keyed(tmp_path, keyed):
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["values"], requirement["index_resources"])
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [(keyed.values, keyed.index_resources)]
 
 
@@ -466,5 +468,6 @@ def test_forwarded_scalar_of_write_is_checked_as_its_assignment_converts_it(
     prepare_source(tmp_path, HALVED, "walls::fill")
     (entry,) = read_entries(tmp_path)
     assert [
-        requirement["indices"] for requirement in entry["region"]["injective"]
+        requirement["indices"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [["2 * int(points(i) % left * half, kind(k))"]]

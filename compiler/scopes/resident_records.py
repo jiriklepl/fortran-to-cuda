@@ -37,7 +37,7 @@ class DummyArgumentRecord(TypedDict):
 
 
 class ResourceRecord(BindingRecord):
-    """What an entry binds, as its region reports it and the export marks it."""
+    """What an entry binds, as its entry nests report it and export marks it."""
 
     # The nests name the array only where a condition decides whether the
     # statement runs.
@@ -250,9 +250,10 @@ class IndependentRecord(TypedDict):
     private: list[str]
 
 
-class RegionRecord(TypedDict):
+class EntryNestsRecord(TypedDict):
     """
-    A region as its extraction reports it (``RegionExtraction.make_record``).
+    Entry nests as their extraction reports them
+    (``EntryNestsExtraction.make_record``).
     """
 
     source_identity: str
@@ -269,10 +270,10 @@ class RegionRecord(TypedDict):
     independent: NotRequired[list[IndependentRecord]]
 
 
-class EntryRegion(RegionRecord):
+class EntryNests(EntryNestsRecord):
     """
-    Nests exported as one entry: what ``RegionExtraction.make_record`` reports
-    and what the export adds.
+    Entry nests exported as one entry: what ``EntryNestsExtraction.make_record``
+    reports and what the export adds.
     """
 
     procedure: str
@@ -333,17 +334,17 @@ class RetriedExport(TypedDict):
     """
 
     source_inputs: dict[str, str]
-    entries: list[EntryRegion]
+    entries: list[EntryNests]
     rejected: list[Rejection]
     host_statements: list[HostStatement]
 
 
 class CompiledEntry(TypedDict):
     """
-    An entry that compiled: its region, the directory of its sources and its
-    interface.
+    An entry that compiled: its entry nests, the directory of its sources and
+    its interface.
     """
 
-    region: EntryRegion
+    entry_nests: EntryNests
     directory: str
     entry: dict[str, Any]

@@ -82,7 +82,7 @@ def make_package(tmp_path, *, rejected=()):
     }
     return source, {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
-        "entries": [{"region": region, "entry": entry}],
+        "entries": [{"entry_nests": region, "entry": entry}],
         "rejected": list(rejected),
     }
 
@@ -154,7 +154,7 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
-    region = compiled["entries"][0]["region"]
+    region = compiled["entries"][0]["entry_nests"]
     region["fallback"] = {
         "kind": "Block_Nonlabel_Do_Construct",
         "leaves": False,
@@ -285,10 +285,10 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     with pytest.raises(ValueError, match="Overlapping"):
         splice_resident_entries([overlapping], tmp_path / "overlap")
 
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 16
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 16
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 8
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 8
 
     # Two sources of one name, from two directories: neither is written in the
     # other's place.

@@ -192,7 +192,7 @@ def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
         (rejected,) = result["rejected"]
         assert (
             rejected["reason"]
-            == "inline loop-written scalar is live after the region"
+            == "inline loop-written scalar is live after the entry nests"
         )
 
 
@@ -213,7 +213,7 @@ last = j + k
         "rejected": [],
         "entries": [
             {
-                "region": region,
+                "entry_nests": region,
                 "entry": {
                     "fortran_module": "fort_halo",
                     "argument_order": [

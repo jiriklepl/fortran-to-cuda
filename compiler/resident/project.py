@@ -82,7 +82,8 @@ from compiler.scopes.resident_splice import (
 EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 
 # What a preparation writes into its directory: the preprocessed sources, those
-# a pass changed, the exported regions, the compiled entries, the sources with
+# a pass changed, the exported entry nests, the compiled entries, the sources
+# with
 # the entry calls, and the resident sources.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = (
     "configured",
@@ -277,7 +278,7 @@ class ResidentProject:
       the texts it changed, and may add new sources under a plain file name. It
       is how directives and residency code reach sources the application does
       not own.
-    - ``native(region, original)`` may return the replacement for a rejected
+    - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
@@ -316,7 +317,7 @@ def _collect_launching(
     return set(
         compute_closure(
             {
-                item["region"]["procedure"]
+                item["entry_nests"]["procedure"]
                 for package in packages
                 for item in package["entries"]
             },
@@ -823,10 +824,10 @@ def _settle_reductions(
         own = [
             item
             for item in package["entries"]
-            if _find_reduction(item["region"], lowered) is record
+            if _find_reduction(item["entry_nests"], lowered) is record
         ]
         record["compiled"] = sum(
-            len(item["region"]["source_loop_spans"]) for item in own
+            len(item["entry_nests"]["source_loop_spans"]) for item in own
         ) == record.get("nests", LOWERED_NESTS)
         original = _list_original_spans(sources, record, package["rejected"])
         if record["compiled"]:
@@ -1009,7 +1010,7 @@ def _settle_gathers(
             if _stands_in(item, routine, branches.rewritten)
         ]
         record["compiled"] = not failed and any(
-            _stands_in(item["region"], routine, branches.rewritten)
+            _stands_in(item["entry_nests"], routine, branches.rewritten)
             for item in package["entries"]
         )
         if not record["compiled"]:
@@ -1028,7 +1029,9 @@ def _settle_gathers(
                 key: [
                     item
                     for item in package[key]
-                    if not _stands_in(item.get("region", item), routine, idle)
+                    if not _stands_in(
+                        item.get("entry_nests", item), routine, idle
+                    )
                 ]
                 for key in (
                     "entries",
@@ -1083,13 +1086,15 @@ def _compile(
         ],
     }
 
-    def expand(region: Mapping[str, Any]) -> Mapping[str, Any]:
+    def expand(entry_nests: Mapping[str, Any]) -> Mapping[str, Any]:
         """
         Export the nests of an entry that did not compile, each as an entry of
         its own.
         """
         return extracted["retry"](
-            region["procedure"], region["first_line"], region["last_line"]
+            entry_nests["procedure"],
+            entry_nests["first_line"],
+            entry_nests["last_line"],
         )
 
     return compile_resident_entries(
@@ -1104,7 +1109,8 @@ def _compile(
 def _count_nests(package: Mapping[str, Any]) -> int:
     """Count the source loop nests that the entries of a package cover."""
     return sum(
-        len(item["region"]["source_loop_spans"]) for item in package["entries"]
+        len(item["entry_nests"]["source_loop_spans"])
+        for item in package["entries"]
     )
 
 
@@ -1867,19 +1873,19 @@ def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def _judge_nest(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
+def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     """
     Judge a nest that stays on the host.
 
     Returns it with the arrays it needs and whether the values leave the device
-    for it. A region that lists no arrays is returned as it is.
+    for it. A nest that lists no arrays is returned as it is.
     """
-    if "arrays" not in region:
-        return region
+    if "arrays" not in nest:
+        return nest
 
-    need = judge.find_need(region)
+    need = judge.find_need(nest)
     return {
-        **region,
+        **nest,
         "arrays": need.records if need else [],
         "leave": bool(need and need.access == LEAVE),
         "publish": bool(need and need.access == PUBLISH),
@@ -1910,7 +1916,7 @@ def _find_host_access(
         resource["resource"]
         for package in packages
         for item in package["entries"]
-        for resource in item["region"]["resources"]
+        for resource in item["entry_nests"]["resources"]
         if resource["rank"]
     }
     temporaries = [
@@ -1957,17 +1963,18 @@ def _find_host_access(
             "entries": [
                 {
                     **item,
-                    "region": {
-                        **item["region"],
+                    "entry_nests": {
+                        **item["entry_nests"],
                         "fallback": _judge_nest(
-                            dict(item["region"].get("host_code", {})), judge
+                            dict(item["entry_nests"].get("host_code", {})),
+                            judge,
                         ),
                     },
                 }
                 for item in package["entries"]
             ],
             "rejected": [
-                _judge_nest(region, judge) for region in package["rejected"]
+                _judge_nest(nest, judge) for nest in package["rejected"]
             ],
         }
         for package in packages

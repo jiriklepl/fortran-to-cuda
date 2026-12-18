@@ -60,7 +60,7 @@ def list_read_requirements(tmp_path):
     (entry,) = read_entries(tmp_path)
     return [
         requirement
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
         if requirement.get("read_only")
     ]
 
@@ -76,7 +76,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     (entry,) = read_entries(tmp_path)
     assert [
         (requirement["indices"], requirement.get("read_only", False))
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [
         (["points(i) % xi"], False),
         (["points(i) % left"], True),
@@ -157,7 +157,8 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
     # only the tuple that writes.
     (entry,) = read_entries(tmp_path)
     assert [
-        requirement["indices"] for requirement in entry["region"]["injective"]
+        requirement["indices"]
+        for requirement in entry["entry_nests"]["injective"]
     ] == [["cell(i)"]]
 
     # Joined, the read would meet the writes of other iterations, which nothing
@@ -197,10 +198,10 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
     prepared = prepare_source(tmp_path, FILL_AND_READ, "walls::fill")
     assert [
         (
-            len(entry["region"]["source_loop_spans"]),
+            len(entry["entry_nests"]["source_loop_spans"]),
             [
                 (requirement["indices"], requirement.get("read_only", False))
-                for requirement in entry["region"]["injective"]
+                for requirement in entry["entry_nests"]["injective"]
             ],
         )
         for entry in read_entries(tmp_path)
@@ -260,7 +261,10 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
     # it stays on the host.
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert [
-        [requirement["indices"] for requirement in entry["region"]["injective"]]
+        [
+            requirement["indices"]
+            for requirement in entry["entry_nests"]["injective"]
+        ]
         for entry in read_entries(tmp_path)
     ] == checked
     (rejected,) = prepared["selection"]["rejected"]
@@ -475,7 +479,7 @@ def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
     (entry,) = read_entries(tmp_path)
     assert named in [
         (requirement["array"], requirement["indices"])
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ]
 
 
@@ -911,7 +915,7 @@ def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
     (entry,) = read_entries(tmp_path)
     (beside,) = [
         requirement
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
         if requirement["array"] == "w"
     ]
     assert (beside["values"], beside["index_resources"]) == KEYS_BESIDE[name]
@@ -1164,7 +1168,7 @@ def test_a_nest_whose_reads_another_entry_moves_keeps_them(
     assert [
         requirement["array"]
         for entry in read_entries(tmp_path)
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
         if requirement.get("read_only")
     ] == ["v"]
 
@@ -1214,7 +1218,7 @@ def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     assert sorted(
         (requirement["array"], bool(requirement.get("read_only")))
         for entry in read_entries(tmp_path)
-        for requirement in entry["region"]["injective"]
+        for requirement in entry["entry_nests"]["injective"]
     ) == [("v", False), ("v", True), ("w", False)]
 
 
@@ -1341,7 +1345,7 @@ def test_read_through_dummy_argument_stays_on_host(tmp_path, moved):
         "walls::fill",
     )
     assert [
-        entry["region"]["injective"] for entry in read_entries(tmp_path)
+        entry["entry_nests"]["injective"] for entry in read_entries(tmp_path)
     ] == [[]]
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]

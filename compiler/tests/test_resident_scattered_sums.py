@@ -792,7 +792,7 @@ def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
 
     # Each entry asks that the cells of its own addition differ.
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    regions = [item["region"] for item in package[0]["entries"]]
+    regions = [item["entry_nests"] for item in package[0]["entries"]]
     assert [
         [requirement["indices"] for requirement in region["injective"]]
         for region in regions

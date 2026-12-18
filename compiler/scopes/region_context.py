@@ -14,7 +14,7 @@ from compiler.scopes.segments import SEQUENCE_CONSTRUCTS, Spans
 
 
 @dataclass(frozen=True)
-class OriginalRegionContext:
+class EntryNestsContext:
     """What stands around selected statements in their routine."""
 
     # The statements and constructs that end before the selection starts.
@@ -30,9 +30,9 @@ class OriginalRegionContext:
     cyclic_following: tuple[Base, ...]
 
 
-def collect_original_region_context(
+def collect_entry_nests_context(
     routine: Routine, sources: Sequence[Base], spans: Spans
-) -> OriginalRegionContext:
+) -> EntryNestsContext:
     """
     Collect what stands around the selected statements in their routine.
 
@@ -111,4 +111,4 @@ def collect_original_region_context(
 
     for node in list_children(routine.execution):
         visit(node)
-    return OriginalRegionContext(tuple(before), tuple(after), tuple(cyclic))
+    return EntryNestsContext(tuple(before), tuple(after), tuple(cyclic))

@@ -260,16 +260,16 @@ def _counts(item: Mapping[str, Any], opened: Collection[_Span]) -> bool:
 
 
 def _make_job(
-    region: Mapping[str, Any], directory: Path, host_threads: int
+    entry_nests: Mapping[str, Any], directory: Path, host_threads: int
 ) -> _Job:
     """
-    Make the job that compiles a region's entry.
+    Make the job that compiles the entry of ``entry_nests``.
 
     The sources of the entry go to a directory of their own in ``directory``.
     """
     from compiler.driver.options import IndependentLoop
 
-    requirements = region.get("injective", ())
+    requirements = entry_nests.get("injective", ())
     injective = {requirement["resource"] for requirement in requirements}
     checked_reads = {
         requirement["resource"]
@@ -281,14 +281,14 @@ def _make_job(
         """Name the entry's dummy arguments for the arrays of ``resources``."""
         return tuple(
             dummy["name"]
-            for dummy in region["parameters"]
+            for dummy in entry_nests["parameters"]
             if dummy["rank"] and dummy["resource"] in resources
         )
 
     return _Job(
-        region["input_path"],
-        region["entry"],
-        directory / region["source_identity"][:ID_LENGTH],
+        entry_nests["input_path"],
+        entry_nests["entry"],
+        directory / entry_nests["source_identity"][:ID_LENGTH],
         host_threads,
         injective=name_dummies(injective),
         checked_reads=name_dummies(checked_reads),
@@ -299,7 +299,7 @@ def _make_job(
                 item["loops"],
                 tuple(item["private"]),
             )
-            for item in region.get("independent", ())
+            for item in entry_nests.get("independent", ())
         ),
     )
 
@@ -346,28 +346,30 @@ def _compile_pending(
     """
     compiled = _Compiled()
     pending: list[dict[str, Any]] = list(extracted["entries"])
-    for region in pending:
-        attempts.start(_make_job(region, directory, host_threads))
+    for entry_nests in pending:
+        attempts.start(_make_job(entry_nests, directory, host_threads))
 
     while pending:
-        region = pending.pop(0)
-        if not _counts(region, compiled.tried):
+        entry_nests = pending.pop(0)
+        if not _counts(entry_nests, compiled.tried):
             continue
 
-        job = _make_job(region, directory, host_threads)
+        job = _make_job(entry_nests, directory, host_threads)
         span = {
-            "procedure": region["procedure"],
-            "source": region["source"],
-            "first_line": region["first_line"],
-            "last_line": region["last_line"],
+            "procedure": entry_nests["procedure"],
+            "source": entry_nests["source"],
+            "first_line": entry_nests["first_line"],
+            "last_line": entry_nests["last_line"],
             **(
-                {"alternative_of": region["alternative_of"]}
-                if "alternative_of" in region
+                {"alternative_of": entry_nests["alternative_of"]}
+                if "alternative_of" in entry_nests
                 else {}
             ),
         }
         key = _Span(
-            region["procedure"], region["first_line"], region["last_line"]
+            entry_nests["procedure"],
+            entry_nests["first_line"],
+            entry_nests["last_line"],
         )
 
         report, reason = attempts.wait_for_result(job)
@@ -375,23 +377,23 @@ def _compile_pending(
         if failure is None:
             compiled.entries.append(
                 {
-                    "region": region,
+                    "entry_nests": entry_nests,
                     "directory": str(job.directory),
                     "entry": report["scoped"],
                 }
             )
-        elif region.get("descends"):
+        elif entry_nests.get("descends"):
             # The host may run this loop; what its body holds was exported for
             # this case.
             compiled.tried[key] = _Tried(
-                {**span, **failure}, region.get("host_code", {})
+                {**span, **failure}, entry_nests.get("host_code", {})
             )
-        elif expand is not None and len(region["source_loop_spans"]) > 1:
+        elif expand is not None and len(entry_nests["source_loop_spans"]) > 1:
             # One nest may be all that stands in the way of the others: each is
             # exported on its own.
-            more = expand(region)
+            more = expand(entry_nests)
             compiled.tried[key] = _Tried(
-                {**span, **failure}, region.get("host_code", {})
+                {**span, **failure}, entry_nests.get("host_code", {})
             )
             pending[:0] = more["entries"]
             for item in more["entries"]:
@@ -401,7 +403,7 @@ def _compile_pending(
             compiled.expanded_host_statements += more["host_statements"]
         else:
             compiled.rejected.append(
-                {**span, **failure, **region.get("host_code", {})}
+                {**span, **failure, **entry_nests.get("host_code", {})}
             )
     return compiled
 
@@ -443,9 +445,9 @@ def _settle(
     """
     tried = compiled.tried
     fruitful = {
-        _Span(item["region"]["procedure"], *span)
+        _Span(item["entry_nests"]["procedure"], *span)
         for item in compiled.entries
-        for span in item["region"].get("alternative_of", ())
+        for span in item["entry_nests"].get("alternative_of", ())
     }
     opened = {key for key in tried if key in fruitful}
 
@@ -523,8 +525,8 @@ def compile_resident_entries(
     it holds did not compile either.
 
     Nests that share an entry which does not compile are tried one by one in
-    the same way: ``expand(region)`` exports them when that happens (see the
-    ``retry`` of an export), and returns their entries, rejections and host
+    the same way: ``expand(entry_nests)`` exports them when that happens (see
+    the ``retry`` of an export), and returns their entries, rejections and host
     statements.
 
     Writes and returns ``device-entries.json``. With a ``pool`` (see

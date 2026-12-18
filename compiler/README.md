@@ -852,7 +852,7 @@ Forms beyond plain array loops that are supported in selected routines:
   end of the DO statement. Those variables have no value when an iteration
   starts or after the loop, as in OpenMP: where a branch reads one before
   setting it, the entry gives it a value at the start of each iteration, and
-  what follows the loop does not need the region's value. With `collapse`,
+  what follows the loop does not need the entry's value. With `collapse`,
   an iteration is one of all the loops the directive names, and the value
   is given in the innermost of them: given further out, it would make the
   loops between run one iteration after another. That is the case of a
