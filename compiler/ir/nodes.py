@@ -66,15 +66,16 @@ class SourceLocation:
         calls = " -> ".join(str(call) for call in self.inlined_through_chain)
         return f"{origin} (inlined through {calls})"
 
-    def get_outermost_call(self) -> InlinedCall | None:
+    def get_entry_file_line(self) -> FileLine:
         """
-        Get the first call of the inlined-through chain.
+        Get the line of the entry that the location stands for.
 
-        None for a line of the entry itself.
+        For a line of a helper, that is the line of the entry's call through
+        which it was inlined.
         """
         if not self.inlined_through_chain:
-            return None
-        return self.inlined_through_chain[0]
+            return self.file_line
+        return self.inlined_through_chain[0].call_file_line
 
 
 class CompilationError(Exception):

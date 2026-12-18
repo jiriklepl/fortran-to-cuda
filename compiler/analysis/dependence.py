@@ -2341,11 +2341,13 @@ def _find_promise(
     if promise is None or loop.location.inlined_through_chain:
         return None
 
+    entry_file_lines = [
+        event.origin.location.get_entry_file_line() for event in model.events
+    ]
     if any(
-        not promise.first
-        <= _find_line_in(event.origin.location, loop.location.file_line.path)
-        <= promise.last
-        for event in model.events
+        file_line.path != loop.location.file_line.path
+        or not promise.first <= file_line.line <= promise.last
+        for file_line in entry_file_lines
     ):
         return None
 
@@ -2356,22 +2358,6 @@ def _find_promise(
     return (
         None if arrays & {name.lower() for name in promise.private} else promise
     )
-
-
-def _find_line_in(location: SourceLocation, path: str) -> int:
-    """
-    Find the line of the source at ``path`` that a statement stands for.
-
-    That is its own line, or that of the outermost call through which it was
-    inlined. Returns 0 where that line is in another source.
-    """
-    outermost_call = location.get_outermost_call()
-    file_line = (
-        location.file_line
-        if outermost_call is None
-        else outermost_call.call_file_line
-    )
-    return file_line.line if file_line.path == path else 0
 
 
 def _note_promise(region: ParallelRegion, loop: Loop) -> ParallelRegion:
