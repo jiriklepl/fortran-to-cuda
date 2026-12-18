@@ -632,7 +632,7 @@ end program
 
 
 def run_program(directory, *texts):
-    """Build the texts as one program with gfortran, run it, return its words."""
+    """Build and run the program with gfortran and return its output words."""
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
