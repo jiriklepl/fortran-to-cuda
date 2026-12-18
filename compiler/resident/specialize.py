@@ -317,6 +317,24 @@ class Conditions(Decider):
         return None
 
 
+def _list_names_given_anew(statement: Base) -> set[str]:
+    """
+    List the names, in lower case, that a statement gives anew to the
+    construct it opens, or to itself.
+
+    These are the indices of a DO CONCURRENT or a FORALL, ``k`` for ``do
+    concurrent (k = 1:n)``, and the associate names of an ASSOCIATE
+    statement, ``p`` for ``associate (p => a(j))``.
+    """
+    return {
+        str(given.items[0]).lower()
+        for given in walk(
+            statement,
+            (Fortran2003.Forall_Triplet_Spec, Fortran2003.Association),
+        )
+    }
+
+
 def _decides(node: Base, conditions: Decider, one_line: bool) -> bool:
     """
     Tell whether the conditions decide an IF somewhere in ``node``.
@@ -646,8 +664,11 @@ def _specialize_procedure(
 
         # The conditions are tested once, at entry: the body must not be able to
         # change them.
+        # A name that the body gives anew would be folded as if it were the
+        # tested variable.
         if kind_of(node).endswith("_Stmt") and (
-            list_changed_names(node) & known.names
+            (list_changed_names(node) | _list_names_given_anew(node))
+            & known.names
         ):
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "

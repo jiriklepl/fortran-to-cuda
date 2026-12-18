@@ -661,6 +661,46 @@ def test_body_changing_tested_variable_without_assignment_is_refused(
         )
 
 
+def test_index_hiding_tested_variable_is_refused(tmp_path):
+    source = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(out) :: v(2)
+    v = 0
+    do concurrent (mode = 1:2)
+      if (mode == 1) then
+        v(mode) = 10
+      else
+        v(mode) = 20
+      end if
+    end do
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer :: v(2)
+  call step(1, v)
+  print *, v
+end program
+"""
+
+    # Inside the loop `mode` is its index, which the condition does not decide.
+    assert run_program(tmp_path / "original", source, main) == ["10", "20"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("mode==1",),
+            collect_integer_constants([source]),
+        )
+
+
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
     source = """module walls
   implicit none
