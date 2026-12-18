@@ -46,8 +46,11 @@ class InlinedThroughCall:
     callee: str
 
     def __str__(self) -> str:
-        call = self.call_file_line
-        return f"{self.caller} at {call.path}:{call.line} -> {self.callee}"
+        file_line = self.call_file_line
+        return (
+            f"{self.caller} at {file_line.path}:{file_line.line}"
+            f" -> {self.callee}"
+        )
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,7 @@ class SourceLocation:
         """
         if not self.inlined_through_chain:
             return self.file_line
+
         return self.inlined_through_chain[0].call_file_line
 
 
