@@ -74,8 +74,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # The pull request's own commit, not the merge with its base that GitHub
-      # makes, with every branch's history for the merge base.
+      # It checks out the pull request's own commit, not GitHub's merge of it.
+      # It fetches every branch's history, which the merge base needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
