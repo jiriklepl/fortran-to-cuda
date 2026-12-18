@@ -49,10 +49,16 @@ pure subroutine reset_at(k, i)
   integer, intent(in) :: i
   k(i) = 1
 end subroutine
+pure subroutine weigh(k, x)
+  integer, intent(in) :: k
+  real(8), intent(out) :: x
+  x = k
+end subroutine
 subroutine step(a, idx, jdx)
   real(8), intent(inout) :: a(:)
   integer, intent(inout){target} :: idx(:), jdx(:)
   integer :: i, j, k
+  real(8) :: x
 {body}end subroutine
 end module
 """
@@ -269,6 +275,18 @@ KEPT = {
   end do
 """),
         ["points(i) % xi + j"],
+    ),
+    # A CALL that passes a forwarded scalar to an INTENT(IN) dummy argument
+    # leaves it as its assignment set it.
+    "a forwarded scalar that a CALL reads": Kept(
+        write_step("""\
+  do i = 1, size(points)
+    k = points(i)%xi
+    call weigh(k, x)
+    v(k) = x
+  end do
+"""),
+        ["int(points(i) % xi, kind(k))"],
     ),
 }
 

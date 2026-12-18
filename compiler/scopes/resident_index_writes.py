@@ -21,6 +21,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
@@ -34,6 +35,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
+from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
@@ -244,7 +246,7 @@ def list_indirect_writes(
             if kind_of(statement.items[0]) == "Name"
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
-        set_otherwise = _list_names_set_otherwise(loop)
+        set_otherwise = _list_names_set_otherwise(analysis, routine, loop)
         arrays_set = _list_arrays_set(loop)
 
         # The forwarded scalars that a condition may stand for: those that no
@@ -1458,25 +1460,64 @@ def _is_passed_to_call(reference: Base) -> bool:
     )
 
 
-def _list_names_set_otherwise(loop: Base) -> set[str]:
+def _list_names_set_otherwise(
+    analysis: SourceEffects, routine: Routine, loop: Base
+) -> set[str]:
     """
     List the names, in lower case, that a nest may set other than by an
     assignment: the variables of its DO loops, and the variables that its CALL
-    statements pass.
+    statements pass to a dummy argument that may change them.
 
     For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
-    ``k``.
+    ``k``. A dummy argument with INTENT(IN) changes no variable of the caller:
+    ``call weigh(k, x)`` with such a dummy for ``k`` sets ``x`` alone. Where the procedure of a call is not known, nor is
+    which dummy argument a variable is for, the variable counts as set.
     """
     found = _list_loop_variables(
         node for node in walk(loop) if kind_of(node) == DO_CONSTRUCT
     )
     for call in walk(loop, Call_Stmt):
-        for argument in list_actual_arguments(call):
+        callee = _find_callee(analysis, routine, call)
+        for position, argument in enumerate(list_actual_arguments(call)):
             keyword = read_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
-            if kind_of(value) == "Name":
-                found.add(str(value).lower())
+            if kind_of(value) != "Name":
+                continue
+
+            if callee is not None:
+                dummy_name = (
+                    keyword.name
+                    if keyword is not None
+                    else callee.arguments[position]
+                    if position < len(callee.arguments)
+                    else None
+                )
+                dummy = callee.scope.bindings.get(dummy_name or "")
+                if dummy is not None and dummy.intent == "in":
+                    continue
+
+            found.add(str(value).lower())
     return found
+
+
+def _find_callee(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> Routine | None:
+    """
+    Find the procedure that a CALL statement of ``routine`` calls by its name.
+
+    None where the statement calls through a component, or where its
+    arguments do not decide one procedure.
+    """
+    if kind_of(call.items[0]) != "Name":
+        return None
+
+    try:
+        return resolve_original_call(
+            analysis, find_source_scope(analysis, call, routine.scope), call
+        )
+    except CompilationError:
+        return None
 
 
 def _list_arrays_set(loop: Base) -> set[str]:
