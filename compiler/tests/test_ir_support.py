@@ -1,4 +1,4 @@
-"""The tests' helper that narrows an IR value to one of its classes."""
+"""Narrowing an IR value to one of its classes, for the tests."""
 
 import pytest
 

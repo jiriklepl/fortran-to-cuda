@@ -125,7 +125,7 @@ def _write_launch(region: ParallelRegion) -> list[str]:
     )
 
 
-def _axis_order(region: ParallelRegion) -> tuple[int, ...]:
+def _read_axis_order(region: ParallelRegion) -> tuple[int, ...]:
     """Read the axis order of a scheduled region."""
     return narrow(region.schedule, RegionSchedule).axis_order
 
@@ -144,8 +144,8 @@ def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_ord
     _, source = _schedule_example(schedule="source")
     _, level_zero = _schedule_example(opt_level=0)
     _, explicit_auto = _schedule_example(opt_level=0, schedule="auto")
-    assert _axis_order(auto.regions[0]) == (0, 1)
-    assert _axis_order(source.regions[0]) == (1, 0)
+    assert _read_axis_order(auto.regions[0]) == (0, 1)
+    assert _read_axis_order(source.regions[0]) == (1, 0)
     assert level_zero.regions[0].schedule == source.regions[0].schedule
     assert explicit_auto.regions[0].schedule == auto.regions[0].schedule
     assert auto.regions[0].loops == source.regions[0].loops
@@ -178,7 +178,7 @@ def test_writes_have_twice_the_locality_weight_of_reads() -> None:
     scheduled = schedule_plan(
         ExecutionPlan((region,)), options=CompilerOptions()
     )
-    assert _axis_order(scheduled.regions[0]) == (0, 1)
+    assert _read_axis_order(scheduled.regions[0]) == (0, 1)
     assert "((2, 1), (1, 2))" in scheduled.reports[0]
 
 
@@ -197,7 +197,7 @@ def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
     scheduled = schedule_plan(
         ExecutionPlan((region,)), options=CompilerOptions()
     )
-    assert _axis_order(scheduled.regions[0]) == (1, 0)
+    assert _read_axis_order(scheduled.regions[0]) == (1, 0)
     stride = Symbol(99, "stride", ScalarType.INTEGER, parameter=True)
     region = replace(
         plan.regions[0],
@@ -208,7 +208,7 @@ def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
     scheduled = schedule_plan(
         ExecutionPlan((region,)), options=CompilerOptions()
     )
-    assert _axis_order(scheduled.regions[0]) == (1, 0)
+    assert _read_axis_order(scheduled.regions[0]) == (1, 0)
 
 
 def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_one() -> (
@@ -231,7 +231,7 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
         )
 
     def order(changed: ParallelRegion) -> tuple[int, ...]:
-        return _axis_order(
+        return _read_axis_order(
             schedule_plan(
                 ExecutionPlan((changed,)), options=CompilerOptions()
             ).regions[0]
@@ -317,7 +317,7 @@ def test_schedule_handles_conditional_branches_and_mixed_ranks() -> None:
     nested = ExecutionPlan((*plan.steps, conditional))
     scheduled = schedule_plan(nested, options=CompilerOptions())
     assert len(scheduled.regions) == 2
-    assert _axis_order(scheduled.regions[1]) == (0,)
+    assert _read_axis_order(scheduled.regions[1]) == (0,)
 
 
 def test_cuda_launch_is_bounded_and_products_are_checked() -> None:
@@ -377,5 +377,5 @@ def test_constant_integer_division_stride_receives_locality_credit() -> None:
     scheduled = schedule_plan(
         ExecutionPlan((region,)), options=CompilerOptions()
     )
-    assert _axis_order(scheduled.regions[0]) == (0, 1)
+    assert _read_axis_order(scheduled.regions[0]) == (0, 1)
     assert "((2, 0), (0, 2))" in scheduled.reports[0]

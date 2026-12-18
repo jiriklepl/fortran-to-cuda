@@ -297,7 +297,7 @@ def test_declarations_and_calls_of_a_procedure():
     assert find_local_candidate(scope, "t", {"m::s": 1}) is None
 
 
-def test_a_node_knows_its_parent_and_its_one_line_if():
+def test_node_knows_parent_and_one_line_if():
     tree = parse_fortran_once(SOURCE)
     guarded, counting = (
         node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"

@@ -1,4 +1,4 @@
-"""Helpers of the tests that read IR: narrowing a union to one of its classes."""
+"""What tests that read IR share: narrowing a union to one of its classes."""
 
 
 def narrow[T](value: object, kind: type[T]) -> T:

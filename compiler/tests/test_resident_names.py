@@ -379,7 +379,7 @@ end module
 """
 
 
-def test_an_array_is_allocatable_as_its_declaration_says():
+def test_array_is_allocatable_as_declaration_says():
     names = _read_names(ALLOCATED, "host::s", [])
     assert names.is_allocatable("a")
     assert not names.is_allocatable("b")
