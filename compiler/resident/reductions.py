@@ -78,7 +78,6 @@ many threads, twice. The order is fixed, and it is the same on the host.
 from __future__ import annotations
 
 import copy
-import functools
 import math
 import re
 from collections import Counter
@@ -98,6 +97,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -343,26 +343,21 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
 
 
 def _find_innermost_declaration(
-    name: str, scope: Procedure
+    name: str, scope: Procedure, nest: Base, resolver: Resolver
 ) -> tuple[_Declared | None, int | None]:
     """
-    Find the declaration of a variable in the innermost scope that declares it.
+    Find the declaration of a variable and its depth, 0 for the routine.
 
-    The scopes are the procedure and its hosts, from the inside out.
-    Returns the declaration and how far out its scope is, 0 for the procedure
-    itself; ``(None, None)`` where no scope declares the variable.
+    The rewrite copies the type spec into the routine. Leave a variable
+    imported from another module or declared inside a BLOCK alone, since
+    names in its type spec may have no meaning there.
     """
-    return next(
-        (
-            (found, index)
-            for index, found in enumerate(
-                _find_declaration(name, item)
-                for item in (scope.node, *scope.hosts)
-            )
-            if found is not None
-        ),
-        (None, None),
-    )
+    found = resolver.find_declared(scope.scopes_at(nest), name)
+    if found is not None:
+        for depth, node in enumerate(scope.chain):
+            if found.node is node:
+                return _find_declaration(found.name, node), depth
+    return None, None
 
 
 def _classify_type(dtype: str) -> str | None:
@@ -627,6 +622,7 @@ def _scan(nest: Base, names_only: bool = False) -> _Scan:
 def _analyse(
     nest: Base,
     scope: Procedure,
+    resolver: Resolver,
     operators: Mapping[str, str],
     private: Collection[str],
     lines: Sequence[str],
@@ -674,7 +670,7 @@ def _analyse(
     described: dict[str, _Reduction] = {}
     for name, operator in reductions.items():
         (declaration, _), stated = (
-            _find_innermost_declaration(name, scope),
+            _find_innermost_declaration(name, scope, nest, resolver),
             operators.get(name),
         )
         if (
@@ -722,6 +718,7 @@ def _analyse(
     temporaries = _collect_private_scalars(
         nest,
         scope,
+        resolver,
         assigned,
         (innermost, loops[-1].variable),
         private,
@@ -737,6 +734,7 @@ def _analyse(
 def _collect_private_scalars(
     nest: Base,
     scope: Procedure,
+    resolver: Resolver,
     assigned: Collection[str],
     innermost: tuple[Base, str],
     private: Collection[str],
@@ -768,7 +766,9 @@ def _collect_private_scalars(
     following = _list_following_statements(nest, scope.node)
 
     for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
-        declaration, depth = _find_innermost_declaration(name, scope)
+        declaration, depth = _find_innermost_declaration(
+            name, scope, nest, resolver
+        )
         if (
             declaration is None
             or declaration.array
@@ -1500,6 +1500,7 @@ class _Summand(NamedTuple):
 def _find_element_sums(
     nest: Base,
     scope: Procedure,
+    resolver: Resolver,
     summed: Collection[str] | None,
     first_line: str,
 ) -> tuple[list[Counting], dict[str, _Summand]]:
@@ -1541,7 +1542,9 @@ def _find_element_sums(
     found: dict[str, _Summand] = {}
     for name, statements in sums.items():
         elements = {normalize(statement.items[0]) for statement in statements}
-        declaration, _depth = _find_innermost_declaration(name, scope)
+        declaration, _depth = _find_innermost_declaration(
+            name, scope, nest, resolver
+        )
         if (
             len(elements) != 1
             or declaration is None
@@ -1736,7 +1739,11 @@ def _sum_in_parts(
 
 
 def lower_element_sums(
-    text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+    text: str,
+    procedures: Iterable[str],
+    *,
+    unordered: Iterable[str] = (),
+    sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
     Let the nests of the selected procedures that sum into array elements sum
@@ -1776,6 +1783,7 @@ def lower_element_sums(
     any order, a nest that no loop holds sums so without a directive, where
     some outer loop does not choose the element. ``procedures`` and
     ``unordered`` are ``module::name`` values or globs, as in a selection.
+    ``sources`` are the other sources whose modules the routines may use.
     Returns the new text and a record per rewritten nest.
     """
     rewrite, unordered = (
@@ -1789,6 +1797,7 @@ def lower_element_sums(
 
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementSums] = []
+    resolver = Resolver.read((text, *sources))
     numbers = Numbered(Prefix.ELEMENT_SUMS)
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
@@ -1815,7 +1824,7 @@ def lower_element_sums(
                 }
             )
             loops, found = _find_element_sums(
-                nest, scope, named, lines[first - 1]
+                nest, scope, resolver, named, lines[first - 1]
             )
             if not found:
                 continue
@@ -2210,7 +2219,9 @@ def _find_scattered_sums(
 
     for variable in variables:
         # The rewrite counts with default integers, as the loops do.
-        declared = _find_innermost_declaration(variable, scope)[0]
+        declared = _find_innermost_declaration(
+            variable, scope, nest, modules.resolver
+        )[0]
         if declared is None or _classify_type(declared.dtype) != "integer":
             return None
 
@@ -2258,6 +2269,7 @@ def _find_scattered_sums(
     temporaries = _collect_private_scalars(
         nest,
         scope,
+        modules.resolver,
         scalars,
         (innermost, loops[-1].variable),
         private,
@@ -3075,7 +3087,7 @@ def _find_small_array(
 def _find_accumulated_elements(
     nest: Base,
     scope: Procedure,
-    names: Callable[[], Names],
+    names: Names,
     lines: Sequence[str],
 ) -> dict[str, _Accumulated] | None:
     """
@@ -3108,7 +3120,9 @@ def _find_accumulated_elements(
         name = str(
             target.items[0] if kind_of(target) == "Part_Ref" else target
         ).lower()
-        declaration = _find_innermost_declaration(name, scope)[0]
+        declaration = _find_innermost_declaration(
+            name, scope, nest, names.resolver
+        )[0]
         if (
             kind_of(target) == "Part_Ref"
             or declaration is not None
@@ -3119,7 +3133,9 @@ def _find_accumulated_elements(
     counts = Counter(list_names_in(nest))
     found: dict[str, _Accumulated] = {}
     for name, nodes in written.items():
-        declaration, depth = _find_innermost_declaration(name, scope)
+        declaration, depth = _find_innermost_declaration(
+            name, scope, nest, names.resolver
+        )
         if (
             declaration is None
             or depth != 0
@@ -3146,7 +3162,7 @@ def _find_accumulated_elements(
             continue
 
         small = _find_small_array(
-            name, nodes, counts[name], scope, names(), lines
+            name, nodes, counts[name], scope, names, lines
         )
         if small is None:
             return None
@@ -3205,9 +3221,7 @@ def lower_element_accumulators(
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
 
-        # What the names of the procedure stand for is read when a nest first
-        # has a small array to ask of.
-        names = functools.cache(functools.partial(Names, scope, modules))
+        names = Names(scope, modules)
 
         for run, in_loop in _find_runs(execution):
             for nest in run:
@@ -3342,7 +3356,11 @@ class _IterationSum(NamedTuple):
 
 
 def _find_iteration_sums(
-    loop: Base, scope: Procedure, lines: Sequence[str], unordered: bool
+    loop: Base,
+    scope: Procedure,
+    resolver: Resolver,
+    lines: Sequence[str],
+    unordered: bool,
 ) -> _IterationSum | None:
     """
     Find what makes a loop one whose iterations each sum a nest's terms into
@@ -3392,7 +3410,7 @@ def _find_iteration_sums(
             else None
         )
         declaration = (
-            _find_innermost_declaration(name, scope)[0]
+            _find_innermost_declaration(name, scope, loop, resolver)[0]
             if name is not None
             else None
         )
@@ -3543,7 +3561,11 @@ def _sum_by_iteration(
 
 
 def lower_iteration_sums(
-    text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+    text: str,
+    procedures: Iterable[str],
+    *,
+    unordered: Iterable[str] = (),
+    sources: Sequence[str] = (),
 ) -> tuple[str, list[IterationSums]]:
     """
     Let the device sum in parts what each iteration of a loop sums into a
@@ -3591,7 +3613,9 @@ def lower_iteration_sums(
     sums the description leaves in any order. It is done for a loop that
     holds, in this order, the first values of the sums, one nest of at least
     two loops that only adds to them (under conditions or not), and whatever
-    uses them. Returns the new text and a record per loop.
+    uses them.
+    ``sources`` are the other sources whose modules the routines may use.
+    Returns the new text and a record per loop.
     """
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
@@ -3602,6 +3626,7 @@ def lower_iteration_sums(
 
     lines, edits = rewrite.lines, rewrite.edits
     records: list[IterationSums] = []
+    resolver = Resolver.read((text, *sources))
     numbers = Numbered(Prefix.ITERATION_SUMS)
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
@@ -3616,7 +3641,7 @@ def lower_iteration_sums(
                 continue
 
             found = _find_iteration_sums(
-                loop, scope, lines, scope.qualified in unordered
+                loop, scope, resolver, lines, scope.qualified in unordered
             )
             if found is None:
                 continue
@@ -4110,7 +4135,9 @@ class _ProcedureReductions:
         execution: Base,
         lines: Sequence[str],
         unordered: bool,
+        resolver: Resolver,
     ) -> None:
+        self.resolver = resolver
         self.scope, self.execution, self.lines, self.unordered = (
             scope,
             execution,
@@ -4162,6 +4189,7 @@ class _ProcedureReductions:
             return nest, _analyse(
                 nest,
                 self.scope,
+                self.resolver,
                 operators,
                 private,
                 self.lines,
@@ -4825,10 +4853,11 @@ def lower_reductions(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ReductionRecord] = [*split]
     kept_values: dict[str, dict[str, _Cell]] = {}
+    resolver = Resolver.read((text, *sources))
     numbers = Numbered(Prefix.REDUCTION)
     for scope, execution in rewrite.list_procedures():
         procedure = _ProcedureReductions(
-            scope, execution, lines, scope.qualified in unordered
+            scope, execution, lines, scope.qualified in unordered, resolver
         )
 
         # A value that only nests use after the nest that accumulates it stays
