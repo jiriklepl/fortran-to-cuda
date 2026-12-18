@@ -1826,19 +1826,19 @@ def _write_scaled_module(
     Write the module `example`, whose routine `step` runs `statements` for
     each element of `a` and declares `declarations`, followed by `scaled`.
     """
-    return dedent(f"""\
-        module example
-        implicit none
-        contains
-        subroutine step(a, n)
-          real(8), intent(inout) :: a(:)
-          integer, intent(in) :: n
-          integer :: i
-        {declarations}  do i = 1, n
-        {statements}  end do
-        end subroutine
-        {scaled}end module
-        """)
+    return f"""\
+module example
+implicit none
+contains
+subroutine step(a, n)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  integer :: i
+{declarations}  do i = 1, n
+{statements}  end do
+end subroutine
+{scaled}end module
+"""
 
 
 # The program that sets `a` to three ones, calls `step` and prints `a`.
@@ -1908,3 +1908,37 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path):
         "24.0",
         "60.0",
     ]
+
+
+# A function with a second entry, which its body reaches without `factor`.
+ENTERED = """\
+function scaled(x, factor) result(r)
+  real(8), intent(in) :: x
+  real(8), intent(in), optional :: factor
+  real(8) :: r
+  if (present(factor)) then
+    r = x * factor
+    return
+  end if
+entry doubled(x) result(r)
+  r = 2 * x
+end function
+"""
+
+
+def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTERED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an ENTRY statement",
+        "an ENTRY statement may stand in no branch",
+    ]
+
+    # A copy would define `doubled` again, and a branch could not hold the
+    # ENTRY statement: gfortran would reject either.
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "2.0",
+            "2.0",
+            "2.0",
+        ]

@@ -2357,6 +2357,17 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
     if execution is None or not _count_returns(execution):
         return None
 
+    # An ENTRY statement may stand in no branch, and the flag would not be set
+    # where a call enters there.
+    if any(kind_of(item) == "Entry_Stmt" for item in walk(execution)):
+        return _Rewrite(
+            [],
+            {
+                "procedure": step.scope.qualified,
+                "reason": "an ENTRY statement may stand in no branch",
+            },
+        )
+
     record: RewriteRecord = {"procedure": step.scope.qualified, "returns": True}
     found = _take_out_return(list(execution.content), step.lines)
     if found is not None and not isinstance(found, str):
