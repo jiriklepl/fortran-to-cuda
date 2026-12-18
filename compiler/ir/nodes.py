@@ -25,9 +25,10 @@ class ScalarType(Enum):
 @dataclass(frozen=True)
 class FileLine:
     """
-    A line of a source file, without the inlined-through chain.
+    A line of a source file, without an inlined-through chain.
 
-    A diagnostic needs a `SourceLocation`, which adds the chain.
+    Reading a routine gives only this, because each call that inlines the
+    routine has a chain of its own. `SourceLocation` adds the chain.
     """
 
     path: str

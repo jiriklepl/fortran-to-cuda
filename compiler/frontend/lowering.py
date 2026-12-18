@@ -873,7 +873,7 @@ class _Lowerer:
         self, node: Base, inlined_through_chain: tuple[str, ...] = ()
     ) -> SourceLocation:
         """
-        Read the location of a syntax node for a diagnostic.
+        Read where a syntax node stands, and add the inlined-through chain.
 
         `inlined_through_chain` holds the calls through which Inlining reached
         the node.
@@ -1641,7 +1641,7 @@ class _Lowerer:
         assumed shape, such as `a(:)`, and its scalar ones must be read-only,
         such as `integer, intent(in) :: n`.
         """
-        # No call leads to an entry, so its chain is empty.
+        # An entry is not inlined, so its chain is empty.
         location = SourceLocation(routine.file_line, ())
 
         if routine.result is not None or routine.parent is not None:
