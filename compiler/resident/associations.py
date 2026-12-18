@@ -35,10 +35,9 @@ makes it an array (see ``_Scopes``) and each of its subscripts is a scalar
 that the scopes show (see ``_Scopes.is_scalar``): an array ``idx`` makes
 ``a(idx)`` a section. Any other name may be a function, which each use of
 the associate name would call again, and so may the name of an intrinsic
-function where a scope names it. A
-construct with another selector (a section, an expression, a name that may
-be a function) stays as it is, and evaluates its selector once, where it
-begins. The routines that the selected ones call get the same rewrite of
+function where a scope names it. A construct with another selector (a
+section, an expression, a name that may be a function) stays as it is, and
+evaluates its selector once, where it begins. The routines that the selected ones call get the same rewrite of
 every construct, in a loop or not (``write_out_association``, see
 ``compiler.resident.helpers``).
 
@@ -462,7 +461,7 @@ def _find_reason_to_keep(
         if _may_call_function(selector, construct, scopes):
             return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
 
-        if not _is_variable(selector, construct, scopes):
+        if not scopes.is_variable(selector, construct):
             return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
 
         subscripted.update(
@@ -484,12 +483,12 @@ def _find_reason_to_keep(
     # for the variables of the loops around the construct.
     counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
-        # The objects of a namelist group are variables of the scope that
-        # declares the group, which no associate name stands for.
         groups = _collect_read_groups(statement, scopes)
         if groups.unknown:
             return f"the construct reads the namelist group {', '.join(groups.unknown)}, whose objects the sources do not show"
 
+        # The objects of a namelist group are variables of the scope that
+        # declares the group, which no associate name stands for.
         changed = (
             groups.objects
             | {
@@ -715,33 +714,6 @@ def _read_counted_name(control: Base) -> str:
     return str(control.items[0]).lower()
 
 
-def _is_variable(selector: Base, construct: Base, scopes: _Scopes) -> bool:
-    """
-    Tell whether a selector of ``construct`` is a name, an element, or a path
-    of components through elements: each part but the last selects a scalar,
-    and each subscript is a scalar (see ``_Scopes.selects_scalar``).
-
-    So ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
-    ``a(1:n)``, ``a(idx)`` for an array ``idx``, ``points%x`` for an array
-    ``points``, and ``a + 1`` are none.
-    """
-    kind = kind_of(selector)
-    if kind == "Name":
-        return True
-    if kind not in {"Part_Ref", "Data_Ref"} or read_path(selector) is None:
-        return False
-
-    parts = list_path_parts(selector)
-    last = parts[-1]
-    return scopes.selects_scalar(selector, construct, len(parts) - 1) and (
-        kind_of(last) != "Part_Ref"
-        or all(
-            scopes.is_scalar(subscript, construct)
-            for subscript in list_subscripts(last)
-        )
-    )
-
-
 def _may_call_function(
     selector: Base, construct: Base, scopes: _Scopes
 ) -> bool:
@@ -821,6 +793,45 @@ class _Scopes:
             selected is not None and selected.is_array
         )
 
+    def is_variable(self, selector: Base, construct: Base) -> bool:
+        """
+        Tell whether a selector of ``construct`` is a variable whose
+        subscripts are scalars.
+
+        It is a name, an element, or a path of components through elements:
+        each part but the last selects a scalar (see ``selects_scalar``). So
+        ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
+        ``a(1:n)``, ``a(idx)`` for an array ``idx``, ``points%x`` for an array
+        ``points``, and ``a + 1`` are none.
+        """
+        kind = kind_of(selector)
+        if kind == "Name":
+            return True
+
+        path = read_path(selector)
+        if kind not in {"Part_Ref", "Data_Ref"} or path is None:
+            return False
+
+        parts = list_path_parts(selector)
+        last = parts[-1]
+        return self.selects_scalar(selector, construct, len(parts) - 1) and (
+            kind_of(last) != "Part_Ref"
+            or self.is_element(path, list_subscripts(last), construct)
+        )
+
+    def is_element(
+        self, path: Sequence[str], subscripts: Sequence[Base], at: Base
+    ) -> bool:
+        """
+        Tell whether what a path of names at ``at`` selects, with
+        ``subscripts``, is an element: an array at scalar subscripts.
+
+        The path is that of ``is_array``.
+        """
+        return self.is_array(path, at) and all(
+            self.is_scalar(subscript, at) for subscript in subscripts
+        )
+
     def is_scalar(self, expression: Base, at: Base) -> bool:
         """
         Tell whether an expression is a scalar, its names looked up from the
@@ -856,14 +867,13 @@ class _Scopes:
         scalar subscripts is a scalar, or a routine, which
         ``_calls_function`` tells.
         Of the intrinsic functions, those of ``_INQUIRIES``, ``_REDUCTIONS``,
-        ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as they tell.
+        ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as their
+        comments say.
         """
         name = read_reference_name(reference)
         arguments = list_actual_arguments(reference)
         if self.find(name, at) is not None:
-            return self.is_array([name], at) and all(
-                self.is_scalar(subscript, at) for subscript in arguments
-            )
+            return self.is_element([name], arguments, at)
 
         keywords = [read_keyword_argument(argument) for argument in arguments]
         if name in _INQUIRIES:
@@ -881,12 +891,14 @@ class _Scopes:
         )
 
     def selects_scalar(
-        self, reference: Base, at: Base, parts: int | None = None
+        self, reference: Base, at: Base, leading: int | None = None
     ) -> bool:
         """
-        Tell whether what a name, an element or a path of components at
-        ``at`` selects is a scalar; given ``parts``, what its first ``parts``
-        parts select: ``points(j)`` of ``points(j)%x`` for 1.
+        Tell whether a name, an element or a path of components at ``at``
+        selects a scalar.
+
+        Given ``leading``, only so many parts from the start count:
+        ``points(j)`` of ``points(j)%x`` for 1.
 
         Each part with subscripts is an element of an array at scalar
         subscripts, and each other part is no array:
@@ -899,12 +911,11 @@ class _Scopes:
         if path is None:
             return False
 
-        for place, part in enumerate(list_path_parts(reference)[:parts]):
+        for place, part in enumerate(list_path_parts(reference)[:leading]):
             selected = self._find_selected(path[: place + 1], at)
             if kind_of(part) == "Part_Ref":
-                if not self.is_array(path[: place + 1], at) or not all(
-                    self.is_scalar(subscript, at)
-                    for subscript in list_subscripts(part)
+                if not self.is_element(
+                    path[: place + 1], list_subscripts(part), at
                 ):
                     return False
             elif isinstance(selected, _Associated):
@@ -1244,7 +1255,7 @@ class _ReadGroups(NamedTuple):
     # The objects of the groups, by the names that the routine sees them by.
     objects: frozenset[str]
 
-    # The groups whose objects the sources do not show, in order.
+    # The groups whose objects the sources do not show, sorted.
     unknown: list[str]
 
 

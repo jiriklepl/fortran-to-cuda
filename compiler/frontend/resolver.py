@@ -902,8 +902,10 @@ class Resolver:
 
     def list_namelist_objects(self, found: Declared) -> frozenset[str] | None:
         """
-        List the objects of the namelist group that a scope names, as that
-        scope names them: ``k`` and ``x`` after ``namelist /settings/ k, x``.
+        List the objects of the namelist group that a scope names.
+
+        They are named as that scope names them: ``k`` and ``x`` after
+        ``namelist /settings/ k, x``.
 
         Returns None where the scope gives the name no namelist group.
         """
