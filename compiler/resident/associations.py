@@ -275,7 +275,7 @@ def expand_associations(
                     {
                         "procedure": routine.qualified,
                         "line": line,
-                        "names": _list_associate_names(construct),
+                        "names": list_associate_names(construct),
                     }
                 )
                 break
@@ -402,7 +402,7 @@ def _pair_associations(opening: Base) -> list[tuple[Base, Base]]:
     ]
 
 
-def _list_associate_names(construct: Base) -> list[str]:
+def list_associate_names(construct: Base) -> list[str]:
     """
     List the lower-case associate names of a construct: ``p`` and ``w`` for
     ``associate(p => points(j), w => a(j))``.
@@ -521,7 +521,7 @@ def _find_reason_to_keep(
 
         # Only the names of an inner ASSOCIATE construct stay where the outer
         # ones are written out (see ``_map_inner_names``).
-        reused = inner.names & set(_list_associate_names(construct))
+        reused = inner.names & set(list_associate_names(construct))
         if reused and kind_of(inner.node) != "Associate_Construct":
             return f"an inner scope hides {', '.join(sorted(reused))}"
 
@@ -610,7 +610,7 @@ def _list_inner_scopes(
     names and the names its selectors read are listed.
     """
     asked = {
-        *_list_associate_names(construct),
+        *list_associate_names(construct),
         *(
             name
             for _name, selector in _list_associations(construct)
@@ -621,7 +621,7 @@ def _list_inner_scopes(
         kind = kind_of(node)
         if kind in _OPENINGS:
             yield _InnerScope(
-                node, set(_list_associate_names(node)), _list_body(node)
+                node, set(list_associate_names(node)), _list_body(node)
             )
         elif kind == "Block_Construct":
             yield _InnerScope(
@@ -1278,7 +1278,7 @@ def _map_inner_names(construct: Base) -> dict[int, set[str]]:
     names: dict[int, set[str]] = {}
     for inner in walk(_list_body(construct), Associate_Construct):
         first, last = _read_body_span(inner)
-        hiding = _list_associate_names(inner)
+        hiding = list_associate_names(inner)
         for line in range(first, last + 1):
             names.setdefault(line, set()).update(hiding)
     return names
