@@ -29,14 +29,14 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_argument_list,
+    get_item_span,
+    get_left_operand,
+    get_pointer_target,
     kind_of,
     list_children,
     parse_alone,
     parse_fortran,
-    read_argument_list,
-    read_item_span,
-    read_left_operand,
-    read_pointer_target,
     unwrap_substring,
     walk_ancestors,
 )
@@ -225,7 +225,7 @@ class Conditions(Decider):
                     + text
                 )
 
-            left = read_left_operand(node)
+            left = get_left_operand(node)
             key = normalize(left)
             if relation == "==":
                 if self.known.setdefault(key, value) != value:
@@ -378,7 +378,7 @@ def _collect_leading_lines(
         if getattr(item, "item", None) is None:
             continue
 
-        text = lines[read_item_span(item)[0] - 1 : read_item_span(item)[1]]
+        text = lines[get_item_span(item)[0] - 1 : get_item_span(item)[1]]
         if all(
             not line.strip() or line.lstrip().startswith("!") for line in text
         ):
@@ -497,7 +497,7 @@ class Folder:
         )
         opening, ending = node.content[position], node.content[-1]
         output = _collect_leading_lines(node.content[:position], self.lines)
-        output += self._write_unwritten_lines(*read_item_span(opening))
+        output += self._write_unwritten_lines(*get_item_span(opening))
         for item in node.content[position + 1 : -1]:
             if kind_of(item) == "Comment":
                 continue
@@ -508,7 +508,7 @@ class Folder:
             output += self.fold([item])
 
         return output + self._write_unwritten_lines(
-            self.covered + 1, read_item_span(ending)[1]
+            self.covered + 1, get_item_span(ending)[1]
         )
 
     def _fold_if_construct(
@@ -571,11 +571,11 @@ class Folder:
                 break
 
         if kept and kept[0].value:
-            self.covered = max(self.covered, read_item_span(kept[0].header)[1])
+            self.covered = max(self.covered, get_item_span(kept[0].header)[1])
             output += self.fold(kept[0].body)
         elif kept:
             for position, branch in enumerate(kept):
-                start, stop = read_item_span(branch.header)
+                start, stop = get_item_span(branch.header)
                 text = list(self.lines[start - 1 : stop])
                 if branch.value:
                     text = [read_indent(text[0]) + "else\n"]
@@ -591,7 +591,7 @@ class Folder:
                 self.covered = max(self.covered, stop)
                 output += self.fold(branch.body)
 
-            end = read_item_span(node.content[-1])
+            end = get_item_span(node.content[-1])
             output += self.lines[end[0] - 1 : end[1]]
 
         # The construct's lines are written or folded away, the comment after
@@ -666,7 +666,7 @@ def _collect_tested_paths(node: Base) -> list[list[str]]:
             sub
             for part in list_path_parts(node)
             if kind_of(part) == "Part_Ref"
-            and (subscripts := read_argument_list(part)) is not None
+            and (subscripts := get_argument_list(part)) is not None
             for sub in _collect_tested_paths(subscripts)
         ]
         return ([path] if path is not None else []) + nested
@@ -724,7 +724,7 @@ def _list_targeted_names(statement: Base) -> set[str]:
     """
     targeted: set[str] = set()
     for item in walk(statement, Fortran2003.Pointer_Assignment_Stmt):
-        target = unwrap_substring(read_pointer_target(item))
+        target = unwrap_substring(get_pointer_target(item))
         first = list_path_parts(target)[0]
         path = read_path(unwrap_substring(first))
         if path is not None:

@@ -30,10 +30,14 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_part,
+    get_intrinsic_type_spec,
     kind_of,
+    list_attributes,
     list_children,
+    list_declared_names,
+    list_type_parameters,
     parse_alone,
-    read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer
@@ -156,24 +160,16 @@ def register_types(scope: Scope, spec: Base | None) -> None:
         if kind_of(node) != "Derived_Type_Def":
             continue
 
-        header = next(
-            (
-                item
-                for item in list_children(node)
-                if kind_of(item) == "Derived_Type_Stmt"
-            ),
-            None,
-        )
+        header = find_part(node, "Derived_Type_Stmt")
         if header is None:
             continue
 
-        attributes, name, parameters = header.items
-        name = str(name).lower()
-        flags = tuple(str(item).lower() for item in list_children(attributes))
+        (name,) = list_declared_names(header)
+        flags = tuple(item.lower() for item in list_attributes(header))
 
         reason = (
             "parameterized derived types require a complete field-layout proof"
-            if parameters is not None
+            if list_type_parameters(header)
             else None
         )
         extended = next(
@@ -545,7 +541,7 @@ def _read_field_type(
             )
 
         try:
-            base, width = read_intrinsic_type_spec(
+            base, width = get_intrinsic_type_spec(
                 dtype,
                 defining.kinds,
                 SourceLocation(FileLine(str(scope.path)), ()),

@@ -492,33 +492,33 @@ def require_part(node: Base, name: str) -> Base:
     return part
 
 
-def read_assignment_target(statement: Base) -> Base:
+def get_assignment_target(statement: Base) -> Base:
     """Read what an assignment statement assigns: ``a(i)`` in ``a(i) = b``."""
     return statement.items[0]
 
 
-def read_assignment_value(statement: Base) -> Base:
+def get_assignment_value(statement: Base) -> Base:
     """
     Read the expression an assignment statement assigns: ``b`` in ``a = b``.
     """
     return statement.items[2]
 
 
-def read_pointer_target(statement: Base) -> Base:
+def get_pointer_target(statement: Base) -> Base:
     """
     Read the target of a pointer assignment statement: ``b`` in ``p => b``.
     """
     return statement.items[2]
 
 
-def read_allocation_object(allocation: Base) -> Base:
+def get_allocation_object(allocation: Base) -> Base:
     """
     Read the object of an Allocation node: ``work`` in ``allocate(work(2))``.
     """
     return allocation.items[0]
 
 
-def read_counted_variable(control: Base) -> Base:
+def get_counted_variable(control: Base) -> Base:
     """
     Read the loop variable of an implied-DO control or FORALL triplet:
     ``i`` in ``i = 1, n`` or ``i = 1:n``.
@@ -545,14 +545,14 @@ def unwrap_parentheses(node: Base) -> Base:
     return node
 
 
-def read_left_operand(expression: Base) -> Base:
+def get_left_operand(expression: Base) -> Base:
     """
     Read the left operand of a binary expression: ``a`` in ``a == b``.
     """
     return expression.items[0]
 
 
-def read_call_receiver(designator: Base) -> Base | None:
+def get_call_receiver(designator: Base) -> Base | None:
     """
     Read the passed-object receiver of a type-bound or procedure-pointer call
     designator: ``obj`` for ``obj%mutate``, ``objs(1)`` for ``objs(1)%mutate``.
@@ -567,7 +567,7 @@ def read_call_receiver(designator: Base) -> Base | None:
     return None
 
 
-def read_reference_name(reference: Base) -> str:
+def get_reference_name(reference: Base) -> str:
     """
     Read the lower-case name that a reference with arguments begins with.
 
@@ -576,7 +576,7 @@ def read_reference_name(reference: Base) -> str:
     return str(reference.items[0]).lower()
 
 
-def read_designator(reference: Base) -> Base:
+def get_designator(reference: Base) -> Base:
     """
     Read what a reference with arguments begins with.
 
@@ -594,7 +594,7 @@ def list_reference_parts(reference: Base) -> list[Base]:
     return list(reference.items)
 
 
-def read_argument_list(reference: Base) -> Base | None:
+def get_argument_list(reference: Base) -> Base | None:
     """
     Read the list of actual arguments of a reference with arguments.
 
@@ -617,7 +617,7 @@ def list_actual_arguments(reference: Base) -> list[Base]:
     ``[a, n=3]`` for ``call scale(a, n=3)``; ``[obj%x]`` for ``f(obj%x)``;
     ``[]`` for ``call step``.
     """
-    listed = read_argument_list(reference)
+    listed = get_argument_list(reference)
     if listed is None:
         return []
     if kind_of(listed) in _ARGUMENT_LISTS:
@@ -639,7 +639,7 @@ class Specifier(NamedTuple):
     value: Base
 
 
-def read_specifier(specifier: Base) -> Specifier:
+def get_specifier(specifier: Base) -> Specifier:
     """
     Read a specifier of a statement: ``Specifier("NML", grp)`` for ``nml=grp``.
     """
@@ -662,7 +662,7 @@ class KeywordArgument(NamedTuple):
 KEYWORD_ARGUMENTS = frozenset({"Actual_Arg_Spec", "Component_Spec"})
 
 
-def read_keyword(argument: Base) -> str | None:
+def get_keyword(argument: Base) -> str | None:
     """
     Read the keyword of an actual argument as it is written.
 
@@ -673,24 +673,29 @@ def read_keyword(argument: Base) -> str | None:
     return str(argument.items[0])
 
 
-def read_keyword_argument(argument: Base) -> KeywordArgument | None:
+def get_keyword_argument(argument: Base) -> KeywordArgument | None:
     """
     Read an actual argument given by keyword.
 
     ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
     """
-    keyword = read_keyword(argument)
+    keyword = get_keyword(argument)
     if keyword is None:
         return None
     return KeywordArgument(keyword.lower(), argument.items[1])
 
 
-def read_module_name(module: Base) -> str:
-    """Read the lower-case name of a module: ``flow`` for ``module flow``."""
-    return str(require_part(module, "Module_Stmt").items[1]).lower()
+def get_module_name(module: Base, *, lower: bool = True) -> str:
+    """
+    Read the name of a module: ``flow`` for ``module Flow``.
+
+    Pass ``lower=False`` to keep the case as written.
+    """
+    name = str(require_part(module, "Module_Stmt").items[1])
+    return name.lower() if lower else name
 
 
-def read_access_spec(statement: Base) -> str:
+def get_access_spec(statement: Base) -> str:
     """
     Read what a PUBLIC or PRIVATE statement says: ``public`` or ``private``.
     """
@@ -726,6 +731,15 @@ def list_attributes(statement: Base) -> list[str]:
         else statement.items[1]
     )
     return [str(item) for item in list_children(attributes)]
+
+
+def list_type_parameters(statement: Base) -> list[str]:
+    """
+    List the lower-case type parameter names of a ``Derived_Type_Stmt``.
+
+    ``["k", "n"]`` for ``type :: matrix(k, n)``; ``[]`` without parameters.
+    """
+    return [str(item).lower() for item in list_children(statement.items[2])]
 
 
 def list_declared_names(statement: Base) -> list[str]:
@@ -837,7 +851,7 @@ class EntryNames(NamedTuple):
     result: str | None
 
 
-def read_entry_names(statement: Base) -> EntryNames:
+def get_entry_names(statement: Base) -> EntryNames:
     """Read the names that an ENTRY statement gives (see ``EntryNames``)."""
     name, dummies, suffix = statement.items
     return EntryNames(
@@ -922,7 +936,7 @@ def list_written_in(node: Base) -> Iterator[Base]:
                 yield item
 
 
-def read_generic_name(block: Base) -> str | None:
+def get_generic_name(block: Base) -> str | None:
     """
     Read the lower-case generic name of an interface block.
 
@@ -944,7 +958,7 @@ def list_common_objects(statement: Base) -> list[Base]:
     return [objects for _block, objects in statement.items[0]]
 
 
-def read_array_specs(statement: Base) -> dict[str, Base | None]:
+def get_array_specs(statement: Base) -> dict[str, Base | None]:
     """
     Read the lower-case names that a DIMENSION, ALLOCATABLE, TARGET, POINTER
     or COMMON statement names, each with the array spec it gives, or None.
@@ -973,14 +987,15 @@ def read_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
-def get_routine_name(statement: Base) -> str:
+def get_routine_name(statement: Base, *, lower: bool = True) -> str:
     """
-    Get a routine's lower-case name from its ``Subroutine_Stmt`` or
-    ``Function_Stmt``.
+    Get a routine's name from its ``Subroutine_Stmt`` or ``Function_Stmt``.
 
-    For ``subroutine Scale(arr, val)``: ``scale``.
+    For ``subroutine Scale(arr, val)``: ``scale``, or ``Scale`` with
+    ``lower=False``.
     """
-    return str(statement.items[1]).lower()
+    name = str(statement.items[1])
+    return name.lower() if lower else name
 
 
 def get_header_suffix(statement: Base) -> Base | None:
@@ -1021,7 +1036,39 @@ def has_result_clause(statement: Base) -> bool:
     return get_result_name(statement) != get_routine_name(statement)
 
 
-def read_item_span(node: Base) -> tuple[int, int]:
+class HeaderBinding(NamedTuple):
+    """The BIND clause of a **Header**, such as ``bind(c, name='x')``."""
+
+    # Expression after ``name=``, such as ``'x'`` or ``label``;
+    # None for ``bind(c)`` alone.
+    name: Base | None
+
+
+def get_header_binding(statement: Base) -> HeaderBinding | None:
+    """
+    Get the BIND clause of a ``Subroutine_Stmt`` or ``Function_Stmt``.
+
+    For ``function f(x) bind(c)``: ``HeaderBinding(None)``.
+    For ``function f(x) result(r) bind(c, name='x')``:
+    ``HeaderBinding`` whose ``name`` is the expression ``'x'``.
+    None where the header has no BIND clause.
+    """
+    suffix = get_header_suffix(statement)
+    if suffix is None:
+        return None
+
+    binding = (
+        suffix
+        if kind_of(suffix) == "Language_Binding_Spec"
+        else find_part(suffix, "Language_Binding_Spec")
+    )
+    if binding is None:
+        return None
+
+    return HeaderBinding(binding.items[0])
+
+
+def get_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.
 
@@ -1098,7 +1145,7 @@ def find_index_of(nodes: Sequence[Base], node: Base) -> int:
     raise ValueError(f"The {kind_of(node)} is not among the nodes")
 
 
-def read_intrinsic_type_spec(
+def get_intrinsic_type_spec(
     spec: Base, kinds: KindScope, location: SourceLocation
 ) -> tuple[str, int]:
     """
@@ -1138,7 +1185,7 @@ def find_kind_selector(spec: Base) -> Base | None:
     return selector.items[1]
 
 
-def read_header_prefix(header: Base) -> Base | None:
+def get_header_prefix(header: Base) -> Base | None:
     """
     Read the words that a routine's header has before FUNCTION or SUBROUTINE.
 
@@ -1163,7 +1210,7 @@ def is_declared_pure(routine: Base) -> bool:
 
     prefixes = {
         str(prefix).lower()
-        for prefix in list_children(read_header_prefix(header))
+        for prefix in list_children(get_header_prefix(header))
     }
     return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})
 
@@ -1182,7 +1229,7 @@ _KINDED_LITERALS = frozenset(
 )
 
 
-def read_literal_kind(node: Base) -> str | None:
+def get_literal_kind(node: Base) -> str | None:
     """
     Read the kind that a literal constant gives itself, as written.
 
@@ -1194,7 +1241,7 @@ def read_literal_kind(node: Base) -> str | None:
     return node.items[1]
 
 
-def read_label(statement: Base) -> int | None:
+def get_label(statement: Base) -> int | None:
     """
     Read the label of a statement: ``10`` of ``10 continue``; None for one
     without a label.
@@ -1202,7 +1249,7 @@ def read_label(statement: Base) -> int | None:
     return getattr(getattr(statement, "item", None), "label", None)
 
 
-def read_construct_name(statement: Base) -> str | None:
+def get_construct_name(statement: Base) -> str | None:
     """
     Read the name that a statement gives the construct it opens: ``inner`` of
     ``inner: do j = 1, n``; None for one that gives none.

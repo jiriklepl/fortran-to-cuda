@@ -109,20 +109,20 @@ from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_assignment_target,
+    get_construct_name,
+    get_header_prefix,
+    get_intrinsic_type_spec,
+    get_keyword_argument,
+    get_label,
+    get_literal_kind,
+    get_module_name,
+    get_reference_name,
     get_result_name,
     is_declared_pure,
     is_inside,
     kind_of,
     list_children,
-    read_assignment_target,
-    read_construct_name,
-    read_header_prefix,
-    read_intrinsic_type_spec,
-    read_keyword_argument,
-    read_label,
-    read_literal_kind,
-    read_module_name,
-    read_reference_name,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -347,8 +347,7 @@ _INPUT_OUTPUT_STATEMENTS = frozenset(
 # ``_is_entry_kind``).
 _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
-# The type spec of a derived type, as a declaration or a function's header
-# writes it.
+# The type spec of a derived type, as a declaration writes it.
 _DERIVED_TYPE_SPEC = re.compile(r"(?i)\b(?:type|class)\s*\(")
 
 # The references that a name is a part of without naming an object of its own,
@@ -450,10 +449,10 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if kind_of(item) == "Nonlabel_Do_Stmt"
         and (variable := find_do_variable(item)) is not None
     } | {
-        str(read_assignment_target(item)).lower()
+        str(get_assignment_target(item)).lower()
         for item in walk(nest)
         if kind_of(item) == "Assignment_Stmt"
-        and kind_of(read_assignment_target(item)) == "Name"
+        and kind_of(get_assignment_target(item)) == "Name"
     }
 
     reads: dict[str, _Read] = {}
@@ -481,8 +480,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
 
         # The table, the list and the field are as the module's description
         # asks.
-        table = read_reference_name(element_reference)
-        component = read_reference_name(list_reference)
+        table = get_reference_name(element_reference)
+        component = get_reference_name(list_reference)
         table_declaration = names.find(table)
         list_declaration = names.find_component([table, component])
         field_located = names.locate_component(
@@ -530,7 +529,7 @@ def _check_place(scope: Procedure, nest: Base) -> None:
         )
 
     for item in walk(nest):
-        name = read_label(item) or read_construct_name(item)
+        name = get_label(item) or get_construct_name(item)
         if name:
             raise Unchanged(f"the nest has a label or a construct name: {name}")
 
@@ -569,7 +568,7 @@ def _check_only_reads(
             )
 
         if kind == "Assignment_Stmt":
-            _check_assigned(read_assignment_target(item), reads, names)
+            _check_assigned(get_assignment_target(item), reads, names)
 
         if kind in DEFINED_OPERATIONS:
             raise Unchanged(
@@ -614,7 +613,7 @@ def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
     if kind == "Intrinsic_Function_Reference":
         return (
             names.resolver.find_meaning(
-                scope.list_scopes_at(item), read_reference_name(item)
+                scope.list_scopes_at(item), get_reference_name(item)
             )
             is not None
         )
@@ -627,7 +626,7 @@ def _check_called(
     """
     Raise ``Unchanged`` if a function may change data or read a list.
     """
-    name = read_reference_name(item)
+    name = get_reference_name(item)
     called = find_called(scope, item, name, scopes, names.resolver)
     if called is None or not is_declared_pure(called.node):
         raise Unchanged(
@@ -676,7 +675,7 @@ def _may_read_lists(
                 called = find_called(
                     routine,
                     item,
-                    read_reference_name(item),
+                    get_reference_name(item),
                     scopes,
                     modules.resolver,
                 )
@@ -743,7 +742,7 @@ def _check_kind_names(
     """
     module = read.module or next(
         (
-            read_module_name(host)
+            get_module_name(host)
             for host in scope.hosts
             if kind_of(host) == "Module"
         ),
@@ -793,11 +792,11 @@ def _list_kind_names(selector: Base) -> list[str]:
     its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
     names an argument.
     """
-    literal_kind = read_literal_kind(selector)
+    literal_kind = get_literal_kind(selector)
     if literal_kind is not None:
         return [] if literal_kind.isdigit() else [literal_kind.lower()]
 
-    keyword = read_keyword_argument(selector)
+    keyword = get_keyword_argument(selector)
     if keyword is not None:
         return _list_kind_names(keyword.value)
 
@@ -863,7 +862,7 @@ def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
     # The error is dropped, so the routine's name can stand for its file.
     location = SourceLocation(FileLine(scope.qualified), ())
     try:
-        type_and_kind = read_intrinsic_type_spec(spec, kinds, location)
+        type_and_kind = get_intrinsic_type_spec(spec, kinds, location)
     except CompilationError:
         return True
     return type_and_kind in NUMERIC_TYPES
@@ -969,7 +968,7 @@ def _is_inquired(item: Base) -> bool:
         holder = holder.parent
     return (
         kind_of(holder) == "Intrinsic_Function_Reference"
-        and read_reference_name(holder) in ARRAY_INQUIRIES
+        and get_reference_name(holder) in ARRAY_INQUIRIES
     )
 
 
@@ -979,7 +978,10 @@ def _returns_derived(function: Base) -> bool:
     declaration of its result says.
     """
     header = read_heading(function)
-    if _DERIVED_TYPE_SPEC.search(str(read_header_prefix(header) or "")):
+    if any(
+        kind_of(item) == "Declaration_Type_Spec"
+        for item in list_children(get_header_prefix(header))
+    ):
         return True
 
     declaration = read_declarations(function).get(get_result_name(header))

@@ -114,12 +114,18 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_header_binding,
+    get_item_span,
+    get_result_name,
+    get_routine_name,
+    has_result_clause,
     kind_of,
     list_children,
+    list_dummy_argument_names,
+    list_entity_names,
     parse_alone,
     parse_fortran,
     parse_fortran_once,
-    read_item_span,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -129,8 +135,6 @@ from compiler.resident.editing import (
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
-    find_closing_parenthesis,
-    mask_literals,
     read_code,
     read_comment,
     read_indent,
@@ -181,10 +185,6 @@ from .versions import (
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
-
-# The BIND clause of a **Header**, up to its opening parenthesis: `` bind(``
-# of ``function f(x) bind(c, name='f_c')``.
-_BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
 
 # Each rewrite takes one step per round; a procedure has few of them.
 _ROUNDS = 64
@@ -258,15 +258,7 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
     ``{"b"}``. The names are in lower case.
     """
     heading = read_heading(scope.node)
-
-    # The procedure's name: the names of its dummies are of its class.
-    own_name: Base = heading.items[1]
-
-    dummies = (
-        [str(name).lower() for name in walk(heading.items[2], type(own_name))]
-        if len(heading.items) > 2 and heading.items[2] is not None
-        else []
-    )
+    dummies = list_dummy_argument_names(heading)
     optional = {
         read_entity_name(entity)
         for declaration in list_type_declarations(scope.node)
@@ -274,12 +266,12 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
         for entity in declaration.entities
     }
     optional |= {
-        str(name).lower()
+        name
         for statement in list_children(
             find_part(scope.node, "Specification_Part")
         )
         if kind_of(statement) == "Optional_Stmt"
-        for name in walk(statement, type(own_name))
+        for name in list_entity_names(statement)
     }
     return dummies, optional & set(dummies)
 
@@ -322,7 +314,7 @@ def _copy(
     _first, last = read_line_span(scope.node)
     heading = read_heading(scope.node)
     head_first, head_last = read_line_span(heading)
-    original = str(heading.items[1])
+    original = get_routine_name(heading)
 
     # The header without its comments, which may hold any text.
     text = "".join(
@@ -342,6 +334,18 @@ def _copy(
         for item in match.group(3).replace("&", " ").split(",")
         if item.strip() and item.strip().lower() not in absent
     ]
+
+    suffix = text[match.end() :]
+    if get_header_binding(heading) is not None:
+        # Only rewritten Fortran calls call a **Pruned copy**: the original
+        # keeps its BIND clause and C name for its C callers.
+        suffix = (
+            f" result({get_result_name(heading)})\n"
+            if kind_of(heading) == "Function_Stmt"
+            and has_result_clause(heading)
+            else "\n"
+        )
+
     header = (
         text[: match.start()]
         + match.group(1)
@@ -349,7 +353,7 @@ def _copy(
         + match.group(2)
         + ", ".join(kept)
         + match.group(4)
-        + _drop_binding(text[match.end() :])
+        + suffix
     )
     output = [header if header.endswith("\n") else header + "\n"]
 
@@ -449,27 +453,6 @@ def _copy(
     return output
 
 
-def _drop_binding(suffix: str) -> str:
-    """
-    Write the rest of a **Header**, after its dummy arguments, without its
-    BIND clause: `` result(r)`` for `` result(r) bind(c, name='x')``.
-
-    Only the rewritten Fortran calls call a **Pruned copy**: the original
-    keeps its C name for its C callers, which the copy would share.
-    """
-    masked = mask_literals(suffix)
-    binding = _BINDING.search(masked)
-    if binding is None:
-        return suffix
-
-    closing = find_closing_parenthesis(masked, binding.end() - 1)
-    if closing is None:
-        return suffix
-
-    # The ``&`` of a line that goes on to the clause goes with it.
-    return suffix[: binding.start()].rstrip(" \t\n&") + suffix[closing + 1 :]
-
-
 def _count_returns(node: Base) -> int:
     return sum(1 for item in walk(node) if kind_of(item) == "Return_Stmt")
 
@@ -553,7 +536,7 @@ def _take_out_return(
         final = max(
             [
                 read_line_span(statements[-1])[1],
-                *(read_item_span(item)[1] for item in closing),
+                *(get_item_span(item)[1] for item in closing),
             ]
         )
 
@@ -1201,7 +1184,7 @@ def _write_element_assignments(
         ):
             continue
 
-        first, last = read_item_span(statement)
+        first, last = get_item_span(statement)
         code = [read_code(line) for line in lines[first - 1 : last]]
         if any(";" in line for line in code) or not code[
             0
@@ -1392,7 +1375,7 @@ def _write_left_loop(
             for position, item in enumerate(items):
                 kind = kind_of(item)
                 start, stop = (
-                    read_item_span(item)
+                    get_item_span(item)
                     if kind == "Comment"
                     else read_line_span(item)
                 )
@@ -2030,7 +2013,7 @@ def _replace_element_pointer(
             or len(uses) != len(fields)
             or not all(
                 any(
-                    after < read_item_span(find_statement_of(item))[0] <= stop
+                    after < get_item_span(find_statement_of(item))[0] <= stop
                     for after, stop in spans
                 )
                 for item in fields
@@ -2155,7 +2138,7 @@ def _rewrite_select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
                     cases.append(current)
             elif current is not None and not (
                 kind_of(item) == "Comment"
-                and read_item_span(item)[0] == read_line_span(current[0])[0]
+                and get_item_span(item)[0] == read_line_span(current[0])[0]
             ):
                 current[1].append(item)
 

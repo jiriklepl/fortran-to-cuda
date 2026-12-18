@@ -9,7 +9,7 @@ from enum import Enum, auto
 
 from fparser.two.utils import Base
 
-from compiler.frontend.syntax import read_keyword
+from compiler.frontend.syntax import get_keyword
 
 
 class Misplaced(Enum):
@@ -48,7 +48,7 @@ def find_sole_actual(argument_list: Base | None, keyword: str) -> Base | None:
     if len(actuals) != 1:
         return None
 
-    written = read_keyword(actuals[0])
+    written = get_keyword(actuals[0])
     if written is None:
         return actuals[0]
     return actuals[0].items[1] if written.lower() == keyword else None
@@ -73,7 +73,7 @@ def match_actuals_to_dummies(
     values: dict[str, Base] = {}
     keyword_seen = False
     for position, actual in enumerate(actuals):
-        keyword = read_keyword(actual)
+        keyword = get_keyword(actual)
         if keyword is not None:
             keyword_seen = True
             dummy, value = keyword.lower(), actual.items[1]

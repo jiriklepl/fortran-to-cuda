@@ -4,13 +4,23 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
-from fparser.two.Fortran2003 import Function_Stmt, Function_Subprogram
+from fparser.two.Fortran2003 import (
+    Function_Stmt,
+    Function_Subprogram,
+    Module,
+    Subroutine_Stmt,
+)
 from fparser.two.utils import walk
 
 from compiler.frontend import discover_file, lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    HeaderBinding,
+    get_header_binding,
+    get_module_name,
     get_result_name,
+    get_routine_name,
+    kind_of,
     parse_fortran,
     require_part,
 )
@@ -81,6 +91,113 @@ def test_header_gives_result_name(
     )
     (statement,) = walk(tree, Function_Stmt)
     assert get_result_name(statement) == suffix.result_name
+
+
+class BindingCase(NamedTuple):
+    """Routine suffix, and what `get_header_binding` returns for its header."""
+
+    # Empty for no suffix.
+    suffix: str
+
+    has_binding: bool
+
+    # Expected text of `HeaderBinding.name`, or None without a C name.
+    name_text: str | None = None
+
+    # Expected syntax class of `HeaderBinding.name`, or None without a C name.
+    name_kind: str | None = None
+
+    # Routine keyword: "function" or "subroutine".
+    kind: str = "function"
+
+
+BINDING_CASES = (
+    BindingCase("", False),
+    BindingCase("result(r)", False),
+    BindingCase("", False, kind="subroutine"),
+    BindingCase("bind(c)", True),
+    BindingCase("bind(c)", True, kind="subroutine"),
+    BindingCase("bind(c, name='x')", True, "'x'", "Char_Literal_Constant"),
+    BindingCase('BIND(C,NAME="x")', True, '"x"', "Char_Literal_Constant"),
+    BindingCase("bind(c, name=label)", True, "label", "Name"),
+    BindingCase(
+        "result(r) bind(c, name='x')", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x') result(r)", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x')",
+        True,
+        "'x'",
+        "Char_Literal_Constant",
+        kind="subroutine",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    BINDING_CASES,
+    ids=[f"{case.kind} {case.suffix or 'no suffix'}" for case in BINDING_CASES],
+)
+def test_header_gives_binding(case: BindingCase) -> None:
+    tree = parse_fortran(
+        dedent(f"""\
+            {case.kind} f(i) {case.suffix}
+            end {case.kind}
+            """)
+    )
+    (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
+    binding = get_header_binding(statement)
+    if not case.has_binding:
+        assert binding is None
+        return
+
+    assert isinstance(binding, HeaderBinding)
+    if case.name_text is None:
+        assert binding.name is None
+    else:
+        assert binding.name is not None
+        assert str(binding.name) == case.name_text
+        assert kind_of(binding.name) == case.name_kind
+
+
+def test_header_gives_binding_across_continuation_lines() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            function f(i) &
+                & result(r) &
+                & bind(c, &
+                & name='x')
+            end function
+            """)
+    )
+    (statement,) = walk(tree, Function_Stmt)
+    binding = get_header_binding(statement)
+    assert isinstance(binding, HeaderBinding)
+    assert binding.name is not None
+    assert str(binding.name) == "'x'"
+    assert kind_of(binding.name) == "Char_Literal_Constant"
+
+
+def test_name_getters_keep_written_case_when_asked() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            module FlowStep
+            contains
+            subroutine ScaleGrid(x)
+                real(8), intent(inout) :: x(:)
+            end subroutine
+            end module
+            """)
+    )
+    (module,) = walk(tree, Module)
+    (statement,) = walk(tree, Subroutine_Stmt)
+    assert get_module_name(module) == "flowstep"
+    assert get_module_name(module, lower=False) == "FlowStep"
+    assert get_routine_name(statement) == "scalegrid"
+    assert get_routine_name(statement, lower=False) == "ScaleGrid"
 
 
 def write_called_function(tmp_path: Path, suffix: FunctionSuffix) -> Path:

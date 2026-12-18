@@ -99,19 +99,19 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_allocation_object,
+    get_assignment_target,
+    get_call_receiver,
+    get_counted_variable,
+    get_designator,
+    get_keyword_argument,
+    get_reference_name,
+    get_specifier,
     is_inside,
     kind_of,
     list_actual_arguments,
     list_children,
     parse_fortran,
-    read_allocation_object,
-    read_assignment_target,
-    read_call_receiver,
-    read_counted_variable,
-    read_designator,
-    read_keyword_argument,
-    read_reference_name,
-    read_specifier,
     require_part,
     unwrap_parentheses,
     unwrap_substring,
@@ -596,7 +596,7 @@ def _may_repoint(construct: Base, scopes: Scopes) -> bool:
         isinstance(node, _REASSOCIATING)
         or (
             isinstance(node, Assignment_Stmt)
-            and scopes.may_hold_pointer(read_assignment_target(node), node)
+            and scopes.may_hold_pointer(get_assignment_target(node), node)
         )
         for node in walk(_list_body(construct))
     )
@@ -734,7 +734,7 @@ def _read_counted_name(control: Base) -> str:
     It is ``m`` for the index ``m = 1:n`` of a DO CONCURRENT or a FORALL, and
     for the control ``m = 1, n`` of an implied DO.
     """
-    return str(read_counted_variable(control)).lower()
+    return str(get_counted_variable(control)).lower()
 
 
 def _may_call_function(selector: Base, construct: Base, scopes: Scopes) -> bool:
@@ -766,7 +766,7 @@ def calls_function(node: Base, at: Base, scopes: Scopes) -> bool:
     # alone.
     # A scope that names it makes it a routine of its own, or an array.
     if kind == "Intrinsic_Function_Reference":
-        found = scopes.find(read_reference_name(node), at)
+        found = scopes.find(get_reference_name(node), at)
         return isinstance(found, Named) and not found.is_array
 
     # The parts of a path of components are looked at with the path.
@@ -891,12 +891,12 @@ class Scopes:
         ``_BOUNDS`` and ``_ELEMENTAL_INTRINSICS`` give a scalar as their
         comments say.
         """
-        name = read_reference_name(reference)
+        name = get_reference_name(reference)
         arguments = list_actual_arguments(reference)
         if self.find(name, at) is not None:
             return self.is_element([name], arguments, at)
 
-        keywords = [read_keyword_argument(argument) for argument in arguments]
+        keywords = [get_keyword_argument(argument) for argument in arguments]
         if name in _INQUIRIES:
             return True
         if name in _REDUCTIONS:
@@ -1294,7 +1294,7 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
     """
     kind = kind_of(node)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-        return [read_assignment_target(node)]
+        return [get_assignment_target(node)]
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
         # The variable of a loop that counts, and its bounds: no name for a loop
         # without control or a DO WHILE.
@@ -1304,10 +1304,10 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
         )
         return [counted[0]] if counted else []
     if kind == "Io_Implied_Do_Control":
-        return [read_counted_variable(node)]
+        return [get_counted_variable(node)]
     if kind in _OBJECTS:
         return [
-            read_allocation_object(item)
+            get_allocation_object(item)
             if kind_of(item) == "Allocation"
             else item
             for item in list_children(require_part(node, _OBJECTS[kind]))
@@ -1322,7 +1322,7 @@ def _collect_changed_nodes(node: Base) -> list[Base] | None:
         assigned = _find_assigned_unit(node)
         return [assigned] if assigned is not None else []
     if isinstance(node, _SPECIFIERS):
-        keyword, value = read_specifier(node)
+        keyword, value = get_specifier(node)
         assigns = keyword in _ASSIGNING or (
             kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
         )
@@ -1378,7 +1378,7 @@ def _read_namelist_group(statement: Base) -> str | None:
     for place, specifier in enumerate(
         list_children(find_part(statement, "Io_Control_Spec_List"))
     ):
-        keyword, value = read_specifier(specifier)
+        keyword, value = get_specifier(specifier)
         if keyword == "NML" or (
             keyword is None
             and place == 1
@@ -1403,7 +1403,7 @@ def _find_assigned_unit(statement: Base) -> Base | None:
     unit = next(
         value
         for keyword, value in map(
-            read_specifier, list_children(statement.items[0])
+            get_specifier, list_children(statement.items[0])
         )
         if keyword in {None, "UNIT"}
     )
@@ -1494,7 +1494,7 @@ def _collect_passed_references(value: Base) -> list[ChangedReference]:
     if kind == "Intrinsic_Function_Reference":
         found: list[ChangedReference] = []
         for argument in list_actual_arguments(unwrapped):
-            keyword = read_keyword_argument(argument)
+            keyword = get_keyword_argument(argument)
             item = argument if keyword is None else keyword.value
             if isinstance(item, Base):
                 found.extend(_collect_passed_references(item))
@@ -1509,12 +1509,12 @@ def _list_passed_references(call: Base) -> list[ChangedReference]:
     each qualifying actual argument.
     """
     found: list[ChangedReference] = []
-    receiver = read_call_receiver(read_designator(call))
+    receiver = get_call_receiver(get_designator(call))
     if receiver is not None:
         found.extend(_collect_passed_references(receiver))
 
     for argument in list_actual_arguments(call):
-        keyword = read_keyword_argument(argument)
+        keyword = get_keyword_argument(argument)
         value = argument if keyword is None else keyword.value
         if isinstance(value, Base):
             found.extend(_collect_passed_references(value))

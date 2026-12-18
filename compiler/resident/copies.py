@@ -69,11 +69,11 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_item_span,
+    get_label,
     kind_of,
     list_children,
     parse_fortran,
-    read_item_span,
-    read_label,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -256,7 +256,7 @@ def place_copies(
     # A statement with two calls or references that hand copies is written in
     # one branch only: as it stands.
     shared = Counter(
-        read_item_span(find_statement_of(node))[0]
+        get_item_span(find_statement_of(node))[0]
         for nodes in found
         for node in nodes
     )
@@ -290,7 +290,7 @@ def place_copies(
                 lines,
                 scope,
                 names,
-                shared[read_item_span(find_statement_of(node))[0]] == 1,
+                shared[get_item_span(find_statement_of(node))[0]] == 1,
             )
             tested = test or tested
             if edit.first not in written:
@@ -427,7 +427,7 @@ def _rewrite_statement(
 
     # A function's reference: the statement once with pointers, once after the
     # end of the stay.
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     if shares_lines(lines[first - 1 : last]):
         raise ValueError(
             "A call that is tested for contiguity shares its lines: "
@@ -510,9 +510,9 @@ def _move_label(
     that ends a DO loop cannot go, since the statements put in would stand
     outside the loop's last one: ValueError.
     """
-    first, _last = read_item_span(statement)
+    first, _last = get_item_span(statement)
     line = lines[first - 1]
-    label = read_label(statement)
+    label = get_label(statement)
     if label is None:
         return [], line
 
@@ -592,7 +592,7 @@ def _rewrite_call(
     lines with another statement.
     """
     statement = find_statement_of(node)
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     if shares_lines(lines[first - 1 : last]):
         what = (
             "is tested for contiguity"
