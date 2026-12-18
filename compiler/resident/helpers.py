@@ -9,7 +9,7 @@ prepared source and only there:
 
 * A call that hands an element of an array of derived type, ``points(i)``,
   where the routine takes an object, calls a version of the routine that
-  takes the element's index (see ``element_versions``).
+  takes the element's index or its fields (see ``element_versions``).
 * A call that leaves out optional arguments gets a copy of the procedure of
   its own, without the absent dummies. ``present`` of each dummy is the
   constant it is at that call, and the branches those constants decide are
@@ -2752,7 +2752,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
     A version goes in the routine's source, which declares it PUBLIC, and
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
-    Nor does a routine of another module of the same source.
+    In the same source only field versions are made across modules. Their
+    edits wait with the caller's so both use the same line numbers.
     A call stays where ``scope`` names the module of the version otherwise
     (see ``_names_outside_use_statements``).
     """
@@ -2782,14 +2783,28 @@ def _make_element_versions_elsewhere[Source: Hashable](
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
         definition = defined[callee.qualified]
-        reason = _find_reason_for_no_version(definition, source, selected)
-        if reason is not None:
-            raise Unchanged(reason)
+        local_fields = definition.source == source and handed[0].fields
+        if not local_fields or callee.qualified in selected:
+            reason = _find_reason_for_no_version(definition, source, selected)
+            if reason is not None:
+                raise Unchanged(reason)
         if _names_outside_use_statements(scope, definition.module):
             raise Unchanged(
                 f"{scope.qualified} names {definition.module} otherwise, and "
                 "could not use the module of a version"
             )
+
+        if local_fields:
+            versioning = _make_versioning_of(texts, versions, source)
+            version = versioning.ensure_element_version(callee, handed)
+            if versioning.edits:
+                result.edits.extend(versioning.edits)
+                result.edits.append(_declare_public(lines, callee, version))
+                result.changed.append(
+                    _VersionElsewhere(source, f"{definition.module}::{version}")
+                )
+            _add_use(result.used, scope, definition.module, version)
+            return version
 
         # The routine as its source stands now: versions made in this round
         # may have moved its lines.
@@ -2833,21 +2848,20 @@ def _publish_version(text: str, callee: Procedure, version: str) -> str:
         return text
 
     lines = text.splitlines(keepends=True)
+    return "".join(
+        apply_edits(lines, [_declare_public(lines, callee, version)])
+    )
+
+
+def _declare_public(
+    lines: Sequence[str], callee: Procedure, version: str
+) -> Edit:
+    """Declare the version PUBLIC before the module's CONTAINS."""
     first = read_line_span(
         list_children(find_part(callee.hosts[-1], "Module_Subprogram_Part"))[0]
     )[0]
-    return "".join(
-        apply_edits(
-            lines,
-            [
-                Edit.insert_before(
-                    first,
-                    [
-                        f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"
-                    ],
-                )
-            ],
-        )
+    return Edit.insert_before(
+        first, [f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"]
     )
 
 

@@ -3229,3 +3229,66 @@ type(point) :: points(max(n, 1))
     )
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
     assert prepared["selection"]["entries"] == 1
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_the_caller_can_supply_fields_from_its_own_module(tmp_path, separate):
+    geometry = """module geometry
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+end module
+"""
+    walls = """module walls
+use geometry, only: point, weighted
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = (
+        {"geometry.f90": geometry, "walls.f90": walls}
+        if separate
+        else {"both.f90": geometry + walls}
+    )
+    prepared, records = _prepare(tmp_path, texts, "walls::sample")
+    assert prepared["selection"]["entries"] == 1, records
+    rewritten, _records = prepare_helpers_across(texts, ["walls::sample"])
+    main = """program check
+use walls
+implicit none
+allocate(points(2), u(2,2,2), w(2))
+points = [point(1,2,1,3d0), point(2,1,2,4d0)]
+u = 0
+u(1,2,1) = 5
+u(2,1,2) = 7
+call sample()
+print '(2f8.1)', w
+end program
+"""
+    assert (
+        _run_before_and_after(
+            tmp_path,
+            texts.values(),
+            rewritten.values(),
+            main,
+            ["-fcheck=bounds"],
+        )
+        == [["15.0", "28.0"]] * 2
+    )
