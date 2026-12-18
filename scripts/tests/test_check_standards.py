@@ -28,6 +28,7 @@ def inspect(call: Base):
 FORTRAN = """\
 SOURCE = "\\n".join(["subroutine f(a)", "end subroutine f"])
 """
+SUMMARY_HEADER = "rule                          violations  files\n"
 
 
 class Repository:
@@ -45,13 +46,16 @@ class Repository:
             check=True,
         ).stdout
 
-    def write(self, path: str, text: str) -> None:
+    def write(self, path: str, text: str | bytes) -> None:
         """Write `text` to the file at `path` in the repository."""
         file = self.folder / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        if isinstance(text, bytes):
+            file.write_bytes(text)
+        else:
+            file.write_text(text)
 
-    def stage(self, path: str, text: str) -> None:
+    def stage(self, path: str, text: str | bytes) -> None:
         """Write `text` to `path` and stage it."""
         self.write(path, text)
         self.run_git("add", path)
@@ -95,7 +99,8 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repository:
 
 
 @pytest.mark.parametrize(
-    "arguments", [["--bogus"], ["--all", "--bogus"], ["compiler"]]
+    "arguments",
+    [["--bogus"], ["--all", "--bogus"], ["compiler"], ["--su"], ["--al"]],
 )
 def test_invalid_arguments_exit_2(repository: Repository, arguments: list[str]):
     repository.write("compiler/code.py", LONG_COMMENT)
@@ -106,7 +111,7 @@ def test_invalid_arguments_exit_2(repository: Repository, arguments: list[str]):
     assert result.stdout == ""
 
 
-def test_all_reads_working_tree(
+def test_all_reads_working_folder(
     repository: Repository, monkeypatch: pytest.MonkeyPatch
 ):
     repository.stage("compiler/edited.py", "answer = 42\n")
@@ -114,15 +119,21 @@ def test_all_reads_working_tree(
     repository.stage("compiler/tests/old.py", LONG_COMMENT)
     repository.stage(".gitignore", "ignored.py\n")
     base = repository.commit()
+    repository.stage("compiler/fixed.py", LONG_COMMENT)
+    repository.write("compiler/fixed.py", "answer = 42\n")
     repository.write("compiler/edited.py", "answer = 42\n" + LONG_COMMENT)
     (repository.folder / "compiler/deleted.py").unlink()
     repository.write("compiler/new/untracked.py", LONG_COMMENT)
     repository.write("compiler/ignored.py", LONG_COMMENT)
     repository.write("scripts/outside.py", LONG_COMMENT)
+    (repository.folder / "compiler/link.py").symlink_to("../scripts/outside.py")
 
-    # Nothing is staged, so the incremental check finds nothing.
-    assert repository.run_check().returncode == 0
+    # The incremental check reads what is staged, not the working folder.
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == "compiler/fixed.py:1: wrap at 80 columns\n"
 
+    # `--all` ignores the base of the incremental check.
     monkeypatch.setenv("STANDARDS_BASE", base)
     result = repository.run_check("--all")
 
@@ -149,8 +160,7 @@ def test_summary_counts_violations_and_files(
 
     assert result.returncode == 1, result.stderr
     assert result.stdout == (
-        "rule                          violations  files\n"
-        "comment and docstring length           3      2\n"
+        SUMMARY_HEADER + "comment and docstring length           3      2\n"
         "positional fparser reads               1      1\n"
         "Fortran built without dedent           1      1\n"
         "total                                  5      3\n"
@@ -174,8 +184,7 @@ def test_clean_scan_passes(
     assert result.returncode == 0, result.stderr
     if "--summary" in arguments:
         assert result.stdout == (
-            "rule                          violations  files\n"
-            "comment and docstring length           0      0\n"
+            SUMMARY_HEADER + "comment and docstring length           0      0\n"
             "positional fparser reads               0      0\n"
             "Fortran built without dedent           0      0\n"
             "total                                  0      0\n"
@@ -186,7 +195,7 @@ def test_clean_scan_passes(
 
 
 @pytest.mark.parametrize("arguments", FLAGS)
-def test_module_that_does_not_parse_exits_2(
+def test_unparsable_module_exits_2(
     repository: Repository, arguments: list[str]
 ):
     repository.stage("compiler/broken.py", "def f(:\n")
@@ -205,7 +214,7 @@ def test_module_that_does_not_parse_exits_2(
         assert result.stdout == "compiler/long.py:1: wrap at 80 columns\n"
 
 
-def test_previous_text_that_does_not_parse_exits_2(repository: Repository):
+def test_unparsable_previous_text_exits_2(repository: Repository):
     repository.stage("compiler/fixed.py", "def f(:\n")
     repository.commit()
     # The previous text is read only to match findings of the new one.
@@ -251,3 +260,16 @@ def test_check_from_subfolder_reads_whole_repository(
 
     assert result.returncode == 1, result.stderr
     assert result.stdout == "compiler/tests/long.py:1: wrap at 80 columns\n"
+
+
+@pytest.mark.parametrize("arguments", [[], ["--all"]])
+def test_module_not_utf8_exits_2(repository: Repository, arguments: list[str]):
+    repository.stage("compiler/latin.py", "# \xe9\n".encode("latin-1"))
+    repository.stage("compiler/long.py", LONG_COMMENT)
+
+    result = repository.run_check(*arguments)
+
+    assert result.returncode == 2, result.stderr
+    assert "compiler/latin.py" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout == "compiler/long.py:1: wrap at 80 columns\n"

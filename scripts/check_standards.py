@@ -22,6 +22,12 @@ from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
+# The modules checked, as a Git pathspec, whose `*` also matches `/`.
+MODULES = "compiler/*.py"
+
+# The exit status when the check cannot run or cannot read a module.
+FAILURE = 2
+
 # The rules, in the order the summary lists them.
 LENGTH = "comment and docstring length"
 READS = "positional fparser reads"
@@ -41,6 +47,8 @@ class Finding(NamedTuple):
     correction: str
     # The offending line of prose or the expression without line numbers.
     evidence: str
+
+    # One of RULES.
     rule: str
 
     def make_key(self) -> tuple[str, str]:
@@ -276,6 +284,11 @@ def run_git(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True)
 
 
+def read_git(*args: str) -> bytes:
+    """Read a file's bytes from Git, to decode as the working folder's are."""
+    return subprocess.check_output(["git", *args])
+
+
 def list_changes() -> Iterator[tuple[str, str]]:
     """Pair each staged module with its previous blob, following renames."""
     # Git compares the index to HEAD by default, or the empty tree before
@@ -292,7 +305,7 @@ def list_changes() -> Iterator[tuple[str, str]]:
         "--diff-filter=AMR",
         *([base] if base else []),
         "--",
-        "compiler/*.py",
+        MODULES,
     )
     fields = iter(changes.split("\0"))
     for header in fields:
@@ -305,23 +318,26 @@ def list_changes() -> Iterator[tuple[str, str]]:
 
 
 class Module(NamedTuple):
+    """A module to check, as bytes that may not be UTF-8."""
+
     path: str
-    source: str
+    source: bytes
+
     # The text whose findings do not count, empty when all findings count.
-    previous: str
+    previous: bytes
 
 
 def read_staged() -> Iterator[Module]:
     """Read each staged module and its previous text."""
     for path, before in list_changes():
         previous = (
-            run_git("cat-file", "blob", before) if before.strip("0") else ""
+            read_git("cat-file", "blob", before) if before.strip("0") else b""
         )
-        yield Module(path, run_git("show", f":{path}"), previous)
+        yield Module(path, read_git("show", f":{path}"), previous)
 
 
-def read_working_tree() -> Iterator[Module]:
-    """Read every module in the working tree that Git does not ignore."""
+def read_working_folder() -> Iterator[Module]:
+    """Read every module in the working folder that Git does not ignore."""
     listed = run_git(
         "ls-files",
         "-z",
@@ -329,24 +345,26 @@ def read_working_tree() -> Iterator[Module]:
         "--others",
         "--exclude-standard",
         "--",
-        "compiler/*.py",
+        MODULES,
     )
     for path in sorted(set(listed.split("\0")) - {""}):
-        # Git still lists a tracked module deleted from the working tree.
-        if os.path.isfile(path):
-            yield Module(path, Path(path).read_text(encoding="utf-8"), "")
+        # Git still lists a tracked module deleted from the working folder.
+        # A link is not a module, as Git stores only its target's path.
+        if os.path.isfile(path) and not os.path.islink(path):
+            yield Module(path, Path(path).read_bytes(), b"")
 
 
 def find_new(module: Module) -> Iterator[Finding]:
     """Report each finding that has no counterpart in the previous text."""
-    current = sorted(check_source(module.source, module.path))
+    current = sorted(check_source(module.source.decode(), module.path))
     if not current:
         return
+
     existing = (
         Counter(
             finding.make_key()
             for finding in check_source(
-                module.previous, f"{module.path} (before the change)"
+                module.previous.decode(), f"{module.path} (before the change)"
             )
         )
         if module.previous
@@ -360,65 +378,39 @@ def find_new(module: Module) -> Iterator[Finding]:
             yield finding
 
 
-def try_find_new(module: Module) -> list[Finding] | SyntaxError:
-    """Report new findings, or the error of a text that does not parse."""
+def try_find_new(module: Module) -> list[Finding] | str:
+    """Report new findings, or why a text cannot be read."""
     try:
         return list(find_new(module))
     except SyntaxError as error:
-        return error
+        return f"{error.filename}:{error.lineno}: cannot parse: {error.msg}"
+    except UnicodeDecodeError as error:
+        return f"{module.path}: not UTF-8: {error.reason}"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--all",
-        action="store_true",
-        help="report every finding in the working tree, not only new ones "
-        "in staged changes",
-    )
-    parser.add_argument(
-        "--summary",
-        action="store_true",
-        help="print the number of violations and files per rule instead of "
-        "each finding",
-    )
-    arguments = parser.parse_args()
-    try:
-        return check(arguments.all, arguments.summary)
-    except (subprocess.CalledProcessError, OSError) as error:
-        print(f"check_standards: {error}", file=sys.stderr)
-        return 2
-    except Exception:
-        # A bug in the checker: show where it failed.
-        traceback.print_exc()
-        return 2
-
-
-def check(everything: bool, summary: bool) -> int:
+def check(*, whole_folder: bool, summary: bool) -> int:
     """Report findings and return the exit status."""
     # Git and the settings read paths from the top of the repository.
     os.chdir(run_git("rev-parse", "--show-toplevel").strip())
+
+    modules = list(read_working_folder() if whole_folder else read_staged())
+
+    # Threads overlap the Ruff process each module starts.
+    with ThreadPoolExecutor() as pool:
+        outcomes = list(pool.map(try_find_new, modules))
 
     violations = Counter[str]()
     affected = {rule: set[str]() for rule in RULES}
     scanned = 0
     failed = False
-    modules = list(read_working_tree() if everything else read_staged())
-    # Threads overlap the Ruff process each module starts.
-    with ThreadPoolExecutor() as pool:
-        results = list(pool.map(try_find_new, modules))
-    for module, findings in zip(modules, results, strict=True):
-        if isinstance(findings, SyntaxError):
-            print(
-                f"{findings.filename}:{findings.lineno}: cannot parse: "
-                f"{findings.msg}",
-                file=sys.stderr,
-            )
+    for module, outcome in zip(modules, outcomes, strict=True):
+        if isinstance(outcome, str):
+            print(outcome, file=sys.stderr)
             failed = True
             continue
 
         scanned += 1
-        for finding in findings:
+        for finding in outcome:
             violations[finding.rule] += 1
             affected[finding.rule].add(module.path)
             if not summary:
@@ -427,7 +419,7 @@ def check(everything: bool, summary: bool) -> int:
     if summary:
         print_summary(violations, affected, scanned)
     if failed:
-        return 2
+        return FAILURE
     return 1 if violations else 0
 
 
@@ -442,6 +434,34 @@ def print_summary(
     total = len(set[str]().union(*affected.values()))
     print(f"{'total':{width}}  {violations.total():10}  {total:5}")
     print(f"files scanned: {scanned}")
+
+
+def main() -> int:
+    """Run the check with the command line's flags."""
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="report every finding in the working folder, not only new ones "
+        "in staged changes",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="print the number of violations and files per rule instead of "
+        "each finding",
+    )
+    arguments = parser.parse_args()
+
+    try:
+        return check(whole_folder=arguments.all, summary=arguments.summary)
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f"check_standards: {error}", file=sys.stderr)
+        return FAILURE
+    except Exception:
+        # A bug in the checker: show where it failed.
+        traceback.print_exc()
+        return FAILURE
 
 
 if __name__ == "__main__":
