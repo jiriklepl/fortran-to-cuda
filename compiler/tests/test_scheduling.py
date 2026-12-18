@@ -36,6 +36,7 @@ from compiler.ir import (
     Symbol,
 )
 from compiler.scheduling import schedule_plan
+from compiler.tests.ir_support import narrow
 
 LOCATION = SourceLocation(FileLine("schedules.f90", 8), ())
 
@@ -162,9 +163,8 @@ def test_writes_have_twice_the_locality_weight_of_reads() -> None:
     _, plan = _build_example()
     region = plan.regions[0]
     assignment = region.assignments[0]
-    transposed = ArrayAccess(
-        assignment.target.symbol, tuple(reversed(assignment.target.indices))
-    )
+    target = narrow(assignment.target, ArrayAccess)
+    transposed = ArrayAccess(target.symbol, tuple(reversed(target.indices)))
     assignment = replace(assignment, value=transposed)
     region = replace(
         region, assignments=(assignment,), body=Block((assignment,))
@@ -182,7 +182,7 @@ def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
     _, plan = _build_example()
     region = plan.regions[0]
     assignment = region.assignments[0]
-    i, j = assignment.target.indices
+    i, j = narrow(assignment.target, ArrayAccess).indices
     indirect = replace(assignment.target, indices=(Binary("*", i, i), j))
     assignment = replace(assignment, target=indirect)
     region = replace(
