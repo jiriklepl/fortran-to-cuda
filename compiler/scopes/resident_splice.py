@@ -998,11 +998,9 @@ def _write_distinct_block(
     Write the check of the arrays that the entry writes or reads through
     index values, made again only where what it read may have changed.
 
-    The answer holds until the runtime accepts a write to a bound index array,
-    by host code, by another entry, queued or launched, or through its device
-    access: the write version of the arrays tells. With none bound, any host
-    access may have been such a write. ``by_resource`` holds the handles of
-    the bound arrays.
+    The answer holds while the **Write version** of the bound index arrays
+    stays. With none bound, any host access may have been a write to them.
+    ``by_resource`` holds the handles of the bound arrays.
     """
     if not checks:
         return _DistinctBlock([], [])

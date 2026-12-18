@@ -178,17 +178,16 @@ def list_indirect_writes(
       they write or read it through reads: an index array, or an array or a
       field that the condition or a DO statement of the check reads. The check
       runs before the nests, so it would certify the index values from before
-      them (see ``_may_change``). A write by another entry, by host code or
-      through the runtime's device access the check notices: its answer is
-      kept on the write versions of the arrays it reads;
+      them (see ``_may_change``). Writes elsewhere move the **Write version**
+      of what the check reads, and the check is made again;
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
       reaches it (see ``_find_reach``);
     - the nests read it through index values, and the check reads an array
-      or a field that a pointer may be associated with: host code that
-      changes it through the pointer makes no host access.
+      or a field that the entry binds and that a pointer may be associated
+      with.
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
@@ -528,11 +527,16 @@ def list_indirect_writes(
 
         refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
-    # The entry has one check, whose answer it keeps for all its arrays. Host
-    # code that changes index values through a pointer makes no host access,
-    # so no write version moves: the arrays with reads keep requirements only
-    # where no array or field that the check reads, and that the entry binds,
-    # may be what a pointer is associated with (see ``_Storage.pointed``).
+    # Host code that changes an index array through a pointer makes no host
+    # access, so no write version moves and the entry keeps the answer of its
+    # one check.
+    # A read that the kept answer lets the device make may then race a write
+    # of another iteration, and give other values than the native program.
+    # So the arrays with reads keep requirements only where no array or field
+    # that any check of the entry reads, and that the entry binds, may be what
+    # a pointer is associated with (see ``_Storage.pointed``).
+    # The checks of written tuples are not refused for it: a host write through
+    # a pointer to what they read leaves their answer kept too.
     kept = [
         requirement
         for root in sorted(found)
