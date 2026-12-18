@@ -1,4 +1,4 @@
-from typing import IO
+from typing import IO, Self
 
 class Line:
     """A statement's source line: the text, its 1-based line span, and its label."""
@@ -8,13 +8,20 @@ class Line:
     label: int | None
     name: str | None
 
+class CppDirective(Line):
+    """A line of the C preprocessor: ``#ifdef DEBUG``."""
+
 class Comment:
     """A comment line or block."""
 
     comment: str
     span: tuple[int, int]
 
-class FortranReaderBase: ...
+class FortranReaderBase:
+    """Reads the statements and comments of a text, one at a time."""
+
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Line | Comment: ...
 
 class FortranFileReader(FortranReaderBase):
     def __init__(

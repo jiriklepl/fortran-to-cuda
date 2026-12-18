@@ -18,6 +18,7 @@ from compiler.frontend.component_bindings import (
     find_component_access,
 )
 from compiler.frontend.lowering import SCALARIZED_ELEMENTS
+from compiler.frontend.resolver import list_listed_names, list_whole_uses
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -121,9 +122,13 @@ def resolve_resource_binding(
     # The modules that the scopes use whole, and those that these use whole in
     # turn.
     modules = compute_closure(
-        [module for scope in scopes for module in scope.wildcards],
+        [
+            module
+            for scope in scopes
+            for module in list_whole_uses(scope.imports)
+        ],
         lambda module: (
-            analysis.modules[module].wildcards
+            list_whole_uses(analysis.modules[module].imports)
             if module in analysis.modules
             else ()
         ),
@@ -138,7 +143,7 @@ def resolve_resource_binding(
         ),
     ):
         candidates.update(scope.bindings)
-        candidates.update(scope.imports)
+        candidates.update(list_listed_names(scope.imports))
 
     for name in sorted(candidates):
         binding = analysis._find_binding(routine.scope, name)

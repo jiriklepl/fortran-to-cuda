@@ -1,8 +1,14 @@
 #!/bin/sh
 # Stops a push when a test fails.
 #
-# The tests run on the files in the working folder, not on the pushed commits.
-# The hook warns when the two may differ.
+# The tests run on an export of the commit of each pushed ref,
+# not on the working folder.
+# The folder stays free to edit during the run,
+# and uncommitted changes do not count.
+# A ref whose push changes no file that the tests check is not tested.
+
+# The name of the remote, such as `origin`.
+remote=$1
 
 root=$(git rev-parse --show-toplevel) || exit 1
 python="$root/.venv/bin/python"
@@ -14,25 +20,53 @@ cd "$root" || exit 1
 # and with GIT_DIR set their `git commit` would go to this repository instead.
 unset $(git rev-parse --local-env-vars)
 
-head=$(git rev-parse --verify --quiet HEAD)
-sends_commits=false
+# The paths that the tests check.
+tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scripts"
+
+# The memory in MB that one test worker may take.
+# The most a worker took, with the compilers and programs it ran,
+# was 1.3 GB on 2026-12-17.
+worker_memory=1500
+
+commits=
 
 # Git writes one line per pushed ref to standard input.
-while read -r local_ref local_object _remote_ref _remote_object; do
+while read -r local_ref local_object _remote_ref remote_object; do
     # `git push origin --delete branch` sends no code.
     if [ "$local_ref" = "(delete)" ]; then
         continue
     fi
-    sends_commits=true
 
     # An annotated tag is an object of its own; `^{commit}` follows it.
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
-    if [ "$commit" != "$head" ]; then
-        echo "pre-push: warning: you are pushing $local_ref, but the tests run on the checked-out commit." >&2
+
+    # The commit on the remote that the push changes:
+    # the ref's commit there,
+    # or for a new ref, where the pushed commit leaves the remote's main.
+    # It stays empty when this repository does not have that commit,
+    # and without a remote, which is how GitHub's workflow runs the hook.
+    # Git gives a ref that the remote does not have as a row of zeros.
+    base=
+    if [ -n "$remote" ]; then
+        case $remote_object in
+        *[!0]*) base=$(git rev-parse --verify --quiet "$remote_object^{commit}") ;;
+        *) base=$(git merge-base "refs/remotes/$remote/main" "$commit" 2>/dev/null) ;;
+        esac
     fi
+
+    if [ -n "$base" ] && git diff --quiet "$base" "$commit" -- $tested_paths; then
+        echo "pre-push: $local_ref changes none of: $tested_paths; skipping its tests." >&2
+        continue
+    fi
+
+    # A commit that two refs push is tested once.
+    case " $commits " in
+    *" $commit "*) ;;
+    *) commits="$commits $commit" ;;
+    esac
 done
 
-if [ "$sends_commits" = false ]; then
+if [ -z "$commits" ]; then
     exit 0
 fi
 
@@ -41,12 +75,46 @@ if [ ! -x "$python" ]; then
     exit 1
 fi
 
-if [ -n "$(git status --porcelain)" ]; then
-    echo "pre-push: warning: the tests include your uncommitted changes, which are not pushed." >&2
+# `-n auto` starts one test worker per CPU,
+# or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.
+# Without that variable, the hook starts no more workers
+# than the available memory holds, and at least one.
+limit=
+if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
+    available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+    workers=$((available / worker_memory))
+    if [ "$workers" -lt 1 ]; then
+        workers=1
+    fi
+    limit="--maxprocesses=$workers"
+    echo "pre-push: $available MB available hold $workers test workers of $worker_memory MB." >&2
 fi
 
-# `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-if ! "$python" -m pytest -n auto -q -rfE; then
-    echo "pre-push: the tests failed, nothing was pushed." >&2
-    exit 1
-fi
+exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
+trap 'rm -rf "$exports"' EXIT
+
+# A signal, such as Ctrl-C, ends the hook through the EXIT trap,
+# which removes the exports.
+trap 'exit 1' HUP INT TERM
+
+for commit in $commits; do
+    folder="$exports/$commit"
+
+    # A partial export would pass the tests it lacks.
+    if ! { git archive -o "$folder.tar" "$commit" &&
+        mkdir "$folder" &&
+        tar -x -f "$folder.tar" -C "$folder"; }; then
+        echo "pre-push: could not export $commit, nothing was pushed." >&2
+        exit 1
+    fi
+
+    echo "pre-push: testing $commit." >&2
+
+    # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
+    if ! (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE); then
+        echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
+        exit 1
+    fi
+
+    rm -rf "$folder" "$folder.tar"
+done

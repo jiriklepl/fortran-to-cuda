@@ -10,7 +10,12 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.resident.project import (
+    PreparedProject,
+    ResidentProject,
+    Selection,
+    prepare,
+)
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     read_entry_source,
@@ -1312,6 +1317,112 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
         result["selection"]["entries"],
         result["selection"]["rejected"],
     ) == (1, [])
+
+
+# A function named like the intrinsic SCALE, which takes two arguments where
+# this one takes one.
+SCALE = """pure real(8) function scale(x)
+real(8), intent(in) :: x
+scale = 2 * x
+end function
+"""
+
+# A routine that returns early, so that the helpers pass writes it anew and
+# parses it without its module.
+TWICE = """subroutine twice(y)
+real(8), intent(inout) :: y
+if (y < 0) return
+y = scale(y)
+end subroutine
+"""
+
+
+def _write_scaling_module(statement: str, before: str, after: str) -> str:
+    """
+    Write a module whose routine `step` runs `statement` for each element of
+    `a`, with the routines `before` and `after` around `step`.
+    """
+    return f"""module scaling
+implicit none
+contains
+{before}subroutine step(a)
+real(8), intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+  {statement}
+end do
+end subroutine
+{after}end module
+"""
+
+
+def _prepare_scaling_module(text: str, directory: Path) -> PreparedProject:
+    """Prepare the routine `step` of a module as the only selected one."""
+    source = directory / "scaling.f90"
+    source.write_text(text)
+    return prepare(
+        ResidentProject((source,), Selection(("scaling::step",))),
+        directory / "prepared",
+        fortran=require_fortran(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("statement", "before", "after"),
+    [
+        pytest.param("a(i) = scale(a(i))", "", SCALE, id="after"),
+        pytest.param("a(i) = scale(a(i))", SCALE, "", id="before"),
+        pytest.param(
+            "call twice(a(i))", "", SCALE + TWICE, id="through_rewritten_helper"
+        ),
+    ],
+)
+def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
+    statement, before, after, tmp_path
+):
+    text = _write_scaling_module(statement, before, after)
+    result = _prepare_scaling_module(text, tmp_path)
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+    # The entry has the function's statement.
+    assert "= 2 * x" in read_entry_source(result["entries"][0])
+
+
+# A function named like the intrinsic SCALE that takes its two arguments.
+SCALE_TWO = """pure real(8) function scale(x, n)
+real(8), intent(in) :: x
+integer, intent(in) :: n
+scale = n * x
+end function
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "after"),
+    [
+        pytest.param("a(i) = scale(a(i), 2)", SCALE_TWO, id="direct"),
+        pytest.param(
+            "call twice(a(i))",
+            SCALE_TWO + TWICE.replace("scale(y)", "scale(y, 2)"),
+            id="through_rewritten_helper",
+        ),
+    ],
+)
+def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
+    statement, after, tmp_path
+):
+    text = _write_scaling_module(statement, "", after)
+    result = _prepare_scaling_module(text, tmp_path)
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+    # The entry has the function's statement.
+    assert "= n * x" in read_entry_source(result["entries"][0])
 
 
 # A wall law in a module of its own source, and the forces of a list of points

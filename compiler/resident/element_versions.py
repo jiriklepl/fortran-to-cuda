@@ -122,6 +122,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.Fortran2003 import Association, Comment, Name
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -152,7 +153,6 @@ from compiler.resident.names import (
     Names,
     Unchanged,
     list_subscripts,
-    read_imports,
 )
 from compiler.resident.procedures import (
     Declaration,
