@@ -102,6 +102,22 @@ ELEMENTAL = frozenset(
     }
 )
 
+# The fparser classes of the operations that combine their operands element by
+# element: of scalars they give a scalar.
+ELEMENTWISE_OPERATIONS = frozenset(
+    {
+        "Level_2_Expr",
+        "Level_2_Unary_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Parenthesis",
+        "Level_4_Expr",
+        "And_Operand",
+        "Or_Operand",
+        "Equiv_Operand",
+    }
+)
+
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
 

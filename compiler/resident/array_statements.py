@@ -83,24 +83,15 @@ from compiler.resident.procedures import (
 )
 
 from .forms import Form, parse_strict_form
-from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
-from .specialize import Decider
-
-# The fparser classes of the operations that combine their operands element by
-# element.
-_OPERATIONS = frozenset(
-    {
-        "Level_2_Expr",
-        "Level_2_Unary_Expr",
-        "Add_Operand",
-        "Mult_Operand",
-        "Parenthesis",
-        "Level_4_Expr",
-        "And_Operand",
-        "Or_Operand",
-        "Equiv_Operand",
-    }
+from .names import (
+    ELEMENTAL,
+    ELEMENTWISE_OPERATIONS,
+    Modules,
+    Names,
+    Unchanged,
+    list_subscripts,
 )
+from .specialize import Decider
 
 
 class _Section(NamedTuple):
@@ -248,7 +239,7 @@ def _collect_operands(
                 )
 
             _collect_operands(item, names, found, scalar_arrays, spread)
-    elif kind in _OPERATIONS:
+    elif kind in ELEMENTWISE_OPERATIONS:
         for item in node.items:
             if item is not None:
                 _collect_operands(item, names, found, scalar_arrays, spread)
@@ -1319,7 +1310,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
                     if kind_of(item) == "Actual_Arg_Spec"
                     else item
                 )
-        elif kind in _OPERATIONS or kind == "Actual_Arg_Spec":
+        elif kind in ELEMENTWISE_OPERATIONS or kind == "Actual_Arg_Spec":
             for item in node.items:
                 if isinstance(item, Base):
                     visit(item)
