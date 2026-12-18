@@ -228,9 +228,9 @@ class Interface:
     # The name of each helper's copy, by the helper's qualified name.
     helper_names: dict[str, str] = field(default_factory=lambda: {})
 
-    # The lower bounds of a helper's array dummy argument that declares some,
-    # by the ``id`` of the dummy argument's binding.
-    helper_lowers: dict[int, tuple[int, ...]] = field(
+    # Lower bounds by the id of the helper's array dummy binding. A name
+    # stands for a scalar dummy whose value comes from each call.
+    helper_lowers: dict[int, tuple[int | str, ...]] = field(
         default_factory=lambda: {}
     )
 

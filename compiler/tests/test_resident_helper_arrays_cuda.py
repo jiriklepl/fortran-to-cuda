@@ -11,18 +11,32 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
-from compiler.tests.resident_helper_arrays_support import GRADS, MAIN
+from compiler.tests.resident_helper_arrays_support import (
+    GRADS,
+    MAIN,
+    POINTS,
+    POINTS_MAIN,
+)
 
 pytestmark = pytest.mark.cuda
 
 
-def test_a_helper_reads_the_elements_of_the_array_it_is_handed(tmp_path):
+@pytest.mark.parametrize(
+    ("routines", "program", "selected"),
+    [
+        (GRADS, MAIN, "grads::sums"),
+        (POINTS, POINTS_MAIN, "grads::subgridstresses"),
+    ],
+)
+def test_a_helper_reads_the_elements_of_the_array_it_is_handed(
+    tmp_path, routines, program, selected
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "grads.f90", tmp_path / "graded.f90"
-    module.write_text(GRADS)
-    source.write_text(MAIN)
+    module.write_text(routines)
+    source.write_text(program)
     prepared = prepare(
-        ResidentProject((module, source), Selection(("grads::sums",))),
+        ResidentProject((module, source), Selection((selected,))),
         tmp_path / "prepared",
         fortran=fortran,
     )
