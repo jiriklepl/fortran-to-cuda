@@ -1,61 +1,57 @@
 """
-The procedures that selected procedures call, written in a form a loop nest can
-take in.
+The routines that selected routines call, written in a form a loop nest can take
+in.
 
-A loop nest that calls a procedure can only be an entry when the procedure's
+A loop nest that calls a routine can only be an entry when the routine's
 statements can be inlined into it: the same statements, in a form the device
-code is made from. These things in such a procedure are rewritten, in the
-prepared source and only there:
+code is made from. These things in such a routine are rewritten, in the prepared
+source and only there:
 
 * A call that hands an element of an array of derived type, ``points(i)``,
   where the routine takes an object, calls a version of the routine that
   takes the element's index or its fields (see ``element_versions``).
-* A call that leaves out optional arguments gets a copy of the procedure of
-  its own, without the absent dummies. ``present`` of each dummy is the
-  constant it is at that call, and the branches those constants decide are
-  folded away::
+* A call that leaves out optional arguments gets a copy of the routine of its
+  own, without the absent dummies. ``present`` of each dummy is the constant it
+  is at that call, and the branches those constants decide are folded away::
 
       call WMFlatStress(ustar, dist, vel, wall, tan_vel, distance)
 
   calls ``wmflatstress_fort_1``, which has no ``tan_vect`` and in which
   ``if (present(tan_vect)) tan_vect = tan_vect_loc`` is gone. The copy stands
-  right after the procedure. It is made only where nothing names an absent
-  dummy once the branches are folded, and where the copy computes what the
-  routine computes (see ``versions``). It has no BIND clause (see
-  ``_drop_binding``).
+  right after the routine. It is made only where nothing names an absent dummy
+  once the branches are folded, and where the copy computes what the routine
+  computes (see ``versions``). It has no BIND clause (see ``_drop_binding``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
   loops, and what follows is needed in one branch only.
 * A local pointer that the first statements of a loop's body point at the
-  element the loop variable selects, ``p => points(i)``, and that is used
-  only for its fields, is replaced by that element: ``p%ustar`` becomes
-  ``points(i)%ustar``. That is done in the selected procedures as well.
-* A SELECT CASE on a variable, or on a component of one, becomes an IF
-  construct with one condition per CASE and the CASE DEFAULT as its ELSE, in
-  these procedures and in the selected ones.
+  element the loop variable selects, ``p => points(i)``, and that is used only
+  for its fields, is replaced by that element: ``p%ustar`` becomes
+  ``points(i)%ustar``. That is done in the selected routines as well.
+* A SELECT CASE on a variable, or on a component of one, becomes an IF construct
+  with one condition per CASE and the CASE DEFAULT as its ELSE, in these
+  routines and in the selected ones.
 * An ASSOCIATE construct that only names variables (an array, an element, a
-  component, none of which its statements can change the place of) is
-  written out: its statements name the variables themselves (see
-  ``associations.write_out_association``). That is done in the selected procedures as
-  well.
+  component, none of which its statements can change the place of) is written
+  out: its statements name the variables themselves (see
+  ``associations.write_out_association``). That is done in the selected routines
+  as well.
 * A counted loop that an EXIT or a CYCLE leaves becomes one that runs every
-  iteration to its end: ``if (c) cycle`` becomes ``if (.not. (c)) then``
-  around the statements that follow; an EXIT clears a flag that guards the
-  whole body, set before the loop; and one at the end of a branch of an IF
-  construct clears a flag that guards what follows the construct. That is
-  done in the selected procedures as well, where each EXIT or CYCLE stands
-  in the loop's body itself or ends such a branch, and for an EXIT where
-  nothing reads the loop variable after the loop: it is then what the loop
-  counts to.
+  iteration to its end: ``if (c) cycle`` becomes ``if (.not. (c)) then`` around
+  the statements that follow; an EXIT clears a flag that guards the whole body,
+  set before the loop; and one at the end of a branch of an IF construct clears
+  a flag that guards what follows the construct. That is done in the selected
+  routines as well, where each EXIT or CYCLE stands in the loop's body itself or
+  ends such a branch, and for an EXIT where nothing reads the loop variable
+  after the loop: it is then what the loop counts to.
 * An assignment to a whole small array of rank two or more, such as
-  ``g = real(grads, wide)`` for two 3 by 3 matrices, becomes the assignments
-  of its elements. That is
-  done where the procedure itself declares every variable of the statement,
-  the arrays with the same constant bounds, and the right side is made of
-  operators and elemental intrinsic functions: each element then depends on
-  the elements at its own place only. In a selected procedure it is done
-  inside loops; an array assignment outside them becomes a loop nest (see
+  ``g = real(grads, wide)`` for two 3 by 3 matrices, becomes the assignments of
+  its elements. That is done where the routine itself declares every variable of
+  the statement, the arrays with the same constant bounds, and the right side is
+  made of operators and elemental intrinsic functions: each element then depends
+  on the elements at its own place only. In a selected routine it is done inside
+  loops; an array assignment outside them becomes a loop nest (see
   ``array_statements``).
 * A loop without control that counts its iterations up to a cap, such as an
   iteration to convergence that gives up after fifty tries, becomes its body,
@@ -64,9 +60,9 @@ prepared source and only there:
   each EXIT clears the flag and the statements after it are guarded by it.
   The two run the same statements in the same order.
 
-The calls followed are those in the selected procedures and in the procedures
-they call; the selected procedures themselves keep their statements. What
-cannot be rewritten stays as it is, with the reason in its record.
+The calls followed are those in the selected routines and in the routines they
+call; the selected routines themselves keep their statements. What cannot be
+rewritten stays as it is, with the reason in its record.
 
 ``prepare_helpers`` follows the calls inside one source: a name is the
 routine of the caller, of its hosts or of its module.
@@ -186,7 +182,7 @@ from .versions import (
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
 
-# Each rewrite takes one step per round; a procedure has few of them.
+# Each rewrite takes one step per round; a routine has few of them.
 _ROUNDS = 64
 
 # How the numbers are found in a text that the flags and counters of rewritten
@@ -197,7 +193,7 @@ _LOOP_NAMES = re.compile(
 )
 _LEFT_NAMES = re.compile(rf"(?i)\b{Prefix.RETURNED}(\d+)\b")
 
-# How much of the name of a procedure a version of it keeps: a name is no longer
+# How much of the name of a routine a version of it keeps: a name is no longer
 # than 63 characters.
 _BASE_LENGTH = 50
 
@@ -218,7 +214,7 @@ class VersionRecord(TypedDict):
 
 class RewriteRecord(TypedDict):
     """
-    A rewrite of a procedure (``pointer``, ``cases``, ``associate``, ``left``,
+    A rewrite of a routine (``pointer``, ``cases``, ``associate``, ``left``,
     ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none.
     """
 
@@ -251,8 +247,8 @@ class _Literals(Decider):
 
 def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
     """
-    List the dummy arguments of a procedure, in order, and those of them that
-    are OPTIONAL.
+    List the dummy arguments of a routine, in order, and those of them that are
+    OPTIONAL.
 
     For ``subroutine s(a, b)`` with ``real, optional :: b``: ``["a", "b"]`` and
     ``{"b"}``. The names are in lower case.
@@ -296,14 +292,14 @@ def _copy(
     optional: set[str],
 ) -> list[str] | None:
     """
-    Write the text of a procedure as a version without ``absent``, called
+    Write the text of a routine as a version without ``absent``, called
     ``name``.
 
     ``absent`` are the optional dummy arguments that the version leaves out,
-    ``optional`` all the optional ones of the procedure, and ``lines`` the
-    lines of its source. In the version no dummy is OPTIONAL, ``present`` of
-    each optional dummy is the constant it is there, and the branches those
-    constants decide are folded away.
+    ``optional`` all the optional ones of the routine, and ``lines`` the lines
+    of its source. In the version no dummy is OPTIONAL, ``present`` of each
+    optional dummy is the constant it is there, and the branches those constants
+    decide are folded away.
 
     Returns None where that is not exact: the header is not found on its
     lines, or the statements name an absent dummy once the branches are
@@ -486,7 +482,7 @@ def _take_out_return(
 ) -> Edit | str | None:
     """
     Build one edit that takes a RETURN out of a statement list that ends where
-    the procedure does.
+    the routine does.
 
     Returns None where the list has no RETURN, and a string with the reason
     where a RETURN stands where it cannot be taken out.
@@ -547,7 +543,7 @@ def _take_out_return(
         if kind_of(statement) == "If_Construct":
             branches, end = _read_branches(statement)
             if last:
-                # Each branch ends where the procedure does.
+                # Each branch ends where the routine does.
                 for _header, body in branches:
                     edit = _take_out_return(body, lines)
                     if edit is not None:
@@ -1072,8 +1068,8 @@ def _write_element_assignments(
         a(2, 2) = 2 * b(2, 2)
 
     With ``inside_loops`` only an assignment inside a loop is written so.
-    Returns None where the procedure has no such assignment (see the
-    module's description for what it takes).
+    Returns None where the routine has no such assignment (see the module's
+    description for what it takes).
     """
     execution = find_part(scope.node, "Execution_Part")
     if execution is None:
@@ -1129,7 +1125,7 @@ def _write_element_assignments(
             return function in ELEMENTAL and is_elemental(arguments, bounds)
 
         if kind == "Part_Ref":
-            # One element of an array the procedure declares, at scalar
+            # One element of an array the routine declares, at scalar
             # subscripts: a scalar.
             array = declared.get(str(value.items[0]).lower())
             return (
@@ -1498,12 +1494,12 @@ def _find_reached(
     also: Collection[str] = (),
 ) -> tuple[dict[str, Procedure], set[str]]:
     """
-    Find the procedures of a text that its selected procedures reach by calls.
+    Find the routines of a text that its selected routines reach by calls.
 
-    ``also`` are procedures of the text that other sources reach: what they
-    call is reached too. Returns the procedures of the text by qualified
-    name, such as ``walls::flat_visc``, and the qualified names of those
-    reached, the selected ones and those of ``also`` among them.
+    ``also`` are routines of the text that other sources reach: what they call
+    is reached too. Returns the routines of the text by qualified name, such as
+    ``walls::flat_visc``, and the qualified names of those reached, the selected
+    ones and those of ``also`` among them.
     """
     tree = parse_fortran(text)
     scopes = {scope.qualified: scope for scope in list_procedures(tree)}
@@ -1689,9 +1685,9 @@ def _make_optional_versions(
     Make one round of versions for the calls that leave out optional
     arguments.
 
-    The calls are those in the procedures that ``selected`` and ``also``
-    reach (see ``_find_reached``). ``versions`` holds the versions the text
-    has already, and gets the new ones.
+    The calls are those in the routines that ``selected`` and ``also`` reach
+    (see ``_find_reached``). ``versions`` holds the versions the text has
+    already, and gets the new ones.
     ``others`` are the other sources of the project.
     Returns the new text and one record per call.
     """
@@ -1928,11 +1924,11 @@ def _replace_element_pointer(
     The pointer is a local scalar pointer that is used for nothing but its
     fields, and only in loops whose body it opens by such a statement, at the
     top level, pointing at the element the loop variable selects. One loop is
-    rewritten per call. Returns None where the procedure has no such pointer.
+    rewritten per call. Returns None where the routine has no such pointer.
     """
     execution = find_part(scope.node, "Execution_Part")
 
-    # A pointer that leaves the procedure, or that a procedure inside it names,
+    # A pointer that leaves the routine, or that a routine inside it names,
     # points at what it is set to.
     dummies = collect_escaping_names(scope.node) | {
         str(name).lower()
@@ -2081,8 +2077,8 @@ def _is_variable(node: Base) -> bool:
 
 def _rewrite_select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     """
-    Build an edit that writes one SELECT CASE construct of the procedure as an
-    IF construct.
+    Build an edit that writes one SELECT CASE construct of the routine as an IF
+    construct.
 
     The construct
 
@@ -2105,12 +2101,12 @@ def _rewrite_select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
           x = 0
         end if
 
-    Each CASE becomes a condition on the selector, which is evaluated once
-    per condition: that is done where the selector is a variable or a
-    component of one (``points(m)%component``). A CASE DEFAULT becomes the
-    ELSE, wherever it stands, since no two cases share a value. A selector
-    compared with LOGICAL values is left as it is. Returns None where the
-    procedure has no construct that can be written so.
+    Each CASE becomes a condition on the selector, which is evaluated once per
+    condition: that is done where the selector is a variable or a component of
+    one (``points(m)%component``). A CASE DEFAULT becomes the ELSE, wherever it
+    stands, since no two cases share a value. A selector compared with LOGICAL
+    values is left as it is. Returns None where the routine has no construct
+    that can be written so.
     """
     execution = find_part(scope.node, "Execution_Part")
     for construct in walk(execution) if execution is not None else ():
@@ -2236,7 +2232,7 @@ def _move_line(line: int, moves: Iterable[_Move]) -> int:
 
 def _parse_alone(lines: Sequence[str], first: int, last: int) -> Base:
     """
-    Parse the procedure on lines ``first`` to ``last`` on its own, at the same
+    Parse the routine on lines ``first`` to ``last`` on its own, at the same
     line numbers, and return its node.
     """
     tree = parse_fortran_once(
@@ -2253,7 +2249,7 @@ def _parse_alone(lines: Sequence[str], first: int, last: int) -> Base:
 @dataclass
 class _Step:
     """
-    A procedure that is rewritten one step at a time: as it was parsed last, in
+    A routine that is rewritten one step at a time: as it was parsed last, in
     the lines and text of its source.
     """
 
@@ -2261,8 +2257,8 @@ class _Step:
     lines: list[str]
     text: str
 
-    # Whether the procedure is a selected one: it keeps its RETURN statements
-    # and its loops without control.
+    # Whether the routine is a selected one: it keeps its RETURN statements and
+    # its loops without control.
     selected: bool
 
     # What the modules that the routine's names may come from declare.
@@ -2287,8 +2283,8 @@ class _Step:
 
 class _Rewrite(NamedTuple):
     """
-    A step of rewriting a procedure: its edits and its record; no edits where
-    the record says why it has none.
+    A step of rewriting a routine: its edits and its record; no edits where the
+    record says why it has none.
     """
 
     edits: list[Edit]
@@ -2393,8 +2389,8 @@ def _try_elements_rule(step: _Step) -> _Rewrite | None:
 
 def _try_returns_rule(step: _Step) -> _Rewrite | None:
     """
-    Try to take one RETURN out of the procedure, or all of them with a flag
-    that says one was reached.
+    Try to take one RETURN out of the routine, or all of them with a flag that
+    says one was reached.
     """
     execution = step.execution
     if execution is None or not _count_returns(execution):
@@ -2475,12 +2471,12 @@ def _try_capped_rule(step: _Step) -> _Rewrite | None:
 
 
 # The rewrites, in the order they are tried, each with whether a selected
-# procedure gets it too.
-# Each gives a step, or None where the procedure has nothing for it to rewrite.
+# routine gets it too.
+# Each gives a step, or None where the routine has nothing for it to rewrite.
 # A pointer to the element of a list, a SELECT CASE, an ASSOCIATE construct, a
 # counted loop that EXIT or CYCLE leave and the assignment of a small array are
-# rewritten in any procedure; the RETURN statements and the loops without
-# control only in those the selected ones call.
+# rewritten in any routine; the RETURN statements and the loops without control
+# only in those the selected ones call.
 _RULES: tuple[tuple[Callable[[_Step], _Rewrite | None], bool], ...] = (
     (_try_pointer_rule, True),
     (_try_cases_rule, True),
@@ -2494,12 +2490,11 @@ _RULES: tuple[tuple[Callable[[_Step], _Rewrite | None], bool], ...] = (
 
 def _rewrite(step: _Step) -> _Rewrite | None:
     """
-    Find the next step of rewriting a procedure: that of the first rule of
+    Find the next step of rewriting a routine: that of the first rule of
     ``_RULES`` that has one.
 
-    Returns None where there is none. A step without edits says in its
-    record why a rewrite cannot be made; the procedure gets no more of them
-    then.
+    Returns None where there is none. A step without edits says in its record
+    why a rewrite cannot be made; the routine gets no more of them then.
     """
     for rule, selected_too in _RULES:
         if selected_too or not step.selected:
@@ -2603,9 +2598,9 @@ def prepare_helpers(
 
     records: list[HelperRecord] = [*by_call.values(), *by_element.values()]
 
-    # The rewrites of a procedure change its own lines only, and do not change
-    # what it calls: one procedure is rewritten after the other, and parsed
-    # alone again after each rewrite.
+    # The rewrites of a routine change its own lines only, and do not change
+    # what it calls: one routine is rewritten after the other, and parsed alone
+    # again after each rewrite.
     # Its hosts and the modules keep the declarations they had.
     modules = Modules.read(text, others)
     scopes, reached = _find_reached(text, selected, modules.resolver, also)
@@ -2651,7 +2646,7 @@ def prepare_helpers(
 
 class _Definition[Source: Hashable](NamedTuple):
     """
-    Where a module procedure is defined: its source, the procedure and the
+    Where a module routine is defined: its source, the routine and the
     lower-case name of its module.
     """
 
@@ -2669,8 +2664,8 @@ class _Resolved(NamedTuple):
 
 class _Elsewhere[Source: Hashable]:
     """
-    The module procedures that the names of a project's procedures mean where
-    their own source has none.
+    The module routines that the names of a project's routines mean where their
+    own source has none.
 
     It answers for the texts as they are when it is asked: one is made for
     each look through them.
@@ -2705,14 +2700,14 @@ class _Elsewhere[Source: Hashable]:
         self, source: Source, qualified: str
     ) -> Procedure | None:
         """
-        Find the procedure of a source by its qualified name, such as
+        Find the routine of a source by its qualified name, such as
         ``walls::flat_stress``; None where the source has none.
         """
         text = self.texts[source]
         name = qualified.rsplit("::", 1)[-1]
 
         # Most names that a module may bring are variables: a source is parsed
-        # for one it declares a procedure of.
+        # for one it declares a routine of.
         if (text, name) not in self._declared:
             self._declared[text, name] = (
                 re.search(
@@ -2738,7 +2733,7 @@ class _Elsewhere[Source: Hashable]:
         Find the module routine that ``name`` means at ``call``, with the
         source that defines it and its module.
 
-        For ``call flat_stress(u)`` in a procedure under
+        For ``call flat_stress(u)`` in a routine under
         ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
         source that holds ``module walls``.
 
@@ -2895,8 +2890,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
 
 def _publish_version(text: str, callee: Procedure, version: str) -> str:
     """
-    Write ``text`` with the version of a module procedure declared PUBLIC,
-    right before the module's CONTAINS.
+    Write ``text`` with the version of a module routine declared PUBLIC, right
+    before the module's CONTAINS.
 
     The line added is ``public :: flat_stress_fort_1`` for that version. A
     text that has such a line already is returned as it is.
@@ -3014,8 +3009,8 @@ def prepare_helpers_across[Source: Hashable](
     selected ``module::name`` patterns. Returns their new texts and the
     records, each with its source.
 
-    A procedure that the selected procedures of another source reach by calls
-    is rewritten like one they reach in their own.
+    A routine that the selected routines of another source reach by calls is
+    rewritten like one they reach in their own.
     A call of a routine of another module calls its version where one serves
     the call, which the module declares PUBLIC and the calling routine names in
     a USE statement of its own (see the module's description for the calls and

@@ -1,19 +1,19 @@
 """
 What a preparation yields, so that two preparations can be compared.
 
-An application's sources change under its description, and so does the
-compiler. A change may leave every edit in place and every selected procedure
-selected, and still cost what the description was written for: a loop nest
-that no longer compiles stays on the host, one that compiles may run fewer of
-its loops at once, and a host statement that newly reaches entries ends the
-stay on the device wherever it runs. None of these stops a build, and the
-results stay right.
+An application's sources change under its description, and so does the compiler.
+A change may leave every edit in place and every selected routine selected, and
+still cost what the description was written for: a loop nest that no longer
+compiles stays on the host, one that compiles may run fewer of its loops at
+once, and a host statement that newly reaches entries ends the stay on the
+device wherever it runs. None of these stops a build, and the results stay
+right.
 
-``compute_yield`` says what a preparation made of the selected procedures, in
-terms that do not depend on where the sources are, on their line numbers or
-on the module a procedure stands in. Every preparation writes it down;
-``compare`` tells what one has worse or better than another, such as the one
-made before the sources or the compiler changed.
+``compute_yield`` says what a preparation made of the selected routines, in
+terms that do not depend on where the sources are, on their line numbers or on
+the module a routine stands in. Every preparation writes it down; ``compare``
+tells what one has worse or better than another, such as the one made before the
+sources or the compiler changed.
 
 Two preparations can match in every count and still cover other **Nests**:
 ``compare_entries`` tells which **Entries** one has that the other does not.
@@ -29,20 +29,20 @@ from typing import Any, NamedTuple, TypedDict
 
 
 class Yield(TypedDict):
-    """What a preparation made of the selected procedures."""
+    """What a preparation made of the selected routines."""
 
-    # Source loop nests that entries cover, by procedure.
+    # Source loop nests that entries cover, by routine.
     compiled: dict[str, int]
 
-    # Loop nests that stay on the host, by procedure.
+    # Loop nests that stay on the host, by routine.
     host: dict[str, int]
 
     # Loops that entries run one iteration after another, inside the loops they
-    # run at once, by procedure.
+    # run at once, by routine.
     sequential: dict[str, int]
 
     # Host statements that take arrays from the device where they run, by
-    # procedure.
+    # routine.
     accesses: dict[str, int]
 
     # Host code that ends the stay on the device where it runs, as
@@ -60,10 +60,10 @@ _NEST = "(a loop nest)"
 
 def _drop_module(procedure: str) -> str:
     """
-    Drop the module from the qualified name of a procedure.
+    Drop the module from the qualified name of a routine.
 
-    A yield names ``flow::step`` as ``step``: a procedure may leave its module
-    for another.
+    A yield names ``flow::step`` as ``step``: a routine may leave its module for
+    another.
     """
     return procedure.split("::", 1)[-1]
 
@@ -127,8 +127,8 @@ def compute_yield(
 
 def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     """
-    Collect the reasons why loop nests stay on the host, by procedure, without
-    the files the reasons name.
+    Collect the reasons why loop nests stay on the host, by routine, without the
+    files the reasons name.
     """
     reasons: dict[str, list[str]] = {}
     for region in summary["rejected"]:
@@ -150,8 +150,8 @@ def collect_statements(
     audit: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[str]]:
     """
-    Collect the host statements that take arrays from the device, by procedure,
-    as the sources write them.
+    Collect the host statements that take arrays from the device, by routine, as
+    the sources write them.
 
     A statement of several lines is written on one, with a single blank between
     its words.
@@ -176,15 +176,14 @@ def compare(
     Compare a yield with the one ``before`` it.
 
     Returns what it has worse and what it has better, each as sentences.
-    Worse is a procedure with more loop nests on the host, more loops that
-    entries run one iteration after another or more host statements that take
-    arrays from the device, end the stay on it or bring every value back,
-    each counted by procedure. How many nests entries cover is not
-    compared: a nest that moves to another procedure is lost only if it ends
-    up on the host or behind a host statement, which shows there. ``reasons``
-    gives, by procedure, why nests of ``found`` stay on the host, and
-    ``statements`` its host statements that take arrays, of which a procedure
-    that has more than before shows its own.
+    Worse is a routine with more loop nests on the host, more loops that entries
+    run one iteration after another or more host statements that take arrays
+    from the device, end the stay on it or bring every value back, each counted
+    by routine. How many nests entries cover is not compared: a nest that moves
+    to another routine is lost only if it ends up on the host or behind a host
+    statement, which shows there. ``reasons`` gives, by routine, why nests of
+    ``found`` stay on the host, and ``statements`` its host statements that take
+    arrays, of which a routine that has more than before shows its own.
     """
     worse: list[str] = []
     better: list[str] = []
@@ -196,7 +195,7 @@ def compare(
         detail: Callable[[str], str],
     ) -> None:
         """
-        Write a ``sentence`` for each procedure whose count differs, and its
+        Write a ``sentence`` for each routine whose count differs, and its
         ``detail`` where the count grew.
 
         The sentence goes to ``worse`` where the count grew and to ``better``
@@ -215,13 +214,13 @@ def compare(
                 )
 
     def write_reasons(procedure: str) -> str:
-        """Write the first three reasons of a procedure, in parentheses."""
+        """Write the first three reasons of a routine, in parentheses."""
         listed = "; ".join(reasons.get(procedure, ())[:3])
         return f" ({listed})" if listed else ""
 
     def write_statements(procedure: str) -> str:
         """
-        Write the first twelve statements of a procedure, each on a line of its
+        Write the first twelve statements of a routine, each on a line of its
         own.
         """
         # A yield keeps their number, not their text: which are new is for the
@@ -256,7 +255,7 @@ def compare(
         ("leaves", "end the stay on the device"),
         ("publishes", "bring every value back"),
     ):
-        # By procedure and number, like the others: a statement whose text
+        # By routine and number, like the others: a statement whose text
         # changed, such as a call with one more argument, is the statement it
         # was.
         # Where there are more, those not seen before are shown.

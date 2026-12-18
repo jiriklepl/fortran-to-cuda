@@ -1,5 +1,5 @@
 """
-Find places in Fortran source text: anchors, procedures and calls.
+Find places in Fortran source text: anchors, routines and calls.
 
 An anchor is a piece of the original text. It is matched exactly when it
 occurs once, and otherwise by its tokens, so reformatting and comment edits
@@ -464,8 +464,8 @@ def find_unique_span(
     if len(matches) == 1:
         return matches[0]
 
-    # Allow optional trailing procedure/module name on END SUBROUTINE / END
-    # MODULE anchors.
+    # Allow optional trailing routine/module name on END SUBROUTINE / END MODULE
+    # anchors.
     end_match = re.fullmatch(
         r"\s*end\s*(subroutine|function|module)\s+[a-z_][a-z0-9_]*\s*\n?",
         anchor,
@@ -512,13 +512,13 @@ def find_routine_span(
     """
     Find the Fortran subroutine or function ``name`` in ``text``.
 
-    Returns ``(start_char, end_char)``: from the start of the line of its
-    first statement to the end of its END statement. ``kind`` is
-    ``"subroutine"`` or ``"function"``. Where several procedures have the
-    name, those written inside another procedure do not count. Text that
-    does not parse is searched for the first and last lines of the procedure.
+    Returns ``(start_char, end_char)``: from the start of the line of its first
+    statement to the end of its END statement. ``kind`` is ``"subroutine"`` or
+    ``"function"``. Where several routines have the name, those written inside
+    another routine do not count. Text that does not parse is searched for the
+    first and last lines of the routine.
 
-    Raises ValueError unless exactly one procedure is found.
+    Raises ValueError unless exactly one routine is found.
     """
     target = name.lower()
     sub_kind = (
@@ -705,7 +705,7 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
                 break
 
         if pos >= n or text[pos] != "(":
-            # A call without arguments ends with the procedure's name.
+            # A call without arguments ends with the routine's name.
             results.append(
                 CallSpan(call_start, m.end(), text[call_start : m.end()], [])
             )

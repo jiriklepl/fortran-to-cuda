@@ -88,11 +88,11 @@ _CLAUSE = re.compile(r"[\s,]*(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?")
 
 # What in a loop keeps its directive from promising: a line of OpenMP, a
 # directive or a line that only an OpenMP build compiles, and a call of a
-# procedure that may hold one.
+# routine that may hold one.
 _OPENMP_LINE = re.compile(r"(?i)\s*!\$(?:omp\b|\s)")
 _CALL = re.compile(r"(?i)(?<![\w%])call\s+(\w+)(\s*%)?")
 
-# The statements that open and close a procedure, as far as its lines are told
+# The statements that open and close a routine, as far as its lines are told
 # from those of the others.
 _PROCEDURE = re.compile(
     r"(?i)^[ \t]*(?:(?:[a-z]\w*(?:[ \t]*\([^)]*\))?)[ \t]+)*(?:subroutine|function)[ \t]+(\w+)"
@@ -128,7 +128,7 @@ def configure_sources(
     jobs: int = 1,
 ) -> Configured:
     """
-    Preprocess each source and serialize the selected procedures.
+    Preprocess each source and serialize the selected routines.
 
     Writes one preprocessed copy of every file into ``directory``; the originals
     are untouched. Included files are searched for in each source's own
@@ -136,15 +136,15 @@ def configure_sources(
     compiler ``fortran``, and it runs on ``jobs`` sources at a time. Statements
     that share a line are put on lines of their own.
 
-    OpenMP directives are blanked only inside the procedures named in
+    OpenMP directives are blanked only inside the routines named in
     ``procedures`` (``module::name``, ``module::host::name`` for an internal
-    procedure, ``$external::name`` for an external procedure,
-    ``$program::name`` for a main program, or globs): their loop nests become
-    entries that one serial caller dispatches. A directive with a ``reduction``
-    clause leaves a ``!$fort reduction`` line, which keeps what the clause says
-    about the accumulation order, and a PARALLEL DO that promises independent
-    iterations leaves ``!$fort independent`` at the end of its DO statement
-    (see ``serialize_openmp``). Every statement, branch and expression stays.
+    routine, ``$external::name`` for an external routine, ``$program::name`` for
+    a main program, or globs): their loop nests become entries that one serial
+    caller dispatches. A directive with a ``reduction`` clause leaves a
+    ``!$fort reduction`` line, which keeps what the clause says about the
+    accumulation order, and a PARALLEL DO that promises independent iterations
+    leaves ``!$fort independent`` at the end of its DO statement (see
+    ``serialize_openmp``). Every statement, branch and expression stays.
 
     Returns the record of originals, prepared copies and removed directives.
     """
@@ -188,9 +188,9 @@ def configure_sources(
         _THREADPRIVATE.search(output.text) for output in outputs
     )
 
-    # A loop that calls a procedure keeps its promise where neither the
-    # procedure nor what it calls runs a line of OpenMP, such as a CRITICAL
-    # construct, which lets iterations that are not independent take turns.
+    # A loop that calls a routine keeps its promise where neither the routine
+    # nor what it calls runs a line of OpenMP, such as a CRITICAL construct,
+    # which lets iterations that are not independent take turns.
     free = (
         find_procedures_without_openmp(output.text for output in outputs)
         if promising
@@ -381,26 +381,25 @@ def _list_clause_names(text: str) -> set[str] | None:
 
 def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
     """
-    Find the procedures of a project that run no line of OpenMP.
+    Find the routines of a project that run no line of OpenMP.
 
     Returns their names in lower case; ``texts`` are the sources of the
     project.
 
-    Those are the procedures whose lines hold none (a directive, or a line
-    that only an OpenMP build compiles) and whose CALL statements call only
-    such procedures. A name stands for every procedure of the project that
-    has it, and the lines of an internal procedure count for its host as
-    well; a procedure that calls one the project does not define, or calls
-    through a component, is not one of them. Function references are not
-    looked at.
+    Those are the routines whose lines hold none (a directive, or a line that
+    only an OpenMP build compiles) and whose CALL statements call only such
+    routines. A name stands for every routine of the project that has it, and
+    the lines of an internal routine count for its host as well; a routine that
+    calls one the project does not define, or calls through a component, is not
+    one of them. Function references are not looked at.
     """
-    # Whether the lines of each procedure hold a line of OpenMP, and what its
-    # CALL statements call: None for a call through a component.
+    # Whether the lines of each routine hold a line of OpenMP, and what its CALL
+    # statements call: None for a call through a component.
     holds: dict[str, bool] = {}
     calls: dict[str, set[str | None]] = {}
 
     for text in texts:
-        # The procedure of the line and its hosts, the innermost last.
+        # The routine of the line and its hosts, the innermost last.
         opened: list[str] = []
         for line in text.splitlines():
             if _PROCEDURE_END.match(line):
@@ -427,8 +426,8 @@ def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
                 holds[name] = holds[name] or openmp
                 calls[name].update(called)
 
-    # A procedure whose lines hold none still runs one where it calls a
-    # procedure that does: such procedures go until none is left.
+    # A routine whose lines hold none still runs one where it calls a routine
+    # that does: such routines go until none is left.
     free = {name for name, held in holds.items() if not held}
     while True:
         kept = {
@@ -457,10 +456,10 @@ def _count_independent_loops(
     line ``loop``.
 
     It promises it where none of its clauses lets an iteration wait for or
-    depend on another (ORDERED, REDUCTION, LASTPRIVATE, IF and the like are
-    not taken) and nothing in the loop does: an OpenMP line inside it, such
-    as an ATOMIC or a CRITICAL construct, or a call of a procedure that may
-    hold one. ``free`` are the procedures that hold none (see
+    depend on another (ORDERED, REDUCTION, LASTPRIVATE, IF and the like are not
+    taken) and nothing in the loop does: an OpenMP line inside it, such as an
+    ATOMIC or a CRITICAL construct, or a call of a routine that may hold one.
+    ``free`` are the routines that hold none (see
     ``find_procedures_without_openmp``). ``ends`` are the END DO lines of the
     loops by their DO lines, as ``serialize_openmp`` has them.
     """
@@ -494,9 +493,9 @@ def serialize_openmp(
     """
     Blank the OpenMP directives in ``lines[first:last]``.
 
-    The loop nests of a selected procedure become entries that one serial
-    caller dispatches. The lines of the directives are left empty, and what a
-    directive says of its loop stays as a ``!$fort`` line or comment:
+    The loop nests of a selected routine become entries that one serial caller
+    dispatches. The lines of the directives are left empty, and what a directive
+    says of its loop stays as a ``!$fort`` line or comment:
 
         !$omp parallel do reduction(+: total)
         do i = 1, n
@@ -525,7 +524,7 @@ def serialize_openmp(
 
     ``ends`` are the lines of the END DO statements of the loops, by those of
     their DO statements, without which no directive is taken to promise it;
-    ``free`` are the procedures that a promising loop may call.
+    ``free`` are the routines that a promising loop may call.
 
     Returns ``(index, text)`` of each removed line.
     """

@@ -6,8 +6,8 @@ A statement such as
     a = a + b(1:n) * w
 
 is a loop nest that the source does not spell out. Entries are made from loop
-nests, so in a selected procedure such a statement is replaced by its nest,
-which has one loop per dimension, the last dimension outermost:
+nests, so in a selected routine such a statement is replaced by its nest, which
+has one loop per dimension, the last dimension outermost:
 
     do fort_arr1_1 = lbound(a,1), ubound(a,1)
       a(fort_arr1_1) = a(fort_arr1_1) + b(fort_arr1_1 - (lbound(a,1)) + (1)) * w
@@ -22,7 +22,7 @@ The nest assigns element by element, in order, where the statement evaluates
 its whole right-hand side first. The two agree unless the statement reads
 elements it also assigns, so a statement is rewritten only when
 
-* every name in it is declared in the project's sources, in the procedure, its
+* every name in it is declared in the project's sources, in the routine, its
   hosts or a module that reaches it through USE statements, as a scalar or as
   an array of known rank, and no array is a pointer;
 * the assigned array appears on the right only as exactly the same elements,
@@ -138,9 +138,8 @@ class LoopNest(NamedTuple):
     # The lines of the nest, each with its indentation and its end of line.
     lines: list[str]
 
-    # The INTEGER variables that the lines use and the procedure has to
-    # declare: the loop variables, and the flag of a nest that runs under a
-    # condition.
+    # The INTEGER variables that the lines use and the routine has to declare:
+    # the loop variables, and the flag of a nest that runs under a condition.
     variables: list[str]
 
     # The arrays that the statement names, in lower case and sorted.
@@ -394,8 +393,7 @@ def write_loop_nest(
     ``_write_apart_condition``).
 
     Returns None when the statement assigns no array that the sources declare,
-    or one that is working storage of the procedure (see
-    ``Names.is_private``).
+    or one that is working storage of the routine (see ``Names.is_private``).
     Raises ``Unchanged``, with the reason, for an array assignment that a nest
     would not repeat exactly.
     Without ``otherwise`` that includes the two cases above.
@@ -937,11 +935,11 @@ def lower_array_statements(
     """
     Write the array assignments outside loops of one source as loop nests.
 
-    Only the selected procedures are rewritten: ``procedures`` are
+    Only the selected routines are rewritten: ``procedures`` are
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources: a name that
-    reaches the procedure through USE statements is looked up in the module
-    that declares it.
+    reaches the routine through USE statements is looked up in the module that
+    declares it.
     ``shaped`` are the ``(procedure, array)`` pairs of the allocatable arrays
     that the source declares with their bounds: a statement that assigns one
     as a whole assigns values of its shape.
@@ -950,8 +948,8 @@ def lower_array_statements(
     ``procedure`` and ``line``, and the ``reason`` it stays, or ``lowered``
     with ``tag``, the prefix of the nest's loop variables, the ``arrays`` it
     names and its ``text`` as the audit of host statements writes it.
-    An array that is working storage of the procedure itself (one that it
-    declares for itself without ALLOCATABLE, SAVE or TARGET) is not looked at.
+    An array that is working storage of the routine itself (one that it declares
+    for itself without ALLOCATABLE, SAVE or TARGET) is not looked at.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
@@ -1118,8 +1116,7 @@ class _Written(NamedTuple):
 
     lines: list[str]
 
-    # The INTEGER variables that the lines use and the procedure has to
-    # declare.
+    # The INTEGER variables that the lines use and the routine has to declare.
     variables: list[str]
 
     # The declarations of the scalars that take the reductions, such as
@@ -1260,7 +1257,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
     Raises ``Unchanged`` where the type cannot be told: for variables of other
     types or of different kinds, for an intrinsic function whose result has
-    not the type of its arguments, and for a kind whose name the procedure does
+    not the type of its arguments, and for a kind whose name the routine does
     not see.
     """
     reals: list[tuple[str, str]] = []
@@ -1326,7 +1323,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
                 )
 
             # The type as the declaration writes it, which names its kind where
-            # the procedure sees that name.
+            # the routine sees that name.
             dtype = written[found[0][1]]
             unseen = [
                 name
@@ -1778,9 +1775,9 @@ def lower_section_operations(
     ALL, and a SUM or DOT_PRODUCT of integers), a ``!$fort reduction`` line
     before the nest says so; the order of a sum of reals is the source's to
     leave free. An array assignment there is ``lower_array_statements``'s,
-    and a loop that calls a procedure is host code.
+    and a loop that calls a routine is host code.
 
-    Only the selected procedures of the source ``text`` are rewritten:
+    Only the selected routines of the source ``text`` are rewritten:
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources.
     Returns the new text and a record per statement that holds such an

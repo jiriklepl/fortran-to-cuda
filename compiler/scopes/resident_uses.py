@@ -1,6 +1,6 @@
 """
 What statements do with arrays: which they name, read, change, release and hand
-to procedures.
+to routines.
 
 The export asks this of nests, to bind what an entry needs, and of host
 statements, to say which arrays the host must hold current values of.
@@ -288,21 +288,21 @@ class ArrayUses(NamedTuple):
     # source gives it there.
     arrays: dict[str, Binding]
 
-    # The procedures they call; ``OPAQUE`` and ``UNRESOLVED`` stand among them
-    # for what is not known.
+    # The routines they call; ``OPAQUE`` and ``UNRESOLVED`` stand among them for
+    # what is not known.
     calls: set[str]
 
     # The arrays that are used outside a call: other than as a whole array
-    # handed to a procedure.
+    # handed to a routine.
     elsewhere: set[str]
 
     # The arrays the statements may change, and those they deallocate.
     written: set[str]
     released: set[str]
 
-    # The arrays handed to a procedure as a section that a dummy of assumed
-    # shape takes where it stands: only a procedure with entries sees to such a
-    # part (a followed one asks for its dummy, which is no array it keeps).
+    # The arrays handed to a routine as a section that a dummy of assumed shape
+    # takes where it stands: only a routine with entries sees to such a part (a
+    # followed one asks for its dummy, which is no array it keeps).
     sections: set[str]
 
     # The arrays that the statements name by an associate name of the whole
@@ -323,7 +323,7 @@ class ArrayUses(NamedTuple):
 
 class _ArrayUses:
     """
-    The uses of arrays in statements of one procedure, gathered statement by
+    The uses of arrays in statements of one routine, gathered statement by
     statement.
     """
 
@@ -335,7 +335,7 @@ class _ArrayUses:
         self.written: set[str] = set()
         self.released: set[str] = set()
 
-        # The names that are whole arrays handed to a procedure, by identity.
+        # The names that are whole arrays handed to a routine, by identity.
         self.passed: set[int] = set()
 
         # Of those, the names of arrays handed as sections (see
@@ -668,7 +668,7 @@ class _ArrayUses:
                 self.facts, routine, str(call.items[0]).lower()
             )
             if given:
-                # Through a dummy procedure: each procedure that a call of this
+                # Through a dummy procedure: each routine that a call of this
                 # one gives it.
                 self.calls.update(given)
                 for item in given:
@@ -689,9 +689,9 @@ class _ArrayUses:
         """
         Note what a call through a type-bound procedure reaches and may change.
 
-        It may reach every procedure bound under the name, if they are known.
-        The object is handed to the procedure with all the arrays it holds,
-        ahead of the actual arguments, unless the binding passes nothing.
+        It may reach every routine bound under the name, if they are known. The
+        object is handed to the routine with all the arrays it holds, ahead of
+        the actual arguments, unless the binding passes nothing.
         """
         analysis, routine = self.analysis, self.routine
         targets = find_bound_targets(
@@ -716,7 +716,7 @@ class _ArrayUses:
         """
         Note the arrays of the object a type-bound procedure is called through.
 
-        The call hands them to the procedure. Returns their resources.
+        The call hands them to the routine. Returns their resources.
         """
         binding = (
             self.analysis._find_binding(self.routine.scope, name)
@@ -1166,17 +1166,17 @@ def collect_array_uses(
     facts: ExportFacts, routine: Routine, nodes: Sequence[Base]
 ) -> ArrayUses:
     """
-    Collect what the statements ``nodes`` of a procedure do with arrays.
+    Collect what the statements ``nodes`` of a routine do with arrays.
 
-    The result has the arrays they name, the procedures they call, and the
-    arrays that are used outside a call. A whole array that is an actual
-    argument is the called procedure's business, and so is a part of one that
-    stands in memory as an array of its own (see ``is_whole_part``). Any other
-    section or an expression of it is evaluated here, so it counts as a use,
-    like any other mention. Asking for an array's bounds or allocation, or
-    allocating it, reads none of its values. The arrays the statements may
-    change are an assignment target, input, and an argument of a procedure that
-    does not take it INTENT(IN).
+    The result has the arrays they name, the routines they call, and the arrays
+    that are used outside a call. A whole array that is an actual argument is
+    the called routine's business, and so is a part of one that stands in memory
+    as an array of its own (see ``is_whole_part``). Any other section or an
+    expression of it is evaluated here, so it counts as a use, like any other
+    mention. Asking for an array's bounds or allocation, or allocating it, reads
+    none of its values. The arrays the statements may change are an assignment
+    target, input, and an argument of a routine that does not take it
+    INTENT(IN).
 
     ``MOVE_ALLOC(from, to)`` touches no value. The allocation of ``from`` goes
     on under the other name, with whatever is kept of it, so ``from`` is no use
@@ -1432,8 +1432,8 @@ def list_same_fields(
 
     They come as the resources an entry or host code names them by. A list is an
     array that a pointer of an element of a table is associated with, and that
-    may have a name of its own: any array of the list's type, of any procedure
-    or module. What host code does with one of them it may do with the list an
+    may have a name of its own: any array of the list's type, of any routine or
+    module. What host code does with one of them it may do with the list an
     entry keeps.
     """
     dtype = str(access.root_binding.dtype).replace(" ", "")
@@ -1546,9 +1546,9 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
             # does.
             "rank": binding.rank,
             "field": "element_field" in binding.attributes,
-            # All the code does with the array is pass it whole to procedures.
+            # All the code does with the array is pass it whole to routines.
             "handed": root not in uses.elsewhere,
-            # Handed as a section: only a procedure with entries sees to it.
+            # Handed as a section: only a routine with entries sees to it.
             **(
                 {"section": True}
                 if root in uses.sections and root not in uses.elsewhere

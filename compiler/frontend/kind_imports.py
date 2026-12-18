@@ -332,7 +332,7 @@ class KindImports:
                 continue
 
             # The scope that declares the constant: the module, or a host
-            # procedure that declares its own.
+            # routine that declares its own.
             owner = binding.declaring_scope or modules.get(
                 binding.root.split("::", 1)[0]
             )

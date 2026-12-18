@@ -1,10 +1,10 @@
 """
-The export of one procedure: its loop nests as entries, and the statements that
+The export of one routine: its loop nests as entries, and the statements that
 stay host code.
 
-A selected procedure gives its nests as entries. A followed one keeps its
-nests on the host, and only its statements are looked at. A split export
-gives the nests of one span again, each on its own.
+A selected routine gives its nests as entries. A followed one keeps its nests on
+the host, and only its statements are looked at. A split export gives the nests
+of one span again, each on its own.
 """
 
 from __future__ import annotations
@@ -192,10 +192,10 @@ def group_entry_nests(
 
 def make_host_statement_id(procedure: str, text: str) -> str:
     """
-    Make the id of statements of a procedure that stay host code.
+    Make the id of statements of a routine that stay host code.
 
-    The id stays the same while the procedure keeps its name and the
-    statements keep their text.
+    The id stays the same while the routine keeps its name and the statements
+    keep their text.
     """
     return make_short_id(procedure + "\n" + text)
 
@@ -243,7 +243,7 @@ class _Mark(NamedTuple):
 @dataclass
 class Exported:
     """
-    What one procedure holds: its entries, rejected nests and host statements.
+    What one routine holds: its entries, rejected nests and host statements.
     """
 
     entries: list[EntryRegion] = field(default_factory=list)
@@ -263,7 +263,7 @@ class Exported:
 
 
 class _GroupKey(NamedTuple):
-    """What identifies a group of nests: its procedure and its source lines."""
+    """What identifies a group of nests: its routine and its source lines."""
 
     procedure: str
     first_line: int
@@ -272,28 +272,28 @@ class _GroupKey(NamedTuple):
 
 @dataclass(frozen=True)
 class ExportSetting:
-    """What the exports of all procedures of one export share."""
+    """What the exports of all routines of one export share."""
 
     facts: ExportFacts
 
     # Where the sources of the entries go.
     directory: Path
 
-    # What a procedure outside the selection does with arrays (see
+    # What a routine outside the selection does with arrays (see
     # ``build_host_procedure_records``).
     host_procedure: Callable[[str], HostRecord | None]
 
-    # The procedures in whose calls an entry may run (see
+    # The routines in whose calls an entry may run (see
     # ``find_launching_procedures``).
     launching: Collection[str]
 
-    # The procedures whose statements ask the domain where they stand: the
+    # The routines whose statements ask the domain where they stand: the
     # selected and the followed ones.
     asking: Collection[str]
 
-    # The groups of nests that were tried as one entry, by procedure and span,
-    # so that their nests can be tried one by one where the entry does not
-    # compile (see ``export_split``).
+    # The groups of nests that were tried as one entry, by routine and span, so
+    # that their nests can be tried one by one where the entry does not compile
+    # (see ``export_split``).
     groups: dict[_GroupKey, _Group] = field(default_factory=lambda: {})
 
 
@@ -358,8 +358,8 @@ class _Extract:
 
 class _ProcedureScan:
     """
-    The walk through the statements of one procedure, and the record of those
-    that stay host code.
+    The walk through the statements of one routine, and the record of those that
+    stay host code.
     """
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
@@ -431,9 +431,9 @@ class _ProcedureScan:
         self, calls: Iterable[str]
     ) -> dict[str, Binding]:
         """
-        Collect the arrays that the host procedures behind ``calls`` reach.
+        Collect the arrays that the host routines behind ``calls`` reach.
 
-        That is every array that such a procedure, or one it calls, touches
+        That is every array that such a routine, or one it calls, touches
         without being handed it, by its resource.
         """
         records = [
@@ -442,7 +442,7 @@ class _ProcedureScan:
             if (record := self.setting.host_procedure(name)) is not None
         ]
 
-        # A variable of another procedure is that procedure's business.
+        # A variable of another routine is that routine's business.
         return {
             root: item["binding"]
             for record in records
@@ -463,7 +463,7 @@ class _ProcedureScan:
         )
 
     def _list_host_calls(self, name: str) -> list[str]:
-        """List what a host procedure calls; nothing for any other."""
+        """List what a host routine calls; nothing for any other."""
         record = self.setting.host_procedure(name)
         return record["calls"] if record is not None else []
 
@@ -471,7 +471,7 @@ class _ProcedureScan:
         self, root: str, binding: Binding, arrays: Mapping[str, Binding]
     ) -> ArrayItem:
         """
-        Build the record of an array that called host procedures reach.
+        Build the record of an array that called host routines reach.
 
         The record gives the name the array has in this routine.
         A component of an object of a module, or an element field of an array
@@ -541,14 +541,14 @@ class _ProcedureScan:
         Collect what host code uses.
 
         That is the arrays it touches, its calls, and the arrays the host
-        procedures it calls may reach.
+        routines it calls may reach.
 
-        ``reached`` lists every array that such a procedure, or one it
-        calls, touches without being handed it: a module array, or a
-        variable of this procedure seen by its internal procedures. Each
-        comes with the name it has here, with the USE that gives it a
-        name here, or as ``unnameable``. Which of them count is decided
-        where the selected and the kept arrays are known.
+        ``reached`` lists every array that such a routine, or one it calls,
+        touches without being handed it: a module array, or a variable of this
+        routine seen by its internal routines. Each comes with the name it has
+        here, with the USE that gives it a name here, or as ``unnameable``.
+        Which of them count is decided where the selected and the kept arrays
+        are known.
         """
         uses = self._collect_array_uses(nodes)
         reached = [
@@ -708,7 +708,7 @@ class _ProcedureScan:
 
 class _FollowedProcedure(_ProcedureScan):
     """
-    A procedure that is followed, not selected: its nests are host code, no
+    A routine that is followed, not selected: its nests are host code, no
     entries.
     """
 
@@ -735,8 +735,8 @@ class _FollowedProcedure(_ProcedureScan):
 
 class _SelectedProcedure(_ProcedureScan):
     """
-    A selected procedure: its nests become entries, or are recorded with why
-    they stay with the host.
+    A selected routine: its nests become entries, or are recorded with why they
+    stay with the host.
     """
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
@@ -917,8 +917,8 @@ class _SelectedProcedure(_ProcedureScan):
         try:
             extract = self._extract(group, sectioned, sections)
             if extract is None:
-                # A procedure that the nests call names the whole array: the
-                # entry binds it once, as that.
+                # A routine that the nests call names the whole array: the entry
+                # binds it once, as that.
                 edits.undo()
                 self._attempt(group, False, without)
                 return
@@ -955,8 +955,8 @@ class _SelectedProcedure(_ProcedureScan):
         Extract the nests of the group, as the tree has them, and write their
         source.
 
-        None where a procedure that the nests call names the whole of an
-        array of which the entry was to bind a part (``sectioned``).
+        None where a routine that the nests call names the whole of an array of
+        which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
         surroundings = collect_original_region_context(
@@ -1274,12 +1274,11 @@ class _SelectedProcedure(_ProcedureScan):
         Look at what stands in a loop in its own right, where that is worth the
         host's running the loop.
 
-        It is where a nest in the loop becomes an entry, or where the loop
-        calls a procedure whose statements ask the domain where they stand
-        (a selected or a followed one). A loop with neither would only ask
-        the domain for its arrays in every iteration, down to every point:
-        it is one piece of host code. Returns False for it, with nothing
-        recorded.
+        It is where a nest in the loop becomes an entry, or where the loop calls
+        a routine whose statements ask the domain where they stand (a selected
+        or a followed one). A loop with neither would only ask the domain for
+        its arrays in every iteration, down to every point: it is one piece of
+        host code. Returns False for it, with nothing recorded.
         """
         mark = self.found.mark()
         self.scan_within(loop, outer)
@@ -1298,14 +1297,13 @@ class _SelectedProcedure(_ProcedureScan):
     ) -> list[ModuleImport]:
         """
         List the module variables among an entry's resources that have no name
-        in the procedure of its nests.
+        in the routine of its nests.
 
-        A procedure that the nests call names the variables of its own
-        module, which the calling procedure need not see. Each comes as
-        (module, name, a name for it here) for the USE of the block that
-        calls the entry. One that its module keeps private, or that another
-        name hides here, cannot be handed to an entry from here: that raises
-        a ``CompilationError``.
+        A routine that the nests call names the variables of its own module,
+        which the calling routine need not see. Each comes as (module, name, a
+        name for it here) for the USE of the block that calls the entry. One
+        that its module keeps private, or that another name hides here, cannot
+        be handed to an entry from here: that raises a ``CompilationError``.
         """
         found: dict[str, ModuleImport] = {}
         for resource in resources:
@@ -1351,8 +1349,8 @@ class _SelectedProcedure(_ProcedureScan):
 
 class _SplitProcedure(_SelectedProcedure):
     """
-    A selected procedure of which only the nests of some spans are exported
-    again, each on its own.
+    A selected routine of which only the nests of some spans are exported again,
+    each on its own.
     """
 
     def __init__(
@@ -1366,8 +1364,8 @@ class _SplitProcedure(_SelectedProcedure):
 
     def run(self) -> Exported:
         # Each nest of a group that was tried as one entry, where the group
-        # stands: at the top of the procedure, in a loop that the host runs or
-        # in the body of one that is an entry in its own right.
+        # stands: at the top of the routine, in a loop that the host runs or in
+        # the body of one that is an entry in its own right.
         for first, last in sorted(self.splitting):
             group = self.setting.groups.get(
                 _GroupKey(self.procedure, first, last)
@@ -1381,15 +1379,14 @@ class _SplitProcedure(_SelectedProcedure):
 
 def export_selected(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a selected procedure: its entries, rejected nests and host
-    statements.
+    Export a selected routine: its entries, rejected nests and host statements.
     """
     return _SelectedProcedure(setting, procedure).run()
 
 
 def export_followed(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a procedure that selected code calls: its host statements, its loop
+    Export a routine that selected code calls: its host statements, its loop
     nests among them.
     """
     return _FollowedProcedure(setting, procedure).run()
@@ -1399,7 +1396,7 @@ def export_split(
     setting: ExportSetting, procedure: str, spans: Collection[tuple[int, int]]
 ) -> Exported:
     """
-    Export the nests of the given spans of a selected procedure, each as an
-    entry of its own.
+    Export the nests of the given spans of a selected routine, each as an entry
+    of its own.
     """
     return _SplitProcedure(setting, procedure, spans).run()

@@ -10,7 +10,7 @@ from fparser.two.utils import Base
 
 from compiler.frontend.syntax import kind_of
 
-# The intrinsic modules of the IEEE procedures.
+# The intrinsic modules of the IEEE routines.
 IEEE_MODULES = frozenset({"ieee_arithmetic", "ieee_exceptions"})
 
 # The intrinsic modules that the standard defines, whose names it fixes.

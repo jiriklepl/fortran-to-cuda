@@ -29,7 +29,7 @@ class BoundProcedures(TypedDict):
     each type's parents.
     """
 
-    # By type and binding name: the procedures bound under the name, each with
+    # By type and binding name: the routines bound under the name, each with
     # whether the object is passed as its first argument.
     # None where one of them is not known.
     specific: dict[tuple[str, str], set[tuple[str, bool]] | None]
@@ -45,7 +45,7 @@ class BoundProcedures(TypedDict):
 class CallSite(NamedTuple):
     """
     A CALL statement or a reference that may be one of a function, and the
-    procedures it may reach.
+    routines it may reach.
     """
 
     node: Base
@@ -90,17 +90,17 @@ class ExportFacts:
 
     analysis: SourceEffects
 
-    # By procedure and dummy procedure: the procedures that calls give it
+    # By routine and dummy procedure: the routines that calls give it
     # (``resident_calls.list_given_procedures``).
     given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
         default_factory=dict
     )
 
-    # By outermost procedure: the arrays of which it hands parts on
+    # By outermost routine: the arrays of which it hands parts on
     # (``resident_parts.find_handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
 
-    # By procedure: its calls and references in the order of its statements
+    # By routine: its calls and references in the order of its statements
     # (``resident_calls.list_call_sites``).
     call_sites: dict[str, list[CallSite]] = field(default_factory=dict)
 
@@ -135,7 +135,7 @@ class ExportFacts:
     @cached_property
     def procedure_names(self) -> set[str]:
         """
-        List the last names of all procedures of the sources.
+        List the last names of all routines of the sources.
 
         The last name of ``flow::scale`` is ``scale``.
         """
@@ -200,15 +200,14 @@ def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
 
 def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
     """
-    Collect the procedures that the derived types of the sources bind.
+    Collect the routines that the derived types of the sources bind.
 
     They come by type and binding name, with each type's parents (see
-    ``BoundProcedures``). A type is known by its name alone: a binding name
-    maps to the procedures bound under it in all types of that name. A
-    procedure is not known here where a binding is bound to a procedure of
-    another module, or has a PASS attribute that names another argument. A
-    generic binding stands for its specific ones, which ``find_bound_targets``
-    resolves.
+    ``BoundProcedures``). A type is known by its name alone: a binding name maps
+    to the routines bound under it in all types of that name. A routine is not
+    known here where a binding is bound to a routine of another module, or has a
+    PASS attribute that names another argument. A generic binding stands for its
+    specific ones, which ``find_bound_targets`` resolves.
     """
     found: dict[tuple[str, str], set[tuple[str, bool]] | None] = {}
     generics: dict[tuple[str, str], set[str]] = {}

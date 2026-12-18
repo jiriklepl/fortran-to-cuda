@@ -2,7 +2,7 @@
 The scopes of the analysed sources: what their names are declared as, and what a
 name means in a scope.
 
-A scope is a module, a procedure, or a BLOCK or ASSOCIATE construct.
+A scope is a module, a routine, or a BLOCK or ASSOCIATE construct.
 Which scope gives a name its meaning is what ``resolver.Resolver`` says.
 """
 
@@ -170,7 +170,7 @@ class Scope:
 
     # The aliases of an ASSOCIATE whose selectors are not followed: inside it
     # they name nothing, neither what the enclosing scopes call so nor a
-    # procedure.
+    # routine.
     hidden: set[str] = field(default_factory=lambda: set())
 
     # The USE statements of modules that the sources hold, or that may bring
@@ -194,15 +194,15 @@ class Scope:
     externals: set[str] = field(default_factory=lambda: set())
     procedure_arguments: set[str] = field(default_factory=lambda: set())
 
-    # Lexical procedure bindings are distinct from module exports.
+    # Lexical routine bindings are distinct from module exports.
     # In particular, equal helper names in two CONTAINS owners must not collide.
     procedures: dict[str, str] = field(default_factory=lambda: {})
 
     intrinsic_procedures: dict[str, str] = field(default_factory=lambda: {})
     intrinsic_wildcards: set[str] = field(default_factory=lambda: set())
 
-    # The procedure, BLOCK or ASSOCIATE a scope is, as ``module::procedure...``;
-    # a module's scope has none.
+    # The routine, BLOCK or ASSOCIATE a scope is, as ``module::routine...``; a
+    # module's scope has none.
     qualified: str = field(init=False, repr=False, compare=False)
 
     # The derived types a scope defines, by name; set by
@@ -401,7 +401,7 @@ class Lookup[Found]:
         Keep, from here on, what the names of modules mean.
 
         It is called once the declarations of the modules are complete.
-        What a name means in a procedure or a construct is not kept, since a
+        What a name means in a routine or a construct is not kept, since a
         consumer may give such a scope names for a while.
         """
         self._kept = {}

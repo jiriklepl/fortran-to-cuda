@@ -2,6 +2,8 @@
 
 How the Python code of the compiler, under `compiler/`, is written. These rules are for a reviewer and for whoever
 writes the code.
+The sections "READMEs" and "Comments" also hold for the READMEs, the scripts under `scripts/` and the workflows under
+`.github/`.
 
 Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
 place of an explanation.
@@ -203,6 +205,18 @@ Check that a loop that sets the result of `f` cannot become an entry.
 """
 A loop setting `f`'s result cannot become an entry.
 """
+```
+
+## READMEs
+
+A README says what a tool does for its reader and how to run it; how it works belongs in the code's comments.
+
+```markdown
+Not this:
+GitHub runs it on every pull request, against the pull request's merge base with its base branch.
+
+This:
+GitHub runs it on every pull request.
 ```
 
 ## Comments

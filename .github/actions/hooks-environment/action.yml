@@ -1,0 +1,32 @@
+# The environment that scripts/pre-commit and scripts/pre-push run in on GitHub's side:
+# Python, the virtual environment of the dev group, and, for the tests, gfortran as `gfortran`.
+# It runs after a checkout of the commit to test.
+name: Hooks environment
+description: Python with the dev group in .venv, and gfortran for the tests.
+
+inputs:
+  compilers:
+    description: Install gfortran and g++, which the tests use.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.14.11"
+    - name: Make the virtual environment that the hooks use
+      shell: bash
+      run: |
+        python -m venv .venv
+        .venv/bin/python -m pip install "pip==26.3"
+        .venv/bin/python -m pip install --group dev
+    - name: Install the compilers that the tests use
+      if: inputs.compilers == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes gfortran-14 g++-14
+        mkdir -p "$RUNNER_TEMP/bin"
+        ln -s "$(command -v gfortran-14)" "$RUNNER_TEMP/bin/gfortran"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

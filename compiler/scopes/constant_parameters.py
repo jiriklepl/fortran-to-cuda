@@ -3,11 +3,11 @@ Carry immutable source constants into an outlined numerical region.
 
 Initializers retain their Fortran types and expressions. Unsupported scalar
 initializers can instead supply their original Fortran value through a visible,
-read-only scalar capture; a constant that the calling procedure does not see,
-such as one a called procedure declares for itself, supplies it through its
-initializer, written as the call can evaluate it. Array initializers retain
-the complete constant proof. Values are never folded using Python
-floating-point arithmetic.
+read-only scalar capture; a constant that the calling routine does not see, such
+as one a called routine declares for itself, supplies it through its
+initializer, written as the call can evaluate it. Array initializers retain the
+complete constant proof. Values are never folded using Python floating-point
+arithmetic.
 """
 
 from __future__ import annotations
@@ -67,8 +67,8 @@ _UNBOUNDED = frozenset(
     {"Ac_Implied_Do", "Function_Reference", "Structure_Constructor", "Data_Ref"}
 )
 
-# The nodes that an initializer which the calling procedure evaluates may not
-# hold either.
+# The nodes that an initializer which the calling routine evaluates may not hold
+# either.
 _ELEMENTS = frozenset({"Part_Ref", "Array_Constructor"})
 
 # The diagnostics that more than one place raises.
@@ -98,8 +98,8 @@ class ConstantParameters:
     # The scalar constants that the entry is given as values.
     scalar_captures: tuple[Binding, ...] = ()
 
-    # For a captured constant that the calling procedure cannot name: its
-    # resource and the expression that has its value there.
+    # For a captured constant that the calling routine cannot name: its resource
+    # and the expression that has its value there.
     evaluated: tuple[tuple[str, str], ...] = ()
 
 
@@ -161,7 +161,7 @@ def _read_parameter_declaration(
     For ``half`` of ``real(dp), parameter :: half = 0.5_dp`` in a module
     ``m``, returns the scope of ``m`` and the expression ``0.5_dp``.
 
-    Raises ``CompilationError`` unless a module or a procedure declares the
+    Raises ``CompilationError`` unless a module or a routine declares the
     constant, with an initializer and with the type and the shape that
     ``binding`` has.
     """
@@ -174,7 +174,7 @@ def _read_parameter_declaration(
         else analysis.modules.get(owner)
     )
 
-    # Only a constant that a module or a procedure declares is outlined: not one
+    # Only a constant that a module or a routine declares is outlined: not one
     # of a BLOCK, and not an ASSOCIATE name for one.
     if (
         scope is None
@@ -263,8 +263,8 @@ class _Outline:
 
     A constant the entry declares brings the constants its initializer names
     with it. One whose initializer the entry cannot hold is given to the entry
-    as a value: read where the entry is called, or, where the calling
-    procedure does not see it, evaluated there from its initializer.
+    as a value: read where the entry is called, or, where the calling routine
+    does not see it, evaluated there from its initializer.
     """
 
     def __init__(
@@ -430,9 +430,9 @@ class _Outline:
 
             real(SQRT(real(1.0_8 / 3, 8)) * 2 * 4, 8)
 
-        The calling procedure evaluates it, in Fortran: what it names must
-        mean there what it means where the constant is declared. ``depth``
-        counts the constants through which this one was reached.
+        The calling routine evaluates it, in Fortran: what it names must mean
+        there what it means where the constant is declared. ``depth`` counts the
+        constants through which this one was reached.
         """
         if (
             depth >= _DEPTH
@@ -497,8 +497,8 @@ class _Outline:
         """
         Give the entry a scalar constant as a value.
 
-        The call of the entry reads the constant where the calling procedure
-        sees it, and evaluates its initializer where it does not (see
+        The call of the entry reads the constant where the calling routine sees
+        it, and evaluates its initializer where it does not (see
         ``write_at_call``).
         """
         if (
@@ -515,8 +515,8 @@ class _Outline:
                 self.analysis, self.routine, binding.root
             )
         except CompilationError:
-            # The calling procedure does not see it: a constant of a procedure
-            # it calls.
+            # The calling routine does not see it: a constant of a routine it
+            # calls.
             # It can still evaluate what the constant is declared as.
             self.evaluated.append(
                 (binding.root, self.write_at_call(binding, 0))

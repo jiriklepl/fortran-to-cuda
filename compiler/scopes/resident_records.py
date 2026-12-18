@@ -146,8 +146,8 @@ class ArrayItem(TypedDict):
     # array named by an associate name, the array the name stands for.
     object: NotRequired[str]
 
-    # ``read``, ``write`` or ``release``; an array that a called procedure
-    # reaches gets it from the audit.
+    # ``read``, ``write`` or ``release``; an array that a called routine reaches
+    # gets it from the audit.
     access: NotRequired[str]
 
     # The module and the name there of an array that the block names through a
@@ -173,8 +173,8 @@ class TableField(TypedDict):
 
 class HostUses(TypedDict):
     """
-    The arrays host code touches, its calls, and what the procedures it calls
-    may reach.
+    The arrays host code touches, its calls, and what the routines it calls may
+    reach.
     """
 
     arrays: list[ArrayItem]
@@ -196,7 +196,7 @@ class HostCode(HostUses, StatementForm):
 
 class HostStatement(HostCode):
     """
-    Statements of an exported procedure that stay host code and touch arrays.
+    Statements of an exported routine that stay host code and touch arrays.
     """
 
     procedure: str
@@ -294,7 +294,7 @@ class EntryRegion(RegionRecord):
     # not for them.
     unless: NotRequired[list[str]]
 
-    # By resource: what the procedure writes for it where that is not the
+    # By resource: what the routine writes for it where that is not the
     # resource's own name, such as the name a USE gives it.
     spelled: NotRequired[dict[str, str]]
 
@@ -313,7 +313,7 @@ class EntryRegion(RegionRecord):
 
 class Temporary(TypedDict):
     """
-    A temporary array of a procedure, with the lines of its ALLOCATE and
+    A temporary array of a routine, with the lines of its ALLOCATE and
     DEALLOCATE statements.
     """
 
