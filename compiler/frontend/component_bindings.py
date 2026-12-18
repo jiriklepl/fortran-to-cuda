@@ -10,10 +10,10 @@ and expression selectors deliberately retain an explicit source boundary.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, NamedTuple, overload
+from typing import TYPE_CHECKING, Any, NamedTuple, overload
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base
@@ -1023,17 +1023,20 @@ def resolve_binding(
 
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: Scope
+    analysis: SourceEffects, node: Base | Sequence[Any], default: Scope
 ) -> Scope: ...
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: None = None
+    analysis: SourceEffects, node: Base | Sequence[Any], default: None = None
 ) -> Scope | None: ...
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: Scope | None = None
+    analysis: SourceEffects,
+    node: Base | Sequence[Any],
+    default: Scope | None = None,
 ) -> Scope | None:
     """
-    Find the scope that a node of a routine's execution part stands in.
+    Find the scope that a node of a routine's execution part, or a tuple or
+    list of such nodes, stands in.
 
     It is the scope of the innermost BLOCK or ASSOCIATE construct around the
     node, or that of the routine. Returns ``default`` for a node that
@@ -1052,14 +1055,16 @@ class _ConstructScopes:
     def __init__(self, analysis: SourceEffects, routine: Routine):
         self.analysis, self.routine = analysis, routine
 
-    def visit(self, node: Base, scope: Scope, path: tuple[int, ...]) -> None:
+    def visit(
+        self, node: Base | Sequence[Any], scope: Scope, path: tuple[int, ...]
+    ) -> None:
         """
-        Index a tree that stands in a scope.
+        Index a tree, or a tuple or list of one, that stands in a scope.
 
         ``path`` is where the tree is in the routine's execution part.
         """
         self.analysis._source_scopes[id(node)] = scope
-        if kind_of(node) == "Block_Construct":
+        if isinstance(node, Base) and kind_of(node) == "Block_Construct":
             child = self.build_block_scope(node, scope, path)
             entered = False
             for index, item in enumerate(list_children(node)):
@@ -1070,7 +1075,7 @@ class _ConstructScopes:
                     self.visit(
                         item, child if entered else scope, (*path, index)
                     )
-        elif kind_of(node) == "Associate_Construct":
+        elif isinstance(node, Base) and kind_of(node) == "Associate_Construct":
             header = next(
                 (
                     item
@@ -1199,11 +1204,11 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
 
 
 def find_references(
-    analysis: SourceEffects, scope: Scope, node: Base | None
+    analysis: SourceEffects, scope: Scope, node: Base | Sequence[Any] | None
 ) -> Iterator[tuple[Binding, Base]]:
     """
-    Yield each variable that a tree references, with the node that references
-    it.
+    Yield each variable that a tree, or a tuple or list of one, references,
+    with the node that references it.
 
     A reference is yielded whole: ``a%b(i)`` yields the binding of the
     component ``a%b`` and then that of ``i``, since field names are never
@@ -1215,27 +1220,28 @@ def find_references(
         return
 
     scope = find_source_scope(analysis, node, scope)
-    kind = kind_of(node)
-    if kind == "Data_Ref":
-        access = _read_component_access(analysis, scope, node)
-        yield access.binding, node
-        for index in access.indices:
-            yield from find_references(analysis, scope, index)
-        return
-
-    if kind in {"Name", "Part_Ref"}:
-        base = node.items[0] if kind == "Part_Ref" else node
-        binding = analysis._find_binding(scope, base)
-        if binding is not None:
-            yield binding, node
-        if kind == "Part_Ref":
-            for index in list_children(node.items[1]):
+    if isinstance(node, Base):
+        kind = kind_of(node)
+        if kind == "Data_Ref":
+            access = _read_component_access(analysis, scope, node)
+            yield access.binding, node
+            for index in access.indices:
                 yield from find_references(analysis, scope, index)
-        return
+            return
 
-    if kind in KEYWORD_ARGUMENTS:
-        yield from find_references(analysis, scope, node.items[1])
-        return
+        if kind in {"Name", "Part_Ref"}:
+            base = node.items[0] if kind == "Part_Ref" else node
+            binding = analysis._find_binding(scope, base)
+            if binding is not None:
+                yield binding, node
+            if kind == "Part_Ref":
+                for index in list_children(node.items[1]):
+                    yield from find_references(analysis, scope, index)
+            return
+
+        if kind in KEYWORD_ARGUMENTS:
+            yield from find_references(analysis, scope, node.items[1])
+            return
 
     for child in list_children(node):
         if isinstance(child, (Base, tuple, list)) or hasattr(child, "content"):
