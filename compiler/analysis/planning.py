@@ -13,6 +13,8 @@ from typing import NamedTuple
 
 from compiler.driver.options import (
     DEFAULT_OPTIONS,
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
     CompilerOptions,
     IndependentLoop,
 )
@@ -73,8 +75,7 @@ class ProofCache:
         defined: AbstractSet[Symbol],
         later: Block,
         *,
-        injective: AbstractSet[str] = frozenset(),
-        checked_reads: AbstractSet[str] = frozenset(),
+        checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """
@@ -87,6 +88,7 @@ class ProofCache:
         # Of the statements after the nest only the scalars of the nest that
         # they read matter.
         live = collect_upward_reads(later) & block_writes(Block((loop,)))
+        checked = checked_tuples.normalize()
 
         key = (
             region_id,
@@ -94,8 +96,7 @@ class ProofCache:
             frozenset(environment.items()),
             frozenset(defined),
             live,
-            frozenset(injective),
-            frozenset(checked_reads),
+            checked,
             frozenset(promises.values()),
         )
         known = self._proofs.get(key)
@@ -110,8 +111,7 @@ class ProofCache:
                     environment,
                     defined,
                     later,
-                    injective=injective,
-                    checked_reads=checked_reads,
+                    checked_tuples=checked,
                     promises=promises,
                 )
             except ParallelizationError as error:
@@ -199,8 +199,7 @@ def _plan(
     validate_function(function)
 
     proofs = proofs or ProofCache()
-    injective = frozenset(name.lower() for name in options.injective_arrays)
-    checked_reads = frozenset(name.lower() for name in options.checked_reads)
+    checked_tuples = options.checked_tuples.normalize()
     promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
         symbol: Affine.make_variable(name_value(symbol))
@@ -319,8 +318,7 @@ def _plan(
                         environment,
                         defined,
                         later,
-                        injective=injective,
-                        checked_reads=checked_reads,
+                        checked_tuples=checked_tuples,
                         promises=promises,
                     )
                     if region.assumptions and path.untestable is not None:
@@ -398,8 +396,7 @@ def _plan(
             environment,
             defined,
             later,
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
         )
         if loops is None:
             return None

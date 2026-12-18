@@ -187,7 +187,7 @@ def test_nests_of_entry_changing_what_its_check_reads_are_split(tmp_path):
             entry["entry_nests"]["written_resources"],
             [
                 checked_tuple["index_resources"]
-                for checked_tuple in entry["entry_nests"]["injective"]
+                for checked_tuple in entry["entry_nests"]["checked_tuples"]
             ],
         )
         for entry in read_entries(tmp_path)
@@ -299,7 +299,7 @@ def test_nest_leaving_what_its_check_reads_is_checked(tmp_path, kept):
     (entry,) = read_entries(tmp_path)
     assert [
         checked_tuple["indices"]
-        for checked_tuple in entry["entry_nests"]["injective"]
+        for checked_tuple in entry["entry_nests"]["checked_tuples"]
     ] == [kept.indices]
 
 
@@ -410,7 +410,7 @@ def test_what_check_of_writes_reads_is_keyed(tmp_path, keyed):
     (entry,) = read_entries(tmp_path)
     assert [
         (checked_tuple["values"], checked_tuple["index_resources"])
-        for checked_tuple in entry["entry_nests"]["injective"]
+        for checked_tuple in entry["entry_nests"]["checked_tuples"]
     ] == [(keyed.values, keyed.index_resources)]
 
 
@@ -469,5 +469,5 @@ def test_forwarded_scalar_of_write_is_checked_as_its_assignment_converts_it(
     (entry,) = read_entries(tmp_path)
     assert [
         checked_tuple["indices"]
-        for checked_tuple in entry["entry_nests"]["injective"]
+        for checked_tuple in entry["entry_nests"]["checked_tuples"]
     ] == [["2 * int(points(i) % left * half, kind(k))"]]

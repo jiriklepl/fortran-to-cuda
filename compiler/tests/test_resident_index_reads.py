@@ -60,7 +60,7 @@ def list_read_checked_tuples(tmp_path):
     (entry,) = read_entries(tmp_path)
     return [
         item
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
         if item.get("read_only")
     ]
 
@@ -76,7 +76,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     (entry,) = read_entries(tmp_path)
     assert [
         (item["indices"], item.get("read_only", False))
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
     ] == [
         (["points(i) % xi"], False),
         (["points(i) % left"], True),
@@ -156,9 +156,9 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
     # A nest that does not write the array has no checked tuple: the check covers
     # only the tuple that writes.
     (entry,) = read_entries(tmp_path)
-    assert [item["indices"] for item in entry["entry_nests"]["injective"]] == [
-        ["cell(i)"]
-    ]
+    assert [
+        item["indices"] for item in entry["entry_nests"]["checked_tuples"]
+    ] == [["cell(i)"]]
 
     # Joined, the read would meet the writes of other iterations, which nothing
     # checked: the nests stay two regions.
@@ -200,7 +200,7 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
             len(entry["entry_nests"]["source_loop_spans"]),
             [
                 (item["indices"], item.get("read_only", False))
-                for item in entry["entry_nests"]["injective"]
+                for item in entry["entry_nests"]["checked_tuples"]
             ],
         )
         for entry in read_entries(tmp_path)
@@ -260,7 +260,7 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
     # it stays on the host.
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert [
-        [item["indices"] for item in entry["entry_nests"]["injective"]]
+        [item["indices"] for item in entry["entry_nests"]["checked_tuples"]]
         for entry in read_entries(tmp_path)
     ] == checked
     (rejected,) = prepared["selection"]["rejected"]
@@ -475,7 +475,7 @@ def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
     (entry,) = read_entries(tmp_path)
     assert named in [
         (item["array"], item["indices"])
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
     ]
 
 
@@ -911,7 +911,7 @@ def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
     (entry,) = read_entries(tmp_path)
     (beside,) = [
         item
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
         if item["array"] == "w"
     ]
     assert (beside["values"], beside["index_resources"]) == KEYS_BESIDE[name]
@@ -1164,7 +1164,7 @@ def test_a_nest_whose_reads_another_entry_moves_keeps_them(
     assert [
         item["array"]
         for entry in read_entries(tmp_path)
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
         if item.get("read_only")
     ] == ["v"]
 
@@ -1214,7 +1214,7 @@ def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     assert sorted(
         (item["array"], bool(item.get("read_only")))
         for entry in read_entries(tmp_path)
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
     ) == [("v", False), ("v", True), ("w", False)]
 
 
@@ -1341,7 +1341,8 @@ def test_read_through_dummy_argument_stays_on_host(tmp_path, moved):
         "walls::fill",
     )
     assert [
-        entry["entry_nests"]["injective"] for entry in read_entries(tmp_path)
+        entry["entry_nests"]["checked_tuples"]
+        for entry in read_entries(tmp_path)
     ] == [[]]
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]

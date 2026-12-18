@@ -13,6 +13,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import islpy as isl
 
+from compiler.driver.options import (
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
+    IndependentLoop,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.resident_records import (
     CompiledEntry,
@@ -25,8 +30,6 @@ from compiler.scopes.resident_syntax import ID_LENGTH
 
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
-
-    from compiler.driver.options import IndependentLoop
 
 # The threads of the host that an entry is compiled for unless the caller says
 # how many.
@@ -51,8 +54,7 @@ def compile_resident_entry(
     directory: Path,
     *,
     host_threads: int = HOST_THREADS,
-    injective: tuple[str, ...] = (),
-    checked_reads: tuple[str, ...] = (),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     independent: tuple[IndependentLoop, ...] = (),
 ) -> dict[str, Any]:
     """
@@ -62,10 +64,10 @@ def compile_resident_entry(
     include and ``compiler-report.json``; the scoped runtime they include as
     well is the one the application builds once (``compiler.runtime``).
     Returns the report; its ``scoped`` member is what a caller needs to bind
-    arguments and call the entry. ``injective`` and ``checked_reads`` are the
-    arrays whose subscript tuples the caller checks, as ``CompilerOptions``
-    says. ``independent`` are the loops whose OpenMP directive promised their
-    iterations independent.
+    arguments and call the entry. ``checked_tuples`` names the arrays whose
+    **Checked tuples** the caller's **Index check** covers, as
+    ``CompilerOptions`` says. ``independent`` are the loops whose OpenMP
+    directive promised their iterations independent.
 
     Raises ``CompilationError`` where the entry does not compile.
     """
@@ -80,8 +82,7 @@ def compile_resident_entry(
 
     options = CompilerOptions(
         opt_level=_OPT_LEVEL,
-        injective_arrays=injective,
-        checked_reads=checked_reads,
+        checked_tuples=checked_tuples,
         independent_loops=independent,
     )
 
@@ -106,13 +107,9 @@ class _Job(NamedTuple):
     directory: Path
     host_threads: int
 
-    # The entry's dummy arguments for the arrays that the caller checks to be
-    # written at distinct elements, by name.
-    injective: tuple[str, ...]
-
-    # Those of them whose reads the caller checks too, as ``CompilerOptions``
-    # says.
-    checked_reads: tuple[str, ...]
+    # The entry's dummy arguments whose **Checked tuples** the caller's
+    # **Index check** covers.
+    checked_tuples: CheckedTuples
 
     # The loops whose OpenMP directive promised their iterations independent.
     independent: tuple[IndependentLoop, ...] = ()
@@ -135,8 +132,7 @@ def _attempt(job: _Job) -> _Outcome:
             job.entry,
             job.directory,
             host_threads=job.host_threads,
-            injective=job.injective,
-            checked_reads=job.checked_reads,
+            checked_tuples=job.checked_tuples,
             independent=job.independent,
         ), None
     except (CompilationError, isl.Error) as error:
@@ -268,11 +264,9 @@ def _make_job(
 
     The sources of the entry go to a directory of their own in ``directory``.
     """
-    from compiler.driver.options import IndependentLoop
-
-    checked_tuples = entry_nests.get("injective", ())
-    injective = {item["resource"] for item in checked_tuples}
-    checked_reads = {
+    checked_tuples = entry_nests.get("checked_tuples", ())
+    arrays = {item["resource"] for item in checked_tuples}
+    reads = {
         item["resource"] for item in checked_tuples if item.get("read_only")
     }
 
@@ -289,8 +283,7 @@ def _make_job(
         entry_nests["entry"],
         directory / entry_nests["source_identity"][:ID_LENGTH],
         host_threads,
-        injective=name_dummies(injective),
-        checked_reads=name_dummies(checked_reads),
+        checked_tuples=CheckedTuples(name_dummies(arrays), name_dummies(reads)),
         independent=tuple(
             IndependentLoop(
                 item["first_line"],

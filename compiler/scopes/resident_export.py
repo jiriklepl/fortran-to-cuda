@@ -1223,7 +1223,7 @@ class _SelectedProcedure(_ProcedureScan):
             section["resource"]: resource
             for resource, section in sections.items()
         }
-        injective: list[CheckedTuple] = []
+        checked_tuples: list[CheckedTuple] = []
         for checked_tuple in list_indirect_writes(
             self.analysis, self.routine, loops, extract.public
         ):
@@ -1231,7 +1231,7 @@ class _SelectedProcedure(_ProcedureScan):
             updated["resource"] = standing.get(
                 updated["resource"], updated["resource"]
             )
-            injective.append(updated)
+            checked_tuples.append(updated)
         record: dict[str, Any] = {
             "procedure": self.procedure,
             "source": str(self.routine.scope.path),
@@ -1239,7 +1239,7 @@ class _SelectedProcedure(_ProcedureScan):
             **extract.public,
             "source_loop_spans": [list(self.spans(node)) for node in loops],
             "structures": structures,
-            "injective": injective,
+            "checked_tuples": checked_tuples,
             # For the case that the entry does not compile and the nests stay
             # host code.
             "host_code": self.describe_host_code(nodes),

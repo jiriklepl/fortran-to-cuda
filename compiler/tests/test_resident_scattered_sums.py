@@ -794,7 +794,8 @@ def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     regions = [item["entry_nests"] for item in package[0]["entries"]]
     assert [
-        [item["indices"] for item in region["injective"]] for region in regions
+        [item["indices"] for item in region["checked_tuples"]]
+        for region in regions
     ] == [
         [
             [

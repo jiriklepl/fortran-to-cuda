@@ -280,7 +280,7 @@ class EntryNests(EntryNestsRecord):
     input_path: str
     source_loop_spans: LineSpans
     structures: list[Structure]
-    injective: list[CheckedTuple]
+    checked_tuples: list[CheckedTuple]
 
     # For the case that the entry does not compile and the nests stay host code;
     # empty where it is not known.

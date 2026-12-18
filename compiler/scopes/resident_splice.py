@@ -1220,7 +1220,7 @@ def write_entry_call_block(
     conditional = bool(entry.get("conditions"))
     call = _write_call(entry_nests, entry, bound.actual)
     distinct = _write_distinct_block(
-        entry_nests.get("injective", ()), bound.by_resource
+        entry_nests.get("checked_tuples", ()), bound.by_resource
     )
 
     # Where no nest of the entry has an iteration, the original statements have

@@ -155,7 +155,7 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     (entry,) = package[0]["entries"]
     assert {
         item.get("read_only", False)
-        for item in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
     } == {False, True}
 
 
