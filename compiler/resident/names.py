@@ -35,6 +35,7 @@ from compiler.frontend.syntax import (
     find_part,
     kind_of,
     list_children,
+    list_equivalence_objects,
     read_array_specs,
     read_module_name,
     read_reference_name,
@@ -178,6 +179,14 @@ class Named(NamedTuple):
     # None where the scope gives it no type declaration.
     type_spec: str | None = None
 
+    # Whether the declaring scope's specifications show all its attributes
+    # (False for UNKNOWN or a scope that includes a file).
+    known: bool = False
+
+    is_pointer: bool = False
+    is_target: bool = False
+    is_equivalenced: bool = False
+
 
 class Reach(Enum):
     """
@@ -274,6 +283,15 @@ class _Scope(NamedTuple):
     # ``resolver.ScopeNames``).
     attributed: frozenset[str]
 
+    # The names given POINTER or TARGET by a type declaration or attribute
+    # statement, and the names of objects in EQUIVALENCE statements.
+    pointers: frozenset[str]
+    targets: frozenset[str]
+    equivalenced: frozenset[str]
+
+    # Whether the scope includes a file, which may add attributes.
+    includes: bool
+
 
 def compute_once[Key, Value](
     cache: dict[Key, Value],
@@ -329,9 +347,10 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
             given = read_array_specs(statement)
         elif kind in ELSEWHERE:
             given = dict.fromkeys(
-                str(name).lower()
-                for name in walk(statement)
-                if kind_of(name) == "Name"
+                str(
+                    next(name for name in walk(item) if kind_of(name) == "Name")
+                ).lower()
+                for item in list_equivalence_objects(statement)
             )
         else:
             continue
@@ -421,6 +440,36 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             name: declaration.dtype for name, declaration in declared.items()
         },
         attributed=names.attributed,
+        pointers=frozenset(
+            {
+                name
+                for name, declaration in declared.items()
+                if "pointer" in declaration.attributes
+            }
+            | {
+                name
+                for name, given in elsewhere.items()
+                if "Pointer_Stmt" in given
+            }
+        ),
+        targets=frozenset(
+            {
+                name
+                for name, declaration in declared.items()
+                if "target" in declaration.attributes
+            }
+            | {
+                name
+                for name, given in elsewhere.items()
+                if "Target_Stmt" in given
+            }
+        ),
+        equivalenced=frozenset(
+            name
+            for name, given in elsewhere.items()
+            if "Equivalence_Stmt" in given
+        ),
+        includes=names.includes,
     )
 
 
@@ -836,6 +885,10 @@ class Names:
             None if declared is None else Located(found.module, declared),
             found.name in scope.arrays,
             scope.type_specs.get(found.name),
+            known=not scope.includes,
+            is_pointer=found.name in scope.pointers,
+            is_target=found.name in scope.targets,
+            is_equivalenced=found.name in scope.equivalenced,
         )
 
     def find_entity(self, name: str) -> Entity | None:
@@ -913,7 +966,14 @@ class Names:
             return None
 
         declared = located.declaration
-        return Named(located, declared.bounds is not None, declared.dtype)
+        return Named(
+            located,
+            declared.bounds is not None,
+            declared.dtype,
+            known=True,
+            is_pointer="pointer" in declared.attributes,
+            is_target="target" in declared.attributes,
+        )
 
     def may_be_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """
@@ -924,11 +984,39 @@ class Names:
         tells what it is.
         A parent component is part of the object, never a pointer.
         """
-        if components and self._is_parent_component(found, components):
+        if not components:
+            return not found.known or found.is_pointer
+
+        if self._is_parent_component(found, components):
             return False
 
         located = self._locate_components(found.located, components)
         return located is None or "pointer" in located.declaration.attributes
+
+    def may_be_target(self, found: Named, components: Sequence[str]) -> bool:
+        """
+        Tell whether what a path of components selects of what ``found`` names
+        may be a target.
+
+        It may where its base or any component along the path has the TARGET
+        attribute, or where no declaration tells what it is.
+        """
+        if not found.known:
+            return True
+        if found.is_target:
+            return True
+        if not components:
+            return False
+
+        for end in range(1, len(components) + 1):
+            prefix = components[:end]
+            if self._is_parent_component(found, prefix):
+                continue
+
+            located = self._locate_components(found.located, prefix)
+            if located is None or "target" in located.declaration.attributes:
+                return True
+        return False
 
     def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """

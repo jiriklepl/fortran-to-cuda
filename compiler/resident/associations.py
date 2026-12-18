@@ -22,7 +22,7 @@ subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector
 designates: no name in its subscripts is changed, by its own name, by an
 associate name that stands for it, or by a call or another name that may
-reach it (see ``_Scopes.find_reach``), and its base is not allocated,
+reach it (see ``Scopes.find_reach``), and its base is not allocated,
 deallocated or pointed elsewhere. The associate name then stands for the
 same variable wherever it is used. Where a selector goes through a pointer,
 the construct stays also where a call, or a statement that may give any
@@ -30,7 +30,7 @@ pointer another target, could point that pointer elsewhere (see
 ``_may_repoint``). A construct whose body includes a file stays: the
 statements of the file are not read. A name with subscripts in a selector is
 an element only where the innermost scope that names it, in this source or
-in the project's others, makes it an array (see ``_Scopes``). Any other name
+in the project's others, makes it an array (see ``Scopes``). Any other name
 may be a function, which each use of the associate name would call again,
 and so may the name of an intrinsic function where a scope names it. A
 construct with another selector (a section, an expression, a name that may
@@ -51,8 +51,9 @@ A construct is written out by whole lines. It stays as it is where another
 statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
 
-What a statement may change, and which names it gives anew, is read here for
-**Specialization** too (``list_changed_names``, ``list_given_names``).
+What a statement may change, which names it gives anew, and whether a node
+calls a function in a routine's scopes are read here for **Specialization** too
+(``list_changed_names``, ``list_given_names``, ``calls_function``, ``Scopes``).
 """
 
 from __future__ import annotations
@@ -97,9 +98,12 @@ from compiler.frontend.syntax import (
     find_part,
     is_inside,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran,
     read_assignment_target,
+    read_designator,
+    read_keyword_argument,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -318,14 +322,12 @@ def _walk_constructs(
     ``top`` are given.
     """
     # The scopes of each routine that holds a construct, by its node.
-    scopes: dict[int, _Scopes] = {}
+    scopes: dict[int, Scopes] = {}
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
             holder = _find_routine(construct, routine)
             if id(holder.node) not in scopes:
-                scopes[id(holder.node)] = _Scopes(
-                    holder, Names(holder, modules)
-                )
+                scopes[id(holder.node)] = Scopes(holder, Names(holder, modules))
             yield (
                 construct,
                 _find_reason_to_keep(construct, scopes[id(holder.node)], lines),
@@ -421,7 +423,7 @@ def _read_opening(construct: Base) -> Base:
 
 
 def _find_reason_to_keep(
-    construct: Base, scopes: _Scopes, lines: Sequence[str]
+    construct: Base, scopes: Scopes, lines: Sequence[str]
 ) -> str | None:
     """
     Find the reason a construct stays as it is.
@@ -465,7 +467,7 @@ def _find_reason_to_keep(
         } | {
             scopes.resolve(name, node, construct)
             for node in walk(statement)
-            if _calls_function(node, node, scopes)
+            if calls_function(node, node, scopes)
             for name in list_names_in(node)
             if name not in counting
         }
@@ -483,7 +485,7 @@ def _find_reason_to_keep(
             )
 
     # Something besides the construct's statements may change a name that a
-    # subscript reads (see ``_Scopes.find_reach``).
+    # subscript reads (see ``Scopes.find_reach``).
     # A call may also give a pointer that a selector goes through another
     # target, where the associate name stands for the first one.
     reach = {name: scopes.find_reach(name, construct) for name in subscripted}
@@ -531,7 +533,7 @@ def _find_reason_to_keep(
     return None
 
 
-def _may_repoint(construct: Base, scopes: _Scopes) -> bool:
+def _may_repoint(construct: Base, scopes: Scopes) -> bool:
     """
     Tell whether a statement in the body of a construct may give a pointer
     another target.
@@ -539,7 +541,7 @@ def _may_repoint(construct: Base, scopes: _Scopes) -> bool:
     A statement of ``_REASSOCIATING`` may, whatever it names: ``hp%q => t``
     gives ``h%q`` another target where ``hp`` points to ``h``.
     So may an assignment to an object that may hold a pointer, which copies it
-    (see ``_Scopes.may_hold_pointer``).
+    (see ``Scopes.may_hold_pointer``).
     """
     return any(
         isinstance(node, _REASSOCIATING)
@@ -594,7 +596,7 @@ class _InnerScope(NamedTuple):
 
 
 def _list_inner_scopes(
-    construct: Base, scopes: _Scopes
+    construct: Base, scopes: Scopes
 ) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew.
@@ -707,19 +709,17 @@ def _is_variable(selector: Base) -> bool:
     return False
 
 
-def _may_call_function(
-    selector: Base, construct: Base, scopes: _Scopes
-) -> bool:
+def _may_call_function(selector: Base, construct: Base, scopes: Scopes) -> bool:
     """
     Tell whether a construct's selector may call a function: whether a node
-    of it does (see ``_calls_function``).
+    of it does (see ``calls_function``).
     """
     return any(
-        _calls_function(node, construct, scopes) for node in walk(selector)
+        calls_function(node, construct, scopes) for node in walk(selector)
     )
 
 
-def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
+def calls_function(node: Base, at: Base, scopes: Scopes) -> bool:
     """
     Tell whether a node may call a function, its names looked up from the
     scopes around ``at``.
@@ -727,7 +727,7 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
     It may where it is a node of ``ALWAYS_CALLING``, a reference with subscripts
     whose name is no array, or the name of an intrinsic function that a scope
     gives a routine. ``points(idx(j))%x(2)`` calls none where ``points`` and
-    the component ``x`` of its type are arrays (see ``_Scopes.is_array``), and
+    the component ``x`` of its type are arrays (see ``Scopes.is_array``), and
     ``idx(j)`` none where ``idx`` is.
     """
     kind = kind_of(node)
@@ -755,11 +755,11 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
 
 
 @dataclass(frozen=True)
-class _Scopes:
+class Scopes:
     """
-    The scopes that the names in a construct's selectors come from.
+    The scopes that the names in a routine's statements come from.
 
-    From the construct outward, they are the ASSOCIATE, SELECT TYPE and BLOCK
+    From the statement outward, they are the ASSOCIATE, SELECT TYPE and BLOCK
     constructs around it, then the routine that holds it, its hosts and the
     modules that these use. The innermost scope that names a name decides
     what it is (see ``Names.find_named``).
@@ -834,16 +834,71 @@ class _Scopes:
         It may as ``Names.may_hold_pointer`` tells, and where no scope names
         what the reference starts from.
         """
-        path = read_path(reference)
-        if path is None:
-            return True
-
-        start = self._follow(self.find(path[0], at), path[1:])
+        start = self._follow_reference(reference, at)
         return (
             start is None
             or start.named is None
             or self.names.may_hold_pointer(start.named, start.components)
         )
+
+    def may_alias_pointer(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether what ``reference`` at ``at`` designates may be or go
+        through a pointer, following associate names to their targets.
+
+        Returns True where no declaration tells what the base or a component
+        along the path is.
+        """
+        start = self._follow_reference(reference, at)
+        if start is None or start.named is None:
+            return True
+
+        return any(
+            self.names.may_be_pointer(start.named, start.components[:end])
+            for end in range(len(start.components) + 1)
+        )
+
+    def may_alias_target(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether what ``reference`` at ``at`` designates may be a target,
+        following associate names to their targets.
+        """
+        start = self._follow_reference(reference, at)
+        return (
+            start is None
+            or start.named is None
+            or self.names.may_be_target(start.named, start.components)
+        )
+
+    def may_alias_equivalenced(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether what ``reference`` at ``at`` designates may appear in an
+        EQUIVALENCE statement, following associate names to their targets.
+        """
+        start = self._follow_reference(reference, at)
+        return (
+            start is None
+            or start.named is None
+            or not start.named.known
+            or start.named.is_equivalenced
+        )
+
+    def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
+        """
+        Follow a designator reference at ``at`` through any associate names.
+
+        Unwraps a character substring to its base reference.
+        """
+        target = (
+            reference.items[0]
+            if kind_of(reference) == "Substring"
+            else reference
+        )
+        path = read_path(target)
+        if path is None:
+            return None
+
+        return self._follow(self.find(path[0], at), path[1:])
 
     def _follow(
         self, found: _Associated | Named | None, components: Sequence[str]
@@ -925,13 +980,13 @@ class _Scopes:
         Tell whether the body of ``construct`` may call a routine.
 
         It may by a statement of ``_CALLING_STATEMENTS`` or a reference that
-        may call a function (see ``_calls_function``), and where an operator,
+        may call a function (see ``calls_function``), and where an operator,
         an assignment or a finalization may call one (see
         ``Modules.may_redefine``).
         """
         return any(
             kind_of(node) in _CALLING_STATEMENTS
-            or _calls_function(node, node, self)
+            or calls_function(node, node, self)
             for node in walk(_list_body(construct))
         ) or self.names.modules.may_redefine(self.routine)
 
@@ -984,7 +1039,7 @@ class _Associated(NamedTuple):
 class _Start(NamedTuple):
     """
     The variable that a path of names starts from, and the components that the
-    path selects of it (see ``_Scopes._follow``).
+    path selects of it (see ``Scopes._follow``).
     """
 
     # What the innermost scope that names the variable makes it.
@@ -1014,6 +1069,47 @@ def _read_base(designator: Base) -> str:
     )
 
 
+def _collect_changed_nodes(node: Base) -> list[Base] | None:
+    """
+    Collect the designator nodes that a statement, or a specifier of one, may
+    change.
+
+    Returns None for a statement without a fixed target list, such as a CALL
+    statement or a namelist READ.
+    """
+    kind = kind_of(node)
+    if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
+        return [node.items[0]]
+    if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
+        # The variable of a loop that counts, and its bounds: no name for a loop
+        # without control or a DO WHILE.
+        control = node.items[-1]
+        counted = (
+            control.items[1] if kind_of(control) == "Loop_Control" else None
+        )
+        return [counted[0]] if counted else []
+    if kind == "Io_Implied_Do_Control":
+        return [node.items[0]]
+    if kind in _OBJECTS:
+        return list(list_children(require_part(node, _OBJECTS[kind])))
+    # The parser reads the items of ``read *, k`` as an output list.
+    if kind == "Read_Stmt" and (
+        items := find_part(node, "Input_Item_List")
+        or find_part(node, "Output_Item_List")
+    ):
+        return _list_read_items(items)
+    if kind in {"Write_Stmt", "Inquire_Stmt"}:
+        assigned = _find_assigned_unit(node)
+        return [assigned] if assigned is not None else []
+    if isinstance(node, _SPECIFIERS):
+        keyword, value = node.items
+        assigns = keyword in _ASSIGNING or (
+            kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
+        )
+        return [value] if assigns else []
+    return None
+
+
 def _collect_changed_names(node: Base) -> set[str]:
     """
     Collect the names that a statement, or a specifier of one, may change, in
@@ -1033,61 +1129,30 @@ def _collect_changed_names(node: Base) -> set[str]:
     Of every other statement, such as a call or a namelist read, each name
     counts.
     """
-    kind = kind_of(node)
-    if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-        return {_read_base(node.items[0])}
-    if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
-        # The variable of a loop that counts, and its bounds: no name for a loop
-        # without control or a DO WHILE.
-        control = node.items[-1]
-        counted = (
-            control.items[1] if kind_of(control) == "Loop_Control" else None
-        )
-        return {str(counted[0]).lower()} if counted else set()
-    if kind == "Io_Implied_Do_Control":
-        return {_read_counted_name(node)}
-    if kind in _OBJECTS:
-        return {
-            _read_base(item)
-            for item in list_children(require_part(node, _OBJECTS[kind]))
-        }
-    # The parser reads the items of ``read *, k`` as an output list.
-    if kind == "Read_Stmt" and (
-        items := find_part(node, "Input_Item_List")
-        or find_part(node, "Output_Item_List")
-    ):
-        return _list_read_bases(items)
-    if kind in {"Write_Stmt", "Inquire_Stmt"}:
-        assigned = _find_assigned_unit(node)
-        return {_read_base(assigned)} if assigned is not None else set()
-    if isinstance(node, _SPECIFIERS):
-        keyword, value = node.items
-        assigns = keyword in _ASSIGNING or (
-            kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
-        )
-        return {_read_base(value)} if assigns else set()
+    changed = _collect_changed_nodes(node)
+    if changed is not None:
+        return {_read_base(item) for item in changed}
     return {str(item).lower() for item in walk(node, Name)}
 
 
-def _list_read_bases(items: Base) -> set[str]:
+def _list_read_items(items: Base) -> list[Base]:
     """
-    List the variables that the items of an input statement read into, in
-    lower case.
+    List the item nodes that an input statement reads into.
 
-    Those in an implied DO count too: ``w`` and ``n`` for ``(w(k), k = 1, m),
-    n``.
+    Those in an implied DO count too: ``w(k)`` and ``n`` for ``(w(k), k = 1,
+    m), n``.
     """
     item_lists = [items] + [
         node
         for node in walk(items)
         if kind_of(node) == "Io_Implied_Do_Object_List"
     ]
-    return {
-        _read_base(item)
+    return [
+        item
         for item_list in item_lists
         for item in list_children(item_list)
         if kind_of(item) != "Io_Implied_Do"
-    }
+    ]
 
 
 def _find_assigned_unit(statement: Base) -> Base | None:
@@ -1150,6 +1215,48 @@ def list_given_names(statement: Base) -> list[GivenName]:
             name = str(name).lower()
             given.append(GivenName(name, base, str(selector).lower() == name))
     return given
+
+
+class ChangedReference(NamedTuple):
+    """A variable reference that a statement may change."""
+
+    node: Base
+
+    # Whether a callee receives the object and may write through any pointer
+    # component it holds.
+    whole_object: bool
+
+
+# AST kinds of variable references that may designate storage.
+_REFERENCE_KINDS = frozenset({"Name", "Part_Ref", "Data_Ref", "Substring"})
+
+
+def list_changed_references(statement: Base) -> list[ChangedReference]:
+    """
+    List the variable references that ``statement`` may change.
+
+    For a CALL statement, lists each variable argument (unwrapping keywords)
+    and any passed-object receiver.
+    For an unstructured statement such as a namelist READ, lists the statement
+    itself so callers treat its target as unknown.
+    """
+    found: list[ChangedReference] = []
+    for item in walk(statement, _CHANGING):
+        changed = _collect_changed_nodes(item)
+        if changed is not None:
+            found.extend(ChangedReference(ref, False) for ref in changed)
+        elif kind_of(item) == "Call_Stmt":
+            designator = read_designator(item)
+            if kind_of(designator) == "Data_Ref":
+                found.append(ChangedReference(designator.items[0], True))
+            for argument in list_actual_arguments(item):
+                keyword = read_keyword_argument(argument)
+                value = argument if keyword is None else keyword.value
+                if kind_of(value) in _REFERENCE_KINDS:
+                    found.append(ChangedReference(value, True))
+        else:
+            found.append(ChangedReference(item, True))
+    return found
 
 
 def list_changed_names(statement: Base) -> set[str]:

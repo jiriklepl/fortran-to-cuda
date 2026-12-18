@@ -504,6 +504,13 @@ def read_assignment_value(statement: Base) -> Base:
     return statement.items[2]
 
 
+def read_pointer_target(statement: Base) -> Base:
+    """
+    Read the target of a pointer assignment statement: ``b`` in ``p => b``.
+    """
+    return statement.items[2]
+
+
 def read_reference_name(reference: Base) -> str:
     """
     Read the lower-case name that a reference with arguments begins with.
