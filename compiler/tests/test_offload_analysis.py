@@ -300,7 +300,11 @@ def test_index_through_real_scalar_reads_whole_array(tmp_path, t_value):
     # A REAL may round `i+1`: no box of the iterations bounds what `b(t)` reads.
     analysis = analyze(
         tmp_path,
-        RANK1 + "\nreal :: r",
+        dedent("""\
+            real, intent(inout) :: a(:)
+            real, intent(in) :: b(:)
+            integer :: i,j,t
+            real :: r"""),
         dedent(f"""\
             do i=1,n
             r=i+1
