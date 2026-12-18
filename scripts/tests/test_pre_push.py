@@ -41,6 +41,7 @@ record = {{
 }}
 with open({log!r}, "a") as log:
     log.write(json.dumps(record) + "\\n")
+print("The stand-in ran the tests.")
 sys.exit({status})
 """
 
@@ -192,6 +193,38 @@ def test_tests_pushed_commit_not_working_folder(repository):
     assert run.code == "pushed"
 
 
+def test_writes_output_to_log(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "The stand-in ran the tests." in result.stdout
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    assert f"pre-push: testing {pushed}." in hook_log
+    assert "The stand-in ran the tests." in hook_log
+
+
+def test_log_holds_last_push(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    first = repository.push(
+        f"refs/heads/main {remote} refs/heads/main {ABSENT}"
+    )
+    assert len(repository.read_runs()) == 1, first.stderr
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    assert "pre-push: refs/heads/main changes none of" in hook_log
+    assert "The stand-in ran the tests." not in hook_log
+
+
 def test_removes_export_after_tests(repository):
     pushed = repository.run_git("rev-parse", "HEAD")
 
@@ -262,7 +295,6 @@ def test_skips_ref_changing_no_tested_file(repository):
         "containers/runs.py",
         "run_on_node.sh",
         "pyproject.toml",
-        "scripts/pre-push",
     ],
 )
 def test_tests_ref_changing_tested_file(repository, path):
@@ -274,19 +306,79 @@ def test_tests_ref_changing_tested_file(repository, path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
+
+
+def test_ref_changing_only_scripts_runs_their_tests(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    repository.commit("README.md", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "scripts/tests"
+
+
+def test_new_branch_changing_only_scripts_runs_their_tests(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("scripts/pre-push", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "scripts/tests"
+
+
+def test_commit_of_two_refs_runs_every_test_one_needs(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    compiler = repository.commit("compiler/other.py", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {start}",
+        f"refs/heads/main {pushed} refs/heads/main {compiler}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
+
+
+def test_ref_changing_scripts_and_compiler_runs_every_test(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    repository.commit("scripts/pre-push", "changed")
+    pushed = repository.commit("compiler/other.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_tests_ref_whose_remote_commit_is_unknown(repository):
     unknown = "1" * 40
-    pushed = repository.commit("README.md", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
 
     result = repository.push(
         f"refs/heads/main {pushed} refs/heads/main {unknown}"
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_new_branch_compares_with_merge_base_of_remote_main(repository):
@@ -317,18 +409,20 @@ def test_tests_every_commit_without_remote(repository, remote_is_parent):
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_tests_new_branch_when_remote_main_is_unknown(repository):
-    pushed = repository.commit("README.md", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
 
     result = repository.push(
         f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_available_memory_limits_workers(repository):
