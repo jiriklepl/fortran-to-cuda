@@ -53,16 +53,15 @@ def read_entries(tmp_path):
     return package[0]["entries"]
 
 
-def list_read_requirements(tmp_path):
+def list_read_checked_tuples(tmp_path):
     """
-    List the requirements of the tuples that the nests of the one entry only
-    read.
+    List the checked tuples that the nests of the one entry only read.
     """
     (entry,) = read_entries(tmp_path)
     return [
-        requirement
-        for requirement in entry["region"]["injective"]
-        if requirement.get("read_only")
+        item
+        for item in entry["entry_nests"]["checked_tuples"]
+        if item.get("read_only")
     ]
 
 
@@ -73,11 +72,11 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     selection = prepared["selection"]
     assert (selection["entries"], selection["nests"]) == (1, 1)
 
-    # The tuples that the nest only reads are requirements marked so.
+    # The tuples that the nest only reads are checked tuples marked so.
     (entry,) = read_entries(tmp_path)
     assert [
-        (requirement["indices"], requirement.get("read_only", False))
-        for requirement in entry["region"]["injective"]
+        (item["indices"], item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
     ] == [
         (["points(i) % xi"], False),
         (["points(i) % left"], True),
@@ -155,11 +154,11 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
     )
     assert prepared["selection"]["entries"] == 1
 
-    # A nest that does not write the array has no requirement: the check covers
-    # only the tuple that writes.
+    # A nest that does not write the array has no checked tuple: the check
+    # covers only the tuple that writes.
     (entry,) = read_entries(tmp_path)
     assert [
-        requirement["indices"] for requirement in entry["region"]["injective"]
+        item["indices"] for item in entry["entry_nests"]["checked_tuples"]
     ] == [["cell(i)"]]
 
     # Joined, the read would meet the writes of other iterations, which nothing
@@ -200,10 +199,10 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
     prepared = prepare_source(tmp_path, FILL_AND_READ, "walls::fill")
     assert [
         (
-            len(entry["region"]["source_loop_spans"]),
+            len(entry["entry_nests"]["source_loop_spans"]),
             [
-                (requirement["indices"], requirement.get("read_only", False))
-                for requirement in entry["region"]["injective"]
+                (item["indices"], item.get("read_only", False))
+                for item in entry["entry_nests"]["checked_tuples"]
             ],
         )
         for entry in read_entries(tmp_path)
@@ -264,7 +263,7 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
     # it stays on the host.
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert [
-        [requirement["indices"] for requirement in entry["region"]["injective"]]
+        [item["indices"] for item in entry["entry_nests"]["checked_tuples"]]
         for entry in read_entries(tmp_path)
     ] == checked
     (rejected,) = prepared["selection"]["rejected"]
@@ -335,7 +334,7 @@ GUARDED = dedent("""\
 def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
     # A point that reads no cell may name none.
     prepare_source(tmp_path, GUARDED, "walls::fill")
-    (read,) = list_read_requirements(tmp_path)
+    (read,) = list_read_checked_tuples(tmp_path)
     assert read["guards"] == [["points(i) % left > 0"]]
 
 
@@ -482,8 +481,8 @@ def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
     prepare_source(tmp_path, NAMESAKE.format(body=body), "walls::fill")
     (entry,) = read_entries(tmp_path)
     assert named in [
-        (requirement["array"], requirement["indices"])
-        for requirement in entry["region"]["injective"]
+        (item["array"], item["indices"])
+        for item in entry["entry_nests"]["checked_tuples"]
     ]
 
 
@@ -513,7 +512,7 @@ HALVED = dedent("""\
 def test_a_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
     # The value is a REAL, of which the integer scalar keeps the whole part.
     prepare_source(tmp_path, HALVED, "walls::fill")
-    (read,) = list_read_requirements(tmp_path)
+    (read,) = list_read_checked_tuples(tmp_path)
     assert read["indices"] == ["2 * int(points(i) % left * half, kind(k))"]
 
 
@@ -815,7 +814,7 @@ def test_a_read_through_what_the_check_keys_is_checked(
         OFFSET.format(declaration=declaration, value=value),
         "walls::fill",
     )
-    assert list_read_requirements(tmp_path)
+    assert list_read_checked_tuples(tmp_path)
 
 
 # What the check of the read keys for each of those choices: the scalars, and
@@ -855,7 +854,7 @@ def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
     prepare_source(
         tmp_path, KEYED_FLAGS[name].write_into(FLAGGED), "walls::fill"
     )
-    (read,) = list_read_requirements(tmp_path)
+    (read,) = list_read_checked_tuples(tmp_path)
     assert (read["values"], read["index_resources"]) == KEYS_OF_FLAGS[name]
 
 
@@ -924,12 +923,12 @@ def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
     )
     (entry,) = read_entries(tmp_path)
     (beside,) = [
-        requirement
-        for requirement in entry["region"]["injective"]
-        if requirement["array"] == "w"
+        item
+        for item in entry["entry_nests"]["checked_tuples"]
+        if item["array"] == "w"
     ]
     assert (beside["values"], beside["index_resources"]) == KEYS_BESIDE[name]
-    assert list_read_requirements(tmp_path)
+    assert list_read_checked_tuples(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -1179,10 +1178,10 @@ def test_a_nest_whose_reads_another_entry_moves_keeps_them(
     prepared = prepare_source(tmp_path, source, *routines)
     assert prepared["selection"]["entries"] == 2
     assert [
-        requirement["array"]
+        item["array"]
         for entry in read_entries(tmp_path)
-        for requirement in entry["region"]["injective"]
-        if requirement.get("read_only")
+        for item in entry["entry_nests"]["checked_tuples"]
+        if item.get("read_only")
     ] == ["v"]
 
 
@@ -1195,7 +1194,7 @@ def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
     prepare_source(
         tmp_path, MOVED.format(routines=moved.routines), "walls::fill"
     )
-    assert list_read_requirements(tmp_path)
+    assert list_read_checked_tuples(tmp_path)
 
 
 # The first routine gives each two points one cell of another array, and the
@@ -1230,9 +1229,9 @@ def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     prepared = prepare_source(tmp_path, PAIRED, "walls::pair", "walls::fill")
     assert prepared["selection"]["entries"] == 2
     assert sorted(
-        (requirement["array"], bool(requirement.get("read_only")))
+        (item["array"], bool(item.get("read_only")))
         for entry in read_entries(tmp_path)
-        for requirement in entry["region"]["injective"]
+        for item in entry["entry_nests"]["checked_tuples"]
     ) == [("v", False), ("v", True), ("w", False)]
 
 
@@ -1242,7 +1241,7 @@ def test_a_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
     # The routine that pairs the points is host code, whose change the check
     # notices.
     prepare_source(tmp_path, PAIRED, "walls::fill")
-    assert list_read_requirements(tmp_path)
+    assert list_read_checked_tuples(tmp_path)
 
 
 # The first routine moves each read 3 cells on through a pointer, and the
@@ -1359,7 +1358,8 @@ def test_read_through_dummy_argument_stays_on_host(tmp_path, moved):
         "walls::fill",
     )
     assert [
-        entry["region"]["injective"] for entry in read_entries(tmp_path)
+        entry["entry_nests"]["checked_tuples"]
+        for entry in read_entries(tmp_path)
     ] == [[]]
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]
@@ -1476,4 +1476,4 @@ def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
     prepare_source(
         tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"
     )
-    assert list_read_requirements(tmp_path)
+    assert list_read_checked_tuples(tmp_path)

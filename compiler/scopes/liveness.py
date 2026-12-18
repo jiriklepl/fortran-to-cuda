@@ -1,10 +1,10 @@
 """
-What the statements of a routine may read of the variables a region sets.
+What the statements of a routine may read of the variables entry nests set.
 
-A region keeps the scalars and the private arrays it sets to itself. That holds
-only where nothing reads them afterwards, and where each iteration sets them
-before it reads them. The answers here are on the safe side: a statement that
-cannot be followed counts as reading everything it names.
+Entry nests keep the scalars and the private arrays they set to themselves.
+That holds only where nothing reads them afterwards, and where each iteration
+sets them before it reads them. The answers here are on the safe side: a
+statement that cannot be followed counts as reading everything it names.
 
 A variable is named by its root (``Binding.root``), such as ``chain::work::i``
 for the variable ``i`` of the routine ``work`` in the module ``chain``.
@@ -169,19 +169,20 @@ def write_loop_control(
     changed: AbstractSet[str],
 ) -> tuple[str, ...]:
     """
-    Write the loops of a region without their statements.
+    Write the loops of entry nests without their statements.
 
-    They are for the DO variables that are read after the region (``live``).
+    They are for the DO variables that are read after the entry nests
+    (``live``).
     A counted loop leaves its variable with a value that only its bounds
     decide, so the loops alone, run on the host after the entry, leave the
-    variables as the region would. That holds for a variable that only DO
+    variables as the entry nests would. That holds for a variable that only DO
     statements set (``iterators``), whose loops are not under a condition, and
-    whose bounds read nothing the region changes (``changed``). Loops that
+    whose bounds read nothing the entry nests change (``changed``). Loops that
     hold no such variable are left out. Returns the lines, or raises when a
     variable in ``live`` is not of that kind.
 
     For a loop over ``j`` that holds a loop over ``i``, where ``i`` is read
-    after the region:
+    after the entry nests:
 
         do j = 1, m
           do i = 1, n
@@ -189,7 +190,7 @@ def write_loop_control(
         end do
     """
     refusal = CompilationError(
-        "inline loop-written scalar is live after the region"
+        "inline loop-written scalar is live after the entry nests"
     )
     if live - iterators:
         raise refusal
@@ -287,8 +288,8 @@ def _collect_reads_and_sets(
 
     An array counts as set where it is assigned whole or a helper's INTENT(OUT)
     or INTENT(INOUT) dummy is associated with it whole; setting its elements
-    does not set it. The numerical frontend separately proves every element a
-    region uses.
+    does not set it. The numerical frontend separately proves every element
+    entry nests use.
     """
     defined: set[str] = set()
     reads: set[str] = set()

@@ -61,7 +61,7 @@ def test_the_box_is_prepared_from_its_description(box):
         for row in prepared["array_statements"]
     ] == [("stepper.f90", "stepper::store", True)]
 
-    # Its selected procedures hold nothing but loop nests.
+    # Its selected procedures hold nothing but nests.
     # The main program runs in the stay it enters, and its time loop hands the
     # field to a report that the host makes.
     # The report reads an element field of a module array, which an entry
@@ -1170,7 +1170,7 @@ def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
     assert summary.get("descended", []) == []
     (plan,) = read_execution_plans(prepared)
     assert (
-        "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 2 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
     call = text[: text.index("call resident_require(fort_device_run(")]
@@ -1210,8 +1210,7 @@ def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
         for item in summary.get("descended", [])
     ] == [(11, 24), (18, 24)]
     assert [
-        "retained sequential loops: 1" in plan
-        for plan in read_execution_plans(prepared)
+        "sequential loops: 1" in plan for plan in read_execution_plans(prepared)
     ] == [True, False]
 
     sweep = text[text.index("do step = 2, steps") :]
@@ -1497,7 +1496,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         [],
     )
     assert (
-        "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 1 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
 
@@ -1515,7 +1514,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         len(summary.get("descended", [])),
     ) == (1, 1, 0)
     assert (
-        "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "region 0: 1 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
     )
 
@@ -2355,7 +2354,7 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
 
     # Nothing ends the stay on the device, at the call or in the loop over the
     # directions: each statement of the followed procedures that touches the
-    # array gets it where it stands, a loop nest like any other.
+    # array gets it where it stands, a nest like any other.
     assert "end_epoch" not in text
     assert [
         (finding["procedure"], finding["text"], finding["access"])
@@ -2920,7 +2919,7 @@ def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermo
 
     (plan,) = read_execution_plans(result)
     assert (
-        "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0\n"
+        "region 0: 2 mapped loops, parallel legality PROVEN\n  sequential loops: 0\n"
         in plan
     )
 

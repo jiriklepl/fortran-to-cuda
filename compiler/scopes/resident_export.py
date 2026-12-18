@@ -1,5 +1,5 @@
 """
-The export of one routine: its loop nests as entries, and the statements that
+The export of one routine: its nests as entries, and the statements that
 stay host code.
 
 A selected routine gives its nests as entries. A followed one keeps its nests on
@@ -20,7 +20,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fparser.two.Fortran2003 import Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
@@ -31,8 +31,8 @@ from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.region_context import collect_original_region_context
-from compiler.scopes.regions import extract_region, list_do_line_comments
+from compiler.scopes.region_context import collect_entry_nests_context
+from compiler.scopes.regions import extract_entry_nests, list_do_line_comments
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
@@ -51,13 +51,14 @@ from compiler.scopes.resident_parts import (
 )
 from compiler.scopes.resident_records import (
     ArrayItem,
-    EntryRegion,
+    CheckedTuple,
+    EntryNests,
+    EntryNestsRecord,
     HostCode,
     HostStatement,
     HostUses,
     LineSpans,
     ModuleImport,
-    RegionRecord,
     Rejection,
     ResourceRecord,
     Structure,
@@ -108,7 +109,7 @@ from compiler.scopes.segments import (
 )
 
 if TYPE_CHECKING:
-    from compiler.scopes.regions import RegionExtraction
+    from compiler.scopes.regions import EntryNestsExtraction
 
 # The most characters of host statements that their record quotes.
 _QUOTED_LENGTH = 240
@@ -131,7 +132,7 @@ def group_entry_nests(
     sequence: Sequence[Base], acknowledged: set[int]
 ) -> Iterator[Group]:
     """
-    Group adjacent serial nests of one control region to share an entry.
+    Group adjacent serial nests of one statement sequence to share an entry.
 
     Calls, assignments, branch boundaries, OpenMP constructs and residency
     directives end the group; a nest with a directive inside it stays native.
@@ -246,7 +247,7 @@ class Exported:
     What one routine holds: its entries, rejected nests and host statements.
     """
 
-    entries: list[EntryRegion] = field(default_factory=list)
+    entries: list[EntryNests] = field(default_factory=list)
     rejected: list[Rejection] = field(default_factory=list)
     host_statements: list[HostStatement] = field(default_factory=list)
 
@@ -338,15 +339,15 @@ class _Group:
 
 @dataclass
 class _Extract:
-    """Nests extracted as a region, with what the export says of it."""
+    """Nests extracted as entry nests, with what the export says of them."""
 
-    extracted: RegionExtraction
+    extracted: EntryNestsExtraction
 
     # Where the source of the entry was written.
     path: Path
 
-    # The record of the region, as the export gives it.
-    public: RegionRecord
+    # The record of the entry nests, as the export gives it.
+    public: EntryNestsRecord
 
     # The module variables that the block which calls the entry has to import
     # (see ``list_unnamed_imports``).
@@ -387,7 +388,7 @@ class _ProcedureScan:
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
     ) -> None:
         """
-        Record what becomes of loop nests that stand next to each other among
+        Record what becomes of nests that stand next to each other among
         the statements ``sequence``.
         """
         raise NotImplementedError
@@ -959,10 +960,10 @@ class _SelectedProcedure(_ProcedureScan):
         which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
-        surroundings = collect_original_region_context(
+        surroundings = collect_entry_nests_context(
             self.routine, selected, self.spans
         )
-        extracted = extract_region(
+        extracted = extract_entry_nests(
             self.analysis,
             self.routine,
             selected,
@@ -1181,7 +1182,7 @@ class _SelectedProcedure(_ProcedureScan):
         values: Mapping[str, str],
         sections: Mapping[str, PartRecord],
         unless: list[str],
-    ) -> EntryRegion:
+    ) -> EntryNests:
         """Build the record of nests that were exported as an entry."""
         nodes, loops, fixed = (
             group.nodes,
@@ -1222,25 +1223,23 @@ class _SelectedProcedure(_ProcedureScan):
             section["resource"]: resource
             for resource, section in sections.items()
         }
-        injective = [
-            {
-                **requirement,
-                "resource": standing.get(
-                    requirement["resource"], requirement["resource"]
-                ),
-            }
-            for requirement in list_indirect_writes(
-                self.analysis, self.routine, loops, extract.public
+        checked_tuples: list[CheckedTuple] = []
+        for checked_tuple in list_indirect_writes(
+            self.analysis, self.routine, loops, extract.public
+        ):
+            updated = checked_tuple.copy()
+            updated["resource"] = standing.get(
+                updated["resource"], updated["resource"]
             )
-        ]
-        return {
+            checked_tuples.append(updated)
+        record: dict[str, Any] = {
             "procedure": self.procedure,
             "source": str(self.routine.scope.path),
             "input_path": str(extract.path.resolve()),
             **extract.public,
             "source_loop_spans": [list(self.spans(node)) for node in loops],
             "structures": structures,
-            "injective": injective,
+            "checked_tuples": checked_tuples,
             # For the case that the entry does not compile and the nests stay
             # host code.
             "host_code": self.describe_host_code(nodes),
@@ -1268,6 +1267,7 @@ class _SelectedProcedure(_ProcedureScan):
             ),
             **mark_as_alternative(group.outer),
         }
+        return cast(EntryNests, record)
 
     def descend(self, loop: Base, outer: Outer) -> bool:
         """
@@ -1386,8 +1386,8 @@ def export_selected(setting: ExportSetting, procedure: str) -> Exported:
 
 def export_followed(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a routine that selected code calls: its host statements, its loop
-    nests among them.
+    Export a routine that selected code calls: its host statements, its nests
+    among them.
     """
     return _FollowedProcedure(setting, procedure).run()
 

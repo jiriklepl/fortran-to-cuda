@@ -84,7 +84,7 @@ def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
     (plan,) = read_execution_plans(result)
-    assert "1 mapped dimensions" in plan
+    assert "1 mapped loops" in plan
     assert (
         "independence: promised by the OpenMP directive of the loop at" in plan
     )
@@ -155,8 +155,8 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     (entry,) = package[0]["entries"]
     assert {
-        requirement.get("read_only", False)
-        for requirement in entry["region"]["injective"]
+        item.get("read_only", False)
+        for item in entry["entry_nests"]["checked_tuples"]
     } == {False, True}
 
 
@@ -225,7 +225,7 @@ def test_the_promise_covers_the_loops_the_directive_covers(
         tmp_path, ROWS.format(collapse=collapse), "rows::add"
     )
     (plan,) = read_execution_plans(result)
-    assert f"{mapped} mapped dimensions" in plan
+    assert f"{mapped} mapped loops" in plan
     assert "independence: promised by the OpenMP directive" in plan
 
 

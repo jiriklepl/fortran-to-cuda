@@ -222,7 +222,7 @@ def _merge(
     left: ParallelRegion, right: ParallelRegion, bindings: Mapping[Symbol, Expr]
 ) -> Loop:
     """
-    Merge two regions into one loop nest.
+    Merge two regions into one nest.
 
     The loops of ``left`` run its body and then the body of ``right``, in which
     ``bindings`` replace the iterators of ``right``.
@@ -394,7 +394,7 @@ def optimize_function(
                 continue
 
             # Reusing the first nest's induction identities must not capture
-            # a private scalar or retained serial induction in the second body.
+            # a private scalar or sequential loop variable in the second body.
             if {loop.iterator for loop in left.loops} & set(
                 right.private_symbols
             ):

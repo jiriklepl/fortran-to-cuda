@@ -45,7 +45,7 @@ def make_entry(procedure, *spans, directory="/out"):
     Its paths lie in `directory`.
     """
     return {
-        "region": {
+        "entry_nests": {
             "procedure": procedure,
             "source": f"{directory}/configured/step.f90",
             "source_loop_spans": [list(span) for span in spans],
@@ -179,7 +179,7 @@ def test_incomplete_preparation_names_revision_and_report(tmp_path):
 def test_entry_without_spans_is_incomplete_preparation(tmp_path):
     base = write_preparation(tmp_path / "base", ENTRIES)
     packages = base.preparation / "packages.json"
-    packages.write_text(json.dumps([{"entries": [{"region": {}}]}]))
+    packages.write_text(json.dumps([{"entries": [{"entry_nests": {}}]}]))
 
     with pytest.raises(
         SetupError, match="is incomplete: a record lacks 'procedure'"

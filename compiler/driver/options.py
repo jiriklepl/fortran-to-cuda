@@ -26,6 +26,39 @@ class IndependentLoop(NamedTuple):
 
 
 @dataclass(frozen=True)
+class CheckedTuples:
+    """
+    Arrays whose **Checked tuples** the caller's **Index check** covers.
+
+    ``arrays`` names the entry dummy arguments whose written tuples the check
+    covers.
+    ``reads`` names those of them whose read-only tuples it covers too.
+    """
+
+    arrays: tuple[str, ...] = ()
+    reads: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if any(
+            not isinstance(name, str) or not name
+            for name in (*self.arrays, *self.reads)
+        ):
+            raise CompilationError(
+                "checked arrays are named by their entry arguments"
+            )
+
+    def normalize(self) -> CheckedTuples:
+        """Return names in lower case, sorted and without duplicates."""
+        return CheckedTuples(
+            tuple(sorted({name.lower() for name in self.arrays})),
+            tuple(sorted({name.lower() for name in self.reads})),
+        )
+
+
+NO_CHECKED_TUPLES = CheckedTuples()
+
+
+@dataclass(frozen=True)
 class CompilerOptions:
     # 0 turns fusion and scalar motion off, and still applies distribution or
     # interchange to a nest where that lets more of it run in parallel.
@@ -41,13 +74,8 @@ class CompilerOptions:
     # None means "auto" at level 1 and "source" at level 0.
     indexing: str | None = None
 
-    # Arrays whose subscript tuple the caller checks, before the entry runs, to
-    # address a different element in every iteration of each nest that uses it.
-    injective_arrays: tuple[str, ...] = ()
-
-    # Arrays of ``injective_arrays`` whose other subscript tuples the caller
-    # checks too, to read no element that another iteration writes.
-    checked_reads: tuple[str, ...] = ()
+    # Arrays whose **Checked tuples** the caller's **Index check** covers.
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES
 
     # Loops whose iterations the source promises independent: the dependence
     # proof takes the promise for the conflicts its model cannot decide (see
@@ -63,14 +91,6 @@ class CompilerOptions:
 
         if self.indexing not in (None, "source", "auto"):
             raise CompilationError("indexing must be source or auto")
-
-        if any(
-            not isinstance(name, str) or not name
-            for name in (*self.injective_arrays, *self.checked_reads)
-        ):
-            raise CompilationError(
-                "checked arrays are named by their entry arguments"
-            )
 
         if any(
             loop.loops < 1 or loop.first > loop.last

@@ -18,7 +18,11 @@ from typing import NamedTuple, overload
 
 import islpy as isl
 
-from compiler.driver.options import IndependentLoop
+from compiler.driver.options import (
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
+    IndependentLoop,
+)
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -749,7 +753,7 @@ def _build_scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     Raises ParallelizationError where one is, and CompilationError where the
-    body assigns the variable of a parallel loop.
+    body assigns the variable of a mapped loop.
     """
     loops, body = effects.split_mapped_prefix(loop)
     if depth < len(loops):
@@ -942,9 +946,9 @@ class _Scalars:
 
         Returns it as a new record: this one stays as it is.
 
-        Scalar recurrences are serial within one parallel iteration, but their
-        values cannot be modeled as one affine substitution reused for every
-        iteration of the loop.
+        Scalar recurrences run sequentially within one mapped iteration, but
+        their values cannot be modeled as one affine substitution reused for
+        every iteration of the loop.
         """
         carried = block_writes(loop.body) & effects.collect_upward_reads(
             loop.body
@@ -1211,7 +1215,7 @@ class _EventModel:
         """
         Name the next axis and state the loop's bounds on it.
 
-        A bound of a parallel loop that is not affine is a parameter: it is
+        A bound of a mapped loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
         iteration that reads nothing the iteration computes.
 
@@ -1786,8 +1790,7 @@ def _collect_certified_tuples(
     accesses: Sequence[_Access],
     events: Sequence[_Event],
     *,
-    injective: AbstractSet[str],
-    checked_reads: AbstractSet[str],
+    checked_tuples: CheckedTuples,
 ) -> dict[Symbol, _CertifiedTuples]:
     """
     Collect the subscript tuples of the arrays whose accesses the caller's
@@ -1808,9 +1811,9 @@ def _collect_certified_tuples(
     caller checks its reads too: a region may join a nest that writes the array
     to one that only reads it.
 
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says, in lower
-    case.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
+    checked = checked_tuples.normalize()
     by_symbol: dict[Symbol, list[_Access]] = {}
     for access in accesses:
         by_symbol.setdefault(access.symbol, []).append(access)
@@ -1822,7 +1825,7 @@ def _collect_certified_tuples(
         # that reads index values, and stands at the first one's loop depth.
         coordinates = events[symbol_accesses[0].event].frame.coordinates
         if (
-            symbol.name.lower() in injective
+            symbol.name.lower() in checked.arrays
             and coordinates
             and all(
                 not events[access.event].origin.location.inlined_through_chain
@@ -1848,7 +1851,7 @@ def _collect_certified_tuples(
             }
             read_only = frozenset(tuples) - written
             if written and (
-                not read_only or symbol.name.lower() in checked_reads
+                not read_only or symbol.name.lower() in checked.reads
             ):
                 certified[symbol] = _CertifiedTuples(tuples, read_only)
     return certified
@@ -2088,8 +2091,7 @@ def _region_model(
     defined: AbstractSet[Symbol],
     live: AbstractSet[Symbol],
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     depth: int,
 ) -> _AffineRegionModel:
     """
@@ -2099,7 +2101,7 @@ def _region_model(
     ``environment`` gives the affine values of the integers before the nest,
     and ``defined`` are the scalars that have a value there. ``live`` are the
     symbols that the statements after the nest read before they assign them.
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
     scope = _build_scope(loop, live, depth)
     model = _EventModel(scope, defined)
@@ -2115,8 +2117,7 @@ def _region_model(
     certified = _collect_certified_tuples(
         accesses,
         model.events,
-        injective=injective,
-        checked_reads=checked_reads,
+        checked_tuples=checked_tuples,
     )
     known = _collect_known_values(accesses, model.events, set(certified))
 
@@ -2250,12 +2251,11 @@ def prove_region(
     defined: AbstractSet[Symbol],
     later: Block,
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
     """
-    Prove that the iterations of a loop nest are independent.
+    Prove that the iterations of a nest are independent.
 
     Returns the region of the nest, if need be under a condition on its
     starting values. Raises ParallelizationError with the evidence where the
@@ -2283,11 +2283,9 @@ def prove_region(
     out. What fails is reported for the whole prefix.
 
     ``later`` holds the statements that follow the nest.
-    ``injective`` names arrays whose subscript tuple the caller guarantees to
-    address a different element in every iteration of a nest that uses it.
-    ``checked_reads`` names those of them that the caller also guarantees to be
-    read through their other tuples only at elements that no other iteration
-    writes.
+    ``checked_tuples`` names arrays whose **Checked tuples** the caller's
+    **Index check** covers: ``arrays`` for written tuples, and ``reads`` for
+    those of them whose read-only tuples are checked too.
     ``promises`` are the loops whose OpenMP directive promised their
     iterations independent, by the line of their DO statement: where the
     nest's loop is one, the promise answers for the conflicts the model
@@ -2308,8 +2306,7 @@ def prove_region(
             environment,
             defined,
             live,
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
             depth=depth,
         )
 
@@ -2547,8 +2544,7 @@ def distribute_loop(
     defined: AbstractSet[Symbol],
     later: Block,
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
 ) -> tuple[Loop, ...] | None:
     """
     Distribute a loop into loops that do in order what it does, each the loop
@@ -2585,7 +2581,7 @@ def distribute_loop(
     would read the header anew. No sum is reordered: what touches an element
     keeps its order, whatever part does it.
 
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
     models: dict[int, _Places | None] = {}
 
@@ -2599,8 +2595,7 @@ def distribute_loop(
                 nest,
                 environment,
                 defined,
-                injective=injective,
-                checked_reads=checked_reads,
+                checked_tuples=checked_tuples,
             )
         return models[id(nest)]
 
@@ -2635,8 +2630,7 @@ def _build_model_and_places(
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
     *,
-    injective: AbstractSet[str],
-    checked_reads: AbstractSet[str],
+    checked_tuples: CheckedTuples,
 ) -> _Places | None:
     """
     Build the model of the loop and the places of the statements of its body.
@@ -2656,8 +2650,7 @@ def _build_model_and_places(
             environment,
             defined,
             frozenset(),
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
             depth=1,
         )
     except (ParallelizationError, CompilationError):

@@ -5,8 +5,8 @@ The application has one residency domain, the object ``resident`` of the
 runtime's module ``fort_resident_application``, which says whether it is
 active. Each compiled entry replaces its source span with a block that binds
 the arrays to the domain and calls the entry while the domain is active, and
-runs the original statements otherwise, with the access to arrays they
-would have as host code. A span the compiler rejected stays native, with that
+runs the original statements otherwise, with the **Host access** they would
+have as host code. A span the compiler rejected stays native, with that host
 access, unless the caller supplies its own text; where nothing is known of
 what it touches, the domain publishes its device values first. The local names
 of a generated block start with ``fort``. This module infers no effects and
@@ -196,11 +196,11 @@ def write_observe_field(domain: str, objects: str, member: str) -> str:
 
 
 def _write_mask_allocation(
-    seen: str, requirement: Mapping[str, Any]
+    seen: str, checked_tuple: Mapping[str, Any]
 ) -> list[str]:
     """
-    Write the allocation of a check's mask, with the bounds of the
-    requirement's array, where its bytes stay within ``_MASK_LIMIT``.
+    Write the allocation of a check's mask, with the bounds of the checked
+    tuple's array, where its bytes stay within ``_MASK_LIMIT``.
 
     The bytes are counted in integer(c_size_t), axis by axis, and the count
     stops before it would pass the limit, so it cannot overflow.
@@ -219,7 +219,7 @@ def _write_mask_allocation(
         end do
         if (s == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=s)
     """
-    array, rank = requirement["array"], len(requirement["indices"])
+    array, rank = checked_tuple["array"], len(checked_tuple["indices"])
     bounds = ",".join(
         f"lbound({array},{axis}):ubound({array},{axis})"
         for axis in range(1, rank + 1)
@@ -240,7 +240,7 @@ def _write_mask_allocation(
 
 
 def _write_with_mask(
-    seen: str, requirement: Mapping[str, Any], lines: Sequence[str]
+    seen: str, checked_tuple: Mapping[str, Any], lines: Sequence[str]
 ) -> list[str]:
     """
     Write a check's ``lines`` for where its mask can be had.
@@ -256,7 +256,7 @@ def _write_with_mask(
         endif
     """
     return [
-        *_write_mask_allocation(seen, requirement),
+        *_write_mask_allocation(seen, checked_tuple),
         f"if ({_MASK_STATUS} /= 0) then",
         f"  {_UNCHECKED} = .true.",
         "else",
@@ -265,16 +265,16 @@ def _write_with_mask(
     ]
 
 
-def _write_mask_element(seen: str, requirement: Mapping[str, Any]) -> str:
+def _write_mask_element(seen: str, checked_tuple: Mapping[str, Any]) -> str:
     """
-    Write the element of a check's mask that a requirement's tuple names, such
-    as ``fort_seen_1(cell(i))``.
+    Write the element of a check's mask that a checked tuple names, such as
+    ``fort_seen_1(cell(i))``.
     """
-    return f"{seen}({', '.join(requirement['indices'])})"
+    return f"{seen}({', '.join(checked_tuple['indices'])})"
 
 
 def _write_tuple_check(
-    requirement: Mapping[str, Any],
+    checked_tuple: Mapping[str, Any],
     counting: Sequence[str],
     branches: Sequence[str],
 ) -> list[str]:
@@ -299,10 +299,10 @@ def _write_tuple_check(
         endif
         END DO
     """
-    array, loops = requirement["array"], requirement["loops"]
-    guards = _read_guards(requirement)
-    ways = requirement.get("ways", [])
-    tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
+    array, loops = checked_tuple["array"], checked_tuple["loops"]
+    guards = _read_guards(checked_tuple)
+    ways = checked_tuple.get("ways", [])
+    tuple_text = "[" + ", ".join(checked_tuple["indices"]) + "]"
     test = dedent(f"""\
         if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
           {_ANSWER} = .false.""").split("\n")
@@ -332,23 +332,23 @@ def _write_tuple_check(
     return lines
 
 
-def _read_guards(requirement: Mapping[str, Any]) -> list[list[str]]:
+def _read_guards(checked_tuple: Mapping[str, Any]) -> list[list[str]]:
     """
     Read the ``guards`` of a tuple's check, with no conditions on its loops
     where it has none.
     """
-    return requirement.get("guards", [[] for _ in requirement["loops"]])
+    return checked_tuple.get("guards", [[] for _ in checked_tuple["loops"]])
 
 
-def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
+def _list_loops_and_guards(checked_tuple: Mapping[str, Any]) -> tuple[str, ...]:
     """
     List what decides which iterations of the innermost loop of a check run.
 
     They are the check's loops, with the conditions of its ``guards`` between
     them.
     """
-    loops = requirement["loops"]
-    guards = _read_guards(requirement)
+    loops = checked_tuple["loops"]
+    guards = _read_guards(checked_tuple)
     return tuple(
         line
         for level, loop in enumerate(loops)
@@ -356,15 +356,15 @@ def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _write_distinct_check(
-    requirements: Sequence[Mapping[str, Any]], number: int
+def _write_write_only_index_check(
+    checked_tuples: Sequence[Mapping[str, Any]], number: int
 ) -> list[str]:
     """
-    Write the check that the subscript tuples of one array name each element
-    once.
+    Write the **Index check** that the subscript tuples of one array name each
+    element once.
 
     The Fortran clears the ``answer`` flag where two tuples name one element,
-    or where a tuple is outside the array. ``requirements`` are all those of
+    or where a tuple is outside the array. ``checked_tuples`` are all those of
     the array: its tuples are marked in one mask, so an element that two of
     them name, in any nests, is found too. ``number`` tells the mask of this
     array from the masks of the others.
@@ -386,10 +386,10 @@ def _write_distinct_check(
     """
     seen = f"{_SEEN}{number}"
     lines = [f"{seen} = .false."]
-    for requirement in requirements:
-        element = _write_mask_element(seen, requirement)
+    for checked_tuple in checked_tuples:
+        element = _write_mask_element(seen, checked_tuple)
         lines += _write_tuple_check(
-            requirement,
+            checked_tuple,
             (),
             dedent(f"""\
                 else if ({element}) then
@@ -398,43 +398,46 @@ def _write_distinct_check(
                   {element} = .true.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
-    return _write_with_mask(seen, requirements[0], lines)
+    return _write_with_mask(seen, checked_tuples[0], lines)
 
 
-class _SplitRequirements(NamedTuple):
-    """The requirements of one array, split into those of writes and reads."""
+class _SplitCheckedTuples(NamedTuple):
+    """The checked tuples of one array, split into those of writes and reads."""
 
     # Those of the tuples that write the array, by the loops around them and
     # the conditions between those (see ``_list_loops_and_guards``), in the
-    # order of the requirements.
+    # order of the checked tuples.
     writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
 
     # Those of the tuples that only read it.
     reads: list[Mapping[str, Any]]
 
 
-def _split_requirements(
-    requirements: Sequence[Mapping[str, Any]],
-) -> _SplitRequirements:
+def _split_checked_tuples(
+    checked_tuples: Sequence[Mapping[str, Any]],
+) -> _SplitCheckedTuples:
     """
-    Split the requirements of one array into those of its writes and its reads.
+    Split the checked tuples of one array into those of its writes and its
+    reads.
     """
-    split = _SplitRequirements(writes={}, reads=[])
-    for requirement in requirements:
-        if requirement.get("read_only"):
-            split.reads.append(requirement)
+    split = _SplitCheckedTuples(writes={}, reads=[])
+    for checked_tuple in checked_tuples:
+        if checked_tuple.get("read_only"):
+            split.reads.append(checked_tuple)
         else:
             split.writes.setdefault(
-                _list_loops_and_guards(requirement), []
-            ).append(requirement)
+                _list_loops_and_guards(checked_tuple), []
+            ).append(checked_tuple)
     return split
 
 
-def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
+def _write_numbered_index_check(
+    split: _SplitCheckedTuples, number: int
+) -> list[str]:
     """
-    Write the check that the tuples an array is written through name each
-    element once, and that those it is only read through name no element that
-    another iteration writes.
+    Write the **Index check** that the tuples an array is written through name
+    each element once, and that those it is only read through name no element
+    that another iteration writes.
 
     The mask holds the number of the iteration that writes each element.
     The iterations of the loops around a tuple are counted from a start of those
@@ -484,11 +487,11 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     for place, (loops_and_guards, writes) in enumerate(split.writes.items(), 1):
         places[loops_and_guards] = place
         lines.append(f"{starts}({place}) = {_COUNT}")
-        for requirement in writes:
-            element = _write_mask_element(seen, requirement)
+        for checked_tuple in writes:
+            element = _write_mask_element(seen, checked_tuple)
             lines.append(f"{_COUNT} = {starts}({place})")
             lines += _write_tuple_check(
-                requirement,
+                checked_tuple,
                 counting,
                 dedent(f"""\
                     else if ({element} /= 0) then
@@ -497,15 +500,15 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
                       {element} = {_COUNT}""").split("\n"),
             )
 
-    for requirement in split.reads:
-        element = _write_mask_element(seen, requirement)
-        place = places.get(_list_loops_and_guards(requirement))
+    for checked_tuple in split.reads:
+        element = _write_mask_element(seen, checked_tuple)
+        place = places.get(_list_loops_and_guards(checked_tuple))
         by_another_iteration = ""
         if place is not None:
             lines.append(f"{_COUNT} = {starts}({place})")
             by_another_iteration = f" .and. {element} /= {_COUNT}"
         lines += _write_tuple_check(
-            requirement,
+            checked_tuple,
             counting,
             dedent(f"""\
                 else if ({element} /= 0{by_another_iteration}) then
@@ -533,7 +536,7 @@ class _StandIns(NamedTuple):
 
 
 def _find_stand_ins(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     bindings: Mapping[str, Mapping[str, Any]],
     written: Collection[str],
@@ -552,7 +555,7 @@ def _find_stand_ins(
     """
     readable = [
         dummy
-        for dummy in region["parameters"]
+        for dummy in entry_nests["parameters"]
         if dummy["rank"]
         and dummy["lower_bound_dimension"] is None
         and dummy["resource"] not in written
@@ -619,12 +622,12 @@ class _Bound:
     it binds the arrays.
     """
 
-    region: Mapping[str, Any]
+    entry_nests: Mapping[str, Any]
 
-    # The records of the region's resources, by resource.
+    # The records of the entry nests' resources, by resource.
     bindings: Mapping[str, Mapping[str, Any]]
 
-    # The resources that the region writes.
+    # The resources that the entry nests write.
     written: Collection[str]
 
     stand_ins: _StandIns
@@ -690,7 +693,7 @@ class _Bound:
         here. A field's array of derived type is all that stands before the
         field: an array, or the list of one element of a table.
         """
-        spelled = self.region.get("spelled", {})
+        spelled = self.entry_nests.get("spelled", {})
         declared = binding["name"]
         element = "element_field" in binding.get("attributes", ())
         cut = (
@@ -781,9 +784,7 @@ class _Bound:
         bounds = ", ".join(
             f"lbound({array},{axis})" for axis in range(1, rank + 1)
         )
-        origin = (
-            f"{self.region['procedure']}::{section.lower().replace(' ', '')}"
-        )
+        origin = f"{self.entry_nests['procedure']}::{section.lower().replace(' ', '')}"
         self.registration.append(f"""\
         {handle}=resident%{method}({section}, &
           [{bounds}],.true., &
@@ -805,7 +806,7 @@ class _Bound:
         domain's copy of it.
         """
         handle = self._add_handle(dummy)
-        origin = self.region["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["procedure"] + "::" + binding["name"]
         kind = _require_kind(binding, "field").field
         self.kinds.add(kind)
         owner = named.owner
@@ -838,7 +839,7 @@ class _Bound:
         it stands.
         """
         handle = self._add_handle(dummy)
-        origin = self.region["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["procedure"] + "::" + binding["name"]
         kind = _require_kind(binding, "array")
         name, resource = named.name, dummy["resource"]
         bind = (
@@ -888,7 +889,7 @@ class _Bound:
 
 
 def _write_call(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     actual: Mapping[str, str],
 ) -> list[str]:
@@ -906,7 +907,9 @@ def _write_call(
 
     # The statements run on the device; DO variables that are read afterwards
     # get their final values here.
-    after = ["        " + line for line in region.get("final_iterators", ())]
+    after = [
+        "        " + line for line in entry_nests.get("final_iterators", ())
+    ]
     if entry.get("conditions"):
         return [
             f"""\
@@ -927,7 +930,7 @@ def _write_call(
 
 
 def _write_residency_conditions(
-    region: Mapping[str, Any], active: str, parts_there: Iterable[str]
+    entry_nests: Mapping[str, Any], active: str, parts_there: Iterable[str]
 ) -> list[str]:
     """
     Write what must hold for the device to run the statements, besides the
@@ -935,7 +938,7 @@ def _write_residency_conditions(
 
     Each condition is asked while all before it hold.
     """
-    structures = region.get("structures", ())
+    structures = entry_nests.get("structures", ())
 
     # An empty array of derived type has no element whose fields could be bound.
     code = [
@@ -969,7 +972,7 @@ def _write_residency_conditions(
     # of one holds, the original statements run.
     code += [
         f"      if ({_RESIDENT}) {_RESIDENT} = .not. ({condition})"
-        for condition in region.get("unless", ())
+        for condition in entry_nests.get("unless", ())
     ]
     return code
 
@@ -992,29 +995,29 @@ def _list_checked_values(checks: Sequence[Mapping[str, Any]]) -> list[str]:
     return list(values)
 
 
-class _DistinctBlock(NamedTuple):
+class _IndexCheckBlock(NamedTuple):
     """
-    The check that index values name each element once: what the block declares
-    for it, and its statements.
+    The **Index check** of index values: what the block declares for it, and
+    its statements.
     """
 
     declarations: list[str]
     code: list[str]
 
 
-def _write_distinct_block(
+def _write_index_check_block(
     checks: Sequence[Mapping[str, Any]], by_resource: Mapping[str, str]
-) -> _DistinctBlock:
+) -> _IndexCheckBlock:
     """
-    Write the check of the arrays that the entry writes or reads through
-    index values, made again only where what it read may have changed.
+    Write the **Index check** of the arrays that the entry writes or reads
+    through index values, made again only where what it read may have changed.
 
     The answer holds while the **Write version** of the bound index arrays
     stays. With none bound, any host access may have been a write to them.
     ``by_resource`` holds the handles of the bound arrays.
     """
     if not checks:
-        return _DistinctBlock([], [])
+        return _IndexCheckBlock([], [])
 
     # One mask per array written through index values, shared by all its
     # subscript tuples.
@@ -1036,7 +1039,7 @@ def _write_distinct_block(
     numbered = {
         number: split
         for number, group in enumerate(checked_arrays.values(), 1)
-        if (split := _split_requirements(group)).reads
+        if (split := _split_checked_tuples(group)).reads
     }
 
     declarations = [
@@ -1097,9 +1100,9 @@ def _write_distinct_block(
     ]
     for number, group in enumerate(checked_arrays.values(), 1):
         lines = (
-            _write_numbered_check(numbered[number], number)
+            _write_numbered_index_check(numbered[number], number)
             if number in numbered
-            else _write_distinct_check(group, number)
+            else _write_write_only_index_check(group, number)
         )
         code += ["          " + line for line in lines]
 
@@ -1116,11 +1119,11 @@ def _write_distinct_block(
         endif
         if ({_RESIDENT}) {_RESIDENT} = {_DISTINCT}
       endif""")
-    return _DistinctBlock(declarations, code)
+    return _IndexCheckBlock(declarations, code)
 
 
 def write_entry_call_block(
-    region: Mapping[str, Any],
+    entry_nests: Mapping[str, Any],
     entry: Mapping[str, Any],
     kept: Collection[str] = (),
 ) -> str:
@@ -1178,7 +1181,7 @@ def write_entry_call_block(
       the address of its first element and its extents, so an empty array, a
       strided section and a part of an array that is kept as a whole get no
       handle;
-    - where a condition of the region's ``unless`` holds: the nests have a
+    - where a condition of the entry nests' ``unless`` holds: the nests have a
       branch for it that the entry was made without;
     - where one of its ``runtime_guards`` does not hold: the nests are not of
       the shape the entry was compiled for (a tile step that is not positive,
@@ -1186,43 +1189,47 @@ def write_entry_call_block(
     - where an array of which a part is bound is not allocated or does not
       have that part.
 
-    They run with the access they need as host code that stays on the host
-    (the region's ``fallback``, as the audit judges it; ``kept`` holds the
-    resources entries bind): the arrays they read come up to date and those
-    they change are taken by the host, and nothing else moves.
+    They run with the **Host access** they need as host code that stays on
+    the host (the entry nests' ``fallback``, as the audit judges it; ``kept``
+    holds the resources entries bind): the arrays they read come up to date and
+    those they change are taken by the host, and nothing else moves.
     """
-    bindings = {binding["resource"]: binding for binding in region["resources"]}
-    written = set(region.get("written_resources", ()))
+    bindings = {
+        binding["resource"]: binding for binding in entry_nests["resources"]
+    }
+    written = set(entry_nests.get("written_resources", ()))
     bound = _Bound(
-        region,
+        entry_nests,
         bindings,
         written,
-        _find_stand_ins(region, entry, bindings, written),
+        _find_stand_ins(entry_nests, entry, bindings, written),
     )
-    for dummy in region["parameters"]:
+    for dummy in entry_nests["parameters"]:
         bound.add(dummy)
 
     registration = bound.registration
-    if region.get("observed"):
+    if entry_nests.get("observed"):
         # The call reads elements of these arrays on the host.
         # Should entries keep one on the device, its values come back first.
         registration.insert(
             0,
             "        call resident%observe(["
-            + ", ".join(f"resident%held({name})" for name in region["observed"])
+            + ", ".join(
+                f"resident%held({name})" for name in entry_nests["observed"]
+            )
             + "])",
         )
 
     conditional = bool(entry.get("conditions"))
-    call = _write_call(region, entry, bound.actual)
-    distinct = _write_distinct_block(
-        region.get("injective", ()), bound.by_resource
+    call = _write_call(entry_nests, entry, bound.actual)
+    index_check = _write_index_check_block(
+        entry_nests.get("checked_tuples", ()), bound.by_resource
     )
 
     # Where no nest of the entry has an iteration, the original statements have
     # nothing to do either.
     active = "resident%active" + (
-        f" .and. ({region['runs']})" if region.get("runs") else ""
+        f" .and. ({entry_nests['runs']})" if entry_nests.get("runs") else ""
     )
 
     constants = ", ".join(
@@ -1243,7 +1250,7 @@ def write_entry_call_block(
         # no name here.
         *(
             f"      use {module}, only: {alias} => {name}"
-            for module, name, alias in region.get("imports", ())
+            for module, name, alias in entry_nests.get("imports", ())
         ),
         *(
             ["      integer(c_int64_t) :: " + ",".join(bound.handles)]
@@ -1253,13 +1260,13 @@ def write_entry_call_block(
         *bound.declared_stand_ins,
         f"      logical :: {_RESIDENT}",
         *([f"      integer(c_int) :: {_STATUS}"] if conditional else []),
-        *distinct.declarations,
-        *_write_residency_conditions(region, active, bound.parts_there),
+        *index_check.declarations,
+        *_write_residency_conditions(entry_nests, active, bound.parts_there),
         # Where the shape of the nests is not what the entry was compiled for,
         # the original statements run.
         *(
             f"      if ({_RESIDENT}) {_RESIDENT} = {guard}"
-            for guard in region["runtime_guards"]
+            for guard in entry_nests["runtime_guards"]
         ),
         f"      if ({_RESIDENT}) then",
         *registration,
@@ -1278,7 +1285,7 @@ def write_entry_call_block(
 
     code += [
         "      endif",
-        *distinct.code,
+        *index_check.code,
         f"      if ({_RESIDENT}) then",
         *call,
         # An entry that declines leaves everything as it was, for the original
@@ -1288,7 +1295,7 @@ def write_entry_call_block(
             if conditional
             else ["      else"]
         ),
-        *_write_fallback(region.get("fallback"), kept, active),
+        *_write_fallback(entry_nests.get("fallback"), kept, active),
         ORIGINAL,
         "      endif",
         "    end block",
@@ -1381,7 +1388,7 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     found: set[str] = set()
     for package in packages:
         for item in package["entries"]:
-            for resource in item["region"]["resources"]:
+            for resource in item["entry_nests"]["resources"]:
                 if resource.get("rank", 1):
                     found.add(resource["resource"])
                     found.update(resource.get("may_be", ()))
@@ -1399,7 +1406,7 @@ def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
         resource["of"]
         for package in packages
         for item in package["entries"]
-        for resource in item["region"]["resources"]
+        for resource in item["entry_nests"]["resources"]
         if "of" in resource
     }
 
@@ -1486,7 +1493,7 @@ def _is_precise(
     bound: Collection[str],
 ) -> bool:
     """
-    Tell whether each array can be given the access it needs by itself.
+    Tell whether each array can be given its **Host access** by itself.
 
     So can every array but where what the statements reach is not all known
     (``publish``), and an array of derived type whose elements hold arrays
@@ -1577,7 +1584,7 @@ def _write_precise_block(
     bound: Collection[str] = (),
 ) -> list[str]:
     """
-    Write a block that gives each array the access it needs before the
+    Write a block that announces each array's **Host access** before the
     statements: brought up to date, taken by the host, or released.
 
     The block asks the domain which of the arrays it holds when the
@@ -1814,8 +1821,8 @@ def write_host_access_block(
     code: Mapping[str, Any], bound: Collection[str]
 ) -> str | None:
     """
-    Write the block around host statements that touch arrays entries keep on
-    the device.
+    Write the block around host statements that announces **Host access** for
+    arrays entries keep on the device.
 
     ``code`` describes the statements as the export does: their ``arrays``
     with how each is used, their ``kind``, whether control ``leaves`` from
@@ -1865,9 +1872,9 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    # The access of a one-line IF belongs to its action where the condition
-    # reads none of the arrays: a condition that is rarely true must not bring
-    # arrays back, nor end the stay on the device.
+    # The **Host access** of a one-line IF belongs to its action where the
+    # condition reads none of the arrays: a condition that is rarely true must
+    # not bring arrays back, nor end the stay on the device.
     inner = condition is not None and not {
         item["name"].split("%", 1)[0].lower() for item in arrays
     } & set(code["condition_names"])
@@ -1892,8 +1899,8 @@ def write_host_access_block(
             + "\n"
         )
 
-    # The opening statements of a construct take their access before the
-    # construct.
+    # The opening statements of a construct announce their **Host access**
+    # before the construct.
     opening = code.get("kind") in _OPENING
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
@@ -2063,7 +2070,7 @@ class _Edit(NamedTuple):
     # ``ACTION`` for the action of an IF.
     code: str
 
-    # The rejected region for which the caller may supply the whole text.
+    # The rejected nests for which the caller may supply the whole text.
     # None for any other edit.
     rejected: dict[str, Any] | None
 
@@ -2132,30 +2139,30 @@ def _collect_edits(
 
     for package in packages:
         for item in package["entries"]:
-            region = item["region"]
-            edits.setdefault(region["source"], []).append(
+            entry_nests = item["entry_nests"]
+            edits.setdefault(entry_nests["source"], []).append(
                 _Edit(
-                    region["first_line"],
-                    region["last_line"],
-                    write_entry_call_block(region, item["entry"], bound),
+                    entry_nests["first_line"],
+                    entry_nests["last_line"],
+                    write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
                 )
             )
 
-        for region in package["rejected"]:
-            block = write_host_access_block(region, bound)
+        for rejected in package["rejected"]:
+            block = write_host_access_block(rejected, bound)
             if block is not None and not _has_statements(block):
                 block += ORIGINAL + "\n"
 
             if block is not None or natives:
-                edits.setdefault(region["source"], []).append(
+                edits.setdefault(rejected["source"], []).append(
                     _Edit(
-                        region["first_line"],
-                        region["last_line"],
+                        rejected["first_line"],
+                        rejected["last_line"],
                         block or ORIGINAL + "\n",
-                        region,
-                        region.get("action"),
+                        rejected,
+                        rejected.get("action"),
                     )
                 )
 
@@ -2194,10 +2201,11 @@ def splice_resident_entries(
     ``packages`` are records from ``compile_resident_entries``. A rejected span
     gets the host access its arrays need (see ``write_host_access_block``), also
     in a routine where no span compiled: its arrays may be ones that entries of
-    other routines keep on the device. ``native(region, original)`` may return
+    other routines keep on the device. ``native(rejected, original)`` may return
     the complete replacement for a rejected span, or None for the default.
     ``host`` lists host statements, as the export records them, that get the
-    same access around them; those that share source lines get it together.
+    same **Host access** around them; those that share source lines get it
+    together.
     ``kept`` names arrays that entries may keep under other names than the ones
     they bind, besides dummy arguments (see ``may_be_kept``).
 

@@ -274,7 +274,7 @@ def test_an_array_of_the_procedure_that_what_follows_may_read_is_live(
     )
     assert not exported["entries"]
     assert [item["reason"] for item in exported["rejected"]] == [
-        "inline private array is live after the region"
+        "inline private array is live after the entry nests"
     ]
 
 

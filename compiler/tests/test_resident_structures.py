@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.driver.options import CheckedTuples
 from compiler.ir import CompilationError
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import (
@@ -19,7 +20,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.scopes.resident_splice import (
-    _write_distinct_block,
+    _write_index_check_block,
     write_entry_call_block,
 )
 from compiler.tests.resident_application_support import require_fortran
@@ -201,7 +202,7 @@ def test_each_field_is_one_array_resource_with_the_shape_of_its_array(exported):
 
     # Reading through index values is independent across iterations; the write
     # is by the loop variable.
-    assert entry["injective"] == []
+    assert entry["checked_tuples"] == []
 
 
 def test_nests_over_different_lists_get_entries_of_their_own(exported):
@@ -246,7 +247,7 @@ def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
 
 def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     (scatter,) = list_entries(exported, "correct")
-    assert scatter["injective"] == [
+    assert scatter["checked_tuples"] == [
         {
             "resource": "argument::u",
             "array": "u",
@@ -260,7 +261,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
 
     # The answer holds while the scalars the check reads keep their values: n
     # here.
-    assert plain["injective"] == [
+    assert plain["checked_tuples"] == [
         {
             "resource": "argument::a",
             "array": "a",
@@ -274,7 +275,9 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     # Every subscript tuple the array is written through is named, across the
     # nests of an entry.
     (both,) = list_entries(exported, "pair")
-    assert [(item["loops"], item["indices"]) for item in both["injective"]] == [
+    assert [
+        (item["loops"], item["indices"]) for item in both["checked_tuples"]
+    ] == [
         (["DO i = 1, n"], ["cell(i)"]),
         (["DO i = 1, n"], ["cell(i) + 1"]),
     ]
@@ -283,28 +286,28 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     # stands for those values, as its assignment converts them.
     assert [
         (item["indices"], item["index_resources"])
-        for item in list_entries(exported, "computed")[0]["injective"]
+        for item in list_entries(exported, "computed")[0]["checked_tuples"]
     ] == [(["int(cell(i), kind(k))"], ["walls::cell"])]
 
     # So does one that an inner loop sets at the top of its own iteration; the
     # check covers the loops around it.
     assert [
         (item["loops"], item["indices"], item["values"])
-        for item in list_entries(exported, "coloured")[0]["injective"]
+        for item in list_entries(exported, "coloured")[0]["checked_tuples"]
     ] == [
         (["DO c = 1, 2", "DO l = 1, n"], ["int(cells(l, c), kind(k))"], ["n"])
     ]
 
-    # A tuple that the nest only reads through index values is a requirement
+    # A tuple that the nest only reads through index values is a checked tuple
     # too, marked so; one that does not go through index values cannot be
     # checked.
     # Nor can a subscript the nest computes from what an earlier iteration left
     # (see the rejection below).
     assert [
-        (requirement["indices"], requirement.get("read_only", False))
-        for requirement in list_entries(exported, "shifted")[0]["injective"]
+        (item["indices"], item.get("read_only", False))
+        for item in list_entries(exported, "shifted")[0]["checked_tuples"]
     ] == [(["cell(i)"], False), (["cell(i) + 1"], True)]
-    assert list_entries(exported, "mixed")[0]["injective"] == []
+    assert list_entries(exported, "mixed")[0]["checked_tuples"] == []
 
 
 def test_the_check_is_what_lets_the_scatter_run_on_the_device(
@@ -325,7 +328,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
         plain["input_path"],
         plain["entry"],
         tmp_path / "checked",
-        injective=["a"],
+        checked_tuples=CheckedTuples(("a",)),
     )
     assert all(
         region["gpu_available"]
@@ -335,23 +338,22 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     # It covers a tuple that the array is only read through where the caller
     # checks the reads too: none names an element another iteration writes.
     shifted = by_procedure["shifted"]
-    for name, arguments in (
-        ("shifted-unchecked", {}),
-        ("shifted-writes", {"injective": ["a"]}),
+    for name, checked in (
+        ("shifted-unchecked", CheckedTuples()),
+        ("shifted-writes", CheckedTuples(("a",))),
     ):
         with pytest.raises(CompilationError, match="Cannot parallelize"):
             compile_resident_entry(
                 shifted["input_path"],
                 shifted["entry"],
                 tmp_path / name,
-                **arguments,
+                checked_tuples=checked,
             )
     report = compile_resident_entry(
         shifted["input_path"],
         shifted["entry"],
         tmp_path / "shifted",
-        injective=["a"],
-        checked_reads=["a"],
+        checked_tuples=CheckedTuples(("a",), ("a",)),
     )
     assert all(
         region["gpu_available"]
@@ -362,7 +364,10 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     # they become one region.
     pair = by_procedure["pair"]
     report = compile_resident_entry(
-        pair["input_path"], pair["entry"], tmp_path / "pair", injective=["a"]
+        pair["input_path"],
+        pair["entry"],
+        tmp_path / "pair",
+        checked_tuples=CheckedTuples(("a",)),
     )
     assert len(report["scoped"]["region_execution"]) == 1
 
@@ -373,14 +378,14 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
             mixed["input_path"],
             mixed["entry"],
             tmp_path / "mixed",
-            injective=["a"],
+            checked_tuples=CheckedTuples(("a",)),
         )
 
-    # Compiling a whole export passes the assumption exactly where a requirement
-    # was recorded, so a nest whose subscripts the caller cannot check stays
-    # rejected.
+    # Compiling a whole export passes the assumption exactly where a checked
+    # tuple was recorded, so a nest whose subscripts the caller cannot check
+    # stays rejected.
     package = compile_resident_entries(export, tmp_path / "entries")
-    compiled = {item["region"]["procedure"] for item in package["entries"]}
+    compiled = {item["entry_nests"]["procedure"] for item in package["entries"]}
     assert {
         "walls::correct",
         "walls::relax",
@@ -403,7 +408,7 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = write_entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["entry_nests"], item["entry"])
     assert (
         "use fort_scoped_memory, only: FORT_SCOPE_GPU, FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL64"
         in block
@@ -453,7 +458,7 @@ def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = write_entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["entry_nests"], item["entry"])
     key = "int(n, c_int64_t), int(lbound(a, 1), c_int64_t), int(ubound(a, 1), c_int64_t)]"
     assert block.count(key) == 2
     assert "integer(c_int64_t), save :: fort_checked(6) = -1_c_int64_t" in block
@@ -466,7 +471,7 @@ def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = write_entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["entry_nests"], item["entry"])
 
     # An element that the two nests both name must be found, so their tuples
     # share the mask.
@@ -623,8 +628,8 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
         {**exported, "rejected": []}, tmp_path / "entries"
     )
     blocks = {
-        item["region"]["procedure"]: write_entry_call_block(
-            item["region"], item["entry"]
+        item["entry_nests"]["procedure"]: write_entry_call_block(
+            item["entry_nests"], item["entry"]
         )
         for item in package["entries"]
     }
@@ -709,7 +714,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
             item["index_resources"],
             item["values"],
         )
-        for item in entry["injective"]
+        for item in entry["checked_tuples"]
     ] == [
         (
             "u",
@@ -732,7 +737,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         {**exported, "entries": [entry], "rejected": []}, tmp_path / "entries"
     )
     (item,) = package["entries"]
-    block = write_entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["entry_nests"], item["entry"])
     check = block[
         block.index("allocate(fort_seen_1(") : block.index(
             "deallocate(fort_seen_1)"
@@ -753,7 +758,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         for item in exported["entries"]
         if item["procedure"] == "stresses::any_kind"
     )
-    assert [item["guards"] for item in plain["injective"]] == [
+    assert [item["guards"] for item in plain["checked_tuples"]] == [
         [["points(m) % force > limit"]]
     ]
 
@@ -881,7 +886,7 @@ def masked(request, tmp_path_factory) -> _Masked:
         "values": ["n"],
     }
     numbered = request.param == "numbered"
-    block = _write_distinct_block(
+    block = _write_index_check_block(
         [write, *([{**write, "read_only": True}] if numbered else [])], {}
     )
     mask = f"{'integer' if numbered else 'logical'}, allocatable :: fort_seen_1"

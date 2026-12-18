@@ -1129,7 +1129,7 @@ class _Lowerer:
             )
 
         # An ELEMENTAL routine is PURE.
-        # A loop nest calls it with scalars, element by element.
+        # A nest calls it with scalars, element by element.
         return _RoutinePrefix(
             pure=bool(words & {"PURE", "ELEMENTAL"}),
             result_type=result_type,

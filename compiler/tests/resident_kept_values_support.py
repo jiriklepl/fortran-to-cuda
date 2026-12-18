@@ -1,5 +1,5 @@
 """
-A sum that only loop nests use after the nest that takes it: the sources of its
+A sum that only nests use after the nest that takes it: the sources of its
 tests.
 """
 

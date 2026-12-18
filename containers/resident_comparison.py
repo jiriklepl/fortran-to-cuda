@@ -331,7 +331,7 @@ def verify_resident_execution(
         for entry in package["entries"]:
             for record in entry["entry"]["runtime_provenance"]["records"]:
                 if record["kind"] == "implementation":
-                    implementations[record["id"]] = (entry["region"]["procedure"], record["backend"])
+                    implementations[record["id"]] = (entry["entry_nests"]["procedure"], record["backend"])
     kernels: Counter[str]
     native: Counter[str]
     kernels, native = Counter(), Counter()

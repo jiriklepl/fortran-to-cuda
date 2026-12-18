@@ -29,7 +29,7 @@ def make_package(tmp_path, *, rejected=()):
     """
     source = tmp_path / "example.f90"
     source.write_text(SOURCE)
-    region = {
+    entry_nests = {
         "source": str(source),
         "first_line": 2,
         "last_line": 2,
@@ -83,7 +83,7 @@ def make_package(tmp_path, *, rejected=()):
     }
     return source, {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
-        "entries": [{"region": region, "entry": entry}],
+        "entries": [{"entry_nests": entry_nests, "entry": entry}],
         "rejected": list(rejected),
     }
 
@@ -155,8 +155,8 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
-    region = compiled["entries"][0]["region"]
-    region["fallback"] = {
+    entry_nests = compiled["entries"][0]["entry_nests"]
+    entry_nests["fallback"] = {
         "kind": "Block_Nonlabel_Do_Construct",
         "leaves": False,
         "calls": [],
@@ -202,10 +202,10 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
     # Where entries run in what the statements call, the stay ends; where what
     # they reach is not known, every value comes back.
     for judged, action in (
-        ({**region["fallback"], "leave": True}, "end_epoch"),
-        ({**region["fallback"], "publish": True}, "publish"),
+        ({**entry_nests["fallback"], "leave": True}, "end_epoch"),
+        ({**entry_nests["fallback"], "publish": True}, "publish"),
     ):
-        region["fallback"] = judged
+        entry_nests["fallback"] = judged
         splice_resident_entries([compiled], tmp_path / action)
         text = (tmp_path / action / "example.f90").read_text()
         assert (
@@ -286,10 +286,10 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     with pytest.raises(ValueError, match="Overlapping"):
         splice_resident_entries([overlapping], tmp_path / "overlap")
 
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 16
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 16
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 8
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 8
 
     # Two sources of one name, from two directories: neither is written in the
     # other's place.

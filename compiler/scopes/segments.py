@@ -395,9 +395,7 @@ def read_loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
         else None
     )
     if not counted or len(counted) != 2 or kind_of(counted[0]) != "Name":
-        raise CompilationError(
-            "inline numerical regions require counted DO loops"
-        )
+        raise CompilationError("entry nests require counted DO loops")
     return str(counted[0]).lower(), tuple(counted[1])
 
 

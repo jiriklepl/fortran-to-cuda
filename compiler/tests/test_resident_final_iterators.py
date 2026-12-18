@@ -1,5 +1,5 @@
 """
-A loop nest whose DO variables are read after it is still an entry; the host
+A nest whose DO variables are read after it is still an entry; the host
 recomputes the variables.
 """
 
@@ -193,7 +193,7 @@ def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
         (rejected,) = result["rejected"]
         assert (
             rejected["reason"]
-            == "inline loop-written scalar is live after the region"
+            == "inline loop-written scalar is live after the entry nests"
         )
 
 
@@ -208,19 +208,19 @@ end do
 last = j + k
 """,
     )
-    (region,) = result["entries"]
+    (entry_nests,) = result["entries"]
     package = {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
         "rejected": [],
         "entries": [
             {
-                "region": region,
+                "entry_nests": entry_nests,
                 "entry": {
                     "fortran_module": "fort_halo",
                     "argument_order": [
                         "context",
                         "mode",
-                        *(item["name"] for item in region["parameters"]),
+                        *(item["name"] for item in entry_nests["parameters"]),
                     ],
                 },
             }

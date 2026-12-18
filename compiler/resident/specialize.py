@@ -2,7 +2,7 @@
 The specialization of a routine: a second body for the case that declared
 conditions hold.
 
-Branches on run-time configuration keep loop nests apart that one launch could
+Branches on run-time configuration keep nests apart that one launch could
 run together: each branch is its own entry, and the host decides between them
 at every call. When the application can say which values its configuration has
 while its fields stay on the device, the branches those values decide are

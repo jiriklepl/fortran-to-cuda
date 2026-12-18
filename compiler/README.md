@@ -1,6 +1,6 @@
 # Fortran-to-CUDA compiler
 
-The compiler turns the loop nests of selected Fortran routines into CUDA
+The compiler turns the nests of selected Fortran routines into CUDA
 kernels and keeps the arrays they use on the device for as long as the
 application says. It lowers a routine into an immutable computation IR,
 checks types and definite definitions, proves with `islpy` that the iterations
@@ -70,7 +70,7 @@ compiler/
 ├── scheduling/              Axis ordering
 ├── addressing/              Static integer ranges and proved subscript widths
 ├── offload/                 Footprints of a region and what a launch needs prepared
-├── scopes/                  Extraction of loop nests into entries and their calls
+├── scopes/                  Extraction of nests into entries and their calls
 ├── resident/                Resident build of an application: TOML descriptions, preparation, rewrites, directives, CMake
 ├── runtime/                 Residency domain, coherence, budgeted device memory, CUDA graphs
 ├── emission/                CUDA entries, kernels and launches; the Fortran interface
@@ -209,7 +209,7 @@ directory.
 Shared numerical entry ABI version 2 accepts scalar pointers through its C
 interface, with matching Fortran reference arguments. Binding those references
 does not read their values. A scalar used only behind a conditional or possibly
-empty retained loop keeps that worker native, preserving the original protection
+empty sequential loop keeps that worker native, preserving the original protection
 before CUDA would capture its value. Other safe workers in the same entry can
 still execute on the GPU. Public `region_execution` metadata explains each such
 choice; the common memory runtime remains ABI version 1.
@@ -230,7 +230,7 @@ through `fort_scope_external_execute_v1`, which checks the effects it declares.
 
 ### Resident build of an application
 
-`compiler.resident` builds a whole Fortran application so that the loop nests
+`compiler.resident` builds a whole Fortran application so that the nests
 of selected routines run on the device and their arrays stay there between
 calls. The application is described, not adapted by hand:
 
@@ -287,8 +287,8 @@ compiles the entries, replaces each compiled nest by a call that runs while
 the domain is active and keeps the original loops for when it is not, and
 writes the changed sources. An entry is not called where none of its nests
 has an iteration: there is then nothing to bind and nothing to launch. A nest
-the compiler rejects stays host code and gets the access to its arrays that
-any host statement gets (see below). `minimum_nests` makes lost coverage an
+the compiler rejects stays host code and gets the host access to its arrays
+that any host statement gets (see below). `minimum_nests` makes lost coverage an
 error; an application described in TOML can record what a preparation yields,
 routine by routine, and have every later one compared with the record
 (`expected`, see `compiler/resident/application.py`).
@@ -296,7 +296,7 @@ routine by routine, and have every later one compared with the record
 the original sources (`box-native`) and from the prepared ones with the entries
 and the runtime (`box`), both with the compiler's numerical options.
 
-What the loop nests cannot tell the compiler is said with residency
+What the nests cannot tell the compiler is said with residency
 directives. They are comments, so the same source still builds natively:
 
 | Directive | Effect |
@@ -309,8 +309,8 @@ directives. They are comments, so the same source still builds natively:
 | `!$fort observe(<arrays>) [if(<condition>)]` | Bring the named arrays back and keep their device copies, for host code that reads them |
 | `!$fort release(<arrays>)` | Retire a temporary's device copy before the temporary is deallocated |
 | `!$fort active(<logical>)` | Set the variable to whether values are on the device now |
-| `!$fort host` | Among the statements of a loop: the loop is host code that takes care of its own access; it is neither compiled, nor looked into for nests, nor reported |
-| `!$fort reduction(<op>: <scalars>) [private(<scalars>)]` | Before a loop nest: the scalars only accumulate there, in any order (see below) |
+| `!$fort host` | Among the statements of a loop: the loop is host code that announces its own host access; it is neither compiled, nor looked into for nests, nor reported |
+| `!$fort reduction(<op>: <scalars>) [private(<scalars>)]` | Before a nest: the scalars only accumulate there, in any order (see below) |
 
 Without `budget` the domain may use what the device has free when the first
 epoch starts, less a reserve of one sixteenth of the device (at least 512 MiB)
@@ -474,7 +474,7 @@ Forms beyond plain array loops that are supported in selected routines:
   thread, in the host's order, so the value is the same); an assignment to
   the variable from scalars, `mean = mean / count`, as a loop of one
   iteration; and an IF construct of one branch that only the value decides
-  and that holds nothing but loop nests, whose condition goes into each
+  and that holds nothing but nests, whose condition goes into each
   nest. Any other statement that names the variable is host code that
   names an array and asks for it where it stands, so the rewrite is right
   whatever uses the value. The variable must be the routine's plain own:
@@ -513,7 +513,7 @@ Forms beyond plain array loops that are supported in selected routines:
   section of a known small extent is assigned from a snapshot of the right-hand
   side, as the statement requires. An array assignment outside every loop,
   such as `total = total + field(1:nx,1:ny,1:nz) * weight`, is written as its
-  loop nest by the preparation (`compiler.resident.array_statements`) when the
+  nest by the preparation (`compiler.resident.array_statements`) when the
   nest repeats it exactly: every name is declared in the same file, no array
   is a pointer, the assigned array appears on the right only as the same
   elements or as a section that shares none with the assigned one (the copy
@@ -528,7 +528,7 @@ Forms beyond plain array loops that are supported in selected routines:
   left alone. `prepared.json` lists the statements
   under `array_statements`, `lowered` or with the `reason` they stay. A nest
   that does not compile runs on the host like the statement it came from,
-  with the access to its arrays that any host statement gets.
+  with the host access to its arrays that any host statement gets.
 
 - **Array operations of run-time extent in nests.** The front end takes a
   section in a nest where its extent is a constant it knows (`sum(w(i-1:i+1))`
@@ -635,7 +635,7 @@ Forms beyond plain array loops that are supported in selected routines:
   is known only when the entry is called. It may be something that cannot be
   kept that way: a strided section of the caller's array or an empty array.
   The domain then gives no handle, and the original statements run with the
-  access they would have as host code (see below). It may also be memory of which the domain
+  host access they would have as host code (see below). It may also be memory of which the domain
   keeps something in another way: a part of an array that is kept as a whole
   (a plane of a field, say), the array that a kept part is of, or the same
   memory under another shape. What is kept then comes up to date on the host
@@ -678,7 +678,7 @@ Forms beyond plain array loops that are supported in selected routines:
 
 - **Loops around nests.** A loop is either the outer loop of a nest or a
   loop that runs around nests: an iteration, a time loop, a sweep. It may be
-  the second kind when its body holds a loop nest beside other statements, or
+  the second kind when its body holds a nest beside other statements, or
   one nest while its iterations may depend on each other through an array
   they assign: every iteration assigns the same elements, or the body also
   names the array at another position along the loop, as a plane that uses
@@ -719,7 +719,7 @@ Forms beyond plain array loops that are supported in selected routines:
   `if (viscosity <= 0) call error_stop(...)` at every point of a wall, the
   entry is made of the nest without that branch, and the block that calls it
   asks the branch's condition first: where it holds, the original
-  statements run with the access they would have as host code. A branch that the
+  statements run with the host access they would have as host code. A branch that the
   values of the grid decide keeps its nest with the host. What keeps a nest
   from the device may also be something that only shows when the nest is
   looked at as a whole, such as a loop inside a routine it calls. A nest
@@ -754,7 +754,7 @@ Forms beyond plain array loops that are supported in selected routines:
   iterations conflict; where that leaves values for which they do not, the
   nest is compiled for those, and its entry checks the condition before it
   does anything. Called with other values it declines, and the caller runs
-  the original statements with the access they would have as host code. A subscript
+  the original statements with the host access they would have as host code. A subscript
   that is not affine but does not change while the nest runs, such as
   `mod(step, 2) + 1`, counts as one such value. A condition that would only
   say that one of the nest's loops has a single iteration is not used: such
@@ -852,7 +852,7 @@ Forms beyond plain array loops that are supported in selected routines:
   end of the DO statement. Those variables have no value when an iteration
   starts or after the loop, as in OpenMP: where a branch reads one before
   setting it, the entry gives it a value at the start of each iteration, and
-  what follows the loop does not need the region's value. With `collapse`,
+  what follows the loop does not need the entry's value. With `collapse`,
   an iteration is one of all the loops the directive names, and the value
   is given in the innermost of them: given further out, it would make the
   loops between run one iteration after another. That is the case of a
@@ -873,7 +873,7 @@ Forms beyond plain array loops that are supported in selected routines:
   independent across iterations exactly when its subscripts name a different
   element each time. The compiler cannot know that, so the call block checks
   it on the host: it walks the nest's loops and marks each addressed element.
-  If an element is named twice, the original loop runs with the access it
+  If an element is named twice, the original loop runs with the host access it
   would have as host code. The answer is kept until host code, another entry
   or a device access through the runtime writes one of the index arrays, or
   until a scalar or an element passed as a value that the check reads
@@ -989,8 +989,8 @@ storage keeps at most `n` idle slots, in place of eight (see the temporary
 arrays below). A value that is not a positive integer stops the run when the
 domain is created.
 
-`prepare` also gives the host statements of the selected routines their
-access to arrays on the device. A statement there that stays host code and
+`prepare` also emits the host access for the host statements of the selected
+routines. A statement there that stays host code and
 names an array some entry binds would read values that are newer on the
 device, or change values the device then no longer has. The preparation puts
 the hand-over around it:
@@ -1012,8 +1012,8 @@ The generated block asks the domain which of the arrays it holds when the
 statement runs. An array that is empty, not allocated, or that no entry has
 used yet costs nothing, and a dummy that is part of a bound array stands for
 that array, as one that spans arrays kept part by part stands for each. A statement in a branch of an IF construct or in a case of a
-SELECT CASE construct takes its access there, so a branch that is not taken
-costs nothing. The access of a one-line IF is taken inside its condition, and
+SELECT CASE construct takes its host access there, so a branch that is not taken
+costs nothing. The host access of a one-line IF is taken inside its condition, and
 that of a host loop, of several loops next to each other, or of an OpenMP
 construct that holds nothing but loops, only when one of them runs at all. A field of the elements of an array of derived type
 that the statement only reads comes up to date by itself, also where the
@@ -1047,14 +1047,14 @@ known, and the stay ends where they call host code that reaches entries.
 
 The selected routines are not all the code that is looked at. A routine
 of the sources that a selected one calls is *followed*, and so is each that
-it calls in turn: its statements get access where they stand, like the host
+it calls in turn: its statements get host access where they stand, like the host
 statements of a selected routine, and a call of it needs nothing for the
 arrays it is handed whole. So a routine on the way from one selected
 routine to another needs no selection of its own, and a statement deep in
 the calls takes the one array it uses, where otherwise the call at the top
-would have ended the stay on the device for all of them. A loop nest of a
+would have ended the stay on the device for all of them. A nest of a
 followed routine is host code like its other statements, and so is an
-OpenMP construct with its directives: each gets its access once, around the
+OpenMP construct with its directives: each gets its host access once, around the
 whole of it.
 
 A loop is looked into only where entries run in it. Such a loop works on no
@@ -1116,7 +1116,7 @@ back where entries keep an array of that type and name.
 
 A host routine that is called without being followed may use arrays it is
 not handed: module arrays, or variables of the calling routine where it is
-internal to it. The call gets access to those as well, through the host
+internal to it. The call gets host access to those as well, through the host
 routines that the called one calls in turn; an array a routine only
 passes whole to selected routines is theirs. A module array that is not
 visible at the call under its own name is brought in by a `USE` in the
@@ -1130,7 +1130,7 @@ sees only what it is handed. Where a called host routine may deallocate a
 kept array, the stay on the device ends.
 
 `prepared["audit"]` lists the statements that got
-access, each with its routine, lines, text, arrays and `access` (`arrays`,
+host access, each with its routine, lines, text, arrays and `access` (`arrays`,
 `publish` where every value comes back, or `leave` where the stay on the
 device ends): every one is a place where
 arrays may travel, so a statement that shows up in a hot path is worth
@@ -1206,7 +1206,7 @@ an extension of it, that binds arrays to handles and says whether it is active.
 The compiler supplies the numerical entries and the calls to them in these
 steps, all in `compiler.scopes`:
 
-- `resident_entries.export_resident_entries` extracts the loop nests of the
+- `resident_entries.export_resident_entries` extracts the nests of the
   named routines into small entry modules. It decides the entry boundaries
   and records, for each entry, its source span, its parameters and the
   original variables they stand for. Spans it cannot extract are listed as
@@ -1223,7 +1223,7 @@ steps, all in `compiler.scopes`:
 - `resident_splice.splice_resident_entries` writes each source with its
   compiled spans replaced by a block that binds the arrays through the domain
   object and calls the entry while the domain is active, and runs the original
-  statements otherwise. A rejected span stays native with the access of a
+  statements otherwise. A rejected span stays native with the host access of a
   host statement around it; the caller can supply its own text for such a
   span instead. `storage.make_arrays_addressable` adds `TARGET` to the
   arrays a domain can bind.
@@ -1283,11 +1283,11 @@ end module example
   perfect prefix whose iterations are independent, wherever they stand in it:
   all of them in most nests. Assignments, the other loops of the prefix and
   remaining inner loops execute in their original order within each parallel
-  iteration. Bounds may depend on outer indices in retained loops.
+  iteration. Bounds may depend on outer indices in sequential loops.
   Fusion retains the ordered body of each original mapped iteration.
 - Host scalar and array element assignments before, between, or after nests.
   Private temporaries must be defined before each read in the mapped iteration
-  and unused after the region. Retained sequential loops may carry a scalar
+  and unused after the region. Sequential loops may carry a scalar
   initialized within that iteration; their final induction values are available
   within the iteration too.
 - Grouped arithmetic `+`, `-`, `*`, `/`, unary signs, integer/real literals,
@@ -1367,8 +1367,8 @@ end module example
 An original rank-one numeric `PARAMETER` can also be forwarded unchanged to a
 required fixed-shape `INTENT(IN)` module companion. This association keeps the
 original argument and native ABI; it adds no `TARGET`, temporary, address or
-device registration for the coefficient array. A serial reached perfect loop
-nest may capture an invariant element as a separate typed scalar operand.
+device registration for the coefficient array. A serial reached perfect nest
+may capture an invariant element as a separate typed scalar operand.
 Ordered nonempty checks precede queries and operand preparation, and the value
 is read from the original formal only after its original guards and a valid
 index check. Empty nests execute their original source without querying or
@@ -1480,8 +1480,8 @@ multidimensional read/write access maps, and the original lexical schedule. It
 composes access maps to find ordered read-after-write (RAW), write-after-read
 (WAR), and write-after-write (WAW) conflicts. Every conflicting pair must have
 identical **mapped iteration coordinates**, including every dimension assigned
-to CUDA threads. Ordered same-cell updates and recurrences inside retained
-sequential loops are accepted within one mapped iteration. Conflicts between
+to CUDA threads. Ordered same-cell updates and recurrences inside sequential
+loops are accepted within one mapped iteration. Conflicts between
 mapped iterations are rejected.
 
 A perfect rectangular prefix maps all its loops where that leaves no conflict
@@ -1507,7 +1507,7 @@ diagnostics label the dependence model conservative. A conservative conflict
 witness shows why independence could not be proved, rather than promising a
 collision for every caller's runtime data.
 Branch-free affine models remain exact; proofs do not split paths by predicates.
-`--verbose` also displays exact/conservative modeling and retained loop counts.
+`--verbose` also displays exact/conservative modeling and sequential loop counts.
 Unfused regions execute in original order, honoring cross-region dependencies.
 
 Distinct array arguments must not overlap whenever either is written. The
@@ -1580,7 +1580,7 @@ can use wide `i` and `i-1` subscripts, while `i+1` retains source arithmetic.
 Each complete subscript is selected independently, including nested array
 accesses. Shared C++/CUDA rendering consumes the plan and preserves scalar
 INTEGER arithmetic, the ABI, `SIZE` conversions, and integer array-load values.
-Loop-bound snapshots, retained-loop headers, and host statements remain
+Loop-bound snapshots, sequential-loop headers, and host statements remain
 unchanged. Source-order bound evaluation and empty-loop
 suppression are preserved. No array bounds checks are introduced.
 

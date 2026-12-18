@@ -2,7 +2,7 @@
 Numerical entries for a caller-owned residency domain.
 
 This producer deliberately has no placement or lifetime policy. It exports
-source-backed numerical regions through the same extraction used by checked
+source-backed numerical entry nests through the same extraction used by checked
 source scopes. The owner retains scalar control flow, native effects and
 allocation epochs. Every exported entry still goes through ordinary numerical
 lowering and dependence analysis before it can execute on a device.
@@ -106,7 +106,7 @@ def _build_analysis(
     analysis = SourceEffects(paths, program_roots=tuple(programs))
     analysis.element_fields = True
 
-    # The body of a module function holds loop nests like any subroutine's.
+    # The body of a module function holds nests like any subroutine's.
     for name, routine in analysis.numerical_helpers.items():
         if routine.source_kind == "function" and name not in analysis.routines:
             analysis.routines[name] = routine
@@ -290,7 +290,7 @@ def export_resident_entries(
     looked at too (see ``find_followed_procedures``): the result names them
     under ``followed`` (and under ``reaching`` those that reach a selected
     routine in turn) and lists their host statements with those of the selected
-    routines, their loop nests among them. So are the routines whose statements
+    routines, their nests among them. So are the routines whose statements
     may run while a stay of ``stays`` is open (see ``find_held_procedures``),
     main programs among them.
 
@@ -301,7 +301,7 @@ def export_resident_entries(
     entries, so each one that touches an array an entry binds needs the host to
     hold current values.
 
-    A loop whose body holds a loop nest beside other statements, or one nest
+    A loop whose body holds a nest beside other statements, or one nest
     while its iterations may depend on each other (see ``resident_loops``), may
     be a nest itself, or a loop the host has to run around nests (an iteration,
     a time loop, a sweep). When it cannot be exported, its body is exported in

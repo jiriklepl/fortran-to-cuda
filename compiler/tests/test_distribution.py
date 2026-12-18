@@ -1,5 +1,5 @@
 """
-A loop nest that is no region as it stands is split into loops that are, where
+A nest that is no region as it stands is split into loops that are, where
 that keeps what every element sees: the parts of its body run one after another,
 each over all iterations.
 """

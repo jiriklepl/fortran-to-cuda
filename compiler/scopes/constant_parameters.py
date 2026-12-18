@@ -1,5 +1,5 @@
 """
-Carry immutable source constants into an outlined numerical region.
+Carry immutable source constants into extracted entry nests.
 
 Initializers retain their Fortran types and expressions. Unsupported scalar
 initializers can instead supply their original Fortran value through a visible,

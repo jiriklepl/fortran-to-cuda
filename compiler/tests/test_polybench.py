@@ -38,7 +38,7 @@ class Coverage(NamedTuple):
 
     entries: int
 
-    # The loop nests of the source that the entries cover.
+    # The nests of the source that the entries cover.
     nests: int
 
     # The loops that the compiler leaves to the host.

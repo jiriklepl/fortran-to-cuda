@@ -541,10 +541,10 @@ def find_protected_scalar_inputs(
 
     The inputs are scalars among `dummy_arguments`, those of the entry.
     Positive queries imply an active mapped domain, so its headers and straight
-    body statements must already require their inputs. IF branches and retained
-    loop bodies may never execute; their exclusive inputs must remain behind the
-    original native guards. This intentionally avoids reasoning about predicates
-    or proving that a retained loop executes at least once.
+    body statements must already require their inputs. IF branches and
+    sequential loop bodies may never execute; their exclusive inputs must remain
+    behind the original native guards. This intentionally avoids reasoning about
+    predicates or proving that a sequential loop executes at least once.
     """
 
     def collect_inputs(statements: Iterable[Statement]) -> set[Symbol]:

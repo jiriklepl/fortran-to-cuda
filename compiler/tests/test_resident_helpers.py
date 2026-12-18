@@ -1,5 +1,5 @@
 """
-Procedures that a loop nest calls are written in a form the nest can take in,
+Procedures that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
@@ -719,8 +719,8 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
         in model
     )
 
-    # Outside loops, an array assignment of a selected procedure becomes a loop
-    # nest elsewhere.
+    # Outside loops, an array assignment of a selected procedure becomes a nest
+    # elsewhere.
     assert (
         dedent("""\
             end do

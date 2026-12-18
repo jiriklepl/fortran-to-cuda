@@ -1,5 +1,5 @@
 """
-Take back two things a loop nest does for the cache of a CPU.
+Take back two things a nest does for the cache of a CPU.
 
 A nest that is written for a cache works through its points strip by strip,
 and keeps what one strip needs twice in a scratch array that fits the cache:
