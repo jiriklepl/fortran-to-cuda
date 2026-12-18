@@ -11,7 +11,6 @@ from fparser.two.utils import walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_parent_begun_by,
-    find_reference_begun_by,
     find_statement_of,
     get_parent,
     is_inside,
@@ -259,23 +258,6 @@ def test_name_finds_reference_it_begins():
     assert find_parent_begun_by(subscripts.items[0], "Part_Ref") is None
 
 
-def test_a_node_knows_its_parent_its_reference_and_its_one_line_if():
-    tree = parse_fortran_once(SOURCE)
-    guarded, counting = (
-        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
-    )
-    assert kind_of(get_parent(counting)) == LOOP
-    with pytest.raises(ValueError, match="stands in nothing"):
-        get_parent(tree)
-
-    assert kind_of(widen_to_one_line_if(guarded)) == "If_Stmt"
-    assert widen_to_one_line_if(counting) is counting
-
-    element = guarded.items[0]
-    assert find_reference_begun_by(element.items[0]) is element
-    assert find_reference_begun_by(counting.items[0]) is None
-
-
 def test_declarations_and_calls_of_a_procedure():
     lines = SOURCE.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran_once(SOURCE)))
@@ -290,6 +272,19 @@ def test_declarations_and_calls_of_a_procedure():
     )
     assert find_local_candidate(scope, "s", {"m::s": 1}) == 1
     assert find_local_candidate(scope, "t", {"m::s": 1}) is None
+
+
+def test_a_node_knows_its_parent_and_its_one_line_if():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(get_parent(counting)) == LOOP
+    with pytest.raises(ValueError, match="stands in nothing"):
+        get_parent(tree)
+
+    assert kind_of(widen_to_one_line_if(guarded)) == "If_Stmt"
+    assert widen_to_one_line_if(counting) is counting
 
 
 def test_a_tree_is_shared_until_one_takes_it_for_itself():

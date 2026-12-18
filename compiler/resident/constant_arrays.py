@@ -52,8 +52,8 @@ from typing import NotRequired, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    find_parent_begun_by,
     find_part,
-    find_reference_begun_by,
     find_statement_of,
     get_parent,
     kind_of,
@@ -349,7 +349,9 @@ class _Array:
                 )
             ):
                 self._note_assignment(statement, logical)
-            elif (reference := find_reference_begun_by(item)) is not None:
+            elif (
+                reference := find_parent_begun_by(item, "Part_Ref")
+            ) is not None:
                 reads.append(reference)
             else:
                 others.append(item)

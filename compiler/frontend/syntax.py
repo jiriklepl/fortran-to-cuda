@@ -576,22 +576,6 @@ def get_reference_name(reference: Base) -> str:
     return str(reference.items[0]).lower()
 
 
-def find_reference_begun_by(name: Base) -> Base | None:
-    """
-    Find the reference with arguments that ``name`` begins.
-
-    ``a(i)`` for the ``a`` in it; None where ``name`` begins none.
-    """
-    parent = name.parent
-    return (
-        parent
-        if parent is not None
-        and kind_of(parent) == "Part_Ref"
-        and parent.items[0] is name
-        else None
-    )
-
-
 def get_designator(reference: Base) -> Base:
     """
     Read what a reference with arguments begins with.

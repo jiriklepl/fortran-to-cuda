@@ -92,8 +92,8 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    find_parent_begun_by,
     find_part,
-    find_reference_begun_by,
     kind_of,
 )
 from compiler.resident.editing import (
@@ -649,7 +649,7 @@ def _choose_layouts(
             for item in walk(statement)
             if kind_of(item) == "Name"
             and str(item).lower() in ranks
-            and find_reference_begun_by(item) is None
+            and find_parent_begun_by(item, "Part_Ref") is None
         }
         for part in walk(statement) if whole else ():
             if (

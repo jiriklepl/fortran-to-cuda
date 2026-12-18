@@ -60,7 +60,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_index_of,
-    find_reference_begun_by,
+    find_parent_begun_by,
     find_statement_of,
     get_parent,
     kind_of,
@@ -786,7 +786,7 @@ class _Forwarding:
                 for item in later
                 if any(part is item for part in (*walk_ancestors(name), name))
             )
-            reference = find_reference_begun_by(name)
+            reference = find_parent_begun_by(name, "Part_Ref")
             if reference is None:
                 raise Unchanged(
                     f"{array} is used beyond the elements that the block reads after assigning them"
