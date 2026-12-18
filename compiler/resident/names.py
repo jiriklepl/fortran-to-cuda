@@ -1143,12 +1143,17 @@ class Names:
         """
         The names that the routine's internal routines name without declaring
         them: those of the routine, or of its hosts, that they may change.
+
+        A namelist group of the routine that they name brings the group's
+        objects: ``read (buf, nml=grp)`` changes them.
         """
         found: set[str] = set()
         for inner in list_written_in(self.node):
             own = {*read_declarations(inner), *collect_escaping_names(inner)}
             found |= set(list_names_in(inner)) - own
-        return found
+
+        groups = self.resolver.find_scope_names(self.node).namelists
+        return found.union(*(groups[name] for name in found & groups.keys()))
 
     def is_own_scalar(self, name: str) -> bool:
         """

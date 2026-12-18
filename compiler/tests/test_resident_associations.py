@@ -1867,7 +1867,7 @@ end module
     ]
 
 
-def run_with_program(module, program, directory: Path):
+def build_and_run(module: str, program: str, directory: Path) -> str:
     """
     Build a module and a program that uses it with GNU Fortran, run the
     program, and return what it prints.
@@ -1926,8 +1926,8 @@ def test_a_construct_whose_namelist_read_changes_a_subscript_stays(
 ):
     module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
     written, records = expand_associations(module, ["m::step"])
-    assert run_with_program(module, STEPPING, tmp_path) == "  10  30\n"
-    assert run_with_program(written, STEPPING, tmp_path) == "  10  30\n"
+    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
     assert records == [
         {
             "procedure": "m::step",
@@ -1946,8 +1946,48 @@ def test_a_construct_whose_namelist_read_changes_no_subscript_is_written_out(
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
     assert records == [{"procedure": "m::step", "line": 13, "names": ["p"]}]
-    assert run_with_program(module, STEPPING, tmp_path) == "  10  10\n"
-    assert run_with_program(written, STEPPING, tmp_path) == "  10  10\n"
+    assert build_and_run(module, STEPPING, tmp_path) == "  10  10\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  10  10\n"
+
+
+# A routine that the construct calls may read the group: ``rd`` names ``grp``
+# but not ``k``, which the group holds.
+def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k
+    character(len=20) :: buf
+    namelist /grp/ k
+    k = 1
+    buf = '&grp k=3 /'
+    do i = 1, 2
+      associate (p => a(k))
+        call rd()
+        b(i) = p
+      end associate
+    end do
+  contains
+    subroutine rd()
+      read (buf, nml=grp)
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 12,
+            "reason": "a call or another name may change k, which a selector's subscripts read",
+        }
+    ]
 
 
 SETTINGS = """module settings
@@ -2031,8 +2071,8 @@ def test_a_construct_whose_selector_has_a_vector_subscript_stays(
 ):
     module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
     written, records = expand_associations(module, ["m::step"])
-    assert run_with_program(module, STEPPING, tmp_path) == "  30  10\n"
-    assert run_with_program(written, STEPPING, tmp_path) == "  30  10\n"
+    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
     assert records == [
         {
             "procedure": "m::step",
@@ -2056,8 +2096,8 @@ def test_a_construct_whose_selector_has_scalar_subscripts_is_written_out(
     text, records = expand_associations(module, ["m::step"])
     assert f"        b(i) = {written}\n" in text
     assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
-    assert run_with_program(module, STEPPING, tmp_path) == printed
-    assert run_with_program(text, STEPPING, tmp_path) == printed
+    assert build_and_run(module, STEPPING, tmp_path) == printed
+    assert build_and_run(text, STEPPING, tmp_path) == printed
 
 
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
