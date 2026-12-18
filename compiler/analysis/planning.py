@@ -133,10 +133,11 @@ class ProofCache:
 
 class _PathState(NamedTuple):
     """
-    What an entry knows at its start of the way to a block of its statements.
+    What the statements before a block leave an entry able to test at its
+    start.
 
-    The entry tests the conditions of its regions at its start, each only where
-    the IF statements on the way to its region let the source reach it.
+    A condition of a region is tested there under the IF statements on the way
+    to the region (see ``EntryCondition`` in the emission).
     """
 
     # The symbols that the statements before the block change.
