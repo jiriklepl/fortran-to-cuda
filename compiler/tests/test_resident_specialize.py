@@ -683,6 +683,9 @@ def test_body_changing_tested_variable_without_assigning_its_name_is_refused(
     "statement",
     [
         "write (buf, *) mode",
+        "k = w(mode)",
+        "k = abs(mode)",
+        "k = max(mode, 1)",
         "read (buf, *, iostat=k) w(mode)",
         "read (buf, *) (w(k), k = 1, mode)",
         "allocate (a(mode), stat=k)",
@@ -800,23 +803,238 @@ end program
         )
 
 
-def test_associate_name_of_select_type_changing_tested_variable_is_refused(
-    tmp_path,
+STEP_WITH_FUNCTION = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout) :: mode
+    integer, intent(out) :: v
+    integer :: k, w(2)
+    w = 0
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+
+  integer function bump(m)
+    integer, intent(inout) :: m
+    m = 2
+    bump = 1
+  end function
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "k = bump(mode)",
+        "if (bump(mode) > 0) k = 1",
+        dedent("""\
+            do k = 1, bump(mode)
+                  w(k) = k
+                end do"""),
+        "w(bump(mode)) = 1",
+        "k = bump(m = mode)",
+        dedent("""\
+            associate (m => mode)
+                  k = bump(m)
+                end associate"""),
+    ],
+)
+def test_function_reference_changing_tested_variable_is_refused(
+    tmp_path, statement
 ):
+    source = STEP_WITH_FUNCTION.format(statement=statement)
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_defined_operation_naming_tested_variable_is_refused(tmp_path):
     source = """module config
   implicit none
-  type t
-    integer :: mode
+  integer :: mode
+  interface operator(.bump.)
+    module procedure bump
+  end interface
+contains
+  subroutine step(v)
+    integer, intent(out) :: v
+    integer :: k
+    k = .bump. mode
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+
+  integer function bump(m)
+    integer, intent(in) :: m
+    mode = m + 1
+    bump = 1
+  end function
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer :: v
+  mode = 1
+  call step(v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_shadowed_intrinsic_changing_tested_variable_is_refused(tmp_path):
+    source = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout) :: mode
+    integer, intent(out) :: v
+    integer :: k
+    k = abs(mode)
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+
+  integer function abs(m)
+    integer, intent(inout) :: m
+    m = 2
+    abs = 1
+  end function
+end module
+"""
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_cross_module_array_reference_is_specialized(tmp_path):
+    other = """module tables
+  implicit none
+  integer :: table(2) = (/ 10, 20 /)
+end module
+"""
+    source = """module config
+  use tables
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout) :: mode
+    integer, intent(out) :: v
+    integer :: k
+    k = table(mode)
+    if (mode == 1) then
+      v = k
+    else
+      v = 0
+    end if
+  end subroutine
+end module
+"""
+    text = specialize(
+        source,
+        ["config::step"],
+        ("mode == 1",),
+        collect_integer_constants([source, other]),
+    )
+    assert run_program(tmp_path / "original", other, source, CALL_STEP) == [
+        "10"
+    ]
+    assert run_program(tmp_path / "specialized", other, text, CALL_STEP) == [
+        "10"
+    ]
+
+
+STEP_WITH_POINTER = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout), target :: mode
+    integer, intent(out) :: v
+    integer, pointer :: p
+    integer :: k
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        (
+            dedent("""\
+                p => mode
+                    p = 2"""),
+            ["2"],
+        ),
+        (
+            dedent("""\
+                p => mode
+                    k = p"""),
+            ["1"],
+        ),
+        (
+            dedent("""\
+                associate (m => mode)
+                      p => m
+                      p = 2
+                    end associate"""),
+            ["2"],
+        ),
+    ],
+)
+def test_pointer_assignment_targeting_tested_variable_is_refused(
+    tmp_path, statement, expected
+):
+    source = STEP_WITH_POINTER.format(statement=statement)
+    assert run_program(tmp_path / "original", source, CALL_STEP) == expected
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_target_tested_variable_refused_when_pointer_is_changed(tmp_path):
+    source = """module config
+  implicit none
+  type holder
+    integer, pointer :: p => null()
+    integer :: x = 0
   end type
 contains
-  subroutine step(cfg, v)
-    class(t), intent(inout) :: cfg
+  subroutine step(mode, p, obj, v)
+    integer, intent(inout), target :: mode
+    integer, pointer, intent(inout) :: p
+    type(holder), intent(inout) :: obj
     integer, intent(out) :: v
-    select type (m => cfg)
-    type is (t)
-      m%mode = 2
-    end select
-    if (cfg%mode == 1) then
+    {statement}
+    if (mode == 1) then
       v = 1
     else
       v = 2
@@ -827,7 +1045,532 @@ end module
     main = """program check
   use config
   implicit none
-  type(t) :: cfg
+  integer, target :: mode
+  integer, pointer :: p
+  type(holder) :: obj
+  integer :: v
+  mode = 1
+  p => mode
+  obj%p => mode
+  call step(mode, p, obj, v)
+  print *, v
+end program
+"""
+    for index, statement in enumerate(
+        (
+            "p = 2",
+            "obj%p = 2",
+            dedent("""\
+                associate (m => p)
+                      m = 2
+                    end associate"""),
+        )
+    ):
+        case = source.format(statement=statement)
+        assert run_program(tmp_path / f"original_{index}", case, main) == ["2"]
+        with pytest.raises(
+            ValueError, match="may change what an assumed condition tests"
+        ):
+            specialize_step(case)
+
+    # A separate TARGET statement marks `mode` as a target too.
+    separate_target = source.replace(
+        "    integer, intent(inout), target :: mode\n",
+        """\
+    integer, intent(inout) :: mode
+    target :: mode
+""",
+    ).format(statement="p = 2")
+    assert run_program(tmp_path / "separate", separate_target, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(separate_target)
+
+    # Writing only known non-pointers, including allocating a temporary array,
+    # leaves the routine specialized.
+    safe = source.replace(
+        "    integer, intent(out) :: v\n",
+        """\
+    integer, intent(out) :: v
+    integer, allocatable :: work(:)
+""",
+    ).format(
+        statement=dedent("""\
+            allocate (work(2))
+                work(1) = 3
+                obj%x = work(1)""")
+    )
+    text = specialize_step(safe)
+    assert run_program(tmp_path / "safe_orig", safe, main) == ["1"]
+    assert run_program(tmp_path / "safe_spec", text, main) == ["1"]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "get_ptr(1) = 2",
+        "call mutate_val(get_ptr())",
+        "call mutate_val(get_ptr(k = 1))",
+        "k = bump_val(get_ptr())",
+        "call mutate_holder((obj))",
+        "call mutate_holder(merge(obj, obj, .true.))",
+    ],
+)
+def test_pointer_result_or_argument_copy_with_tested_target_is_refused(
+    tmp_path, statement
+):
+    source = f"""module config
+  implicit none
+  integer, target :: mode
+  type holder
+    integer, pointer :: p => null()
+  end type
+contains
+  function get_ptr(k) result(res)
+    integer, intent(in), optional :: k
+    integer, pointer :: res
+    res => mode
+  end function
+
+  subroutine mutate_val(x)
+    integer, intent(inout) :: x
+    x = 2
+  end subroutine
+
+  integer function bump_val(x)
+    integer, intent(inout) :: x
+    x = 2
+    bump_val = 0
+  end function
+
+  subroutine mutate_holder(h)
+    type(holder), intent(in) :: h
+    h%p = 2
+  end subroutine
+
+  subroutine step(obj, v)
+    type(holder), intent(in) :: obj
+    integer, intent(out) :: v
+    integer :: k
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  type(holder) :: obj
+  integer :: v
+  mode = 1
+  obj%p => mode
+  call step(obj, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "call mutate(p)",
+        "k = obj%mutate()",
+        "k = obj%mutate(a = 1)",
+        "k = objs(1)%mutate(k)",
+    ],
+)
+def test_type_bound_and_call_aliasing_with_target_is_refused(
+    tmp_path, statement
+):
+    source = f"""module config
+  implicit none
+  type holder
+    integer, pointer :: p => null()
+  contains
+    procedure :: mutate => holder_mutate
+  end type
+contains
+  integer function holder_mutate(self, a)
+    class(holder), intent(inout) :: self
+    integer, intent(in), optional :: a
+    self%p = 2
+    holder_mutate = 0
+  end function
+
+  subroutine mutate(q)
+    integer, pointer, intent(inout) :: q
+    q = 2
+  end subroutine
+
+  subroutine step(mode, p, obj, objs, v)
+    integer, intent(inout), target :: mode
+    integer, pointer, intent(inout) :: p
+    type(holder), intent(inout) :: obj
+    type(holder), intent(inout) :: objs(2)
+    integer, intent(out) :: v
+    integer :: k
+    k = 1
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer, target :: mode
+  integer, pointer :: p
+  type(holder) :: obj, objs(2)
+  integer :: v
+  mode = 1
+  p => mode
+  obj%p => mode
+  objs(1)%p => mode
+  call step(mode, p, obj, objs, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_tested_pointer_component_with_separate_attribute_is_refused(tmp_path):
+    source = """module config
+  implicit none
+  type holder
+    integer, pointer :: p => null()
+  end type
+contains
+  subroutine step(cfg, t, v)
+    type(holder), intent(inout) :: cfg
+    allocatable :: cfg
+    integer, target, intent(inout) :: t
+    integer, intent(out) :: v
+    t = 2
+    if (cfg%p == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  type(holder), allocatable :: cfg
+  integer, target :: t
+  integer :: v
+  allocate (cfg)
+  t = 1
+  cfg%p => t
+  call step(cfg, t, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source, "cfg%p == 1")
+
+
+def test_pointer_changing_tested_target_of_another_module_is_refused(tmp_path):
+    other = """module state
+  implicit none
+  integer, target :: mode
+end module
+"""
+    source = """module config
+  use state
+  implicit none
+contains
+  subroutine step(p, v)
+    integer, pointer, intent(inout) :: p
+    integer, intent(out) :: v
+    p = 2
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use state
+  use config
+  implicit none
+  integer, pointer :: p
+  integer :: v
+  mode = 1
+  p => mode
+  call step(p, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", other, source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([source, other]),
+        )
+
+
+def test_pointer_to_substring_subscripted_by_tested_variable_is_specialized(
+    tmp_path,
+):
+    source = """module config
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(out) :: v
+    character(len=4), target :: strs(2)
+    character(len=2), pointer :: p
+    strs = 'abcd'
+    p => strs(mode)(1:2)
+    if (mode == 1) then
+      v = len(p)
+    else
+      v = 0
+    end if
+  end subroutine
+end module
+"""
+    text = specialize_step(source)
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+    assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["2"]
+
+
+def test_target_tested_variable_refused_when_undeclared_variable_changes():
+    source = """module config
+  use outside
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, intent(inout), target :: mode
+    integer, intent(out) :: v
+    ext = 2
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_pointer_tested_variable_refused_when_pointer_or_target_changes(
+    tmp_path,
+):
+    source = """module config
+  implicit none
+contains
+  subroutine step(mode, p, t, v)
+    integer, pointer, intent(inout) :: mode
+    integer, pointer, intent(inout) :: p
+    integer, target, intent(inout) :: t
+    integer, intent(out) :: v
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer, target :: t
+  integer, pointer :: mode, p
+  integer :: v
+  t = 1
+  mode => t
+  p => t
+  call step(mode, p, t, v)
+  print *, v
+end program
+"""
+    for index, statement in enumerate(("p = 2", "t = 2")):
+        case = source.format(statement=statement)
+        assert run_program(tmp_path / f"original_{index}", case, main) == ["2"]
+        with pytest.raises(
+            ValueError, match="may change what an assumed condition tests"
+        ):
+            specialize_step(case)
+
+    safe = source.format(statement="v = 0")
+    text = specialize_step(safe)
+    assert run_program(tmp_path / "safe_orig", safe, main) == ["1"]
+    assert run_program(tmp_path / "safe_spec", text, main) == ["1"]
+
+    undeclared = """module config
+  use outside
+  implicit none
+contains
+  subroutine step(mode, v)
+    integer, pointer, intent(inout) :: mode
+    integer, intent(out) :: v
+    ext = 2
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(undeclared)
+
+
+def test_equivalence_tested_variable_refused_when_equivalence_changes(tmp_path):
+    source = """module config
+  implicit none
+  integer :: mode, alias
+  equivalence (mode, alias)
+contains
+  subroutine step(v)
+    integer, intent(out) :: v
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  integer :: v
+  mode = 1
+  call step(v)
+  print *, v
+end program
+"""
+    changing = source.format(statement="alias = 2")
+    assert run_program(tmp_path / "original", changing, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(changing)
+
+    safe = source.format(statement="v = 0")
+    text = specialize_step(safe)
+    assert run_program(tmp_path / "safe_orig", safe, main) == ["1"]
+    assert run_program(tmp_path / "safe_spec", text, main) == ["1"]
+
+
+def test_undeclared_tested_variable_without_sources_stays_allowed():
+    source = """module config
+  use outside
+  implicit none
+contains
+  subroutine step(p, v)
+    integer, pointer, intent(inout) :: p
+    integer, intent(out) :: v
+    p = 2
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    text = specialize_step(source)
+    assert "if ((mode == 1)) then" in text
+
+    # Targeting an undeclared tested variable with => is still refused.
+    targeting = source.replace("p = 2", "p => mode")
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(targeting)
+
+
+@pytest.mark.parametrize(
+    ("attribute", "body"),
+    [
+        ("", "m%mode = 2"),
+        ("", "k = bump(m)"),
+        (
+            ", target",
+            dedent("""\
+                p => m%mode
+                      p = 2"""),
+        ),
+    ],
+)
+def test_associate_name_of_select_type_changing_tested_variable_is_refused(
+    tmp_path, attribute, body
+):
+    source = f"""module config
+  implicit none
+  type t
+    integer :: mode
+  end type
+contains
+  integer function bump(x)
+    type(t), intent(inout) :: x
+    x%mode = 2
+    bump = 0
+  end function
+
+  subroutine step(cfg, v)
+    class(t), intent(inout){attribute} :: cfg
+    integer, intent(out) :: v
+    integer, pointer :: p
+    integer :: k
+    select type (m => cfg)
+    type is (t)
+      {body}
+    end select
+    if (cfg%mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = f"""program check
+  use config
+  implicit none
+  type(t){attribute} :: cfg
   integer :: v
   cfg%mode = 1
   call step(cfg, v)
@@ -1014,3 +1757,142 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
             tmp_path / "ambiguous",
             fortran=require_fortran(),
         )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_prepare_specializes_test_of_array_of_another_source(
+    tmp_path,
+):
+    kinds = tmp_path / "kinds.f90"
+    kinds.write_text("""module kinds
+  implicit none
+  integer, parameter :: west = 1, PERIODIC = 3
+  integer :: bc(2)
+end module
+""")
+    faces = tmp_path / "faces.f90"
+    faces.write_text("""module faces
+  use kinds
+  implicit none
+contains
+  subroutine apply(u, n)
+    real, intent(inout) :: u(:)
+    integer, intent(in) :: n
+    integer :: i
+    if (bc(west) == PERIODIC) then
+      do i = 1, n
+        u(i) = u(i) + 1.0
+      end do
+    else
+      do i = 1, n
+        u(i) = 0.0
+      end do
+    end if
+  end subroutine
+end module
+""")
+    prepared = prepare(
+        ResidentProject(
+            (kinds, faces),
+            Selection(
+                ("*::apply",),
+                assumptions=(
+                    Assumption(("*::apply",), ("bc(west) == PERIODIC",)),
+                ),
+            ),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    text = Path(
+        next(
+            row["resident"]
+            for row in prepared["sources"]
+            if row["original"] == str(faces)
+        )
+    ).read_text()
+    assert "if ((bc(west) == PERIODIC)) then" in text
+
+
+# A TARGET dummy may share its storage with another TARGET: with
+# `call step(mode, mode, v)`, `x = 2` changes `mode`.
+STEP_WITH_TARGETS = """module config
+  implicit none
+  integer, target :: shared = 1
+contains
+  subroutine step(mode, x, v)
+    integer, intent(inout), target :: mode, x
+    integer, intent(out) :: v
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "call"),
+    [
+        ("x = 2", "call step(mode, mode, v)"),
+        ("shared = 2", "call step(shared, mode, v)"),
+    ],
+)
+def test_target_changing_tested_target_is_refused(tmp_path, statement, call):
+    source = STEP_WITH_TARGETS.format(statement=statement)
+    main = f"""program check
+  use config
+  implicit none
+  integer, target :: mode
+  integer :: v
+  mode = 1
+  {call}
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+# Pointing a pointer elsewhere changes no target's value.
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "q => other",
+        "nullify (q)",
+        dedent("""\
+            allocate (q)
+                deallocate (q)"""),
+    ],
+)
+def test_pointing_pointer_elsewhere_beside_tested_target_is_specialized(
+    tmp_path, statement
+):
+    source = STEP_WITH_TARGETS.replace(
+        "    integer, intent(out) :: v\n",
+        "    integer, intent(out) :: v\n"
+        "    integer, pointer :: q\n"
+        "    integer, target :: other\n",
+    ).format(statement=statement)
+    main = """program check
+  use config
+  implicit none
+  integer, target :: mode, x
+  integer :: v
+  mode = 1
+  call step(mode, x, v)
+  print *, v
+end program
+"""
+    text = specialize_step(source)
+    assert run_program(tmp_path / "original", source, main) == ["1"]
+    assert run_program(tmp_path / "specialized", text, main) == ["1"]
