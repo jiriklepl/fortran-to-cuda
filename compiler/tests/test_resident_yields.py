@@ -8,6 +8,7 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.resident.yields import (
+    Yield,
     collect_reasons,
     collect_statements,
     compare,
@@ -107,7 +108,7 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
 
 
 def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_is_better():
-    before = {
+    before: Yield = {
         "compiled": {"m::step": 3, "m::walls": 1, "m::moved": 2},
         "host": {"m::step": 1, "m::walls": 1},
         "sequential": {"m::walls": 2},
@@ -115,7 +116,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "leaves": ["m::step: CALL finish(a)"],
         "publishes": [],
     }
-    found = {
+    found: Yield = {
         "compiled": {"m::step": 2, "m::walls": 2},
         "host": {"m::step": 2},
         "sequential": {"m::step": 2, "m::walls": 1},
@@ -151,7 +152,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
 
     # A statement that ends the stay as it did, with another text, is the
     # statement it was.
-    reworded = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
+    reworded: Yield = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
     assert compare(before, reworded, {}) == ([], [])
 
 
