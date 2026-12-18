@@ -62,7 +62,7 @@ def _leaves(nodes: Iterable[Base]) -> bool:
     One does that is in no loop of the statements, or that names a construct.
     """
 
-    def may_leave(node: object, loops: int) -> bool:
+    def may_leave(node: Base, loops: int) -> bool:
         kind = kind_of(node)
         if kind in {"Exit_Stmt", "Cycle_Stmt"}:
             return not loops or list_children(node)[1] is not None
