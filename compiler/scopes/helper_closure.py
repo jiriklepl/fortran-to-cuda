@@ -22,18 +22,20 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
     find_part,
     is_declared_pure,
     kind_of,
-    list_children,
+    list_actual_arguments,
+    read_designator,
     read_keyword_argument,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
 
-# The nodes that may call a procedure of the sources.
-# fparser reads `f(n=3)` as a structure constructor, whose name is a
-# `Type_Name`, where it does not know `f`.
+# The nodes that may call a Routine of the sources.
+# A structure constructor may be a reference with keyword arguments (see
+# `KEYWORD_ARGUMENTS`).
 _CALLS = frozenset(
     {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
 )
@@ -290,8 +292,7 @@ def resolve_helper_actuals(
     if not _is_named_call(node):
         return None, ()
 
-    name, arguments = node.items[:2]
-    helper = find_helper_of(analysis, routine, name)
+    helper = find_helper_of(analysis, routine, read_designator(node))
     if helper is None:
         return None, ()
 
@@ -302,7 +303,7 @@ def resolve_helper_actuals(
     seen: set[str] = set()
 
     positional = 0
-    for value in list_children(arguments):
+    for value in list_actual_arguments(node):
         keyword_argument = read_keyword_argument(value)
         if keyword_argument is not None:
             dummy, value = keyword_argument.name, keyword_argument.value
@@ -407,7 +408,7 @@ def is_handed_on(
     # The call holds the argument in its list, after a keyword or without one.
     above = name.parent
     while kind_of(above) in {
-        "Component_Spec",
+        *KEYWORD_ARGUMENTS,
         "Actual_Arg_Spec_List",
         "Component_Spec_List",
         "Section_Subscript_List",

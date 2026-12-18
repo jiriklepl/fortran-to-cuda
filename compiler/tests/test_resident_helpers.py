@@ -1625,6 +1625,38 @@ def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
     assert _read_selection(result) == (1, [])
 
 
+# A subroutine whose array dummy argument starts at zero, which it hands whole
+# to another subroutine in `call {call}`.
+SHIFTING = """pure subroutine take(v, k, r)
+real(8), intent(in) :: v(:)
+integer, intent(in) :: k
+real(8), intent(out) :: r
+r = v(k)
+end subroutine
+pure subroutine shift(arr, k, r)
+real(8), intent(in) :: arr(0:)
+integer, intent(in) :: k
+real(8), intent(out) :: r
+call {call}
+end subroutine
+"""
+
+
+@pytest.mark.parametrize(
+    "call", ["take(arr, k + 1, r)", "take(v=arr, k=k + 1, r=r)"]
+)
+def test_array_starting_at_zero_handed_on_by_call_is_inlined(call, tmp_path):
+    text = _write_scaling_module(
+        "call shift(b, i - 1, a(i))",
+        "",
+        SHIFTING.format(call=call),
+        arguments="a, b",
+        declarations="real(8), intent(in) :: b(:)\n",
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert _read_selection(result) == (1, [])
+
+
 def test_function_of_used_module_referenced_with_keywords_is_inlined(
     tmp_path,
 ):
