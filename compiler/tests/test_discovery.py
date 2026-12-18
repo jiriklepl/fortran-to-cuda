@@ -10,7 +10,8 @@ import pytest
 
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import EntryCandidate, discover_file, lower_file
-from compiler.ir import CompilationError, ScalarType
+from compiler.ir import Assignment, CompilationError, Literal, ScalarType
+from compiler.tests.ir_support import narrow
 
 
 def write_module(tmp_path, routines, specification=""):
@@ -137,7 +138,8 @@ def test_real_precision_comes_from_declarations(
     )
     function = lower_file(path, "advance")
     assert function.parameters[0].dtype is expected
-    assert function.body.statements[0].value.dtype is expected
+    first = narrow(function.body.statements[0], Assignment)
+    assert narrow(first.value, Literal).dtype is expected
 
 
 @pytest.mark.parametrize(
@@ -299,7 +301,10 @@ end subroutine
 """,
     )
     function = lower_file(source, "entry")
-    assert [stmt.value.dtype for stmt in function.body.statements] == [
+    assert [
+        narrow(narrow(stmt, Assignment).value, Literal).dtype
+        for stmt in function.body.statements
+    ] == [
         ScalarType.REAL32,
         ScalarType.REAL,
     ]

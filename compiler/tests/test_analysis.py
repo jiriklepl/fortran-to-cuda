@@ -32,6 +32,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
 )
+from compiler.tests.ir_support import narrow
 
 LOCATION = SourceLocation(FileLine("analysis_fixture.f90", 12), ())
 
@@ -217,7 +218,8 @@ def test_an_inner_dimension_dependence_runs_its_loop_inside_each_parallel_iterat
     assert [item.iterator for item in region.loops] == [i]
     (inside,) = region.body.statements
     assert isinstance(inside, Loop)
-    assert (inside.iterator, inside.body) == (j, outer.body.statements[0].body)
+    inner = narrow(outer.body.statements[0], Loop)
+    assert (inside.iterator, inside.body) == (j, inner.body)
 
     # An element that depends on the one before in both directions can run in
     # parallel neither way.

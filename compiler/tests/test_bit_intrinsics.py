@@ -11,8 +11,15 @@ import pytest
 
 from compiler.emission.common.c_family import render_expression
 from compiler.frontend import lower_file
-from compiler.ir import CompilationError, IntrinsicCall, ScalarType, walk_expr
+from compiler.ir import (
+    Assignment,
+    CompilationError,
+    IntrinsicCall,
+    ScalarType,
+    walk_expr,
+)
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.ir_support import narrow
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
@@ -46,7 +53,7 @@ def find_intrinsic_call(tmp_path, statement):
     (assignment,) = lower_file(source, "entry").body.statements
     return next(
         node
-        for node in walk_expr(assignment.value)
+        for node in walk_expr(narrow(assignment, Assignment).value)
         if isinstance(node, IntrinsicCall) and node.name not in {"merge"}
     )
 
