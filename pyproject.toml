@@ -15,9 +15,16 @@ experiments = [
 ]
 # pytest-xdist enables parallel test run (much faster)
 test = ["pytest==9.2.0", "pytest-xdist==3.8.0"]
+# scripts/check_pyright.py needs these
+typing = [
+    { include-group = "compiler" },
+    { include-group = "test" },
+    "pyright[nodejs]==1.1.414",
+]
 dev = [
     { include-group = "experiments" },
     { include-group = "test" },
+    { include-group = "typing" },
     "ruff==0.16.10",
 ]
 
@@ -38,6 +45,14 @@ markers = [
     "native: requires native Fortran and C++ compilers",
     "cuda: requires CUDA toolkit or device"
 ]
+
+# The settings of scripts/check_pyright.py, which Pylance also reads
+[tool.pyright]
+include = ["compiler"]
+exclude = ["compiler/_legacy", "compiler/_local", "**/__pycache__"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+stubPath = "typings"
 
 [tool.ruff]
 target-version = "py312"
