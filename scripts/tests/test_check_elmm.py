@@ -1,0 +1,425 @@
+"""
+`scripts/check_elmm.py`: its comparison on records written here, and the whole
+command on small temporary repositories that hold the compiler and
+`benchmarks/cdu`.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from compiler.resident.yields import compute_yield
+from compiler.tests.resident_application_support import find_fortran_compiler
+from scripts.check_elmm import (
+    OTHER_ENTRIES,
+    SAME,
+    SETUP_FAILURE,
+    WORSE,
+    SetupError,
+    Side,
+    compare_preparations,
+    read_preparation,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECK_SCRIPT = ROOT / "scripts" / "check_elmm.py"
+CDU = "benchmarks/cdu/cdu.toml"
+
+# The tests that prepare run the compiler's preprocessing.
+needs_fortran = pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+
+
+def make_entry(procedure, *spans, directory="/out"):
+    """
+    Make an entry of `packages.json` whose **Entry nests** have `spans`.
+
+    Its paths lie in `directory`.
+    """
+    return {
+        "region": {
+            "procedure": procedure,
+            "source": f"{directory}/configured/step.f90",
+            "source_loop_spans": [list(span) for span in spans],
+        },
+        "directory": f"{directory}/entries/a1",
+        "entry": {"region_execution": [{"sequential_loops": 0}]},
+    }
+
+
+def write_preparation(folder, entries, rejected=()):
+    """
+    Write the records of a preparation of `entries` into `folder`, where
+    `rejected` are the procedures of **Nests** that stay on the host.
+
+    Returns the side whose preparation it is.
+    """
+    side = Side(folder.name, "0" * 40, folder)
+    packages = [{"entries": entries}]
+    selection = {
+        "rejected": [
+            {"procedure": procedure, "reason": "Cannot parallelize"}
+            for procedure in rejected
+        ]
+    }
+    records = {
+        "prepared.json": {
+            "yields": compute_yield(packages, selection, []),
+            "packages": str(side.preparation / "packages.json"),
+        },
+        "packages.json": packages,
+        "resident/prepared.json": {"selection": selection, "audit": []},
+        "host-accesses.json": [],
+    }
+    for path, record in records.items():
+        file = side.preparation / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps(record))
+    return side
+
+
+def compare_sides(base, head) -> int:
+    """Compare the preparations of two sides; return the exit status."""
+    return compare_preparations(
+        base.label, read_preparation(base), head.label, read_preparation(head)
+    )
+
+
+ENTRIES = [
+    make_entry("m::step", (10, 20)),
+    make_entry("m::walls", (5, 8), (9, 12)),
+]
+
+
+def test_same_entries_and_yield_exit_0(tmp_path, capsys):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    head = write_preparation(
+        tmp_path / "head",
+        [
+            make_entry("m::walls", (5, 8), (9, 12), directory="/other"),
+            make_entry("m::step", (10, 20), directory="/other"),
+        ],
+    )
+
+    assert compare_sides(base, head) == SAME
+    assert capsys.readouterr().out == (
+        "base: 2 entries covering 3 nests\n"
+        "head: 2 entries covering 3 nests\n"
+        "head yields what base does, with the same entries.\n"
+    )
+
+
+def test_same_counts_in_other_entries_exit_2(tmp_path, capsys):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    head = write_preparation(
+        tmp_path / "head",
+        [
+            make_entry("m::step", (10, 20)),
+            make_entry("m::walls", (5, 8)),
+            make_entry("m::walls", (9, 12)),
+        ],
+    )
+
+    assert compare_sides(base, head) == OTHER_ENTRIES
+    assert capsys.readouterr().out == (
+        "base: 2 entries covering 3 nests\n"
+        "head: 3 entries covering 3 nests\n"
+        "Entries added (2):\n"
+        "  m::walls, lines 5-8\n"
+        "  m::walls, lines 9-12\n"
+        "Entries removed (1):\n"
+        "  m::walls, lines 5-8, 9-12\n"
+        "head yields no less than base, with other entries.\n"
+    )
+
+
+def test_worse_yield_exits_1_and_lists_entries_too(tmp_path, capsys):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    head = write_preparation(
+        tmp_path / "head", ENTRIES[1:], rejected=["m::step"]
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert capsys.readouterr().out == (
+        "base: 2 entries covering 3 nests\n"
+        "head: 1 entries covering 2 nests\n"
+        "Worse than base:\n"
+        "  step: 1 loop nests stay on the host, 0 before (Cannot parallelize)\n"
+        "Entries removed (1):\n"
+        "  m::step, lines 10-20\n"
+        "head yields less than base.\n"
+    )
+
+    # The other way round, the yield is better and the entry added.
+    assert compare_sides(head, base) == OTHER_ENTRIES
+    assert "Better than head:\n  step: 0 loop nests stay on the host" in (
+        capsys.readouterr().out
+    )
+
+
+def test_incomplete_preparation_names_revision_and_report(tmp_path):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    record = base.preparation / "prepared.json"
+
+    record.write_text(json.dumps({"packages": "packages.json"}))
+    with pytest.raises(SetupError) as error:
+        read_preparation(base)
+    assert str(error.value) == (
+        f"the preparation of base ({'0' * 40}) is incomplete: {record} does "
+        "not say what the preparation yields, as the record of an older "
+        f"compiler does not; its report is in {base.folder}"
+    )
+
+    record.unlink()
+    with pytest.raises(SetupError, match=f"{record} is missing"):
+        read_preparation(base)
+
+
+def read_environment() -> dict[str, str]:
+    """
+    Read this process's environment without git's variables.
+
+    The suite may run inside the pre-push hook, where GIT_DIR names another
+    repository.
+    """
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("GIT_")
+    }
+
+
+class Repository:
+    """A repository with the compiler and the descriptions of benchmarks."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+
+    def run_git(self, *arguments: str) -> str:
+        """Run git in the repository and return what it printed."""
+        return subprocess.run(
+            ["git", "-C", str(self.folder), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=read_environment(),
+        ).stdout.strip()
+
+    def replace(self, path: str, old: str, new: str) -> None:
+        """Replace `old`, which the file at `path` holds, with `new`."""
+        file = self.folder / path
+        assert old in file.read_text()
+        file.write_text(file.read_text().replace(old, new, 1))
+
+    def commit(self, message: str) -> str:
+        """Commit every file and return the commit's id."""
+        self.run_git("add", "--all")
+        self.run_git("commit", "-q", "-m", message)
+        return self.run_git("rev-parse", "HEAD")
+
+    def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        """Run the command in the repository with `arguments`."""
+        return subprocess.run(
+            [sys.executable, str(CHECK_SCRIPT), *arguments],
+            cwd=self.folder,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=read_environment(),
+        )
+
+
+def make_repository(folder: Path) -> Repository:
+    """Make a repository whose one commit holds the compiler and benchmarks."""
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", str(folder)],
+        check=True,
+        env=read_environment(),
+    )
+
+    repository = Repository(folder)
+    repository.run_git("config", "user.name", "Test")
+    repository.run_git("config", "user.email", "test@example.com")
+    repository.run_git("config", "commit.gpgsign", "false")
+    shutil.copytree(
+        ROOT / "compiler",
+        folder / "compiler",
+        ignore=shutil.ignore_patterns("tests", "_local", "__pycache__"),
+    )
+    for benchmark in ("cdu", "elmm"):
+        shutil.copytree(
+            ROOT / "benchmarks" / benchmark, folder / "benchmarks" / benchmark
+        )
+    repository.commit("base")
+    return repository
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Repository:
+    return make_repository(tmp_path / "repository")
+
+
+@needs_fortran
+def test_commit_with_itself_exits_0_and_working_folder_stays(
+    repository, tmp_path
+):
+    commit = repository.run_git("rev-parse", "HEAD")
+
+    # A change that is not committed, which would cost a nest its parallel
+    # loop, does not count.
+    repository.replace(
+        "benchmarks/cdu/src/cdu.f90",
+        "          arr(i,j,k) = val\n",
+        "          arr(i,j,k) = val + 0 * arr(i-1,j,k)\n",
+    )
+    (repository.folder / "notes.txt").write_text("not added\n")
+    status = repository.run_git("status", "--porcelain")
+
+    report = tmp_path / "report"
+    result = repository.run_check(
+        "--base",
+        "main",
+        "--description",
+        CDU,
+        "--variant",
+        "default",
+        "--report",
+        str(report),
+    )
+
+    assert result.returncode == SAME, result.stdout + result.stderr
+    assert result.stdout.startswith(
+        f"Base main: {commit}\nHEAD: {commit}\nReport: {report}\n"
+    )
+    assert "HEAD yields what base main does, with the same entries." in (
+        result.stdout
+    )
+    assert repository.run_git("status", "--porcelain") == status
+    for side in ("base", "head"):
+        assert (report / side / "preparation" / "prepared.json").is_file()
+
+
+@needs_fortran
+def test_moved_nests_exit_2_with_entries_listed(repository, tmp_path):
+    repository.replace(
+        "benchmarks/cdu/src/cdu.f90", "\n", "\n! One line more.\n"
+    )
+    repository.commit("Move the nests one line down")
+
+    result = repository.run_check(
+        "--base",
+        "HEAD~1",
+        "--description",
+        CDU,
+        "--variant",
+        "default",
+        "--report",
+        str(tmp_path / "report"),
+    )
+
+    assert result.returncode == OTHER_ENTRIES, result.stdout + result.stderr
+    assert "Entries added (4):\n" in result.stdout
+    assert "\n  momentumadvection::set, lines 22-28\n" in result.stdout
+    assert "Entries removed (4):\n" in result.stdout
+    assert "\n  momentumadvection::set, lines 21-27\n" in result.stdout
+
+
+@needs_fortran
+def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
+    repository.replace(
+        "compiler/resident/__main__.py",
+        "def main(",
+        "raise SystemExit(5)\n\n\ndef main(",
+    )
+    base = repository.commit("Fail every preparation")
+    repository.run_git("revert", "--no-edit", "HEAD")
+
+    report = tmp_path / "report"
+    result = repository.run_check(
+        "--base",
+        base,
+        "--description",
+        CDU,
+        "--variant",
+        "default",
+        "--report",
+        str(report),
+    )
+
+    assert result.returncode == SETUP_FAILURE, result.stdout + result.stderr
+    assert result.stderr.startswith(
+        f"check_elmm: the preparation of base {base} ({base}) failed with "
+        f"exit status 5; its report is in {report / 'base'}"
+    )
+    assert not (report / "head" / "preparation").exists()
+
+
+def make_other_checkout(folder: Path) -> Path:
+    """Make a git checkout that no pinned revision is in."""
+    subprocess.run(
+        ["git", "init", "-q", str(folder)], check=True, env=read_environment()
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(folder),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "other",
+        ],
+        check=True,
+        env=read_environment(),
+    )
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("make_input", "message"),
+    [
+        (None, "Missing --input PoisFFT=PATH, the path of a checkout of "),
+        (
+            lambda folder: folder.mkdir() or folder,
+            "Input PoisFFT must be a git checkout",
+        ),
+        (make_other_checkout, "Input PoisFFT must be based on "),
+    ],
+    ids=["missing", "no checkout", "other checkout"],
+)
+def test_wrong_input_exits_3_before_preparing(
+    repository, tmp_path, make_input, message
+):
+    inputs = []
+    if make_input is not None:
+        path = make_input(tmp_path / "input")
+        for name in ("elmm", "PoisFFT", "VkFFT", "solver"):
+            inputs += ["--input", f"{name}={path}"]
+
+    report = tmp_path / "report"
+    result = repository.run_check(
+        "--base", "main", "--report", str(report), *inputs
+    )
+
+    assert result.returncode == SETUP_FAILURE, result.stdout + result.stderr
+    assert result.stderr.startswith(f"check_elmm: {message}")
+    assert not (report / "base" / "preparation").exists()
+
+
+def test_unknown_base_exits_3(repository):
+    result = repository.run_check("--base", "no-such-branch")
+
+    assert result.returncode == SETUP_FAILURE
+    assert "this repository has no commit `no-such-branch`" in result.stderr
