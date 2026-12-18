@@ -19,6 +19,7 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
+from compiler.ir.integers import evaluate_integer
 from compiler.ir.nodes import walk_read_expressions, walk_statements
 
 
@@ -49,6 +50,22 @@ def collect_header_values(loop: Loop) -> frozenset[Symbol]:
         for node in walk_expr(expression)
         if isinstance(node, (Reference, ArrayAccess))
     )
+
+
+def has_iteration(loop: Loop) -> bool:
+    """
+    Tell whether the constant bounds and step of the loop give it an iteration.
+
+    True for `do j = 1, 2` and `do j = 2, 1, -1`. False for `do j = 2, 1`, and
+    for `do j = 1, n`, which may have none.
+    """
+    lower, upper, step = (
+        evaluate_integer(expression)
+        for expression in (loop.lower, loop.upper, loop.make_step_expression())
+    )
+    if lower is None or upper is None or step is None:
+        return False
+    return (step > 0 and lower <= upper) or (step < 0 and lower >= upper)
 
 
 def walk_loops(block: Block) -> Iterator[Loop]:

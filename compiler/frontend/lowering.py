@@ -85,14 +85,9 @@ from compiler.ir.intrinsics import (
     evaluate_intrinsic_kind,
     evaluate_model_inquiry,
     infer_intrinsic_type,
+    make_conversion,
 )
-from compiler.ir.kinds import (
-    DEFAULT_KIND,
-    KIND_OF,
-    REAL_TYPES,
-    TYPE_SPEC_OF,
-    promote,
-)
+from compiler.ir.kinds import DEFAULT_KIND, REAL_TYPES, TYPE_SPEC_OF, promote
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -3419,11 +3414,7 @@ class _Lowerer:
         if ScalarType.LOGICAL in {source, dtype}:
             raise CompilationError(logical_conversion_error_message, location)
 
-        if dtype is ScalarType.INTEGER:
-            return IntrinsicCall("int", (expression,), dtype)
-        return IntrinsicCall(
-            "real", (expression, make_integer(KIND_OF[dtype])), dtype
-        )
+        return make_conversion(expression, source, dtype)
 
     def apply_elementwise(
         self,

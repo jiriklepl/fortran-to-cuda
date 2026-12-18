@@ -88,6 +88,9 @@ struct Buffer {
     Region unfenced_uploads;
     std::vector<UploadReader> upload_readers;
     std::optional<Prepared> prepared;
+    // The write version: the context's write clock when it last accepted a write to the buffer (see
+    // fort_scope_write_version_v1).
+    uint64_t written = 0;
     Box full() const { return {Coordinates(extents.size()), Coordinates(extents)}; }
 };
 // The coherence state of the buffer changed: what was worked out from it no longer holds.
@@ -199,6 +202,8 @@ struct Context {
     fort_scope_graph_queue_stats_v1 queue_stats{};
     fort_scope_residency_stats_v1 residency_stats{};
     uint64_t residency_clock = 0, submissions_prepared = 0, reservations = 0;
+    // Advances at every write the context accepts; the buffer written takes its value as its write version.
+    uint64_t write_clock = 0;
     std::vector<std::unique_ptr<QueuedTask>> commands;
     // Device threads of the queued launches, and how many the queue holds back at most. A queue saves
     // host time per launch, but the device waits for what is held back: once that is more than a
@@ -228,6 +233,16 @@ void drain_accesses(Context &c,const fort_scope_plan_binding *bindings,size_t co
 void drain_resources(Context &c,const fort_buffer_t *buffers,size_t count);
 void flush_commands(Context &c,const std::vector<bool> *selected=nullptr,bool conflict=false);
 void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void **devices=nullptr);
+// The context accepts a write to the buffer: one that is about to run, or that queued work will make.
+void note_write(Context &c,Buffer &b) noexcept {
+    b.written=++c.write_clock;
+}
+// The buffer's values are dead and the context forgets them, which is a write to it.
+void forget_values(Context &c,Buffer &b) {
+    b.initialized.clear(); b.host_current.clear(); b.device_current.clear();
+    changed(b);
+    note_write(c,b);
+}
 void touch_device(Context &c,Buffer &b) noexcept {
     if (c.residency_clock==std::numeric_limits<uint64_t>::max()) {
         for (auto &entry : c.buffers) entry.second->last_device_use=0;
@@ -846,6 +861,7 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
         b.host_current = std::move(item.state.host_current);
         b.device_current = std::move(item.state.device_current);
         changed(b);
+        if (!item.writes.empty()) note_write(c,b);
         b.prepared = std::move(item.prepared);
         if (item.reconciled) {
             ++c.stats.reconciliations;
@@ -1232,6 +1248,8 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
     apply_queued(c,*owned);
     try { c.commands.push_back(std::move(owned)); }
     catch (...) { unqueue(*owned); throw; }
+    for (const auto &binding : plan.bindings)
+        if (!binding.effects->writes.empty()) note_write(c,*binding.resource);
     c.queue_stats.pending_tasks=c.commands.size();
     const auto accepted_size=c.commands.size();
     const auto work=launch_work(kernel), held=c.queued_work;
@@ -1615,6 +1633,7 @@ static int register_buffer(fort_scope_t h, uint64_t identity, uint64_t generatio
         }
         b->initialized = b->host_current = initial;
         changed(*b);
+        note_write(c,*b);
         b->handle = token();
         const auto handle = b->handle;
         c.buffers.emplace(handle, std::move(b));
@@ -1634,7 +1653,7 @@ extern "C" int fort_scope_forget_definition(fort_scope_t h, fort_buffer_t handle
         drain_resources(c,&handle,1);
         auto &b = buffer(c, handle);
         require(!b.prepared, FORT_SCOPE_STATE, "definition change during a prepared buffer access");
-        b.initialized.clear(); changed(b);
+        b.initialized.clear(); changed(b); note_write(c,b);
         trace(c, "forget_definition", &b);
     });
 }
@@ -1784,6 +1803,15 @@ static void observe_resources(Context &c, const fort_buffer_t *handles, size_t c
 extern "C" int fort_scope_observe_v1(fort_scope_t h, const fort_buffer_t *handles, size_t count) {
     return with(h, [&](Context &c) { observe_resources(c,handles,count); });
 }
+extern "C" int fort_scope_write_version_v1(fort_scope_t h, const fort_buffer_t *handles, size_t count,
+                                           uint64_t *version) {
+    return inquire(h, [&](Context &c) {
+        require(handles && count && version, FORT_SCOPE_ARGUMENT, "missing buffers or write version output");
+        uint64_t latest = 0;
+        for (size_t i=0; i<count; ++i) latest = std::max(latest, buffer(c,handles[i]).written);
+        *version = latest;
+    });
+}
 extern "C" int fort_scope_discard_v1(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         drain_resources(c,&handle,1);
@@ -1791,7 +1819,7 @@ extern "C" int fort_scope_discard_v1(fort_scope_t h, fort_buffer_t handle) {
         require(!b.prepared, FORT_SCOPE_STATE, "discard during a prepared buffer access");
         // Storage remains live and future kernels share the stream. Forgetting
         // dead values needs neither publication nor completion of old writes.
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b);
+        forget_values(c,b);
         trace(c,"discard",&b);
     });
 }
@@ -1809,7 +1837,7 @@ extern "C" int fort_scope_recycle_v1(fort_scope_t h, fort_buffer_t handle) {
         require(!b.prepared, FORT_SCOPE_STATE, "recycle during a prepared buffer access");
         if (b.queued) { trace(c,"recycle_queued",&b); return; }
         if (b.device_whole && b.host_current.empty()) { trace(c,"recycle_kept",&b); return; }
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b);
+        forget_values(c,b);
         trace(c,"discard",&b);
     });
 }

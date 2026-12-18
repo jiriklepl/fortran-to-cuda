@@ -278,18 +278,20 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     ]
 
     # A scalar the iteration sets once from index values, before it uses it,
-    # stands for those values.
+    # stands for those values, as its assignment converts them.
     assert [
         (item["indices"], item["index_resources"])
         for item in list_entries(exported, "computed")[0]["injective"]
-    ] == [(["(cell(i))"], ["walls::cell"])]
+    ] == [(["int(cell(i), kind(k))"], ["walls::cell"])]
 
     # So does one that an inner loop sets at the top of its own iteration; the
     # check covers the loops around it.
     assert [
         (item["loops"], item["indices"], item["values"])
         for item in list_entries(exported, "coloured")[0]["injective"]
-    ] == [(["DO c = 1, 2", "DO l = 1, n"], ["(cells(l, c))"], ["n"])]
+    ] == [
+        (["DO c = 1, 2", "DO l = 1, n"], ["int(cells(l, c), kind(k))"], ["n"])
+    ]
 
     # A tuple that the nest only reads through index values is a requirement
     # too, marked so; one that does not go through index values cannot be
@@ -423,7 +425,7 @@ resident%bind_field(c_loc(points(lbound(points,1))%flux), &
             "      if (fort_resident) fort_resident = allocated(points)\n",
             "      if (fort_resident) fort_resident = size(points,kind=c_size_t) > 0\n",
             "resident%bind_field(",
-            "if (any(fort_checked /= [resident%generation, resident%changed([",
+            "if (any(fort_checked /= [resident%generation, resident%written([",
             "DO i = 1, SIZE(points)",
             "fort_resident = fort_distinct",
             "call resident_require(fort_device_run(",
@@ -692,22 +694,32 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         if item["procedure"] == "stresses::add"
     )
 
-    # The condition on the point's own fields is kept; one that reads anything
-    # else is left out, which checks more iterations than reach the array.
-    # The field of the condition is watched like the index.
+    # Every condition is kept, each inside the one before, and what it reads is
+    # keyed like the index.
     assert [
-        (item["array"], item["where"], item["index_resources"])
+        (
+            item["array"],
+            item["guards"],
+            item["index_resources"],
+            item["values"],
+        )
         for item in entry["injective"]
     ] == [
         (
             "u",
-            "((points(m) % component == 1))",
-            ["stresses::points%component", "stresses::points%i"],
+            [["points(m) % component == 1", "points(m) % force > limit"]],
+            [
+                "stresses::points%component",
+                "stresses::points%force",
+                "stresses::points%i",
+            ],
+            ["transfer(limit, 0_c_int64_t)"],
         ),
         (
             "v",
-            "(.not. (points(m) % component == 1))",
+            [[".not. (points(m) % component == 1)"]],
             ["stresses::points%component", "stresses::points%i"],
+            [],
         ),
     ]
     package = compile_resident_entries(
@@ -722,19 +734,22 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
     ]
     assert (
         check.index("DO m = 1, SIZE(points)")
-        < check.index("if (((points(m) % component == 1))) then")
+        < check.index("if (points(m) % component == 1) then")
+        < check.index("if (points(m) % force > limit) then")
         < check.index("else if (fort_seen_1(points(m) % i)) then")
-        < check.index("endif\n            endif")
+        < check.index("endif\n            endif\n            endif")
         < check.index("END DO")
     )
 
-    # Without a condition on the fields every iteration is checked, as before.
+    # Under a condition on another field alone, only that is tested.
     (plain,) = (
         item
         for item in exported["entries"]
         if item["procedure"] == "stresses::any_kind"
     )
-    assert ["where" in item for item in plain["injective"]] == [False]
+    assert [item["guards"] for item in plain["injective"]] == [
+        [["points(m) % force > limit"]]
+    ]
 
 
 # A host program around the check of the array ``q`` that a nest writes through

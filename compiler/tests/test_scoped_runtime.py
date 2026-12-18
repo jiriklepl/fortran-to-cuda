@@ -32,6 +32,7 @@ class Status(IntEnum):
     EXECUTION = 6
     UNINITIALIZED = 7
     STATE = 8
+    DECLINED = 9
 
 
 class Section(c.Structure):

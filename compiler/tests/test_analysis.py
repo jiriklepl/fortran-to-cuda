@@ -9,7 +9,13 @@ from typing import NamedTuple
 import islpy as isl
 import pytest
 
-from compiler.analysis import build_execution_plan, find_ordered_conflicts
+from compiler.analysis import (
+    ParallelizationError,
+    build_execution_plan,
+    find_ordered_conflicts,
+)
+from compiler.driver.options import CompilerOptions
+from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import (
     ArrayAccess,
@@ -654,6 +660,217 @@ def test_square_certificate_collects_invariant_operand_parameters(tmp_path):
     )
     assert len(plan.regions) == 1
     assert "p2" in plan.regions[0].report.domain
+
+
+def lower_step(tmp_path, declarations, body, arguments="a"):
+    """
+    Lower the subroutine `step` of a module, which takes the arguments and
+    declares `integer, intent(inout) :: a(:)` and the declarations.
+    """
+    source = tmp_path / "step.f90"
+    source.write_text(f"""\
+module m
+implicit none
+contains
+subroutine step({arguments})
+integer, intent(inout) :: a(:)
+{declarations}
+{body}
+end subroutine
+end module
+""")
+    return lower_file(source, "step")
+
+
+def lower_square_through_r(tmp_path, dtype, r_value, k_value):
+    """
+    Lower a nest whose iterations write `a((k-16777215)*(k-16777215))`, where
+    `r` of the type `dtype` is `r_value` and `k` is `k_value`.
+
+    With `16777216 + i` for `r` and `r` for `k`, the iterations write `a(1)`
+    and `a(4)` where `r` is an INTEGER. A REAL(4) rounds `16777217` to
+    `16777216`, so both write `a(1)` where `r` is one.
+    """
+    return lower_step(
+        tmp_path,
+        dedent("""\
+            integer :: i, k
+            {dtype} :: r""").format(dtype=dtype),
+        dedent(f"""\
+            do i = 0, 1
+            r = {r_value}
+            k = {k_value}
+            a((k-16777215)*(k-16777215)) = i
+            end do"""),
+    )
+
+
+def plan_at(function, level):
+    """
+    Plan the function alone where `level` is None, and else as preparing it at
+    that optimization level does.
+    """
+    if level is None:
+        return build_execution_plan(function)
+    _, plan = prepare_function(
+        function, options=CompilerOptions(opt_level=level)
+    )
+    return plan
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+def test_square_through_integer_scalars_is_one_region(tmp_path, level):
+    function = lower_square_through_r(tmp_path, "integer", "16777216 + i", "r")
+    plan = plan_at(function, level)
+    assert len(plan.regions) == 1
+    assert not plan.regions[0].assumptions
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@pytest.mark.parametrize(
+    ("r_value", "k_value"),
+    [("16777216 + i", "r"), ("real(16777216 + i, 4)", "int(r)")],
+    ids=["by assignment", "by intrinsics"],
+)
+def test_square_through_real_scalar_keeps_rounding(
+    tmp_path, r_value, k_value, level
+):
+    function = lower_square_through_r(tmp_path, "real(4)", r_value, k_value)
+    with pytest.raises(ParallelizationError, match="WAW"):
+        plan_at(function, level)
+
+
+def lower_read_through_k(tmp_path, declarations, conversions):
+    """
+    Lower a nest whose iterations each set `a(i)` from `a(k)`, where the
+    statements `conversions` give `k` a value of the argument `n`.
+    """
+    return lower_step(
+        tmp_path,
+        dedent("""\
+            integer, intent(in) :: n, m
+            integer :: i, k
+            {declarations}""").format(declarations=declarations),
+        dedent("""\
+            do i = 1, m
+            {conversions}
+            a(i) = a(k) + 1
+            end do""").format(conversions=conversions),
+        "a, n, m",
+    )
+
+
+@pytest.mark.parametrize(
+    ("declarations", "by_assignment", "by_intrinsics"),
+    [
+        (
+            "real(4) :: r",
+            dedent("""\
+                r = n
+                k = r"""),
+            dedent("""\
+                r = real(n, 4)
+                k = int(r)"""),
+        ),
+        (
+            dedent("""\
+                real(4) :: r
+                real(8) :: d"""),
+            dedent("""\
+                d = n
+                r = d
+                k = r"""),
+            dedent("""\
+                d = real(n, 8)
+                r = real(d, 4)
+                k = int(r)"""),
+        ),
+    ],
+    ids=["REAL(4)", "REAL(8) then REAL(4)"],
+)
+def test_condition_reads_value_as_assignments_convert_it(
+    tmp_path, declarations, by_assignment, by_intrinsics
+):
+    # `k` is `n` rounded to REAL(4), which a condition on `n` itself misses.
+    (assigned,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_assignment)
+    ).regions
+    (converted,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_intrinsics)
+    ).regions
+    assert converted.assumptions
+    assert assigned.assumptions == converted.assumptions
+
+
+def lower_scalar_after_inner_loop(
+    tmp_path, upper="2", assignment="t = i + j", before=""
+):
+    """
+    Lower a nest whose iterations set `a(i)` to `t` after an inner loop
+    `do j = 1, upper` around `assignment`, with `before` ahead of the nest.
+
+    As written by default, the nest sets `a` to `[3, 4, 5, 6]`.
+    """
+    return lower_step(
+        tmp_path,
+        dedent("""\
+            integer, intent(in) :: n
+            integer :: i, j, t"""),
+        dedent(f"""\
+            {before}
+            do i = 1, 4
+            do j = 1, {upper}
+            {assignment}
+            end do
+            a(i) = t
+            end do"""),
+        "a, n",
+    )
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+def test_scalar_set_in_nonempty_inner_loop_is_defined_after_it(tmp_path, level):
+    (region,) = plan_at(lower_scalar_after_inner_loop(tmp_path), level).regions
+    assert [loop.iterator.name for loop in region.loops] == ["i"]
+    assert not region.assumptions
+
+
+# Inner loops that may leave `t` as it was: one may have no iteration, the
+# other assigns `t` on one path only.
+SOMETIMES_SET = pytest.mark.parametrize(
+    ("upper", "assignment"),
+    [("n", "t = i + j"), ("2", "if (j > 1) t = i + j")],
+    ids=["may be empty", "under condition"],
+)
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@SOMETIMES_SET
+def test_scalar_sometimes_set_in_inner_loop_fails_semantic_check(
+    tmp_path, upper, assignment, level
+):
+    function = lower_scalar_after_inner_loop(tmp_path, upper, assignment)
+    with pytest.raises(
+        CompilationError,
+        match="Scalar 't' is read before its per-iteration definition; loop-written scalar is live after the region but its loop may be empty",
+    ):
+        plan_at(function, level)
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@SOMETIMES_SET
+def test_scalar_sometimes_set_in_inner_loop_is_not_defined_after_it(
+    tmp_path, upper, assignment, level
+):
+    # With `t` set before the nest, the semantic check passes it.
+    function = lower_scalar_after_inner_loop(
+        tmp_path, upper, assignment, before="t = 0"
+    )
+    with pytest.raises(
+        ParallelizationError,
+        match="Scalar 't' is read before its per-iteration definition",
+    ):
+        plan_at(function, level)
 
 
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):
