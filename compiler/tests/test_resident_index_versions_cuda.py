@@ -172,35 +172,39 @@ def test_calls_without_write_between_observe_and_check_once(calling):
 
 
 # The program writes ``idx`` between the calls through the runtime's device
-# access, by a copy into the device copy that it gets.
+# access, by a copy into the device copy that it gets. The block keeps the
+# modules of the runtime out of the program's scope, whose calls the
+# preparation would take for host code that may change any array: it would
+# publish them all.
 THROUGH_DEVICE = {
-    "uses": """\
-use fort_scoped_memory
-use fort_resident_application, only: resident, resident_require
-""",
-    "declarations": """\
-interface
-  integer(c_int) function copy(destination, source, bytes, kind) &
-      bind(C, name='cudaMemcpy')
-    import :: c_int, c_ptr, c_size_t
-    type(c_ptr), value :: destination, source
-    integer(c_size_t), value :: bytes
-    integer(c_int), value :: kind
-  end function
-end interface
-integer(c_int), target :: ones(4)
-integer(c_int64_t), allocatable :: handles(:)
-type(fort_scope_access) :: access
-type(c_ptr) :: device
-""",
+    "uses": "",
+    "declarations": "",
     "between": """\
-ones = 1
-handles = resident%held(idx)
-access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
-call resident_require(fort_scope_wait(resident%context))
-call resident_require(fort_scope_device_begin(resident%context, handles(1), access, device))
-if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
-call resident_require(fort_scope_device_end(resident%context, handles(1)))""",
+block
+  use fort_scoped_memory
+  use fort_resident_application, only: resident, resident_require
+  interface
+    integer(c_int) function copy(destination, source, bytes, kind) &
+        bind(C, name='cudaMemcpy')
+      import :: c_int, c_ptr, c_size_t
+      type(c_ptr), value :: destination, source
+      integer(c_size_t), value :: bytes
+      integer(c_int), value :: kind
+    end function
+  end interface
+  integer(c_int), target :: ones(4)
+  integer(c_int64_t), allocatable :: handles(:)
+  type(fort_scope_access) :: access
+  type(c_ptr) :: device
+  ones = 1
+  handles = resident%held(idx)
+  access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
+  call resident_require(fort_scope_wait(resident%context))
+  call resident_require(fort_scope_device_begin(resident%context, &
+    handles(1), access, device))
+  if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
+  call resident_require(fort_scope_device_end(resident%context, handles(1)))
+end block""",
 }
 
 
@@ -208,10 +212,10 @@ def test_write_through_device_access_between_calls_is_noticed(tmp_path):
     built = build_calling(tmp_path, {"accessing": THROUGH_DEVICE}, native=False)
     device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
 
-    # As if host code had named the first element four times.
+    # As if host code had named the first element four times: the second call
+    # checks again and runs on the host.
     assert device.output == NATIVE, "\n".join(device.trace[-40:])
-    _, between = split_at_launches(list_operations(device))
-    assert "observe" in between, "\n".join(device.trace)
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace)
 
 
 # Module arrays: each call of ``step`` sets the elements that ``idx`` names
