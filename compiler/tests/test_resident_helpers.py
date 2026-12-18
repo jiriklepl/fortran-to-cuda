@@ -2349,3 +2349,17 @@ def test_caller_using_unseen_module_whole_gets_no_pruned_copy(uses):
     assert [record.get("reason") for record in records] == [
         "the sources do not show what scaled means in example::step"
     ]
+
+
+def test_helper_with_include_line_gets_no_pruned_copy():
+    # The file may keep values or hold an ENTRY statement.
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        SAVED_COUNTER.replace(
+            "  integer, save :: calls = 0\n", "  include 'counter.inc'\n"
+        ),
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an INCLUDE line"
+    ]

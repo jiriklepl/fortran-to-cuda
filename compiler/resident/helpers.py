@@ -174,7 +174,7 @@ from .names import (
 )
 from .specialize import Decider, Folder
 from .versions import (
-    find_reason_against_copy,
+    find_reason_against_version,
     find_reason_in_caller,
     rename_in_copy,
 )
@@ -1605,7 +1605,7 @@ class _Versioning:
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
-            reason = find_reason_against_copy(callee)
+            reason = find_reason_against_version(callee)
             if reason is not None:
                 raise Unchanged(reason)
 

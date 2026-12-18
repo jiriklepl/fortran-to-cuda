@@ -9,7 +9,7 @@ It computes what the routine computes only where:
 - the routine has no ENTRY statement, which the copy would define a second
   time;
 - it keeps no values between calls, which the original and the copy would
-  keep apart;
+  keep apart, and has no INCLUDE line, whose file may do either;
 - a function whose result goes by the function's name names itself as no
   keyword;
 - the name of the call means the routine where the call stands (see
@@ -51,18 +51,19 @@ from compiler.resident.procedures import (
 _KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
 
 
-def find_reason_against_copy(routine: Procedure) -> str | None:
+def find_reason_against_version(routine: Procedure) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
     ``walls::weighted has an ENTRY statement``.
 
-    Returns None where the routine has no ENTRY statement and keeps no values
-    between calls.
+    Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
     if _keeps_values(routine.node):
         return f"{routine.qualified} keeps values between calls"
+    if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
+        return f"{routine.qualified} has an INCLUDE line"
     return None
 
 

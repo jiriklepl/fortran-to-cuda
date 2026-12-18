@@ -157,7 +157,7 @@ from compiler.resident.procedures import (
     read_routine_name,
 )
 from compiler.resident.versions import (
-    find_reason_against_copy,
+    find_reason_against_version,
     find_reason_in_caller,
     list_associate_names,
     rename_in_copy,
@@ -1071,7 +1071,7 @@ def _find_reason_in_routine(
         )
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
-    reason = find_reason_against_copy(callee)
+    reason = find_reason_against_version(callee)
     if reason is not None:
         return reason
 
