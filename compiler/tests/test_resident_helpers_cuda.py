@@ -182,9 +182,10 @@ KEYWORDS_PROGRAM = dedent("""\
 
 def test_functions_referenced_with_keywords_run_on_device_with_host_results(
     tmp_path,
+    build_cache,
 ):
     device, native = build_and_run(
-        tmp_path, KEYWORDS, KEYWORDS_PROGRAM, "k::entry"
+        tmp_path, build_cache, KEYWORDS, KEYWORDS_PROGRAM, "k::entry"
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 1

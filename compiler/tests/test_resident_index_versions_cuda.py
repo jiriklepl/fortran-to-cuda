@@ -269,9 +269,12 @@ READ_BETWEEN = {
 
 
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
-def test_write_to_read_index_array_between_calls_is_noticed(tmp_path, between):
+def test_write_to_read_index_array_between_calls_is_noticed(
+    tmp_path, between, build_cache
+):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         READING,
         READ_CALLING.format(between=READ_BETWEEN[between]),
         "m::step",

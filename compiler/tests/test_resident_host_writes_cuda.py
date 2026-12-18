@@ -50,9 +50,9 @@ FIELD_CHANGES, INDEX_CHANGES = (
 @pytest.mark.parametrize(
     "host", FIELD_CHANGES.values(), ids=list(FIELD_CHANGES)
 )
-def test_change_of_field_reaches_entry(tmp_path, host):
+def test_change_of_field_reaches_entry(tmp_path, host, build_cache):
     device, native = build_and_run(
-        tmp_path, host.module, write_host_writes(host), *ENTRIES
+        tmp_path, build_cache, host.module, write_host_writes(host), *ENTRIES
     )
     assert "w(4), w(5):      9.0     8.0" in native.output
     assert device.output == native.output
@@ -61,9 +61,9 @@ def test_change_of_field_reaches_entry(tmp_path, host):
 @pytest.mark.parametrize(
     "host", INDEX_CHANGES.values(), ids=list(INDEX_CHANGES)
 )
-def test_change_of_index_array_reaches_check(tmp_path, host):
+def test_change_of_index_array_reaches_check(tmp_path, host, build_cache):
     device, native = build_and_run(
-        tmp_path, host.module, write_host_writes(host), *ENTRIES
+        tmp_path, build_cache, host.module, write_host_writes(host), *ENTRIES
     )
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
@@ -73,9 +73,10 @@ def test_change_of_index_array_reaches_check(tmp_path, host):
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
 
 
-def test_call_setting_index_array_keeps_its_access(tmp_path):
+def test_call_setting_index_array_keeps_its_access(tmp_path, build_cache):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         WALLS,
         write_host_writes(write_single("call set_xis()", "add_a")),
         *ENTRIES,
@@ -85,22 +86,26 @@ def test_call_setting_index_array_keeps_its_access(tmp_path):
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
 
 
-def test_write_through_pointer_reaches_entry(tmp_path):
+def test_write_through_pointer_reaches_entry(tmp_path, build_cache):
     device, native = build_and_run(
-        tmp_path, POINTED, SHIFTING, *SHIFTING_ENTRIES
+        tmp_path, build_cache, POINTED, SHIFTING, *SHIFTING_ENTRIES
     )
     assert native.output == "sum: 2000013000000\n"
     assert device.output == native.output
 
 
-def test_field_written_through_dummy_reaches_host_loop(tmp_path):
-    device, native = build_and_run(tmp_path, HANDED, HANDING, *HANDED_ENTRIES)
+def test_field_written_through_dummy_reaches_host_loop(tmp_path, build_cache):
+    device, native = build_and_run(
+        tmp_path, build_cache, HANDED, HANDING, *HANDED_ENTRIES
+    )
     assert native.output == "sum: 2000041000136\n"
     assert device.output == native.output
 
 
-def test_field_read_by_host_loop_comes_from_entry(tmp_path):
-    device, native = build_and_run(tmp_path, GASES, BUOYANT, *BUOYANT_ENTRIES)
+def test_field_read_by_host_loop_comes_from_entry(tmp_path, build_cache):
+    device, native = build_and_run(
+        tmp_path, build_cache, GASES, BUOYANT, *BUOYANT_ENTRIES
+    )
     assert native.output.split() == ["9.00"] * 4
     assert device.output == native.output
 
@@ -125,12 +130,14 @@ ALLOCATED_ASSOCIATING = dedent("""\
     """)
 
 
-def test_associate_names_of_allocatable_arrays_keep_native_values(tmp_path):
+def test_associate_names_of_allocatable_arrays_keep_native_values(
+    tmp_path, build_cache
+):
     module = ASSOCIATING.replace(
         "real :: a(10), b(10)", "real, allocatable :: a(:), b(:)"
     )
     device, native = build_and_run(
-        tmp_path, module, ALLOCATED_ASSOCIATING, "m::s"
+        tmp_path, build_cache, module, ALLOCATED_ASSOCIATING, "m::s"
     )
     assert device.output == native.output
 
