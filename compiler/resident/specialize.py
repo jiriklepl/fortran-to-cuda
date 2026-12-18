@@ -36,9 +36,11 @@ from compiler.frontend.syntax import (
     get_pointer_target,
     kind_of,
     list_children,
+    list_entity_names,
     parse_alone,
     parse_fortran,
     unwrap_substring,
+    walk_ancestors,
 )
 from compiler.resident.associations import (
     Change,
@@ -626,16 +628,19 @@ def specialize(
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
-    tested variable is one that the routine's statements cannot speak for
-    (see ``_find_tested_variables``).
+    tested variable is one that the routine's statements cannot speak for:
+    the sources do not show its declaration, or it is VOLATILE,
+    ASYNCHRONOUS, BIND(C), a coarray, or in COMMON or EQUIVALENCE (see
+    ``_find_tested_variables``).
     Raises it too when a statement of a routine may change a tested variable
     by any of its names, or a name whose meaning the sources do not show
     (see ``associations.list_changes`` and
     ``associations.Scopes.find_variable``).
-    It may change one where it passes it to a function reference or defined
-    operation (see ``associations.calls_function``), targets it with a
-    pointer assignment, or changes a variable that may alias it through
-    TARGET or POINTER.
+    A statement may change a tested variable also where it passes the
+    variable to a function reference or defined operation (see
+    ``associations.calls_function``), targets it with a pointer assignment,
+    changes a variable that may alias it through TARGET or POINTER, or makes
+    it VOLATILE or ASYNCHRONOUS in a BLOCK construct.
     Raises it as well when a statement gives a tested name to an index or to
     an associate name of another variable, reads a namelist group whose
     objects the sources do not show, or when the body cannot be written
@@ -772,6 +777,23 @@ def _may_alias_tested(
     )
 
 
+def _list_exposed_names(statement: Base) -> list[Change]:
+    """
+    List the names that a VOLATILE or ASYNCHRONOUS statement of a BLOCK
+    construct gives the attribute, each at the construct: while it runs,
+    code may change them without naming them.
+    """
+    if kind_of(statement) not in {"Volatile_Stmt", "Asynchronous_Stmt"}:
+        return []
+
+    block = next(
+        above
+        for above in walk_ancestors(statement)
+        if kind_of(above) == "Block_Construct"
+    )
+    return [Change(name, block) for name in list_entity_names(statement)]
+
+
 def _list_targeted_names(statement: Base) -> set[str]:
     """
     List the lower-case base names that pointer assignments in ``statement``
@@ -809,8 +831,10 @@ def _specialize_procedure(
 
     scopes = Scopes(procedure, names)
     aliasing = names.read_aliasing(known.paths)
+
     _refuse_calling_conditions(conditions, scopes, name)
     tested = _find_tested_variables(known, names, name)
+
     for node in walk(execution):
         item = getattr(node, "item", None)
         if item is not None and (
@@ -834,14 +858,16 @@ def _specialize_procedure(
                 f"Procedure {name} {unknown}: " + collapse_blanks(node)
             )
 
-        # Each name that the statement may change, targets with a pointer or
-        # passes to a function, with the node whose scopes say what it means.
+        # Each name that the statement may change, targets with a pointer,
+        # passes to a function or makes VOLATILE, with the node whose scopes
+        # say what it means.
         calls = [
             expr for expr in walk(node) if calls_function(expr, expr, scopes)
         ]
         changed = [
             *changes.named,
             *(Change(target, node) for target in _list_targeted_names(node)),
+            *_list_exposed_names(node),
             *(
                 Change(called, node)
                 for expr in calls

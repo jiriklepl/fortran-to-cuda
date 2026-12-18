@@ -2601,7 +2601,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         pytest.param(
             "integer :: mode = 1",
             "volatile :: mode",
-            id="VOLATILE statement of the user",
+            id="VOLATILE statement in config",
         ),
         pytest.param(
             "integer, asynchronous :: mode = 1", "", id="ASYNCHRONOUS"
@@ -2644,16 +2644,39 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
         )
 
 
-# A pointer assignment changes nothing that a program prints, but a store
-# through the pointer later in the call would.
-def test_pointer_assignment_targeting_renamed_tested_variable_is_refused():
-    settings = SETTINGS.replace("integer :: mode", "integer, target :: mode")
-    config = write_settings_step(
-        statement=dedent("""\
+# Statements after which nothing that a program prints changes, but a store
+# through the pointer, or code that no source shows, could change `mode`.
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param(
+            """\
             block
                   integer, pointer :: p
                   p => m2
-                end block"""),
+                end block""",
+            id="pointer assignment to a rename",
+        ),
+        pytest.param(
+            """\
+            block
+                  volatile :: mode
+                end block""",
+            id="VOLATILE statement in BLOCK",
+        ),
+        pytest.param(
+            """\
+            block
+                  asynchronous :: m2
+                end block""",
+            id="ASYNCHRONOUS statement in BLOCK",
+        ),
+    ],
+)
+def test_statement_reaching_tested_variable_is_refused(statement):
+    settings = SETTINGS.replace("integer :: mode", "integer, target :: mode")
+    config = write_settings_step(
+        statement=dedent(statement),
         condition="mode == 1",
         use="use settings, only: mode, m2 => mode",
         internal="",
