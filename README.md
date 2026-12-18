@@ -28,7 +28,7 @@ git commit --no-verify
 git push --no-verify
 ```
 The pre-push hook tests the commit of each ref you push, not your working folder, which you can keep editing while it runs.
-It skips the tests when a push changes no file they check.
+It skips the tests when a push changes no file they check, and runs only the tests of `scripts/` when a push changes nothing else they check.
 It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
 GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 

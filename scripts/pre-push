@@ -6,6 +6,7 @@
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
+# A ref whose push changes only scripts runs only their tests.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -20,8 +21,13 @@ cd "$root" || exit 1
 # and with GIT_DIR set their `git commit` would go to this repository instead.
 unset $(git rev-parse --local-env-vars)
 
+# The paths whose change runs every test.
+every_test_paths="compiler benchmarks containers run_on_node.sh pyproject.toml"
+
 # The paths that the tests check.
-tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scripts"
+# No other test needs the scripts, so their change runs only their tests.
+tested_paths="$every_test_paths scripts"
+script_tests="scripts/tests"
 
 # The memory in MB that one test worker may take.
 # The most a worker took, with the compilers and programs it ran,
@@ -29,6 +35,9 @@ tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scrip
 worker_memory=1500
 
 commits=
+
+# The pushed commits that run every test, not only the scripts' tests.
+every_test_commits=
 
 # Git writes one line per pushed ref to standard input.
 while read -r local_ref local_object _remote_ref remote_object; do
@@ -64,6 +73,11 @@ while read -r local_ref local_object _remote_ref remote_object; do
     *" $commit "*) ;;
     *) commits="$commits $commit" ;;
     esac
+
+    # Without a base, every test runs.
+    if [ -z "$base" ] || ! git diff --quiet "$base" "$commit" -- $every_test_paths; then
+        every_test_commits="$every_test_commits $commit"
+    fi
 done
 
 if [ -z "$commits" ]; then
@@ -108,10 +122,16 @@ for commit in $commits; do
         exit 1
     fi
 
-    echo "pre-push: testing $commit." >&2
+    # The tests to run; empty runs every test.
+    tests=$script_tests
+    case " $every_test_commits " in
+    *" $commit "*) tests= ;;
+    esac
+
+    echo "pre-push: testing $commit${tests:+ with $tests only}." >&2
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-    if ! (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE); then
+    if ! (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE $tests); then
         echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
         exit 1
     fi

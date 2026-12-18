@@ -262,7 +262,6 @@ def test_skips_ref_changing_no_tested_file(repository):
         "containers/runs.py",
         "run_on_node.sh",
         "pyproject.toml",
-        "scripts/pre-push",
     ],
 )
 def test_tests_ref_changing_tested_file(repository, path):
@@ -274,19 +273,49 @@ def test_tests_ref_changing_tested_file(repository, path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
+
+
+def test_ref_changing_only_scripts_runs_their_tests(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    repository.commit("README.md", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "scripts/tests"
+
+
+def test_ref_changing_scripts_and_compiler_runs_every_test(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    repository.commit("scripts/pre-push", "changed")
+    pushed = repository.commit("compiler/other.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_tests_ref_whose_remote_commit_is_unknown(repository):
     unknown = "1" * 40
-    pushed = repository.commit("README.md", "changed")
+    pushed = repository.commit("scripts/pre-push", "changed")
 
     result = repository.push(
         f"refs/heads/main {pushed} refs/heads/main {unknown}"
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    (run,) = repository.read_runs()
+    assert "scripts/tests" not in run.arguments
 
 
 def test_new_branch_compares_with_merge_base_of_remote_main(repository):
