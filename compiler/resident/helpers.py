@@ -21,8 +21,8 @@ prepared source and only there:
   ``if (present(tan_vect)) tan_vect = tan_vect_loc`` is gone. The copy stands
   right after the procedure. It is made only where nothing names an absent
   dummy once the branches are folded, and where the copy computes what the
-  procedure computes (see ``versions``). It has no BIND suffix: the original
-  keeps its C name.
+  routine computes (see ``versions``). It has no BIND clause (see
+  ``_drop_binding``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -181,7 +181,7 @@ from .versions import (
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 
-# The BIND suffix of a **Header**, up to its opening parenthesis: `` bind(``
+# The BIND clause of a **Header**, up to its opening parenthesis: `` bind(``
 # of ``function f(x) bind(c, name='f_c')``.
 _BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
 _INTEGER = re.compile(r"-?\d+")
@@ -439,7 +439,7 @@ def _copy(
 def _drop_binding(suffix: str) -> str:
     """
     Write the rest of a **Header**, after its dummy arguments, without its
-    BIND suffix: `` result(r)`` for `` result(r) bind(c, name='x')``.
+    BIND clause: `` result(r)`` for `` result(r) bind(c, name='x')``.
 
     Only the rewritten Fortran calls call a **Pruned copy**: the original
     keeps its C name for its C callers, which the copy would share.

@@ -1817,8 +1817,6 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
     ] == [("forces::force", "law::stress", "stress_fort_1")]
 
 
-# The routine `step` of a module, which calls `scaled` for each element of
-# `a`: `scaled` is written after `step` and takes an optional `factor`.
 def _write_scaled_module(statements: str, scaled: str, uses: str = "") -> str:
     """
     Write the module `example`, whose routine `step` runs `statements` for
@@ -1873,7 +1871,7 @@ def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
     ).stdout.split()
 
 
-# A function that counts its calls in a saved local.
+# A function that counts its calls in a local that keeps its value.
 SAVED_COUNTER = """\
 real(8) function scaled(x, factor)
   real(8), intent(in) :: x
@@ -1886,10 +1884,21 @@ end function
 """
 
 
-def test_helper_keeping_values_gets_no_pruned_copy(tmp_path):
+@pytest.mark.parametrize(
+    "kept",
+    [
+        pytest.param("  integer, save :: calls = 0\n", id="save_attribute"),
+        pytest.param("  integer :: calls = 0\n", id="initialized"),
+        pytest.param(
+            "  integer :: calls\n  save :: calls\n  data calls /0/\n",
+            id="save_and_data_statements",
+        ),
+    ],
+)
+def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
     text = _write_scaled_module(
         "    a(i) = scaled(a(i))\n    a(i) = scaled(a(i), 2.0d0)\n",
-        SAVED_COUNTER,
+        SAVED_COUNTER.replace("  integer, save :: calls = 0\n", kept),
     )
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -1897,16 +1906,12 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path):
     ]
 
     # The original and the prepared source count the calls together.
-    assert _run_with_main(tmp_path / "before", [text], SCALED_MAIN) == [
-        "4.0",
-        "24.0",
-        "60.0",
-    ]
-    assert _run_with_main(tmp_path / "after", [prepared], SCALED_MAIN) == [
-        "4.0",
-        "24.0",
-        "60.0",
-    ]
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "4.0",
+            "24.0",
+            "60.0",
+        ]
 
 
 # A function with a second entry, which its body reaches without `factor`.
@@ -1966,8 +1971,8 @@ real(8) function scaled(x, factor)
 end function
 """
 
-# `step` of `example` with a dummy procedure `scaled`, and the program that
-# hands it the `scaled` of `other`.
+# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
+# program that hands it the `scaled` of `other`.
 HANDED_SCALED = """\
 module example
 implicit none
@@ -2012,10 +2017,12 @@ HANDED_MAIN = SCALED_MAIN.replace(
             SCALED_MAIN,
             id="use_statement",
         ),
-        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_procedure"),
+        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_argument"),
     ],
 )
-def test_call_of_name_caller_gives_another_meaning_stays(tmp_path, text, main):
+def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
+    tmp_path, text, main
+):
     prepared, records = prepare_helpers(
         text, ["example::step"], others=[OTHER_SCALED]
     )
@@ -2074,7 +2081,7 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
         ]
 
 
-def test_pruned_copy_keeps_its_name_in_character_constant(tmp_path):
+def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
     text = _write_scaled_module(
         "    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT
     ).replace(
@@ -2189,7 +2196,7 @@ def test_pruned_copy_leaves_c_name_to_original(
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
 
-    # Only the original has the BIND suffix: its C callers call it.
+    # Only the original has the BIND clause: its C callers call it.
     original = scaled.splitlines()[0]
     assert prepared.count(original) == 1
     assert prepared.count("bind(c") == 1
@@ -2201,7 +2208,7 @@ def test_pruned_copy_leaves_c_name_to_original(
         )
 
 
-# A generic name of a module, which is one of its routine's too.
+# A generic name of a module, which one of its routines has too.
 STRETCHING = """\
 module stretching
 implicit none
@@ -2245,7 +2252,7 @@ end module
 """
 
 
-def test_call_of_generic_name_in_another_source_stays(tmp_path):
+def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
     texts = {"stretching": STRETCHING, "example": STRETCHED}
     prepared, records = prepare_helpers_across(texts, ["example::step"])
     assert [record.get("reason") for _source, record in records] == [
