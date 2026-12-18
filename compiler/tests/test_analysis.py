@@ -711,9 +711,10 @@ def plan_at(function, level):
     """
     if level is None:
         return build_execution_plan(function)
-    return prepare_function(function, options=CompilerOptions(opt_level=level))[
-        1
-    ]
+    _, plan = prepare_function(
+        function, options=CompilerOptions(opt_level=level)
+    )
+    return plan
 
 
 @pytest.mark.parametrize("level", [None, 0, 1])
