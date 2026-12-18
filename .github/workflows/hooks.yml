@@ -1,5 +1,7 @@
 # Runs what the two git hooks check (scripts/pre-commit and scripts/pre-push), by
 # running the hooks themselves, on GitHub's side.
+# For a pull request it also runs scripts/check_pyright.py, which fails on the
+# pyright errors that the pull request adds to the compiler.
 #
 # The versions are pinned so that a run can be repeated: the runner image, Python,
 # pip, the actions (by commit) and the packages (pyproject.toml pins each).
@@ -65,3 +67,33 @@ jobs:
           commit=$(git rev-parse HEAD)
           echo "refs/heads/ci $commit refs/heads/ci 0000000000000000000000000000000000000000" |
             scripts/pre-push
+
+  pyright:
+    name: pyright (new errors in the compiler)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # It checks out the pull request's own commit, not GitHub's merge of it.
+      # It fetches every branch's history, which the merge base needs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Make the virtual environment that the comparison uses
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install "pip==26.3"
+          .venv/bin/python -m pip install --group typing
+      - name: Compare the pyright errors with the merge base
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: |
+          # The base branch may have moved on since the pull request left it;
+          # its new commits are not the pull request's to check.
+          base=$(git merge-base "origin/$BASE_BRANCH" HEAD)
+          echo "Merge base with $BASE_BRANCH: $base"
+          .venv/bin/python scripts/check_pyright.py "$base"
