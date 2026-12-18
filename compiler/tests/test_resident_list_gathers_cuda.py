@@ -169,3 +169,22 @@ def test_rank_two_table_interpolations_are_the_native_ones(tmp_path):
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+
+
+def test_multiline_list_reference_interpolations_are_the_native_ones(tmp_path):
+    multiline = WALLS.replace(
+        "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
+        dedent("""\
+            s = s + points(i)%ip(j)% &
+                coef * u(points(i)%ip(j)% &
+                xi)
+        """),
+    )
+    run = _run_interpolating(tmp_path, multiline)
+    assert not run.prepared["selection"]["rejected"]
+    assert [
+        (record["lists"], record["compiled"])
+        for record in run.prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])

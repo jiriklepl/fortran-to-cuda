@@ -380,17 +380,17 @@ VECTORS = {
             {"w(i) = s": "w(i) = s + sum(points(i)%ip(:)%coef)"},
             "the nest names a list in another way",
         ),
-        # The read goes on over two lines.
+        # A token split over two lines cannot be rewritten in place.
         (
             {
                 "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n": (
                     dedent("""\
-                        s = s + points(i)%ip(j)%coef * u(points(i)%ip(j) &
-                                                         %xi)
+                        s = s + points(i)%ip(j)%coef * u(poi&
+                                                         &nts(i)%ip(j)%xi)
                         """)
                 )
             },
-            "a read of a list does not stand on one line",
+            "a read of a list cannot be rewritten in place",
         ),
         # A read in the subscript of another would be written as it stands.
         (
@@ -842,3 +842,73 @@ def test_gathers_rank_two_table_with_column_major_loops():
     assert changed.index(
         "do fort_gath1_e2 = lbound(points, 2), ubound(points, 2)"
     ) < changed.index("do fort_gath1_e1 = lbound(points, 1), ubound(points, 1)")
+
+
+def test_gathers_list_reference_split_over_lines_with_comments():
+    source = WALLS.replace(
+        "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
+        dedent("""\
+            s = s + points(i)%ip(j)% &  ! first comment
+                coef * u(points(i + &  ! second comment
+                0)% &  ! third comment
+                ip(j)%xi)
+        """),
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        "fort_gath1_1_coef( &! first comment\n"
+        "  fort_gath1_start1(i) + (j)) * u(fort_gath1_1_xi( &! second comment\n"
+        "  &! third comment\n"
+        "  fort_gath1_start1(i + 0) + (j)))"
+    ) in changed
+
+
+def test_gathers_list_reference_split_across_two_lines_matches_original(
+    tmp_path,
+):
+    source = WALLS.replace(
+        "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
+        dedent("""\
+            s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)% &
+              xi)
+        """),
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert ("fort_gath1_1_xi( &\n  fort_gath1_start1(i) + (j))") in changed
+    fortran = require_fortran()
+    for name, text in (("original", source), ("gathered", changed)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "walls.f90").write_text(text)
+        (tmp_path / name / "interpolating.f90").write_text(INTERPOLATING)
+        subprocess.run(
+            [
+                fortran,
+                "-O0",
+                "-fcheck=all",
+                "walls.f90",
+                "interpolating.f90",
+                "-o",
+                "interpolating",
+            ],
+            cwd=tmp_path / name,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    orig = subprocess.run(
+        ["./interpolating"],
+        cwd=tmp_path / "original",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    gath = subprocess.run(
+        ["./interpolating"],
+        cwd=tmp_path / "gathered",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert orig.stdout == gath.stdout

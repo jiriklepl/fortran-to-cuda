@@ -133,6 +133,7 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
+    find_closing_parenthesis,
     find_top_level_parts,
     read_indent,
 )
@@ -150,6 +151,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     Rewrite,
+    collapse_blanks,
     find_declarations_end,
     find_do_variable,
     is_derived_array_of_rank_one,
@@ -1073,20 +1075,23 @@ def _write_reads(
 
     ``points(i)%ip(j)%coef`` becomes
     ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))``.
-    Raises ``Unchanged`` where such a read does not stand on one line, or
+    A read continued over several lines keeps the same number of lines so
+    inline comments stay on their original lines.
+    Raises ``Unchanged`` where such a read cannot be rewritten in place or
     stands in a subscript of another.
     """
     code = Code(lines)
+    plain = code.read_plain()
     pattern = compile_name_pattern(
         sorted({read.lists.table for read in reads.values()}), r"\s*\("
     )
     count = cursor = 0
-    for match in pattern.finditer(code.masked):
-        reference = _find_reference(code, match.end() - 1)
+    for match in pattern.finditer(plain):
+        reference = _find_reference(code, plain, match.end() - 1)
         if reference is None:
             continue
 
-        written = code.text[match.start() : reference.end]
+        written = plain[match.start() : reference.end]
         read = reads.get(normalize(written))
         if read is None:
             continue
@@ -1097,11 +1102,24 @@ def _write_reads(
                 f"a read of a list stands in a subscript of another: {written}"
             )
 
-        code.change(
-            match.start(),
-            reference.end,
-            copies[read.lists].write_read(read.field, reference),
-        )
+        if (
+            code.text[match.start() : reference.end]
+            != code.masked[match.start() : reference.end]
+        ):
+            raise Unchanged(
+                "a read of a list cannot be rewritten in place: "
+                + collapse_blanks(written)
+            )
+
+        replacement = copies[read.lists].write_read(read.field, reference)
+        newlines = written.count("\n")
+        if newlines:
+            head, tail = replacement.split("(", 1)
+            replacement = (
+                f"{head}( &\n" + "  &\n" * (newlines - 1) + f"  {tail}"
+            )
+
+        code.change(match.start(), reference.end, replacement)
         cursor = reference.end
         count += 1
 
@@ -1110,40 +1128,49 @@ def _write_reads(
         for item in walk(nest)
         if kind_of(item) == "Data_Ref" and normalize(item) in reads
     ):
-        raise Unchanged("a read of a list does not stand on one line")
+        raise Unchanged("a read of a list cannot be rewritten in place")
 
     return code.write_lines()
 
 
-def _find_reference(code: Code, opening: int) -> _Reference | None:
+def _find_reference(code: Code, plain: str, opening: int) -> _Reference | None:
     """
     Find the read of a field of an element of a list whose first subscript
     opens at ``opening``: ``(i)%ip(j)%coef`` of ``points(i)%ip(j)%coef``.
 
-    None where no component with a subscript and a field follow, or where the
-    read goes on in the next line.
+    Reads from ``plain`` (see ``Code.read_plain``) so references continued
+    across lines match.
+    None where no component with a subscript and a field follow, or where a
+    parenthesis is not closed in these lines.
     """
-    closing = code.find_closing(opening)
-    component = re.match(r"\s*%\s*\w+\s*\(", code.masked[closing + 1 :])
+    closing = find_closing_parenthesis(plain, opening)
+    if closing is None:
+        return None
+
+    component = re.match(r"\s*%\s*\w+\s*\(", plain[closing + 1 :])
     if component is None:
         return None
 
     list_opening = closing + component.end()
-    list_closing = code.find_closing(list_opening)
-    field = re.match(
-        r"\s*%\s*\w+\b(?!\s*[(%])", code.masked[list_closing + 1 :]
-    )
+    list_closing = find_closing_parenthesis(plain, list_opening)
+    if list_closing is None:
+        return None
+
+    field = re.match(r"\s*%\s*\w+\b(?!\s*[(%])", plain[list_closing + 1 :])
     if field is None:
         return None
 
     end = list_closing + 1 + field.end()
-    if "\n" in code.masked[opening:end]:
+    if (
+        code.text[opening:end] != code.masked[opening:end]
+        and code.text[opening:closing] == code.masked[opening:closing]
+    ):
         return None
 
     return _Reference(
         end,
-        code.text[opening + 1 : closing].strip(),
-        code.text[list_opening + 1 : list_closing].strip(),
+        collapse_blanks(plain[opening + 1 : closing]),
+        collapse_blanks(plain[list_opening + 1 : list_closing]),
     )
 
 
