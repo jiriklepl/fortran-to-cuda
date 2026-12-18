@@ -780,6 +780,47 @@ class Names:
             if self.find_module_variable(name) == variable
         )
 
+    def list_namelist_objects(
+        self, group: str, block: Base | None = None
+    ) -> frozenset[str] | None:
+        """
+        List the names by which the routine sees the objects of the namelist
+        group ``group``: ``k`` after ``namelist /grp/ k``.
+
+        The group is what ``block``, a BLOCK construct of the routine, makes
+        ``group``, or, where it is None, what the routine's scopes make it.
+        A group of the routine, of a host or of the module the routine is
+        written in gives the names that its scope gives the objects: where the
+        routine declares one anew, it sees another variable by that name.
+        A group that a USE statement brings gives the names by which the
+        routine sees the module's variables (see ``list_names_of``).
+        Returns an empty set where ``group`` is no namelist group, and None
+        where the sources do not show what ``group`` means or what its
+        objects are.
+        """
+        found = (
+            self.resolver.find_meaning(self.chain, group)
+            if block is None
+            else self.resolver.find_in_scope(block, group)
+        )
+        if not isinstance(found, Declared):
+            return None
+
+        objects = self.resolver.list_namelist_objects(found)
+        if objects is None:
+            return frozenset()
+        if found.module is None:
+            return objects
+
+        names: set[str] = set()
+        for name in objects:
+            variable = self.modules.find_variable_within(found.module, name)
+            if variable is None:
+                return None
+
+            names.update(self.list_names_of(variable))
+        return frozenset(names)
+
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
         name: str,

@@ -322,6 +322,44 @@ def test_name_that_namelist_lists_means_nothing_known(tmp_path):
     assert _ask(tmp_path, host) == NOTHING_KNOWN
 
 
+# Two NAMELIST statements of one group, a group that a USE statement brings
+# under other names of its objects, and one of the host.
+NAMELISTS = dedent("""\
+    module settings
+    implicit none
+    integer :: k, x
+    namelist /grp/ k
+    namelist /grp/ x
+    end module
+
+    module host
+    use settings, only: grp, kk => k, xx => x
+    implicit none
+    integer :: h
+    namelist /own/ h
+    contains
+    subroutine s()
+    character(8) :: fmt
+    fmt = '(i1)'
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("group", "objects"),
+    [
+        ("grp", frozenset({"kk", "xx"})),
+        ("own", frozenset({"h"})),
+        ("fmt", frozenset()),
+        ("missing", None),
+    ],
+)
+def test_namelist_group_lists_objects_by_names_routine_sees(group, objects):
+    names = Names(_find_routine(NAMELISTS, "host::s"), Modules(NAMELISTS, []))
+    assert names.list_namelist_objects(group) == objects
+
+
 def test_constants_keep_no_tree_of_routine_asked_about():
     constants = collect_integer_constants([MODULES])
     tree = parse_fortran_once(HOST.format(statements="use used"))
