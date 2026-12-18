@@ -91,7 +91,11 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import find_part, kind_of
+from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    find_part,
+    kind_of,
+)
 from compiler.resident.editing import (
     INDENT,
     Code,
@@ -645,10 +649,7 @@ def _choose_layouts(
             for item in walk(statement)
             if kind_of(item) == "Name"
             and str(item).lower() in ranks
-            and not (
-                kind_of(item.parent) == "Part_Ref"
-                and item.parent.items[0] is item
-            )
+            and find_parent_begun_by(item, "Part_Ref") is None
         }
         for part in walk(statement) if whole else ():
             if (
@@ -954,13 +955,13 @@ def _extend(
                 )
             )
             records += [
-                {
-                    "procedure": scope.qualified,
-                    "array": name,
-                    "line": first,
-                    "expanded": True,
-                    "loops": len(chain),
-                }
+                PrivateArrayRecord(
+                    procedure=scope.qualified,
+                    array=name,
+                    line=first,
+                    expanded=True,
+                    loops=len(chain),
+                )
                 for name in mine
             ]
     return _Extended(rewrite.write_result(), plans, records)
@@ -1239,6 +1240,10 @@ class _Uses:
                 self._visit(item, bound, counted)
             return
 
+        # An object of fparser's tree that is no node names nothing.
+        if not isinstance(node, Base):
+            return
+
         if (
             getattr(node, "item", None) is not None
             and kind not in _PLAIN
@@ -1402,7 +1407,7 @@ def _is_invariant(node: object, names: Names, changed: Collection[str]) -> bool:
         except Unchanged:
             return False
 
-    if kind == "Intrinsic_Function_Reference":
+    if kind == "Intrinsic_Function_Reference" and isinstance(node, Base):
         return str(node.items[0]).lower() == "present"
 
     if kind in {
@@ -1566,7 +1571,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 
 def expand_private_arrays(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
     Expand the private arrays of run-time size in one source.

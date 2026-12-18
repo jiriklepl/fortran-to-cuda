@@ -60,7 +60,9 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_begun_by,
     find_statement_of,
+    get_parent,
     kind_of,
     walk_ancestors,
 )
@@ -77,6 +79,7 @@ from compiler.resident.procedures import (
     Place,
     Procedure,
     Rewrite,
+    Selected,
     list_names_in,
     normalize,
     read_line_span,
@@ -472,7 +475,7 @@ def _write_defining_expression(
     loops: dict[str, tuple[Form, Form]] = {}
     node = statement
     while node is not top:
-        node = node.parent
+        node = get_parent(node)
         if kind_of(node) == LOOP:
             counted = _read_counting(node)
             if counted.step is not None:
@@ -571,7 +574,7 @@ def _find_loop_of(node: Base, variable: str, top: Base) -> Base:
     Raises ``Unchanged`` where there is none.
     """
     while node is not top:
-        node = node.parent
+        node = get_parent(node)
         if kind_of(node) == LOOP and _read_counting(node).variable == variable:
             return node
 
@@ -613,7 +616,7 @@ def _read_block(nest: Base) -> tuple[list[Base], list[Base]]:
     # A loop's own statement is none of them.
     block = [
         item
-        for item in nest.parent.content
+        for item in get_parent(nest).content
         if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt"}
     ]
     return block, block[find_index_of(block, nest) + 1 :]
@@ -680,12 +683,13 @@ class _Forwarding:
                     )
                     continue
 
-                nest = statement.parent
+                nest = get_parent(statement)
                 while (
-                    kind_of(nest.parent) == LOOP
-                    and len(Loop(nest.parent).list_body()) == 1
+                    (outer := nest.parent) is not None
+                    and kind_of(outer) == LOOP
+                    and len(Loop(outer).list_body()) == 1
                 ):
-                    nest = nest.parent
+                    nest = outer
 
                 arrays = self.nests.setdefault(
                     id(nest), _Assigning(nest, [])
@@ -782,10 +786,8 @@ class _Forwarding:
                 for item in later
                 if any(part is item for part in (*walk_ancestors(name), name))
             )
-            if (
-                kind_of(name.parent) != "Part_Ref"
-                or name.parent.items[0] is not name
-            ):
+            reference = find_parent_begun_by(name, "Part_Ref")
+            if reference is None:
                 raise Unchanged(
                     f"{array} is used beyond the elements that the block reads after assigning them"
                 )
@@ -798,19 +800,19 @@ class _Forwarding:
                 raise Unchanged(f"{array} is assigned again")
 
             expression = _write_defining_expression(
-                producer, array, name.parent, top, block
+                producer, array, reference, top, block
             )
-            if (id(statement), str(name.parent)) in done:
+            if (id(statement), str(reference)) in done:
                 # The same element, read a second time by the statement.
                 continue
 
-            done.add((id(statement), str(name.parent)))
+            done.add((id(statement), str(reference)))
             text = (
                 rewritten[id(statement)].text
                 if id(statement) in rewritten
                 else str(statement)
             )
-            found = re.compile(r"(?<![\w%])" + re.escape(str(name.parent)))
+            found = re.compile(r"(?<![\w%])" + re.escape(str(reference)))
             if not found.search(text):
                 raise Unchanged(
                     f"a read of {array} is not found in its statement"
@@ -928,7 +930,7 @@ def _forward(
 
 
 def forward_scratch_arrays(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
     """
     Read the scratch arrays of the selected routines as what defines them.
@@ -1218,11 +1220,10 @@ def _join(
         ]
         indent = read_indent(lines[first - 1])
         private = read_private_names(lines[opening - 1]) - variables
+        block = get_parent(top).content
         before = [
             item
-            for item in top.parent.content[
-                : find_index_of(top.parent.content, top)
-            ]
+            for item in block[: find_index_of(block, top)]
             if kind_of(item) != "Comment"
         ]
         joins = (
@@ -1254,7 +1255,7 @@ def _join(
         if joins:
             # The IF construct of the nest before goes on to the end of this
             # one.
-            closing = read_line_span(Loop(opened.nest).end)
+            closing = read_line_span(Loop(before[-1]).end)
             changes[:] = [change for change in changes if change[:2] != closing]
             changes.append(Edit(*closing, []))
 
@@ -1294,7 +1295,7 @@ def _join(
 
 
 def join_strips(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[StripRecord]]:
     """
     Join each loop over strips with the loop over the points of a strip.

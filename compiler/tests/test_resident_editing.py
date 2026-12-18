@@ -12,10 +12,12 @@ from compiler.frontend.syntax import (
     find_index_of,
     find_parent_begun_by,
     find_statement_of,
+    get_parent,
     is_inside,
     kind_of,
     parse_fortran_once,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     Code,
@@ -270,6 +272,19 @@ def test_declarations_and_calls_of_a_procedure():
     )
     assert find_local_candidate(scope, "s", {"m::s": 1}) == 1
     assert find_local_candidate(scope, "t", {"m::s": 1}) is None
+
+
+def test_a_node_knows_its_parent_and_its_one_line_if():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(get_parent(counting)) == LOOP
+    with pytest.raises(ValueError, match="stands in nothing"):
+        get_parent(tree)
+
+    assert kind_of(widen_to_one_line_if(guarded)) == "If_Stmt"
+    assert widen_to_one_line_if(counting) is counting
 
 
 def test_a_tree_is_shared_until_one_takes_it_for_itself():

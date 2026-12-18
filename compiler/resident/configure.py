@@ -119,7 +119,7 @@ PREPROCESSOR_TIMEOUT = 120
 
 def configure_sources(
     paths: Iterable[Path],
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     directory: Path,
     *,
     fortran: str,

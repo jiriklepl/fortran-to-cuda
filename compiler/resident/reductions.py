@@ -113,6 +113,7 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     require_part,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -658,11 +659,8 @@ def _analyse(
     reductions: dict[str, str] = {}
     for name, statements in assigned.items():
         found = {_read_operator(statement, name) for statement in statements}
-        operator = (
-            _OPERATORS.get(next(iter(found)))
-            if len(found) == 1 and None not in found
-            else None
-        )
+        written = next(iter(found)) if len(found) == 1 else None
+        operator = _OPERATORS.get(written) if written is not None else None
 
         # Every mention of the variable is its own accumulation: the target, and
         # itself once on the right.
@@ -1746,9 +1744,9 @@ def _sum_in_parts(
 
 def lower_element_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
@@ -2648,9 +2646,9 @@ def _split_scattered_additions(
 
 def lower_scattered_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
@@ -2946,8 +2944,9 @@ def _rewrite_at_place(
         and str(value.items[0]).lower() in ELEMENTAL
     ):
         result = copy.copy(value)
-        result.items = _rewrite_at_place(
-            value.items, name, place, index, extent, names
+        result.items = tuple(
+            _rewrite_at_place(item, name, place, index, extent, names)
+            for item in value.items
         )
         return result
 
@@ -3015,9 +3014,10 @@ def _find_small_array(
     names the array nowhere else: ``mentions`` is how often it names it.
     """
     declared = read_declarations(scope.node).get(name)
-    bounds = (
-        read_constant_bounds(declared.bounds) if declared is not None else None
-    )
+    if declared is None:
+        return None
+
+    bounds = read_constant_bounds(declared.bounds)
     if (
         bounds is None
         or not 1
@@ -3051,7 +3051,7 @@ def _find_small_array(
             used.add(place)
             continue
 
-        statement = node.parent if kind_of(node.parent) == "If_Stmt" else node
+        statement = widen_to_one_line_if(node)
         first, last = read_line_span(statement)
         margin = read_indent(lines[first - 1])
         if any(";" in read_code(line) for line in lines[first - 1 : last]):
@@ -3175,7 +3175,7 @@ def _find_accumulated_elements(
 
 
 def lower_element_accumulators(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ElementAccumulators]]:
     """
     Let the nests of the selected routines that accumulate into elements
@@ -3566,9 +3566,9 @@ def _sum_by_iteration(
 
 def lower_iteration_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[IterationSums]]:
     """
@@ -4816,9 +4816,9 @@ def _split_accumulations(
 
 def lower_reductions(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ReductionRecord]]:
     """
