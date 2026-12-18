@@ -871,8 +871,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   element each time. The compiler cannot know that, so the call block checks
   it on the host: it walks the nest's loops and marks each addressed
   element. The answer is kept until the runtime accepts a write to one of the
-  index arrays, or until an integer scalar or an element passed as a value
-  that the check reads changes. A write is accepted where host code gets the
+  index arrays, or until a scalar or an element passed as a value that the
+  check reads changes. A write is accepted where host code gets the
   array to change it, where another entry that writes it is queued or run,
   and where a device access through the runtime may write it: each moves the
   array's write version, which the answer is kept on. Writes to other arrays
@@ -887,7 +887,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   statement may change without the nest assigning it, keeps the nest on the
   host. So does a check that reads anything but integer scalars, constants,
   elements and fields of arrays, and the bounds of those arrays and of the
-  arrays checked, or one that reads a name that a BLOCK or ASSOCIATE construct
+  arrays checked, besides LOGICAL scalars and REAL scalars of 4 or 8 bytes in
+  its conditions, or one that reads a name that a BLOCK or ASSOCIATE construct
   declares; and so does a nest that changes what a check reads, or that stands
   in a loop where a check reads a scalar variable. A tuple that the nest only
   reads is checked too, under the same rules: it may name the element that

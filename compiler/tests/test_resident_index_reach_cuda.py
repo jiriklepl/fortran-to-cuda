@@ -9,6 +9,7 @@ import pytest
 from compiler.tests.test_resident_index_reach import (
     FIRST_TWO,
     FIRST_TWO_READ,
+    KEYED,
     REACHES,
 )
 from compiler.tests.test_resident_index_reads_cuda import (
@@ -119,4 +120,44 @@ def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
         fortran_options=CHECKED_BOUNDS,
     )
     assert device.output == native.output
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+
+
+# The first call reaches no tuple, and the second, after the host clears the
+# flag, names element 1 twice.
+FLAGGED_MAIN = """program flagged
+use m
+implicit none
+real(8), allocatable :: a(:)
+integer, allocatable :: idx(:), jdx(:)
+allocate(a(4), idx(4), jdx(4))
+a = 0
+jdx = 0
+idx = [1, 1, 2, 2]
+enabled = .true.
+!$fort enter
+call step(a, idx, jdx)
+!$fort leave
+print '(4f8.3)', a
+enabled = .false.
+!$fort enter
+call step(a, idx, jdx)
+!$fort leave
+print '(4f8.3)', a
+!$fort close
+end program
+"""
+
+
+def test_check_runs_again_after_host_changes_logical_condition(tmp_path):
+    device, native = build_and_run(
+        tmp_path,
+        KEYED["a logical scalar"].source,
+        FLAGGED_MAIN,
+        "m::step",
+    )
+    assert device.output == native.output
+
+    # Only the first call runs on the device: a check kept from it would let
+    # the second launch too.
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])

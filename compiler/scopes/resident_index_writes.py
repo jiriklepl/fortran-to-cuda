@@ -396,6 +396,11 @@ def list_indirect_writes(
                         if name.lower() not in before
                     )
 
+                # The LOGICAL and REAL scalars that the conditions read.
+                condition_keys = _write_scalar_keys(
+                    analysis, routine, conditions
+                )
+
                 # The nest may set the scalars only by the assignment of a
                 # forwarded scalar, which the check writes out in the
                 # subscripts and in the conditions after it, but not in the DO
@@ -404,10 +409,16 @@ def list_indirect_writes(
                     analysis, routine, enclosing, enclosing
                 )
                 set_scalars = {
-                    name.lower() for name in (*scalars, *condition_scalars)
+                    name.lower()
+                    for name in (*scalars, *condition_scalars, *condition_keys)
                 } & set_otherwise
                 set_as_written = {
-                    name.lower() for name in (*as_written, *condition_scalars)
+                    name.lower()
+                    for name in (
+                        *as_written,
+                        *condition_scalars,
+                        *condition_keys,
+                    )
                 } & computed
                 if set_scalars or set_as_written:
                     stale.add(root)
@@ -419,7 +430,7 @@ def list_indirect_writes(
                 if (
                     passed is None
                     or not _reads_only_keyed_values(
-                        analysis, routine, evaluated
+                        analysis, routine, evaluated, condition_keys
                     )
                     or any(
                         _is_declared_by_construct(analysis, routine, name)
@@ -463,6 +474,7 @@ def list_indirect_writes(
                                 if name.lower() not in forwarded
                             ),
                             *condition_scalars,
+                            *condition_keys.values(),
                             *(passed or ()),
                         }
                     ),
@@ -1028,20 +1040,25 @@ def _stands_before_field(reference: Base) -> bool:
 
 
 def _reads_only_keyed_values(
-    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+    analysis: SourceEffects,
+    routine: Routine,
+    nodes: Iterable[Base],
+    keyed: Collection[str],
 ) -> bool:
     """
     Tell whether a check reads nothing but what its answer is keyed on.
 
     ``nodes`` are what the check evaluates: its DO statements, the subscripts,
     the values of forwarded scalars and the conditions. They may read integer
-    scalars, constants, index values (elements of numeric arrays and fields of
-    elements) and, through ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of
-    arrays. Nothing else is keyed: no REAL scalar, no component of a scalar
+    scalars, the scalars named in lower case in ``keyed``, constants, index
+    values (elements of numeric arrays and fields of elements) and, through
+    ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of arrays. Nothing else is
+    keyed: no other REAL or LOGICAL scalar, no component of a scalar
     structure, no array named whole, no function that is no intrinsic one.
 
     ``points(i)%left + k`` passes with ``k`` an integer scalar, and
-    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar.
+    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar
+    that ``keyed`` does not name.
     """
     for node in nodes:
         others = collect_other_names(node)
@@ -1067,11 +1084,57 @@ def _reads_only_keyed_values(
             if id(name) in inquired_names and binding.rank:
                 continue
 
+            if binding.name.lower() in keyed:
+                continue
+
             if "parameter" not in binding.attributes and (
                 binding.rank or binding.dtype != "integer"
             ):
                 return False
     return True
+
+
+# The integer kinds of the same size as each REAL kind that the key holds by
+# its bits.
+_BITS_OF_REAL = {4: "c_int32_t", 8: "c_int64_t"}
+
+
+def _write_scalar_keys(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> dict[str, str]:
+    """
+    Write the integers that a key holds the LOGICAL and REAL scalars that
+    ``nodes`` read as, by the name of each scalar in lower case.
+
+    For ``logical :: on`` it is ``merge(1_c_int64_t, 0_c_int64_t, on)``, and
+    for ``real(8) :: level`` it is ``transfer(level, 0_c_int64_t)``: equal
+    bits give equal answers. A REAL of a kind of another size gets none, and
+    neither does a named constant, which needs no key.
+    """
+    found: dict[str, str] = {}
+    for node in nodes:
+        others = collect_other_names(node)
+        for name in walk(node, Name):
+            if id(name) in others:
+                continue
+
+            binding = analysis._find_binding(routine.scope, name)
+            if (
+                binding is None
+                or binding.rank
+                or "parameter" in binding.attributes
+            ):
+                continue
+
+            if binding.dtype == "logical":
+                found[binding.name.lower()] = (
+                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})"
+                )
+            elif binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
+                found[binding.name.lower()] = (
+                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})"
+                )
+    return found
 
 
 def _list_passed_elements(
