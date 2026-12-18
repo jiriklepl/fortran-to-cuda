@@ -261,6 +261,7 @@ resident build of an application links. It is compiled with the application's Fo
 definitions.
 
 **Build cache**:
-A directory that builds share, where each **Runtime library** is compiled once for its sources, compilers and options.
-A build configures starting from the compiler checks of the runtime library's project.
+A directory that builds share, where each **Runtime library** is compiled once for its sources, compilers and options,
+and an empty project is configured once for each set of compilers. A configure starts from the compiler checks of one
+already configured, so CMake does not identify the compilers again.
 _Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)

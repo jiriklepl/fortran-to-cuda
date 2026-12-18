@@ -88,7 +88,7 @@ its pinned revision or of a descendant.
 options: it allows FMA contraction and fast CUDA division and square root, and
 it compiles the native executables with the options of ELMM's own release build
 (`[build.native]` of the description). `--build-cache DIRECTORY` lets builds
-share the compiled resident runtime: a build with the same compilers and
+share the compiled runtime library: a build with the same compilers and
 options reuses what an earlier one compiled there. The build writes four
 executables:
 

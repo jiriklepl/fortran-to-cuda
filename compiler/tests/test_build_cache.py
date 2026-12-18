@@ -21,8 +21,7 @@ from compiler.resident.project import PreparedProject
 
 
 def test_compiler_checks_come_without_entries_of_their_project(tmp_path):
-    project = tmp_path / "runtime-library"
-    configured = project / "build"
+    configured = tmp_path / "cache/toolchain-1/build"
     (configured / "CMakeFiles/4.4.5").mkdir(parents=True)
     (configured / "CMakeFiles/4.4.5/CMakeCUDACompiler.cmake").write_text(
         'set(CMAKE_CUDA_COMPILER "/usr/local/cuda/bin/nvcc")\n'
@@ -37,10 +36,10 @@ def test_compiler_checks_come_without_entries_of_their_project(tmp_path):
         CMAKE_NM:FILEPATH=/usr/bin/nm
 
         //Value Computed by CMake
-        CMAKE_PROJECT_NAME:STATIC=runtime
+        CMAKE_PROJECT_NAME:STATIC=toolchain
 
         //Value Computed by CMake
-        runtime_IS_TOP_LEVEL:STATIC=ON
+        toolchain_IS_TOP_LEVEL:STATIC=ON
 
         //Directory under which to collect all populated package redirects
         //files
@@ -51,9 +50,11 @@ def test_compiler_checks_come_without_entries_of_their_project(tmp_path):
         """)
     )
 
+    # CMake wrote the directories resolved; they are given through a link.
+    (tmp_path / "link").symlink_to(tmp_path / "cache")
     output = tmp_path / "app/build"
     output.mkdir(parents=True)
-    copy_compiler_checks(configured, output)
+    copy_compiler_checks(tmp_path / "link/toolchain-1/build", output)
     assert (output / "CMakeCache.txt").read_text() == dedent("""\
         # This is the CMakeCache file.
 
@@ -78,8 +79,8 @@ def test_compiler_checks_come_without_entries_of_their_project(tmp_path):
 def test_cache_entry_is_filled_once_and_again_after_failure(tmp_path):
     fills = []
 
-    def fail(place):
-        fills.append(place)
+    def fail(entry):
+        fills.append(entry)
         raise RuntimeError("compile failed")
 
     with pytest.raises(RuntimeError):
@@ -94,17 +95,17 @@ def test_cache_entry_is_filled_once_and_again_after_failure(tmp_path):
 def test_processes_asking_for_one_key_wait_for_one_fill(tmp_path):
     fills = []
 
-    def fill(place):
-        fills.append(place)
+    def fill(entry):
+        fills.append(entry)
 
         # Long enough for the other thread to ask meanwhile.
         time.sleep(0.5)
-        (place / "library").write_text("")
+        (entry / "library").write_text("")
 
-    places = []
+    entries = []
     threads = [
         threading.Thread(
-            target=lambda: places.append(
+            target=lambda: entries.append(
                 fill_cache_entry(tmp_path, "key", fill)
             )
         )
@@ -115,12 +116,15 @@ def test_processes_asking_for_one_key_wait_for_one_fill(tmp_path):
     for thread in threads:
         thread.join()
     assert len(fills) == 1
-    assert places == [tmp_path / "key"] * 2
+    assert entries == [tmp_path / "key"] * 2
 
 
 @pytest.fixture
 def fake_toolchain(tmp_path, monkeypatch):
-    """Put stand-ins for CMake and the compilers on PATH; record configures."""
+    """
+    Put stand-ins for CMake and the compilers on PATH; record each configure as
+    its directory and the build its checks come from.
+    """
     tools = tmp_path / "tools"
     tools.mkdir()
     for name in ("cmake", "fc", "cxx", "nvcc"):
@@ -132,12 +136,21 @@ def fake_toolchain(tmp_path, monkeypatch):
     monkeypatch.setattr(
         resident_build,
         "configure_and_compile",
-        lambda directory, **options: configured.append(directory),
+        lambda directory, checks_from=None, **options: configured.append(
+            (directory, checks_from)
+        ),
     )
     return configured
 
 
-def build_fake_runtime(directory, cache, **options):
+def build_fake_runtime(
+    directory,
+    cache,
+    *,
+    fortran_options=("-O3",),
+    definitions=(),
+    strict_fp=True,
+):
     """Build the runtime library with the stand-ins of `fake_toolchain`."""
     return build_runtime_library(
         directory,
@@ -147,50 +160,69 @@ def build_fake_runtime(directory, cache, **options):
         nvcc="nvcc",
         architecture="86",
         jobs=1,
-        fortran_options=options.get("fortran_options", ("-O3",)),
-        definitions=options.get("definitions", ()),
-        strict_fp=options.get("strict_fp", True),
+        fortran_options=fortran_options,
+        definitions=definitions,
+        strict_fp=strict_fp,
     )
 
 
 def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
-    cache = tmp_path / "cache"
+    # A cache given through a link is the directory the link leads to.
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "cache")
+    cache = tmp_path / "link"
     first = build_fake_runtime(tmp_path / "a", cache)
     assert build_fake_runtime(tmp_path / "b", cache) == first
-    assert fake_toolchain == [first.output.parent]
+    assert first.output.parent.parent == tmp_path / "cache"
     assert first.archive == first.output / "libruntime_objects.a"
     assert first.modules == first.output / "runtime-modules"
 
+    # The toolchain is configured first; the library's configure starts from it.
+    [(toolchain, _), (library, checks_from)] = fake_toolchain
+    assert toolchain.name.startswith("toolchain-")
+    assert (library, checks_from) == (first.output.parent, toolchain / "build")
+
     # Each option the runtime is compiled with is part of the key.
     others = {
-        build_fake_runtime(tmp_path / "c", cache, **options).output
-        for options in (
-            {"fortran_options": ("-O3", "-fdefault-real-8")},
-            {"definitions": ("DOUBLE",)},
-            {"strict_fp": False},
+        library.output
+        for library in (
+            build_fake_runtime(
+                tmp_path / "c",
+                cache,
+                fortran_options=("-O3", "-fdefault-real-8"),
+            ),
+            build_fake_runtime(tmp_path / "c", cache, definitions=("DOUBLE",)),
+            build_fake_runtime(tmp_path / "c", cache, strict_fp=False),
         )
     }
     assert len(others) == 3
     assert first.output not in others
-    assert len(fake_toolchain) == 4
 
-    # A changed compiler is a new key.
+    # One toolchain serves every option.
+    assert len(fake_toolchain) == 5
+    assert {checks_from for _, checks_from in fake_toolchain[1:]} == {
+        toolchain / "build"
+    }
+
+    # A changed compiler is a new toolchain and a new library.
     nvcc = tmp_path / "tools/nvcc"
     os.utime(nvcc, ns=(0, nvcc.stat().st_mtime_ns + 1))
     assert build_fake_runtime(tmp_path / "d", cache).output != first.output
+    assert fake_toolchain[-2][0] != toolchain
 
 
-def test_runtime_library_is_a_static_library_of_runtime_sources(
+def test_runtime_library_is_static_library_of_runtime_sources(
     tmp_path, fake_toolchain
 ):
+    # Without a cache, it is configured from nothing in the build.
     library = build_fake_runtime(tmp_path / "app", None)
-    place = tmp_path / "app/runtime-library"
-    assert fake_toolchain == [place]
-    assert library.output == place / "build"
+    directory = tmp_path / "app/runtime-library"
+    assert fake_toolchain == [(directory, None)]
+    assert library.output == directory / "build"
 
-    text = (place / "CMakeLists.txt").read_text()
+    text = (directory / "CMakeLists.txt").read_text()
     assert "add_library(runtime_objects STATIC" in text
-    assert f'"{place / "runtime/scoped_runtime.cu"}"' in text
+    assert f'"{directory / "runtime/scoped_runtime.cu"}"' in text
     assert "project(runtime LANGUAGES C CXX Fortran CUDA)" in text
 
 
