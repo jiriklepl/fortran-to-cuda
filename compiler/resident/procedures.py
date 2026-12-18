@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     read_keyword_argument,
     read_module_name,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -223,6 +224,15 @@ class Procedure:
     def chain(self) -> tuple[Base, ...]:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
+
+    def scopes_at(self, statement: Base) -> tuple[Base, ...]:
+        """List the scopes at a statement, including enclosing BLOCKs."""
+        blocks = (
+            node
+            for node in walk_ancestors(statement)
+            if kind_of(node) == "Block_Construct"
+        )
+        return (*blocks, *self.chain)
 
     def is_internal(self) -> bool:
         """
@@ -799,19 +809,6 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
                 find_entity_initializer(entity) is not None,
             )
     return found
-
-
-def read_visible_declarations(scope: Procedure) -> dict[str, Declaration]:
-    """
-    Read what type declarations say of the names a procedure sees.
-
-    A name is the procedure's own where it declares one, else that of the
-    innermost host that does.
-    """
-    declared: dict[str, Declaration] = {}
-    for host in (*reversed(scope.hosts), scope.node):
-        declared.update(read_declarations(host))
-    return declared
 
 
 def find_declarations_end(node: Base) -> int:

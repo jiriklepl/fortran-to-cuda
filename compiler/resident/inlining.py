@@ -98,15 +98,16 @@ from compiler.resident.procedures import (
     list_names_in,
     list_procedures,
     normalize,
+    read_called_name,
     read_declarations,
     read_line_span,
-    read_visible_declarations,
 )
 from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
+from .versions import find_reason_in_caller
 
 # A name in the bounds of an array or in the selector of a type spec: a
 # variable, an inquiry, a named constant or a derived type.
@@ -711,6 +712,23 @@ def _parenthesize_argument(value: str) -> str:
     return value if re.fullmatch(r"[\w.+-]+", value) else f"({value})"
 
 
+def _read_argument_declarations(
+    arguments: Sequence[Base], chain: Sequence[Base], modules: Modules
+) -> dict[str, Declaration]:
+    """Find declarations of the caller's arrays and their subscripts."""
+    declared: dict[str, Declaration] = {}
+    for name in set(list_names_in(arguments)):
+        found = modules.resolver.find_declared(chain, name)
+        if found is None:
+            continue
+
+        scope = modules.read_declaring(found)
+        declaration = scope.variables.get(found.name)
+        if declaration is not None:
+            declared[name] = declaration
+    return declared
+
+
 def _bind_arguments(
     arguments: Sequence[Base],
     callee: _Callee,
@@ -1036,17 +1054,17 @@ def inline_calls(
         if scope.qualified in inlined:
             continue
 
-        # A module's own arrays are whole arrays too; the caller's declarations
-        # come first.
-        declared = read_visible_declarations(scope)
-
         added: list[str] = []
         for call in walk(execution):
-            target = (
-                find_called(scope, str(call.items[0]).lower(), procedures)
-                if kind_of(call) == "Call_Stmt"
-                else None
-            )
+            if kind_of(call) != "Call_Stmt":
+                continue
+
+            written = read_called_name(call)
+            if written is None:
+                continue
+
+            name = written.lower()
+            target = find_called(scope, name, procedures)
             if target is None:
                 continue
 
@@ -1072,6 +1090,12 @@ def inline_calls(
                 "line": first,
             }
             try:
+                refusal = find_reason_in_caller(
+                    scope, call, name, target, modules.resolver
+                )
+                if refusal is not None:
+                    raise Unchanged(refusal)
+
                 if callee.reason is not None:
                     raise Unchanged(callee.reason)
 
@@ -1088,6 +1112,9 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
 
+                declared = _read_argument_declarations(
+                    arguments, scope.scopes_at(call), modules
+                )
                 given = _bind_arguments(arguments, callee, declared)
 
                 _check_names_keep_meaning(callee, call, scope, modules.resolver)

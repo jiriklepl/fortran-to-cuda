@@ -3,7 +3,6 @@ Calls to a small procedure are replaced by its statements, so that its nests
 join the caller's.
 """
 
-import subprocess
 from textwrap import dedent
 
 import pytest
@@ -14,6 +13,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
+    run_before_and_after,
 )
 
 SOURCE = """module halos
@@ -482,32 +482,6 @@ end module
 """
 
 
-def run_before_and_after(tmp_path, source, main, inlined_text):
-    """
-    Build `source` and `inlined_text`, each with the program `main`, by GNU
-    Fortran, and return what each prints.
-    """
-    fortran = require_fortran()
-    printed = []
-    for name, text in (("before", source), ("after", inlined_text)):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text(text + main)
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
-        )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.split()
-        )
-    return printed
-
-
 @pytest.mark.parametrize(
     ("source", "main", "reason", "values"),
     [
@@ -645,9 +619,8 @@ def test_helper_name_caller_scopes_name_keeps_call(names, reason):
 @pytest.mark.parametrize(
     ("caller_line", "type_spec"),
     [
-        # A module that no source holds may bring any name, but a type spec
-        # without a selector takes none from the callee's scopes.
-        ("use omp_lib", "real"),
+        # A type spec without a selector takes no names from the callee.
+        ("use omp_lib, only: omp_get_num_threads", "real"),
         # KIND= and LEN= in a selector are keywords, no names, as are those
         # of the arguments of a function there.
         ("integer :: kind, len", "real(kind=rk)"),
@@ -722,6 +695,8 @@ def test_helper_name_caller_brings_from_same_module_is_inlined(use):
     )
     assert records[0].get("reason") == (
         "the sources do not show what flag means in the caller"
+        if "only" in use
+        else "the sources do not show what step means in config::run"
     )
 
 
@@ -1281,3 +1256,123 @@ def test_a_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_com
     text = (tmp_path / "prepared/sources/filters.f90").read_text()
     assert "call line(" not in text
     assert "call differences(g, i, j, k)" in text
+
+
+OTHER_STEP = """module other
+  implicit none
+contains
+  subroutine step(w)
+    integer, intent(inout) :: w(:)
+    w(1) = -1
+  end subroutine
+end module
+"""
+
+MODULE_STEP = """module config
+  implicit none
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = 1
+  end subroutine
+  subroutine run(v)
+    use other, only: step
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+
+def test_use_hides_module_step_on_inline_list(tmp_path):
+    source = OTHER_STEP + MODULE_STEP
+    text, records = inline_calls(source, ["config::run"], ["config::step"])
+    assert run_before_and_after(tmp_path, source, RUN_V_MAIN, text) == [
+        ["-1"],
+        ["-1"],
+    ]
+    assert text == source
+    assert "reason" in records[0]
+
+
+def test_use_hides_internal_step_that_would_keep_nest_on_host(tmp_path):
+    source = (
+        OTHER_STEP
+        + """module config
+  implicit none
+contains
+  subroutine outer(v)
+    integer, intent(inout) :: v(:, :)
+    call run(v)
+  contains
+    subroutine run(v)
+      use other, only: step
+      integer, intent(inout) :: v(:, :)
+      integer :: i
+      do i = 1, 2
+        call step(v(:, i))
+      end do
+    end subroutine
+    subroutine step(w)
+      integer, intent(inout) :: w(:)
+      w(1) = 1
+    end subroutine
+  end subroutine
+end module
+"""
+    )
+    main = """program main
+  use config, only: outer
+  integer :: v(2, 2)
+  v = 0
+  call outer(v)
+  print *, v(1, :)
+end program
+"""
+    text, records = inline_calls(source, ["config::*"], [])
+    assert run_before_and_after(tmp_path, source, main, text) == [
+        ["-1", "-1"],
+        ["-1", "-1"],
+    ]
+    assert text == source
+    assert "reason" in records[0]
+
+
+def test_use_of_same_module_step_allows_inlining():
+    source = MODULE_STEP.replace("use other", "use config")
+    text, records = inline_calls(source, ["config::run"], ["config::step"])
+    assert records[0].get("inlined")
+    assert "call step(v)" not in text
+
+
+def test_inlining_uses_bounds_of_imported_array(tmp_path):
+    source = """module data
+  integer :: a(0:1)
+end module
+module config
+  implicit none
+  integer :: a(1:2)
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = 7
+  end subroutine
+  subroutine run()
+    use data, only: a
+    call step(a)
+  end subroutine
+end module
+"""
+    main = """program main
+  use config, only: run
+  use data, only: a
+  a = 0
+  call run()
+  print *, a
+end program
+"""
+    text, _records = inline_calls(source, ["config::run"], ["config::step"])
+    assert run_before_and_after(tmp_path, source, main, text) == [
+        ["7", "0"],
+        ["7", "0"],
+    ]
