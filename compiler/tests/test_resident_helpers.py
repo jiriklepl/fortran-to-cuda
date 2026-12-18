@@ -1434,14 +1434,21 @@ end function
 
 
 @pytest.mark.parametrize(
-    "statement",
+    ("statement", "after"),
     [
-        pytest.param("a(i) = subtract(y=1d0, x=a(i))", id="keywords"),
-        pytest.param("a(i) = subtract(a(i), y=1d0)", id="mixed"),
+        pytest.param("a(i) = subtract(y=1d0, x=a(i))", SUBTRACT, id="keywords"),
+        pytest.param("a(i) = subtract(a(i), y=1d0)", SUBTRACT, id="mixed"),
+        pytest.param(
+            "call twice(a(i))",
+            SUBTRACT + TWICE.replace("scale(y)", "subtract(y=1d0, x=y)"),
+            id="through_rewritten_helper",
+        ),
     ],
 )
-def test_function_referenced_with_keywords_is_inlined(statement, tmp_path):
-    text = _write_scaling_module(statement, "", SUBTRACT)
+def test_function_referenced_with_keywords_is_inlined(
+    statement, after, tmp_path
+):
+    text = _write_scaling_module(statement, "", after)
     result = _prepare_scaling_module(text, tmp_path)
     assert (
         result["selection"]["entries"],
