@@ -763,34 +763,35 @@ def test_imported_index_kind_hides_default_kind_of_host():
     assert "of a kind that an entry does not bind" in records[0]["reason"]
 
 
-WALLS_RANK_TWO = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:, :)
-real(8), allocatable :: u(:), w(:, :)
-contains
-subroutine interpolate()
-  integer :: i, j, k
-  real(8) :: s
-  do k = lbound(points, 2), ubound(points, 2)
-    do i = lbound(points, 1), ubound(points, 1)
-      s = 0
-      do j = 1, points(i, k)%n
-        s = s + points(i, k)%ip(j)%coef * u(points(i, k)%ip(j)%xi)
+WALLS_RANK_TWO = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:, :)
+    real(8), allocatable :: u(:), w(:, :)
+    contains
+    subroutine interpolate()
+      integer :: i, j, k
+      real(8) :: s
+      do k = lbound(points, 2), ubound(points, 2)
+        do i = lbound(points, 1), ubound(points, 1)
+          s = 0
+          do j = 1, points(i, k)%n
+            s = s + points(i, k)%ip(j)%coef * u(points(i, k)%ip(j)%xi)
+          end do
+          w(i, k) = s
+        end do
       end do
-      w(i, k) = s
-    end do
-  end do
-end subroutine
-end module
-"""
+    end subroutine
+    end module
+    """)
 
 INTERPOLATING_RANK_TWO = dedent("""\
     program interpolating_rank_two
@@ -924,71 +925,73 @@ def test_gathers_list_reference_split_across_two_lines_matches_original(
     assert orig.stdout == gath.stdout
 
 
-WALLS_HELPER = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-contains
-pure real(8) function interp(p) result(s)
-  integer, intent(in) :: p
-  integer :: j
-  s = 0
-  do j = 1, points(p)%n
-    s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
-  end do
-end function
-subroutine interpolate()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = interp(i)
-  end do
-end subroutine
-end module
-"""
+WALLS_HELPER = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp(p) result(s)
+      integer, intent(in) :: p
+      integer :: j
+      s = 0
+      do j = 1, points(p)%n
+        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+      end do
+    end function
+    subroutine interpolate()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = interp(i)
+      end do
+    end subroutine
+    end module
+    """)
 
-WALLS_NESTED_HELPER = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-contains
-pure real(8) function interp_point(p, f) result(s)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:)
-  integer :: j
-  s = 0
-  do j = 1, p%n
-    s = s + p%ip(j)%coef * f(p%ip(j)%xi)
-  end do
-end function
-pure real(8) function eval_point(p, f) result(s)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:)
-  s = 2.0d0 * interp_point(p, f)
-end function
-subroutine interpolate()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = eval_point(points(i), u)
-  end do
-end subroutine
-end module
-"""
+WALLS_NESTED_HELPER = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      integer :: j
+      s = 0
+      do j = 1, p%n
+        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
+      end do
+    end function
+    pure real(8) function eval_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      s = 2.0d0 * interp_point(p, f)
+    end function
+    subroutine interpolate()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = eval_point(points(i), u)
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_gathers_lists_read_inside_helper():
@@ -1029,37 +1032,38 @@ def test_refuses_helper_whose_table_is_shadowed_in_caller():
 
 
 def test_gathers_rank_two_table_read_inside_helper():
-    source = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:, :)
-real(8), allocatable :: u(:), w(:, :)
-contains
-pure real(8) function interp(p, q) result(s)
-  integer, intent(in) :: p, q
-  integer :: j
-  s = 0
-  do j = 1, points(p, q)%n
-    s = s + points(p, q)%ip(j)%coef * u(points(p, q)%ip(j)%xi)
-  end do
-end function
-subroutine interpolate()
-  integer :: i, k
-  do k = 1, size(points, 2)
-    do i = 1, size(points, 1)
-      w(i, k) = interp(i, k)
-    end do
-  end do
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:, :)
+        real(8), allocatable :: u(:), w(:, :)
+        contains
+        pure real(8) function interp(p, q) result(s)
+          integer, intent(in) :: p, q
+          integer :: j
+          s = 0
+          do j = 1, points(p, q)%n
+            s = s + points(p, q)%ip(j)%coef * u(points(p, q)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i, k
+          do k = 1, size(points, 2)
+            do i = 1, size(points, 1)
+              w(i, k) = interp(i, k)
+            end do
+          end do
+        end subroutine
+        end module
+        """)
     changed, records = gather_lists(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "lbound(fort_gath1_start1, 1)" in changed
@@ -1105,44 +1109,45 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
 def test_host_writes_to_gathered_table_without_bound_field_emit_access(
     tmp_path,
 ):
-    module_text = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-integer :: limit, n_points
-contains
-subroutine interpolate()
-  integer :: i, j
-  real(8) :: s
-  do i = 1, n_points
-    s = 0
-    do j = 1, limit
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-subroutine mutate_points()
-  points(1)%ip(1)%coef = 3.0d0
-end subroutine
-subroutine drive()
-  !$fort enter
-  allocate(points(1)%ip(2))
-  points(1)%ip(1) = stencil_point(1, 1.0d0)
-  deallocate(points(1)%ip)
-  call mutate_points()
-  !$fort leave
-end subroutine
-end module
-"""
+    module_text = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        integer :: limit, n_points
+        contains
+        subroutine interpolate()
+          integer :: i, j
+          real(8) :: s
+          do i = 1, n_points
+            s = 0
+            do j = 1, limit
+              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+            end do
+            w(i) = s
+          end do
+        end subroutine
+        subroutine mutate_points()
+          points(1)%ip(1)%coef = 3.0d0
+        end subroutine
+        subroutine drive()
+          !$fort enter
+          allocate(points(1)%ip(2))
+          points(1)%ip(1) = stencil_point(1, 1.0d0)
+          deallocate(points(1)%ip)
+          call mutate_points()
+          !$fort leave
+        end subroutine
+        end module
+        """)
     path = tmp_path / "walls.f90"
     path.write_text(module_text)
     prepared = prepare(
@@ -1161,32 +1166,33 @@ end module
 def test_guard_list_gathers_handles_dummy_and_skips_local_table():
     from compiler.resident.list_gathers import guard_list_gathers
 
-    dummy_source = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine interpolate(points)
-  type(point), allocatable, intent(in) :: points(:)
-  integer :: i, j
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    do j = 1, points(i)%n
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-end module
-"""
+    dummy_source = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        real(8), allocatable :: u(:), w(:)
+        contains
+        subroutine interpolate(points)
+          type(point), allocatable, intent(in) :: points(:)
+          integer :: i, j
+          real(8) :: s
+          do i = 1, size(points)
+            s = 0
+            do j = 1, points(i)%n
+              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+            end do
+            w(i) = s
+          end do
+        end subroutine
+        end module
+        """)
     changed, records = gather_lists(dummy_source, ["walls::interpolate"])
     guarded = guard_list_gathers(changed, records)
     assert "fort_gath1_key" in guarded

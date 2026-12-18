@@ -730,37 +730,37 @@ def test_writes_that_runtime_accepts_move_write_version_of_arrays(
 
 # A rank-two array of derived type bound with extents, cached on the second
 # bind, and distinguished from a bind with different extents.
-FIELD_EXTENTS = """\
-program field_extents
-  use iso_c_binding
-  use fort_scoped_memory
-  use fort_resident_domain
-  implicit none
-  type :: point
-    real(c_double) :: x
-    integer(c_int) :: tag
-  end type
-  type(resident_domain) :: owner
-  type(point), target :: grid(2, 3)
-  integer(c_int64_t) :: first, second, reshaped
-  integer(c_size_t) :: stride
-  grid%x = reshape([1, 2, 3, 4, 5, 6], [2, 3])
-  stride = int(storage_size(grid) / 8, c_size_t)
-  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-  first = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-    FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
-  second = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-    FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
-  reshaped = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-    FORT_SCOPE_REAL64, .true., extents=[3_c_size_t, 2_c_size_t])
-  print '(l1)', first == second
-  print '(l1)', first /= reshaped
-  grid%x = 0
-  call owner%observe_field(c_loc(grid(1, 1)%x), 6_c_size_t)
-  print '(6f4.1)', grid%x
-  call owner%close()
-end program
-"""
+FIELD_EXTENTS = dedent("""\
+    program field_extents
+      use iso_c_binding
+      use fort_scoped_memory
+      use fort_resident_domain
+      implicit none
+      type :: point
+        real(c_double) :: x
+        integer(c_int) :: tag
+      end type
+      type(resident_domain) :: owner
+      type(point), target :: grid(2, 3)
+      integer(c_int64_t) :: first, second, reshaped
+      integer(c_size_t) :: stride
+      grid%x = reshape([1, 2, 3, 4, 5, 6], [2, 3])
+      stride = int(storage_size(grid) / 8, c_size_t)
+      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+      first = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
+        FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
+      second = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
+        FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
+      reshaped = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
+        FORT_SCOPE_REAL64, .true., extents=[3_c_size_t, 2_c_size_t])
+      print '(l1)', first == second
+      print '(l1)', first /= reshaped
+      grid%x = 0
+      call owner%observe_field(c_loc(grid(1, 1)%x), 6_c_size_t)
+      print '(6f4.1)', grid%x
+      call owner%close()
+    end program
+    """)
 
 
 def test_bind_field_with_extents_preserves_shape_and_observes_back(
@@ -780,43 +780,43 @@ def test_bind_field_with_extents_preserves_shape_and_observes_back(
 
 # host_objects(.true.) advances stamp even when no mirror exists or overlaps,
 # while host_objects(.false.) leaves stamp unchanged.
-HOST_OBJECTS_STAMP = """\
-program host_objects_stamp
-  use iso_c_binding
-  use fort_scoped_memory
-  use fort_resident_domain
-  implicit none
-  type :: point
-    real(c_double) :: x
-  end type
-  type(resident_domain) :: owner
-  type(point), target :: first(2), second(2)
-  integer(c_int64_t) :: before, handle
-  integer(c_size_t) :: bytes
-  first%x = [1, 2]
-  second%x = [3, 4]
-  bytes = int(size(first) * (storage_size(first) / 8), c_size_t)
-  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-  before = owner%stamp
-  call owner%host_objects(.true.)
-  print '(i0)', owner%stamp - before
-  before = owner%stamp
-  call owner%host_objects(.true., c_loc(second), bytes)
-  print '(i0)', owner%stamp - before
-  handle = owner%bind_field(c_loc(first(1)%x), &
-    int(storage_size(first) / 8, c_size_t), 2_c_size_t, FORT_SCOPE_REAL64, .false.)
-  before = owner%stamp
-  call owner%host_objects(.false., c_loc(first), bytes)
-  print '(i0)', owner%stamp - before
-  before = owner%stamp
-  call owner%host_objects(.true., c_loc(second), bytes)
-  print '(i0)', owner%stamp - before
-  before = owner%stamp
-  call owner%host_objects(.true., c_loc(first), bytes)
-  print '(i0)', owner%stamp - before
-  call owner%close()
-end program
-"""
+HOST_OBJECTS_STAMP = dedent("""\
+    program host_objects_stamp
+      use iso_c_binding
+      use fort_scoped_memory
+      use fort_resident_domain
+      implicit none
+      type :: point
+        real(c_double) :: x
+      end type
+      type(resident_domain) :: owner
+      type(point), target :: first(2), second(2)
+      integer(c_int64_t) :: before, handle
+      integer(c_size_t) :: bytes
+      first%x = [1, 2]
+      second%x = [3, 4]
+      bytes = int(size(first) * (storage_size(first) / 8), c_size_t)
+      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+      before = owner%stamp
+      call owner%host_objects(.true.)
+      print '(i0)', owner%stamp - before
+      before = owner%stamp
+      call owner%host_objects(.true., c_loc(second), bytes)
+      print '(i0)', owner%stamp - before
+      handle = owner%bind_field(c_loc(first(1)%x), &
+        int(storage_size(first) / 8, c_size_t), 2_c_size_t, FORT_SCOPE_REAL64, .false.)
+      before = owner%stamp
+      call owner%host_objects(.false., c_loc(first), bytes)
+      print '(i0)', owner%stamp - before
+      before = owner%stamp
+      call owner%host_objects(.true., c_loc(second), bytes)
+      print '(i0)', owner%stamp - before
+      before = owner%stamp
+      call owner%host_objects(.true., c_loc(first), bytes)
+      print '(i0)', owner%stamp - before
+      call owner%close()
+    end program
+    """)
 
 
 def test_host_objects_write_advances_stamp_without_overlapping_mirror(

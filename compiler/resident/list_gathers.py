@@ -423,7 +423,7 @@ class _HelperPlan(NamedTuple):
     varying_dummies: frozenset[str]
 
 
-# A top-level keyword argument in a call: ``name = expr`` (not ``==`` or ``=>``).
+# A keyword argument in a call: ``name = expr`` (not ``==`` or ``=>``).
 _KEYWORD_ARG = re.compile(r"\s*[a-z_]\w*\s*=(?![=>])", re.IGNORECASE)
 
 # The header text of a function up to its closing parenthesis.

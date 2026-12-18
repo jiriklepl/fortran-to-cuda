@@ -253,56 +253,57 @@ def test_repeated_calls_without_list_change_upload_copies_once(tmp_path):
 
 
 def test_host_mutations_in_one_stay_without_bound_element_field(tmp_path):
-    walls = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-integer :: count_n, n_points
-contains
-subroutine interpolate()
-  integer :: i, j
-  real(8) :: s
-  do i = 1, n_points
-    s = 0
-    do j = 1, count_n
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-subroutine mutate_points()
-  points(3)%ip(1)%coef = 5.0d0
-end subroutine
-subroutine run_stay()
-  !$fort enter
-  call interpolate()
-  !$fort observe(w)
-  print '(4f10.4)', w
-  points(2)%ip(1)%coef = 4.0d0
-  call interpolate()
-  !$fort observe(w)
-  print '(4f10.4)', w
-  deallocate(points(1)%ip)
-  allocate(points(1)%ip(2))
-  points(1)%ip = [stencil_point(3, 1.5d0), stencil_point(4, 2.5d0)]
-  call interpolate()
-  !$fort observe(w)
-  print '(4f10.4)', w
-  call mutate_points()
-  call interpolate()
-  !$fort leave
-  print '(4f10.4)', w
-  !$fort close
-end subroutine
-end module
-"""
+    walls = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        integer :: count_n, n_points
+        contains
+        subroutine interpolate()
+          integer :: i, j
+          real(8) :: s
+          do i = 1, n_points
+            s = 0
+            do j = 1, count_n
+              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+            end do
+            w(i) = s
+          end do
+        end subroutine
+        subroutine mutate_points()
+          points(3)%ip(1)%coef = 5.0d0
+        end subroutine
+        subroutine run_stay()
+          !$fort enter
+          call interpolate()
+          !$fort observe(w)
+          print '(4f10.4)', w
+          points(2)%ip(1)%coef = 4.0d0
+          call interpolate()
+          !$fort observe(w)
+          print '(4f10.4)', w
+          deallocate(points(1)%ip)
+          allocate(points(1)%ip(2))
+          points(1)%ip = [stencil_point(3, 1.5d0), stencil_point(4, 2.5d0)]
+          call interpolate()
+          !$fort observe(w)
+          print '(4f10.4)', w
+          call mutate_points()
+          call interpolate()
+          !$fort leave
+          print '(4f10.4)', w
+          !$fort close
+        end subroutine
+        end module
+        """)
     program = dedent("""\
         program mutate_in_stay
         use walls
@@ -372,32 +373,33 @@ end module
 
 
 def test_dummy_table_refreshes_when_different_tables_passed(tmp_path):
-    walls = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine interpolate(points)
-  type(point), allocatable, intent(in) :: points(:)
-  integer :: i, j
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    do j = 1, points(i)%n
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-end module
-"""
+    walls = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        real(8), allocatable :: u(:), w(:)
+        contains
+        subroutine interpolate(points)
+          type(point), allocatable, intent(in) :: points(:)
+          integer :: i, j
+          real(8) :: s
+          do i = 1, size(points)
+            s = 0
+            do j = 1, points(i)%n
+              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+            end do
+            w(i) = s
+          end do
+        end subroutine
+        end module
+        """)
     program = dedent("""\
         program two_tables
         use walls
