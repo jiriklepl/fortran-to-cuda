@@ -25,6 +25,7 @@ from compiler.resident.application import (
     _list_sources,
     _write_mains,
     apply_edit,
+    check_inputs,
     find_source_of,
     load,
     make_native_options,
@@ -1816,6 +1817,28 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
         check(clean=True)
     with pytest.raises(ValueError, match="based on"):
         check(clean=False, revision="0" * 40)
+
+
+def test_missing_or_absent_input_is_named_with_what_to_pass(tmp_path):
+    application = load(ROOT / "benchmarks/elmm/master.toml")
+    pinned = application.inputs["elmm"]
+
+    with pytest.raises(ValueError, match="Missing") as missing:
+        check_inputs(application, {}, ["elmm"])
+    assert str(missing.value) == (
+        f"Missing --input elmm=PATH, the path of a checkout of "
+        f"{pinned.revision} or of a descendant, from {pinned.url}"
+    )
+
+    absent = tmp_path / "elmm"
+    with pytest.raises(ValueError, match="does not exist") as error:
+        check_inputs(application, {"elmm": absent}, ["elmm"])
+    assert str(error.value) == f"Input elmm does not exist: {absent}"
+
+    # A directory that is no checkout.
+    absent.mkdir()
+    with pytest.raises(ValueError, match="Input elmm must be a git checkout"):
+        check_inputs(application, {"elmm": absent}, ["elmm"])
 
 
 @pytest.mark.parametrize(

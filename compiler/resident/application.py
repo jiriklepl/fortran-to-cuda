@@ -1814,20 +1814,12 @@ def _unpack(
     name: str, archive: Path, spec: Input, target: Path
 ) -> list[dict[str, Identity]]:
     """
-    Check an archive input against its digest and copy out of it.
+    Unpack an archive input and copy out of it.
 
     What its ``copy`` list names is copied to ``target``. An archive whose
     members all lie in one directory is unpacked without that directory.
     Returns the records of ``_copy_tree``.
     """
-    if (
-        not archive.is_file()
-        or hashlib.sha256(archive.read_bytes()).hexdigest() != spec.sha256
-    ):
-        raise ValueError(
-            f"Input {name} must be the archive with sha256 {spec.sha256}: {archive}"
-        )
-
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as unpacked:
         try:
@@ -1847,6 +1839,64 @@ def _unpack(
         return _copy_tree(root, spec, target, origin=archive)
 
 
+def _describe_input(spec: Input) -> str:
+    """
+    Say what the path of an input has to be.
+
+    For an input with a revision that need not be clean: ``a checkout of
+    ddb426f... or of a descendant, from https://...``.
+    """
+    if spec.sha256 is not None:
+        what = f"the archive with sha256 {spec.sha256}"
+    elif spec.revision is not None and spec.clean:
+        what = f"a clean checkout of {spec.revision}"
+    elif spec.revision is not None:
+        what = f"a checkout of {spec.revision} or of a descendant"
+    else:
+        what = "its source tree"
+    return what + (f", from {spec.url}" if spec.url else "")
+
+
+def check_inputs(
+    application: Application, given: Mapping[str, Path], names: Iterable[str]
+) -> dict[str, Path]:
+    """
+    Check the paths given for the named inputs against the description.
+
+    ``given`` are the paths that the command line gives for the inputs. An
+    input with a ``revision`` has to be a git checkout of it or of a
+    descendant, and exactly of it where it is ``clean``. An input with a
+    ``sha256`` has to be an archive of that digest. Returns the resolved path
+    of each input.
+    """
+    sources: dict[str, Path] = {}
+    for name in sorted(names):
+        spec = application.inputs[name]
+        if name not in given:
+            raise ValueError(
+                f"Missing --input {name}=PATH, the path of "
+                + _describe_input(spec)
+            )
+
+        source = given[name].resolve()
+        if not source.exists():
+            raise ValueError(f"Input {name} does not exist: {source}")
+
+        if spec.revision is not None:
+            _check_revision(name, source, spec.revision, spec.clean)
+
+        if spec.sha256 is not None and (
+            not source.is_file()
+            or hashlib.sha256(source.read_bytes()).hexdigest() != spec.sha256
+        ):
+            raise ValueError(
+                f"Input {name} must be the archive with sha256 {spec.sha256}: {source}"
+            )
+
+        sources[name] = source
+    return sources
+
+
 def snapshot_inputs(
     application: Application,
     given: Mapping[str, Path],
@@ -1856,23 +1906,16 @@ def snapshot_inputs(
     """
     Copy the named inputs that have a ``copy`` list into ``directory``.
 
-    An input without one is used in place. An input with a ``revision`` is
-    checked against it first. An input with a ``sha256`` is an archive of that
-    digest, unpacked into ``directory``. ``given`` are the paths that the
-    command line gives for the inputs. Returns the path at which each input
-    is used and, for each copied input, the records of its files.
+    An input without one is used in place. Each input is checked first (see
+    ``check_inputs``). An input with a ``sha256`` is an archive, unpacked into
+    ``directory``. ``given`` are the paths that the command line gives for
+    the inputs. Returns the path at which each input is used and, for each
+    copied input, the records of its files.
     """
     paths: dict[str, Path] = {}
     records: dict[str, list[dict[str, Identity]]] = {}
-    for name in sorted(names):
+    for name, source in check_inputs(application, given, names).items():
         spec = application.inputs[name]
-        if name not in given:
-            raise ValueError(f"Missing --input {name}=PATH")
-
-        source = given[name].resolve(strict=True)
-        if spec.revision is not None:
-            _check_revision(name, source, spec.revision, spec.clean)
-
         if spec.sha256 is not None:
             records[name] = _unpack(name, source, spec, directory / name)
         elif spec.copy is None:
