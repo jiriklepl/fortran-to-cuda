@@ -1225,12 +1225,15 @@ def _join(
             for item in block[: find_index_of(block, top)]
             if kind_of(item) != "Comment"
         ]
-        joins = (
-            opened is not None
+        # The nest before, where this one goes on in its IF construct.
+        joined = (
+            opened.nest
+            if opened is not None
             and condition
             and opened.condition == condition
             and before
             and before[-1] is opened.nest
+            else None
         )
 
         # The DO and END DO statements of the strips go.
@@ -1245,16 +1248,16 @@ def _join(
                 Edit(
                     *start,
                     [f"{indent}if ({condition}) then\n"]
-                    if guarded and not joins
+                    if guarded and joined is None
                     else [],
                 )
             )
             changes.append(Edit(*end, [f"{indent}end if\n"] if guarded else []))
 
-        if joins:
+        if joined is not None:
             # The IF construct of the nest before goes on to the end of this
             # one.
-            closing = read_line_span(Loop(before[-1]).end)
+            closing = read_line_span(Loop(joined).end)
             changes[:] = [change for change in changes if change[:2] != closing]
             changes.append(Edit(*closing, []))
 
