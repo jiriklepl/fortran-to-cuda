@@ -1472,6 +1472,28 @@ def test_keyword_named_like_named_constant_stays_keyword(tmp_path):
     ) == (1, [])
 
 
+def test_function_of_used_module_referenced_with_keywords_is_inlined(
+    tmp_path,
+):
+    library, source = tmp_path / "library.f90", tmp_path / "scaling.f90"
+    library.write_text(f"module library\ncontains\n{SUBTRACT}end module\n")
+    source.write_text(
+        _write_scaling_module("a(i) = subtract(y=1d0, x=a(i))", "", "").replace(
+            "implicit none\n", "use library\nimplicit none\n"
+        )
+    )
+    result = prepare(
+        ResidentProject((library, source), Selection(("scaling::step",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+    assert "= x - y" in read_entry_source(result["entries"][0])
+
+
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
