@@ -56,9 +56,11 @@ jobs:
       NUMBER: ${{ matrix.number }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # The commit that started the run: the new main, or on this workflow's own
+      # pull request its merge with main, which holds the workflow's own files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Merge the pull request into main
         id: merge
