@@ -22,7 +22,7 @@ from scripts.check_elmm import (
     WORSE,
     SetupError,
     Side,
-    compare_preparations,
+    compare_sides,
     read_preparation,
 )
 
@@ -83,13 +83,6 @@ def write_preparation(folder, entries, rejected=()):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps(record))
     return side
-
-
-def compare_sides(base, head) -> int:
-    """Compare the preparations of two sides; return the exit status."""
-    return compare_preparations(
-        base.label, read_preparation(base), head.label, read_preparation(head)
-    )
 
 
 ENTRIES = [
@@ -179,6 +172,17 @@ def test_incomplete_preparation_names_revision_and_report(tmp_path):
 
     record.unlink()
     with pytest.raises(SetupError, match=f"{record} is missing"):
+        read_preparation(base)
+
+
+def test_entry_without_spans_is_incomplete_preparation(tmp_path):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    packages = base.preparation / "packages.json"
+    packages.write_text(json.dumps([{"entries": [{"region": {}}]}]))
+
+    with pytest.raises(
+        SetupError, match="is incomplete: a record lacks 'procedure'"
+    ):
         read_preparation(base)
 
 
@@ -416,6 +420,13 @@ def test_wrong_input_exits_3_before_preparing(
     assert result.returncode == SETUP_FAILURE, result.stdout + result.stderr
     assert result.stderr.startswith(f"check_elmm: {message}")
     assert not (report / "base" / "preparation").exists()
+
+
+def test_wrong_command_line_exits_3(repository):
+    result = repository.run_check("--variant", "dp")
+
+    assert result.returncode == SETUP_FAILURE
+    assert "--base" in result.stderr
 
 
 def test_unknown_base_exits_3(repository):

@@ -17,7 +17,8 @@ The description is `benchmarks/elmm/master.toml` and the variant `dp` unless
 The description's path is relative to the repository, and each revision
 prepares its own file at that path.
 The inputs are checked against HEAD's description before anything is
-prepared.
+prepared; the base's preparation checks those it needs against its own.
+The input check and the comparison run with the compiler beside this script.
 Then the base is prepared and then HEAD, one after the other, with the same
 inputs, variant and `--jobs`.
 Only the preparation runs: nothing is built.
@@ -47,6 +48,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -98,9 +100,9 @@ class Side(NamedTuple):
     folder: Path
 
     @property
-    def revision(self) -> Path:
-        """The folder of the revision's export."""
-        return self.folder / "revision"
+    def export(self) -> Path:
+        """The folder of the files of the side's commit."""
+        return self.folder / "export"
 
     @property
     def preparation(self) -> Path:
@@ -124,6 +126,8 @@ class Preparation(NamedTuple):
 
     # The parsed `packages.json`.
     packages: list[dict[str, Any]]
+
+    entries: Counter[EntryKey]
 
     # Why **Nests** stay on the host, by procedure (see `collect_reasons`).
     reasons: dict[str, list[str]]
@@ -171,21 +175,23 @@ def resolve_revision(root: Path, revision: str) -> str:
 
 
 def export_revision(root: Path, side: Side) -> None:
-    """Write the files of the side's commit to its `revision` folder."""
+    """Write the files of the side's commit to its `export` folder."""
     archive = subprocess.run(
         ["git", "-C", str(root), "archive", "--format=tar", side.commit],
         capture_output=True,
         check=False,
     )
 
-    if archive.returncode != 0:
-        raise SetupError(
-            f"could not export {side.describe()}: "
-            + archive.stderr.decode().strip()
-        )
+    try:
+        if archive.returncode != 0:
+            raise ValueError(archive.stderr.decode().strip())
 
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-        tar.extractall(side.revision, filter="data")
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(side.export, filter="data")
+    except (OSError, ValueError, tarfile.TarError) as error:
+        raise SetupError(
+            f"could not export {side.describe()} to {side.export}: {error}"
+        ) from None
 
 
 def make_report_folder(report: Path | None) -> Path:
@@ -197,6 +203,10 @@ def make_report_folder(report: Path | None) -> Path:
         report.mkdir(parents=True)
     except FileExistsError:
         raise SetupError(f"the report's folder exists: {report}") from None
+    except OSError as error:
+        raise SetupError(
+            f"could not make the report's folder: {error}"
+        ) from None
     return report.resolve()
 
 
@@ -221,7 +231,7 @@ def check_description(
     Returns the resolved path of each input.
     """
     try:
-        application = load(side.revision / description)
+        application = load(side.export / description)
     except (OSError, ValueError) as error:
         raise SetupError(
             f"{side.describe()} has no description {description} "
@@ -253,7 +263,7 @@ def prepare(
         sys.executable,
         "-m",
         "compiler.resident",
-        str(side.revision / description),
+        str(side.export / description),
         "--output",
         str(side.preparation),
         "--variant",
@@ -273,7 +283,7 @@ def prepare(
         # own compiler runs.
         status = subprocess.run(
             command,
-            cwd=side.revision,
+            cwd=side.export,
             stdout=log,
             stderr=subprocess.STDOUT,
             check=False,
@@ -292,7 +302,11 @@ def read_json(path: Path) -> Any:
     """Read a record, or raise SetupError naming the record that is missing."""
     if not path.is_file():
         raise SetupError(f"{path} is missing")
-    return json.loads(path.read_text())
+
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SetupError(f"{path} does not read: {error}") from None
 
 
 def read_preparation(side: Side) -> Preparation:
@@ -309,25 +323,30 @@ def read_preparation(side: Side) -> Preparation:
         packages = read_json(folder / PACKAGES)
         selection = read_json(folder / RESIDENT / PREPARED)["selection"]
         audit = read_json(folder / HOST_ACCESSES)
+        return Preparation(
+            record["yields"],
+            packages,
+            count_entry_keys(packages),
+            collect_reasons(selection),
+            collect_statements(audit),
+        )
     except SetupError as error:
-        raise SetupError(
-            f"the preparation of {side.describe()} is incomplete: {error}; "
-            f"its report is in {side.folder}"
-        ) from None
+        problem = str(error)
+    except KeyError as error:
+        problem = f"a record lacks {error}"
+    except (TypeError, ValueError) as error:
+        problem = f"a record is malformed: {error}"
 
-    return Preparation(
-        record["yields"],
-        packages,
-        collect_reasons(selection),
-        collect_statements(audit),
+    raise SetupError(
+        f"the preparation of {side.describe()} is incomplete: {problem}; "
+        f"its report is in {side.folder}"
     )
 
 
-def print_totals(label: str, packages: list[dict[str, Any]]) -> None:
+def print_totals(label: str, entries: Counter[EntryKey]) -> None:
     """Print how many **Entries** a preparation has, and the **Nests** of all."""
-    keys = count_entry_keys(packages)
-    nests = sum(len(key.spans) * count for key, count in keys.items())
-    print(f"{label}: {keys.total()} entries covering {nests} nests")
+    nests = sum(len(key.spans) * count for key, count in entries.items())
+    print(f"{label}: {entries.total()} entries covering {nests} nests")
 
 
 def print_lines(title: str, lines: Sequence[str]) -> None:
@@ -345,21 +364,22 @@ def compare_preparations(
     Print how the preparation `found` of `head` differs from `before`, that of
     `base`; return the exit status.
     """
-    print_totals(base, before.packages)
-    print_totals(head, found.packages)
+    print_totals(base, before.entries)
+    print_totals(head, found.entries)
 
     worse, better = compare(
         before.yields, found.yields, found.reasons, found.statements
     )
     added, removed = compare_entries(before.packages, found.packages)
 
-    def format_keys(keys: list[EntryKey]) -> list[str]:
-        return [key.format() for key in keys]
-
     print_lines(f"Better than {base}", better)
     print_lines(f"Worse than {base}", worse)
-    print_lines(f"Entries added ({len(added)})", format_keys(added))
-    print_lines(f"Entries removed ({len(removed)})", format_keys(removed))
+    print_lines(
+        f"Entries added ({len(added)})", [key.format() for key in added]
+    )
+    print_lines(
+        f"Entries removed ({len(removed)})", [key.format() for key in removed]
+    )
 
     if worse:
         print(f"{head} yields less than {base}.")
@@ -371,6 +391,13 @@ def compare_preparations(
 
     print(f"{head} yields what {base} does, with the same entries.")
     return SAME
+
+
+def compare_sides(base: Side, head: Side) -> int:
+    """Read and compare the preparations of two sides; return the exit status."""
+    return compare_preparations(
+        base.label, read_preparation(base), head.label, read_preparation(head)
+    )
 
 
 def check(arguments: argparse.Namespace) -> int:
@@ -386,17 +413,15 @@ def check(arguments: argparse.Namespace) -> int:
                 f"the description {description} lies outside the repository"
             ) from None
 
-    commits = (
-        resolve_revision(root, arguments.base),
-        resolve_revision(root, "HEAD"),
-    )
-    print(f"Base {arguments.base}: {commits[0]}")
-    print(f"HEAD: {commits[1]}")
+    base_commit = resolve_revision(root, arguments.base)
+    head_commit = resolve_revision(root, "HEAD")
+    print(f"Base {arguments.base}: {base_commit}")
+    print(f"HEAD: {head_commit}")
 
     report = make_report_folder(arguments.report)
     print(f"Report: {report}", flush=True)
-    base = Side(f"base {arguments.base}", commits[0], report / "base")
-    head = Side("HEAD", commits[1], report / "head")
+    base = Side(f"base {arguments.base}", base_commit, report / "base")
+    head = Side("HEAD", head_commit, report / "head")
     for side in (base, head):
         export_revision(root, side)
 
@@ -413,9 +438,7 @@ def check(arguments: argparse.Namespace) -> int:
             arguments.jobs,
         )
 
-    return compare_preparations(
-        base.label, read_preparation(base), head.label, read_preparation(head)
-    )
+    return compare_sides(base, head)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -459,7 +482,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         help="a new folder for the report; a new temporary one by default",
     )
-    arguments = parser.parse_args(argv)
+    try:
+        arguments = parser.parse_args(argv)
+    except SystemExit as stop:
+        # A wrong command line, or --help.
+        return SETUP_FAILURE if stop.code else SAME
 
     try:
         return check(arguments)
