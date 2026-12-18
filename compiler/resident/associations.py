@@ -21,10 +21,11 @@ body of a loop is written so when each of its selectors is a variable whose
 subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector
 designates: no name in its subscripts is changed, by its own name, by an
-associate name that stands for it, or by a call or another name that may
-reach it (see ``_Scopes.find_reach``), and its base is not allocated,
-deallocated or pointed elsewhere. The associate name then stands for the
-same variable wherever it is used. Where a selector goes through a pointer,
+associate name that stands for it, by a READ statement of a namelist group
+that holds it, or by a call or another name that may reach it (see
+``_Scopes.find_reach``), and its base is not allocated, deallocated or
+pointed elsewhere. The associate name then stands for the same variable
+wherever it is used. Where a selector goes through a pointer,
 the construct stays also where a call, or a statement that may give any
 pointer another target, could point that pointer elsewhere (see
 ``_may_repoint``). A construct whose body includes a file stays: the
@@ -89,6 +90,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import Declared, Resolution
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -448,17 +450,35 @@ def _find_reason_to_keep(
     # for the variables of the loops around the construct.
     counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
-        changed = {
-            scopes.resolve(name, item, construct)
-            for item in walk(statement, _CHANGING)
-            for name in _collect_changed_names(item)
-        } | {
-            scopes.resolve(name, node, construct)
-            for node in walk(statement)
-            if _calls_function(node, node, scopes)
-            for name in list_names_in(node)
-            if name not in counting
+        # A READ statement of a namelist group changes the group's objects.
+        # They are the variables of the scope that declares the group, which
+        # no associate name stands for.
+        read = {
+            group: scopes.list_namelist_objects(group, item)
+            for item in walk(statement, Read_Stmt)
+            if (group := _read_namelist_group(item)) is not None
         }
+        unknown = sorted(
+            group for group, objects in read.items() if objects is None
+        )
+        if unknown:
+            return f"the construct reads the namelist group {', '.join(unknown)}, whose objects the sources do not show"
+
+        changed = (
+            {name for objects in read.values() for name in objects or ()}
+            | {
+                scopes.resolve(name, item, construct)
+                for item in walk(statement, _CHANGING)
+                for name in _collect_changed_names(item)
+            }
+            | {
+                scopes.resolve(name, node, construct)
+                for node in walk(statement)
+                if _calls_function(node, node, scopes)
+                for name in list_names_in(node)
+                if name not in counting
+            }
+        )
         if changed & subscripted:
             return f"the construct changes {', '.join(sorted(changed & subscripted))}, which a selector's subscripts read"
 
@@ -903,6 +923,65 @@ class _Scopes:
             found = self._find_around(name, found.construct)
         return name
 
+    def list_namelist_objects(
+        self, group: str, at: Base
+    ) -> frozenset[str] | None:
+        """
+        List the names of the objects of the namelist group ``group`` at
+        ``at``.
+
+        For a group of the routine, of a host or of the module the routine is
+        written in, they are the names as that scope spells them: a name that
+        the routine declares anew stands for another variable there, and
+        counts all the same.
+        For a group that a USE statement brings, they are the names by which
+        the routine sees the module's variables (see ``Names.list_names_of``).
+        Returns an empty set where ``group`` names a variable, which a READ
+        statement reads as its format, and None where the sources do not show
+        what ``group`` means or what its objects are.
+        """
+        if isinstance(self._find_around(group, at), _Associated):
+            return frozenset()
+
+        found = self._find_meaning(group, at)
+        if not isinstance(found, Declared):
+            return None
+
+        objects = self.names.resolver.list_namelist_objects(found)
+        if objects is None or found.module is None:
+            return objects or frozenset()
+
+        names: set[str] = set()
+        for name in objects:
+            variable = self.names.modules.find_variable_within(
+                found.module, name
+            )
+            if variable is None:
+                return None
+
+            names.update(self.names.list_names_of(variable))
+        return frozenset(names)
+
+    def _find_meaning(self, name: str, at: Base) -> Resolution:
+        """
+        Find what ``name`` means at ``at``, as the resolver tells it: what the
+        innermost BLOCK construct around ``at`` that names it makes it, else
+        what the routine's scopes make it.
+        """
+        resolver = self.names.resolver
+        for outer in walk_ancestors(at):
+            if outer is self.routine.node:
+                break
+
+            found = (
+                resolver.find_in_scope(outer, name)
+                if kind_of(outer) == "Block_Construct"
+                else None
+            )
+            if found is not None:
+                return found
+        return resolver.find_meaning(self.names.chain, name)
+
     def may_call(self, construct: Base) -> bool:
         """
         Tell whether the body of ``construct`` may call a routine.
@@ -1012,7 +1091,9 @@ def _collect_changed_names(node: Base) -> set[str]:
     ``iostat=k``, or of any specifier of an INQUIRE statement but those that
     say what it asks about.
     Of every other statement, such as a call or an input statement, each name
-    counts.
+    counts; a READ statement of a namelist group changes the group's objects
+    too, which the statement does not name (see
+    ``_Scopes.list_namelist_objects``).
     """
     kind = kind_of(node)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
@@ -1042,6 +1123,31 @@ def _collect_changed_names(node: Base) -> set[str]:
         )
         return {_read_base(value)} if assigns else set()
     return {str(item).lower() for item in walk(node, Name)}
+
+
+def _read_namelist_group(statement: Base) -> str | None:
+    """
+    Read the lower-case name that a READ statement gives a namelist group:
+    ``grp`` of ``read (buf, nml=grp)`` and of ``read (buf, grp)``.
+
+    A second specifier without a keyword names a group or, as ``fmt`` of
+    ``read (buf, fmt) k``, a format; a statement with an input list has a
+    format.
+    Returns None where the statement names no group.
+    """
+    has_input = find_part(statement, "Input_Item_List") is not None
+    for place, specifier in enumerate(
+        list_children(find_part(statement, "Io_Control_Spec_List"))
+    ):
+        keyword, value = specifier.items
+        if keyword == "NML" or (
+            keyword is None
+            and place == 1
+            and not has_input
+            and kind_of(value) == "Name"
+        ):
+            return str(value).lower()
+    return None
 
 
 def _find_assigned_unit(statement: Base) -> Base | None:

@@ -1867,6 +1867,145 @@ end module
     ]
 
 
+def run_with_program(module, program, directory: Path):
+    """
+    Build a module and a program that uses it with GNU Fortran, run the
+    program, and return what it prints.
+    """
+    (directory / "m.f90").write_text(module)
+    (directory / "main.f90").write_text(program)
+    subprocess.run(
+        [require_fortran(), "m.f90", "main.f90", "-o", "main"],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return subprocess.run(
+        ["./main"], cwd=directory, capture_output=True, text=True, check=True
+    ).stdout
+
+
+# Prints what ``m::step`` makes of ``a = [10, 20, 30]``.
+STEPPING = """program main
+  use m
+  integer :: a(3) = [10, 20, 30], b(2)
+  call step(a, b)
+  print '(2i4)', b
+end program
+"""
+
+NAMELIST_STEP = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k, x
+    character(len=20) :: buf
+    namelist /grp/ k
+    namelist /other/ x
+    k = 1
+    buf = '{record}'
+    do i = 1, 2
+      associate (p => a(k))
+        {read}
+        b(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# The objects of a namelist group are what a READ statement of the group
+# reads into: ``k`` changes, and the selector designates another element.
+@pytest.mark.parametrize("read", ["read (buf, nml=grp)", "read (buf, grp)"])
+def test_a_construct_whose_namelist_read_changes_a_subscript_stays(
+    read, tmp_path: Path
+):
+    module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
+    written, records = expand_associations(module, ["m::step"])
+    assert run_with_program(module, STEPPING, tmp_path) == "  10  30\n"
+    assert run_with_program(written, STEPPING, tmp_path) == "  10  30\n"
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 13,
+            "reason": "the construct changes k, which a selector's subscripts read",
+        }
+    ]
+
+
+def test_a_construct_whose_namelist_read_changes_no_subscript_is_written_out(
+    tmp_path: Path,
+):
+    module = NAMELIST_STEP.format(
+        record="&other x=3 /", read="read (buf, nml=other)"
+    )
+    written, records = expand_associations(module, ["m::step"])
+    assert "        b(i) = a(k)\n" in written
+    assert records == [{"procedure": "m::step", "line": 13, "names": ["p"]}]
+    assert run_with_program(module, STEPPING, tmp_path) == "  10  10\n"
+    assert run_with_program(written, STEPPING, tmp_path) == "  10  10\n"
+
+
+SETTINGS = """module settings
+  implicit none
+  integer :: k = 1
+  namelist /grp/ k
+end module
+"""
+
+USING_STEP = """module m
+  use {use}
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i{declared}
+    character(len=20) :: buf
+    buf = '&grp k=3 /'
+    do i = 1, 2
+      associate (p => a({subscript}))
+        read (buf, nml=grp)
+        b(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# The objects of a module's group are the module's variables, by whatever name
+# the routine sees them.
+# The objects of a group of a module outside the sources are not known.
+@pytest.mark.parametrize(
+    ("use", "declared", "subscript", "reason"),
+    [
+        (
+            "settings, only: grp, kk => k",
+            "",
+            "kk",
+            "the construct changes kk, which a selector's subscripts read",
+        ),
+        (
+            "outside, only: grp",
+            ", k",
+            "k",
+            "the construct reads the namelist group grp, whose objects the sources do not show",
+        ),
+    ],
+)
+def test_a_construct_whose_namelist_read_of_a_module_may_change_a_subscript_stays(
+    use, declared, subscript, reason
+):
+    text = USING_STEP.format(use=use, declared=declared, subscript=subscript)
+    assert expand_associations(text, ["m::step"], [SETTINGS]) == (
+        text,
+        [{"procedure": "m::step", "line": 11, "reason": reason}],
+    )
+
+
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
     body = """    associate(p => points(1))
       p%k = 0
