@@ -102,6 +102,7 @@ from compiler.frontend.syntax import (
     read_assignment_target,
     read_keyword_argument,
     read_reference_name,
+    read_specifier,
     require_part,
     walk_ancestors,
 )
@@ -1241,7 +1242,7 @@ def _collect_changed_names(node: Base) -> set[str]:
         assigned = _find_assigned_unit(node)
         return {_read_base(assigned)} if assigned is not None else set()
     if isinstance(node, _SPECIFIERS):
-        keyword, value = node.items
+        keyword, value = read_specifier(node)
         assigns = keyword in _ASSIGNING or (
             kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
         )
@@ -1296,7 +1297,7 @@ def _read_namelist_group(statement: Base) -> str | None:
     for place, specifier in enumerate(
         list_children(find_part(statement, "Io_Control_Spec_List"))
     ):
-        keyword, value = specifier.items
+        keyword, value = read_specifier(specifier)
         if keyword == "NML" or (
             keyword is None
             and place == 1
@@ -1320,8 +1321,8 @@ def _find_assigned_unit(statement: Base) -> Base | None:
 
     unit = next(
         value
-        for keyword, value in (
-            specifier.items for specifier in list_children(statement.items[0])
+        for keyword, value in map(
+            read_specifier, list_children(statement.items[0])
         )
         if keyword in {None, "UNIT"}
     )
