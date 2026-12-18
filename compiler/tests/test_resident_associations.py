@@ -16,6 +16,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
+    run_fortran_program,
 )
 
 HEAD = """module lists
@@ -1895,6 +1896,428 @@ end module
             "line": 18,
             "reason": "the selector of p may call a function: v(count(i))",
         },
+    ]
+
+
+# Prints what ``m::step`` makes of ``a = [10, 20, 30]``.
+STEPPING = """program main
+  use m
+  integer :: a(3) = [10, 20, 30], b(2)
+  call step(a, b)
+  print '(2i4)', b
+end program
+"""
+
+NAMELIST_STEP = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k, x
+    character(len=20) :: buf
+    namelist /grp/ k
+    namelist /other/ x
+    k = 1
+    buf = '{record}'
+    do i = 1, 2
+      associate (p => a(k))
+        {read}
+        b(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# The objects of a namelist group are what a READ statement of the group
+# reads into: ``k`` changes, and the selector designates another element.
+@pytest.mark.parametrize("read", ["read (buf, nml=grp)", "read (buf, grp)"])
+def test_construct_whose_namelist_read_changes_subscript_stays(
+    read, tmp_path: Path
+):
+    module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 13,
+            "reason": "the construct changes k, which a selector's subscripts read",
+        }
+    ]
+
+
+def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
+    tmp_path: Path,
+):
+    module = NAMELIST_STEP.format(
+        record="&other x=3 /", read="read (buf, nml=other)"
+    )
+    written, records = expand_associations(module, ["m::step"])
+    assert "        b(i) = a(k)\n" in written
+    assert records == [{"procedure": "m::step", "line": 13, "names": ["p"]}]
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  10\n"
+    )
+
+
+# A routine that the construct calls may read the group: ``rd`` names ``grp``
+# but not ``k``, which the group holds.
+def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k
+    character(len=20) :: buf
+    namelist /grp/ k
+    k = 1
+    buf = '&grp k=3 /'
+    do i = 1, 2
+      associate (p => a(k))
+        call rd()
+        b(i) = p
+      end associate
+    end do
+  contains
+    subroutine rd()
+      read (buf, nml=grp)
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 12,
+            "reason": "a call or another name may change k, which a selector's subscripts read",
+        }
+    ]
+
+
+# ``rd`` reads a group of its own, which holds its own ``k`` and hides the
+# group of ``step``.
+def test_construct_whose_internal_routine_reads_own_namelist_is_written_out(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k
+    namelist /grp/ k
+    k = 1
+    do i = 1, 2
+      associate (p => a(k))
+        call rd()
+        b(i) = p
+      end associate
+    end do
+  contains
+    subroutine rd()
+      integer :: k
+      character(len=20) :: buf
+      namelist /grp/ k
+      buf = '&grp k=3 /'
+      read (buf, nml=grp)
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert "        b(i) = a(k)\n" in written
+    assert records == [{"procedure": "m::step", "line": 10, "names": ["p"]}]
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  10\n"
+    )
+
+
+# The group of a host holds the host's ``k``, which the internal routine reads.
+def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: k
+    character(len=20) :: buf
+    namelist /grp/ k
+    k = 1
+    buf = '&grp k=3 /'
+    call inner()
+  contains
+    subroutine inner()
+      integer :: i
+      do i = 1, 2
+        associate (p => a(k))
+          read (buf, nml=grp)
+          b(i) = p
+        end associate
+      end do
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 16,
+            "reason": "the construct changes k, which a selector's subscripts read",
+        }
+    ]
+
+
+SETTINGS = """module settings
+  implicit none
+  integer :: k = 1
+  namelist /grp/ k
+end module
+"""
+
+USING_STEP = """module m
+  use {use}
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i{declared}
+    character(len=20) :: buf
+    buf = '&grp k=3 /'
+    do i = 1, 2
+      associate (p => a({subscript}))
+        read (buf, nml=grp)
+        b(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# The objects of a module's group are the module's variables, by whatever name
+# the routine sees them.
+# The objects of a group of a module outside the sources are not known.
+@pytest.mark.parametrize(
+    ("use", "declared", "subscript", "reason"),
+    [
+        (
+            "settings, only: grp, kk => k",
+            "",
+            "kk",
+            "the construct changes kk, which a selector's subscripts read",
+        ),
+        (
+            "outside, only: grp",
+            ", k",
+            "k",
+            "the construct reads the namelist group grp, whose objects the sources do not show",
+        ),
+    ],
+)
+def test_construct_whose_namelist_read_of_module_may_change_subscript_stays(
+    use, declared, subscript, reason
+):
+    text = USING_STEP.format(use=use, declared=declared, subscript=subscript)
+    assert expand_associations(text, ["m::step"], [SETTINGS]) == (
+        text,
+        [{"procedure": "m::step", "line": 11, "reason": reason}],
+    )
+
+
+SUBSCRIPTED_STEP = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, idx(2)
+    idx = [3, 1]
+    do i = 1, 2
+      associate (p => a({subscript}))
+        b(i) = {use}
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# An array as a subscript makes the selector a section: ``p(i)`` written out
+# would be ``a(idx)(i)``, which is no Fortran.
+def test_construct_whose_selector_has_vector_subscript_stays(
+    tmp_path: Path,
+):
+    module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 9,
+            "reason": "the selector of p is no variable with scalar subscripts: a(idx)",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("subscript", "written", "printed"),
+    [
+        ("idx(1)", "a(idx(1))", "  30  30\n"),
+        ("max(idx(2), i) - 1 + 1", "a(MAX(idx(2), i) - 1 + 1)", "  10  20\n"),
+        (
+            "lbound(a, 1) + size(idx)",
+            "a(LBOUND(a, 1) + SIZE(idx))",
+            "  30  30\n",
+        ),
+        ("sum(idx) - 3", "a(SUM(idx) - 3)", "  10  10\n"),
+        ("len_trim('ab')", "a(LEN_TRIM('ab'))", "  20  20\n"),
+        ("ichar('3') - 48", "a(ICHAR('3') - 48)", "  30  30\n"),
+        ("kind(1) - 3", "a(KIND(1) - 3)", "  10  10\n"),
+        (
+            "dot_product(idx, idx) - 9",
+            "a(DOT_PRODUCT(idx, idx) - 9)",
+            "  10  10\n",
+        ),
+    ],
+)
+def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
+    subscript, written, printed, tmp_path: Path
+):
+    module = SUBSCRIPTED_STEP.format(subscript=subscript, use="p")
+    text, records = expand_associations(module, ["m::step"])
+    assert f"        b(i) = {written}\n" in text
+    assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == printed
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [text, STEPPING]) == printed
+    )
+
+
+# The parser takes ``size(idx)`` for the intrinsic function, where the module
+# ``arrays`` makes ``size`` an array.
+def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
+    tmp_path: Path,
+):
+    module = """module arrays
+  implicit none
+  integer :: size(3) = [1, 2, 3]
+end module
+module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, idx(2)
+    idx = [3, 1]
+    do i = 1, 2
+      associate (p => a(size(idx)))
+        b(i) = p(i)
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
+    assert [record.get("reason") for record in records] == [
+        "the selector of p is no variable with scalar subscripts: a(SIZE(idx))"
+    ]
+
+
+# ``pts%i`` is an **Element field**: ``p(i)`` written out would be
+# ``pts%i(i)``, the element of a scalar component.
+def test_construct_whose_selector_goes_through_whole_array_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+  type point
+    integer :: i
+  end type
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    type(point) :: pts(2)
+    integer :: i
+    pts%i = [3, 1]
+    do i = 1, 2
+      associate (p => pts%i)
+        b(i) = a(p(i))
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
+    assert [record.get("reason") for record in records] == [
+        "the selector of p is no variable with scalar subscripts: pts % i"
     ]
 
 

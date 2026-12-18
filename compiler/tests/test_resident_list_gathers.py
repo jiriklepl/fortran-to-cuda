@@ -709,3 +709,44 @@ def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
         printed.append(result.stdout)
     assert printed[0] == printed[1]
     assert len(printed[0].splitlines()) == 3
+
+
+@pytest.mark.parametrize("function", ["adjust", "fraction"])
+def test_use_hides_pure_function_of_host(function):
+    source = WALLS.replace(
+        "subroutine interpolate()",
+        dedent(f"""\
+            pure real(8) function {function}(x)
+              real(8), intent(in) :: x
+              {function} = x
+            end function
+            subroutine interpolate()
+              use other, only: {function}"""),
+    ).replace("w(i) = s", f"w(i) = {function}(s)")
+    text, records = gather_lists(source, ["walls::interpolate"])
+    assert text == source
+    assert records[0]["reason"].endswith(
+        f"may change what the lists hold: {function}"
+    )
+
+
+def test_imported_index_kind_hides_default_kind_of_host():
+    types = TYPES.replace("integer :: xi", "integer(wp) :: xi")
+    source = (
+        dedent("""\
+        module walls
+        use types, only: point
+        implicit none
+        integer, parameter :: wp = 4
+        """)
+        + WALLS[WALLS.index("type(point), allocatable") :]
+    )
+    source = source.replace(
+        "subroutine interpolate()",
+        dedent("""\
+            subroutine interpolate()
+              use types, only: wp"""),
+    )
+    text, records = gather_lists(source, ["walls::interpolate"], [types])
+    assert text == source
+    assert "of a kind that an entry does not bind" in records[0]["reason"]

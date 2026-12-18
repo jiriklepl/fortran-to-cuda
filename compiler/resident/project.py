@@ -775,11 +775,7 @@ def _specialize_procedures(
         sources.update(
             original,
             specialize(
-                sources.texts[original],
-                names,
-                assumption.conditions,
-                constants,
-                sources.list_others(original),
+                sources.texts[original], names, assumption.conditions, constants
             ),
         )
 
@@ -1307,8 +1303,11 @@ def rewrite_sources(
     # order free.
     unordered = selection.reorder_sums
     iteration_sums = sources.rewrite_each(
-        lambda _original, text: lower_iteration_sums(
-            text, selected, unordered=unordered
+        lambda original, text: lower_iteration_sums(
+            text,
+            selected,
+            unordered=unordered,
+            sources=sources.list_others(original),
         )
     )
 
@@ -1316,8 +1315,11 @@ def rewrite_sources(
     # free, sums one iteration of its outer loops at a time first, so that only
     # its innermost loop is left to run inside each parallel iteration.
     element_sums = sources.rewrite_each(
-        lambda _original, text: lower_element_sums(
-            text, selected, unordered=unordered
+        lambda original, text: lower_element_sums(
+            text,
+            selected,
+            unordered=unordered,
+            sources=sources.list_others(original),
         )
     )
 

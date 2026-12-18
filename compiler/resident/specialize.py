@@ -44,8 +44,8 @@ from compiler.resident.associations import (
     Scopes,
     calls_function,
     list_call_argument_references,
-    list_changed_names,
     list_changed_references,
+    list_changes,
     list_given_names,
 )
 from compiler.resident.editing import (
@@ -65,6 +65,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     collapse_blanks,
     list_names_in,
     list_procedures,
@@ -604,7 +605,6 @@ def specialize(
     procedures: Iterable[str],
     conditions: Sequence[str],
     constants: IntegerConstants,
-    sources: Sequence[str] = (),
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case
@@ -616,28 +616,27 @@ def specialize(
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a routine reads
-    those that it sees. ``sources`` are the texts of the project's other
-    sources, used to resolve cross-module arrays and TARGET, POINTER and
-    EQUIVALENCE declarations. An IF branch is folded when the conditions decide
-    it. A routine tests the conditions once at entry and runs the original body
+    those that it sees. An IF branch is folded when the conditions decide it.
+    A routine tests the conditions once at entry and runs the original body
     when they do not hold, so nothing it calls may change what they test: that
     is not checked where a callee reaches a tested variable as a module
     variable or through COMMON.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
-    ``associations.list_changed_names``), passes it or an active associate
-    name to a function reference or defined operation (see
+    ``associations.list_changes``), passes it or an active associate name to
+    a function reference or defined operation (see
     ``associations.calls_function``), targets it with a pointer assignment,
     changes a variable that may alias it through TARGET, POINTER or
     EQUIVALENCE, or gives its name to an index or to an associate name of
-    another variable, or when its body cannot be written twice.
+    another variable, when it reads a namelist group whose objects the sources
+    do not show, or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
-    modules = Modules(text, sources)
     lines = text.splitlines(keepends=True)
+    modules = Modules(constants.resolver)
     edits: list[Edit] = []
     for name in procedures:
         scope = scopes.get(name.lower())
@@ -647,12 +646,7 @@ def specialize(
         known = Conditions(conditions, constants.find_values(scope))
         edits.append(
             _specialize_procedure(
-                scope.node,
-                name,
-                lines,
-                conditions,
-                known,
-                Scopes(scope, Names(scope, modules)),
+                scope, Names(scope, modules), name, lines, conditions, known
             )
         )
 
@@ -739,25 +733,27 @@ def _list_targeted_names(statement: Base) -> set[str]:
 
 
 def _specialize_procedure(
-    procedure: Base,
+    procedure: Procedure,
+    names: Names,
     name: str,
     lines: Sequence[str],
     conditions: Iterable[str],
     known: Conditions,
-    scopes: Scopes,
 ) -> Edit:
     """
     Give one routine its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
-    ``conditions`` are the texts that the IF tests, and ``known`` is what
-    they decide. Raises ValueError as ``specialize`` says.
+    ``names`` are those of ``procedure``, ``conditions`` the texts that the
+    IF tests, and ``known`` what they decide. Raises ValueError as
+    ``specialize`` says.
     """
-    execution = find_part(procedure, "Execution_Part")
+    execution = find_part(procedure.node, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
-    aliasing = scopes.names.read_aliasing(known.paths)
+    scopes = Scopes(procedure, names)
+    aliasing = names.read_aliasing(known.paths)
 
     # Each associate name of a tested variable, with the construct in which it
     # is that variable under another name.
@@ -785,8 +781,16 @@ def _specialize_procedure(
             for alias, construct in aliases
             if any(above is construct for above in walk_ancestors(node))
         }
+        changes = list_changes(node, procedure, names)
+        unknown = changes.describe_unknown_groups()
+        if unknown is not None:
+            raise ValueError(
+                f"Procedure {name} {unknown}: " + collapse_blanks(node)
+            )
+
         given = list_given_names(node)
         hiding = {item.name for item in given if not item.whole}
+        changed = changes.objects | {change.name for change in changes.named}
         calls = [
             expr for expr in walk(node) if calls_function(expr, expr, scopes)
         ]
@@ -794,13 +798,7 @@ def _specialize_procedure(
             called_name for expr in calls for called_name in list_names_in(expr)
         }
         if (
-            (
-                list_changed_names(node)
-                | _list_targeted_names(node)
-                | called
-                | hiding
-            )
-            & tested
+            (changed | _list_targeted_names(node) | called | hiding) & tested
         ) or _may_alias_tested(node, calls, aliasing, scopes):
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "

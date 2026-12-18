@@ -9,7 +9,7 @@ from textwrap import dedent
 import pytest
 
 from compiler.driver.pipeline import prepare_function
-from compiler.frontend import discover_file, lower_file
+from compiler.frontend import EntryCandidate, discover_file, lower_file
 from compiler.ir import CompilationError, ScalarType
 
 
@@ -57,6 +57,26 @@ end subroutine
     assert not any(item.annotated for item in records.values())
     assert not records["log_state"].lowerable
     assert "Print_Stmt" in records["log_state"].reason
+
+
+def test_discovery_reports_module_subroutines_as_entry_candidates(tmp_path):
+    source = write_module(
+        tmp_path,
+        """
+subroutine Advance(a,n)
+real(8),intent(inout)::a(:)
+integer,intent(in)::n
+integer::i
+do i=1,n
+a(i)=a(i)+1.0_8
+enddo
+end subroutine
+""",
+    )
+    (candidate,) = discover_file(source)
+    assert isinstance(candidate, EntryCandidate)
+    assert candidate.qualified_name == "ordinary::Advance"
+    assert lower_file(source, candidate.qualified_name).name == "Advance"
 
 
 @pytest.mark.parametrize(

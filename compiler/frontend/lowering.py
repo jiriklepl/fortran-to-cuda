@@ -85,14 +85,9 @@ from compiler.ir.intrinsics import (
     evaluate_intrinsic_kind,
     evaluate_model_inquiry,
     infer_intrinsic_type,
+    make_conversion,
 )
-from compiler.ir.kinds import (
-    DEFAULT_KIND,
-    KIND_OF,
-    REAL_TYPES,
-    TYPE_SPEC_OF,
-    promote,
-)
+from compiler.ir.kinds import DEFAULT_KIND, REAL_TYPES, TYPE_SPEC_OF, promote
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -759,19 +754,24 @@ def _read_target_name(target_node: Base) -> str:
 
 
 @dataclass(frozen=True)
-class ProcedureCandidate:
-    """A module procedure and its frontend result, before dependence checks."""
+class EntryCandidate:
+    """
+    A module subroutine that could become an entry as a whole.
 
-    # The names of the module and of the procedure, as the source writes them.
+    It holds the frontend's result, before dependence checks.
+    """
+
+    # The names of the module and of the subroutine, as the source writes them.
     module: str
     name: str
 
+    # Where the header of the subroutine stands.
     header_file_line: FileLine
 
-    # True when the procedure has a `! kernel` comment.
+    # True when the subroutine has a `! kernel` comment.
     annotated: bool
 
-    # True when the frontend lowered the procedure as an entry.
+    # True when the frontend lowered the subroutine as an entry.
     lowerable: bool
 
     # The error message of the frontend.
@@ -3419,11 +3419,7 @@ class _Lowerer:
         if ScalarType.LOGICAL in {source, dtype}:
             raise CompilationError(logical_conversion_error_message, location)
 
-        if dtype is ScalarType.INTEGER:
-            return IntrinsicCall("int", (expression,), dtype)
-        return IntrinsicCall(
-            "real", (expression, make_integer(KIND_OF[dtype])), dtype
-        )
+        return make_conversion(expression, source, dtype)
 
     def apply_elementwise(
         self,
@@ -4885,7 +4881,7 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
 
 
-def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
+def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
     """
     Inspect every module subroutine, reporting frontend rejections separately.
 
@@ -4898,7 +4894,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
     tree = _parse_file(path)
     index = _Lowerer(path)
     index.discover(tree)
-    candidates: list[ProcedureCandidate] = []
+    candidates: list[EntryCandidate] = []
     for key, (module, node) in index.routine_nodes.items():
         if (
             index.parents[key] is not None
@@ -4918,7 +4914,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
             reason = str(error)
 
         candidates.append(
-            ProcedureCandidate(
+            EntryCandidate(
                 module,
                 str(statement.items[1]),
                 index.read_file_line(statement),

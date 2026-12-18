@@ -1230,7 +1230,7 @@ class _SelectedProcedure(_ProcedureScan):
                 ),
             }
             for requirement in list_indirect_writes(
-                self.analysis, self.routine, loops
+                self.analysis, self.routine, loops, extract.public
             )
         ]
         return {

@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
+from compiler.resident.build import FORTRAN_OPTIONS, build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
@@ -19,7 +19,6 @@ from compiler.tests.test_resident_index_reads import (
     CHANGED_BEFORE,
     CHANGES,
     CHANGING,
-    FIELD_OF_MOVED,
     FIELD_OF_TARGET,
     FILL,
     FLAGGED,
@@ -27,7 +26,7 @@ from compiler.tests.test_resident_index_reads import (
     HALVED,
     KEYED_FLAGS,
     MOVED,
-    MOVED_THROUGH,
+    MOVED_BY_DUMMY,
     OFFSET,
     PASSES,
     POINTED,
@@ -359,10 +358,16 @@ def run_program(binary: Path, **variables) -> Run:
     return Run(result.stdout, result.stderr.splitlines())
 
 
-def build_and_run(tmp_path, module_text, program_text, *routines):
+def build_and_run(
+    tmp_path,
+    module_text,
+    program_text,
+    *routines,
+    fortran_options=FORTRAN_OPTIONS,
+):
     """
-    Build the program, with ``routines`` selected, and its native twin, and run
-    both.
+    Build the program, with ``routines`` selected, and its native twin, with
+    the ``fortran_options``, and run both.
 
     Returns the runs of both.
     """
@@ -385,6 +390,7 @@ def build_and_run(tmp_path, module_text, program_text, *routines):
         nvcc=nvcc,
         architecture=architecture,
         jobs=min(8, os.cpu_count() or 2),
+        fortran_options=fortran_options,
     )
     return Runs(
         device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
@@ -456,15 +462,6 @@ def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     assert not launches, "\n".join(device.trace[-40:])
 
 
-# Host code misses what an entry wrote through a field of a dummy argument, so
-# the shape whose reader would read such fields is checked at preparation only.
-MOVED_AT_RUN_TIME = {
-    name: moved
-    for name, moved in MOVED_THROUGH.items()
-    if name != FIELD_OF_MOVED
-}
-
-
 @pytest.mark.parametrize(
     ("module", "program", "routines"),
     [
@@ -475,10 +472,10 @@ MOVED_AT_RUN_TIME = {
                 MOVING.format(calls=moved.calls),
                 ("walls::shift", "walls::fill"),
             )
-            for moved in MOVED_AT_RUN_TIME.values()
+            for moved in MOVED_BY_DUMMY.values()
         ),
     ],
-    ids=["in the routine", *MOVED_AT_RUN_TIME],
+    ids=["in the routine", *MOVED_BY_DUMMY],
 )
 def test_reads_that_an_entry_moves_keep_the_native_values(
     tmp_path, module, program, routines
@@ -486,12 +483,12 @@ def test_reads_that_an_entry_moves_keep_the_native_values(
     device, native = build_and_run(tmp_path, module, program, *routines)
     assert device.output == native.output
 
-    # A check kept from the first round would pass the second, whose reads race
-    # the writes of other points.
-    # The nest that moves the reads runs on the device, the one that reads on
-    # the host.
+    # The nest that moves the reads runs on the device in both rounds.
+    # The one that reads runs there in the first round.
+    # In the second, its check runs again after the move, and its reads race
+    # the writes of other points: it runs on the host.
     launches = list_launches(device.trace)
-    assert len(launches) == 2, "\n".join(device.trace[-40:])
+    assert len(launches) == 3, "\n".join(device.trace[-40:])
 
 
 # The program that changes what each module of ``UNKEYED`` reads.

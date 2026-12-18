@@ -105,6 +105,7 @@ from fparser.two.Fortran2003 import Intrinsic_Type_Spec
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
+from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
@@ -125,6 +126,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
+from compiler.resident.calls import find_called
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -147,7 +149,6 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     Rewrite,
-    find_called,
     find_declarations_end,
     find_do_variable,
     is_derived_array_of_rank_one,
@@ -383,7 +384,7 @@ def gather_lists(
 
     lines = rewrite.lines
     scopes = {scope.qualified: scope for scope in list_procedures(rewrite.tree)}
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     numbers = Numbered(Prefix.GATHER)
     records: list[GatherRecord] = []
     for scope, execution in rewrite.list_procedures():
@@ -578,10 +579,9 @@ def _check_only_reads(
         if _is_whole_reference(item):
             _check_object(item, reads, names)
 
-        if _is_call(item, scope, scopes, names):
-            _check_called(read_reference_name(item), scope, scopes, names)
+        if _is_call(item, scope, names):
+            _check_called(item, scope, scopes, names)
 
-    kinds = _read_kinds(scope)
     for read in reads.values():
         type_spec = read.declaration.dtype
         scalar = read.declaration.bounds is None
@@ -592,6 +592,7 @@ def _check_only_reads(
             )
 
         spec = Intrinsic_Type_Spec(type_spec)
+        kinds = _read_kinds(spec, scope, names)
         _check_kind_names(read, spec, scope, names, kinds)
         if not _is_entry_kind(spec, scope, kinds):
             raise Unchanged(
@@ -600,33 +601,34 @@ def _check_only_reads(
             )
 
 
-def _is_call(
-    item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
-) -> bool:
+def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
     """
     Tell whether a node of the routine ``scope`` calls a function.
 
     ``f(x)`` does where ``f`` is no array (see ``Names.is_call``), as does what
     the parser takes for a function reference or a structure constructor.
     What it takes for a reference to an intrinsic function does where a scope
-    of the routine holds a function of that name.
+    of the routine may give that name another meaning.
     """
     kind = kind_of(item)
     if kind == "Intrinsic_Function_Reference":
-        return find_called(scope, read_reference_name(item), scopes) is not None
+        return (
+            names.resolver.find_meaning(
+                scope.list_scopes_at(item), read_reference_name(item)
+            )
+            is not None
+        )
     return kind in CALL_REFERENCES or names.is_call(item)
 
 
 def _check_called(
-    name: str, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
+    item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
 ) -> None:
     """
-    Check that a function that a nest calls by ``name`` changes nothing and
-    reads no list (see the module's description).
-
-    Raises ``Unchanged`` where it may do more.
+    Raise ``Unchanged`` if a function may change data or read a list.
     """
-    called = find_called(scope, name, scopes)
+    name = read_reference_name(item)
+    called = find_called(scope, item, name, scopes, names.resolver)
     if called is None or not is_declared_pure(called.node):
         raise Unchanged(
             "the nest calls a function that may change what the lists hold: "
@@ -670,8 +672,14 @@ def _may_read_lists(
             ):
                 return True
 
-            if kind == "Call_Stmt" or _is_call(item, routine, scopes, names):
-                called = find_called(routine, read_reference_name(item), scopes)
+            if kind == "Call_Stmt" or _is_call(item, routine, names):
+                called = find_called(
+                    routine,
+                    item,
+                    read_reference_name(item),
+                    scopes,
+                    modules.resolver,
+                )
                 if called is None:
                     return True
                 pending.append(called)
@@ -804,14 +812,33 @@ def _list_kind_names(selector: Base) -> list[str]:
     ]
 
 
-def _read_kinds(scope: Procedure) -> KindScope:
+def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
     """
-    Read the INTEGER constants that a routine and its hosts give the names of
-    kinds.
+    Read named constants in a field's kind selector where the copy will stand.
+
+    Evaluate each named constant where the resolver finds it, under its own
+    name. For an intrinsic kind the resolver knows only which USE statement's
+    scope hides the outer name, and KindScope reads its value there.
     """
     kinds = KindScope()
-    for node in (*reversed(scope.hosts), scope.node):
-        kinds = KindScope(find_part(node, "Specification_Part"), kinds)
+    selector = find_kind_selector(spec)
+    if selector is None:
+        return kinds
+
+    for name in _list_kind_names(selector):
+        for node in scope.chain:
+            found = names.resolver.find_in_scope(node, name)
+            if found is None:
+                continue
+
+            original = name
+            if isinstance(found, Declared):
+                node = names.resolver.find_declaring_node(found)
+                original = found.name
+
+            declaring = KindScope(find_part(node, "Specification_Part"))
+            kinds.values[name] = _evaluate_kind(original, scope, declaring)
+            break
     return kinds
 
 

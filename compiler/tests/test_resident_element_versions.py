@@ -858,7 +858,7 @@ end module
 
 
 @pytest.mark.parametrize(
-    ("around", "reason", "expected"),
+    ("around", "reasons", "expected"),
     [
         (
             """\
@@ -867,7 +867,7 @@ end module
       w(i) = weighted(points(i), u)
     end do
   end associate""",
-            "an ASSOCIATE around the call rebinds points",
+            ["an ASSOCIATE around the call rebinds points"],
             ["1000.0", "2000.0", "3000.0"],
         ),
         (
@@ -877,7 +877,7 @@ end module
       w(i) = weighted(spare_points(i), u)
     end do
   end associate""",
-            "an ASSOCIATE around the call rebinds spare_points",
+            ["an ASSOCIATE around the call rebinds spare_points"],
             ["3.0", "2.0", "1.0"],
         ),
         (
@@ -888,7 +888,7 @@ end module
       w(i) = weighted(points(i), u)
     end do
   end block""",
-            "a BLOCK around the call names points in its specification part",
+            ["a BLOCK around the call names points in its specification part"],
             ["1000.0", "2000.0", "3000.0"],
         ),
         (
@@ -900,7 +900,7 @@ end module
       w(i) = weighted(points(i), u)
     end do
   end block""",
-            "a BLOCK around the call names points in its specification part",
+            ["a BLOCK around the call names points in its specification part"],
             ["1000.0", "2000.0", "3000.0"],
         ),
         (
@@ -911,7 +911,10 @@ end module
       w(i) = weighted(points(i), u)
     end do
   end block""",
-            "a BLOCK around the call names weighted in its specification part",
+            [
+                "a BLOCK around the call names weighted in its specification part",
+                "negated::weighted does not see walls::points",
+            ],
             ["-1.0", "-2.0", "-3.0"],
         ),
         (
@@ -922,13 +925,13 @@ end module
       w(i) = weighted(points(i), u)
     end do
   end block""",
-            "a BLOCK around the call names i in its specification part",
+            ["a BLOCK around the call names i in its specification part"],
             ["1.0", "2.0", "3.0"],
         ),
     ],
 )
 def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
-    tmp_path, around, reason, expected
+    tmp_path, around, reasons, expected
 ):
     # The construct gives a name of the call another meaning: that of the
     # points, of their routine, or of the index.
@@ -954,7 +957,7 @@ end module
 """
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [reason]
+    assert _list_reasons(records) == reasons
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
