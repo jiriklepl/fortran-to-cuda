@@ -69,15 +69,8 @@ the one the call names:
   array, by any name it has there, or makes variables private by default;
 - neither that routine nor a routine that holds it has a line that no check
   reads;
-- they give ``weighted`` no meaning of their own either: no dummy argument,
-  interface, declaration or statement function of the name, no other routine
-  of the name written inside them, nor a USE statement that brings it where
-  ``weighted`` is of their own module;
-- where ``weighted`` is of another module, one of them or their module
-  brings the name, and the nearest that does brings ``weighted`` with each
-  USE statement that brings the name;
-- ``weighted`` is no generic name, of its module or of the module of the
-  call;
+- the name of the call means ``weighted`` where the call stands, and is no
+  generic name (see ``versions.find_reason_in_caller``);
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
