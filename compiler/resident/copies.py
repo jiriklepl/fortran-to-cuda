@@ -56,7 +56,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import (
     Call_Stmt,
@@ -92,6 +92,9 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.resident_export import _CUT, _QUOTED_LENGTH
 from compiler.scopes.resident_syntax import normalize_text_of, write_text_of
+
+if TYPE_CHECKING:
+    from compiler.resident.project import AuditFinding
 
 # What the names of the temporaries and of the pointers begin with, before their
 # number.
@@ -143,7 +146,7 @@ class CopyWriter:
         self,
         files: Mapping[Path, Path],
         calls: Iterable[Mapping[str, Any]],
-        findings: Sequence[Mapping[str, Any]],
+        findings: Sequence[AuditFinding],
     ) -> None:
         originals = {str(path): original for original, path in files.items()}
         originals.update(
@@ -168,13 +171,13 @@ class CopyWriter:
         return text
 
     @property
-    def audit(self) -> list[dict[str, Any]]:
+    def audit(self) -> list[AuditFinding]:
         """Merge the audit's findings with those of the calls."""
-        findings = [dict(item) for item in self.findings]
+        findings = [item.copy() for item in self.findings]
 
         # The finding of each statement, by its id: two statements of one text
         # in one routine share it.
-        by_id: dict[str, dict[str, Any]] = {}
+        by_id: dict[str, AuditFinding] = {}
         for finding in findings:
             by_id.setdefault(finding["id"], finding)
 
@@ -212,8 +215,9 @@ class CopyWriter:
             if "leave" in item:
                 finding["access"] = "leave"
 
-            if tested.get((item["procedure"], item["text"])):
-                finding["unless"] = tested[item["procedure"], item["text"]]
+            test = tested.get((item["procedure"], item["text"]))
+            if test:
+                finding["unless"] = test
 
         return findings
 

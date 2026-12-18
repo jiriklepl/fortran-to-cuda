@@ -5,8 +5,10 @@ writes a routine of that name or brings it by a USE statement says.
 
 from collections.abc import Sequence
 
+import pytest
+
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.names import Located, Modules, Names, Reach
+from compiler.resident.names import Located, Modules, Names, Reach, Unchanged
 from compiler.resident.procedures import list_procedures
 from compiler.tests.ir_support import narrow
 
@@ -360,6 +362,31 @@ def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
     # A saved k lives beyond one call.
     assert not names.is_private("k")
     assert not names.is_own_scalar("k")
+
+
+ALLOCATED = """module host
+implicit none
+contains
+subroutine s(n)
+integer, intent(in) :: n
+real(8), allocatable :: a(:)
+real(8) :: b(n)
+allocate(a(n))
+a = 0
+b = 0
+end subroutine
+end module
+"""
+
+
+def test_an_array_is_allocatable_as_its_declaration_says():
+    names = _read_names(ALLOCATED, "host::s", [])
+    assert names.is_allocatable("a")
+    assert not names.is_allocatable("b")
+
+    # A name the sources do not declare is no array to rewrite.
+    with pytest.raises(Unchanged):
+        names.is_allocatable("c")
 
 
 STORED = """module host

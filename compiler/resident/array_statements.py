@@ -77,6 +77,7 @@ from compiler.resident.procedures import (
     Loop,
     Place,
     Rewrite,
+    Selected,
     collapse_blanks,
     normalize,
     read_line_span,
@@ -928,7 +929,7 @@ def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
 
 def lower_array_statements(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     sources: Sequence[str] = (),
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
@@ -1454,9 +1455,13 @@ def _write_reduction(
     # element into it, and its declaration.
     again: list[str] = []
     if function in {"sum", "maxval", "minval"}:
-        dtype = _read_element_type(parts[:1], names)
+        # The array is given: the check above raised where it is not.
+        array, element = parts[0], elements[0]
+        assert array is not None
+        assert element is not None
+        dtype = _read_element_type([array], names)
         integer = normalize(dtype).startswith("integer")
-        first, adds = _write_accumulation(function, value, elements[0], integer)
+        first, adds = _write_accumulation(function, value, element, integer)
         taken = elements[1]
         if function != "sum" and not integer:
             if not alone:
@@ -1482,7 +1487,13 @@ def _write_reduction(
             "0",
             f"{value} = {value} + ({elements[0]}) * ({elements[1]})",
         )
-        declaration = f"{_read_element_type(parts, names)} :: {value}"
+        # Both vectors are given: the check above raised where one is not.
+        vector_a, vector_b = parts
+        assert vector_a is not None
+        assert vector_b is not None
+        declaration = (
+            f"{_read_element_type([vector_a, vector_b], names)} :: {value}"
+        )
     elif function == "count":
         first, adds, declaration = (
             "0",
@@ -1737,7 +1748,7 @@ def _is_in_nest(node: Base, top: Base) -> bool:
 
 
 def lower_section_operations(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[SectionOperationRecord]]:
     """
     Write the array operations of run-time extent in nests as their loops.

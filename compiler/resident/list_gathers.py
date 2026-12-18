@@ -149,6 +149,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     Rewrite,
+    Selected,
     find_declarations_end,
     find_do_variable,
     is_derived_array_of_rank_one,
@@ -363,7 +364,7 @@ _SIZE_KIND = "use, intrinsic :: iso_c_binding, only: c_size_t"
 
 
 def gather_lists(
-    text: str, routines: Iterable[str], others: Sequence[str] = ()
+    text: str, routines: Selected | Iterable[str], others: Sequence[str] = ()
 ) -> tuple[str, list[GatherRecord]]:
     """
     Make the nests that choose an element read gathered copies of its lists
@@ -964,10 +965,14 @@ def _is_inquired(item: Base) -> bool:
     ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
     """
     holder = item.parent
-    while kind_of(holder) in {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}:
+    while holder is not None and kind_of(holder) in {
+        "Actual_Arg_Spec",
+        "Actual_Arg_Spec_List",
+    }:
         holder = holder.parent
     return (
-        kind_of(holder) == "Intrinsic_Function_Reference"
+        holder is not None
+        and kind_of(holder) == "Intrinsic_Function_Reference"
         and get_reference_name(holder) in ARRAY_INQUIRIES
     )
 

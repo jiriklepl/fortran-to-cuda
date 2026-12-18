@@ -152,7 +152,7 @@ def convert_to_affine(
     The extent ``size(a, 1)`` becomes the parameter that ``name_size`` names.
     """
 
-    def convert_leaf(node: Expr) -> LinearTerms | None:
+    def convert_leaf(node: Expr) -> LinearTerms[str] | None:
         if isinstance(node, Literal):
             return (
                 LinearTerms({}, int(node.value))
@@ -502,20 +502,17 @@ class _AffineRegionModel:
                 ):
                     return None
 
-                coefficients = [
-                    (
-                        name,
-                        constraint.get_coefficient_val(
-                            isl.dim_type.param, index
-                        ).to_python(),
-                    )
-                    for index, name in enumerate(names)
-                ]
-                coefficients = [
-                    (name, value) for name, value in coefficients if value
-                ]
-                if any(name not in known for name, _value in coefficients):
-                    return None
+                coefficients: list[tuple[str, int]] = []
+                for index, name in enumerate(names):
+                    value = constraint.get_coefficient_val(
+                        isl.dim_type.param, index
+                    ).to_python()
+                    if not value:
+                        continue
+                    if name is None or name not in known:
+                        return None
+
+                    coefficients.append((name, value))
 
                 constant = constraint.get_constant_val().to_python()
                 if not fits_integer(constant) or any(

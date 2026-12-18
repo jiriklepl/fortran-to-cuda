@@ -610,7 +610,7 @@ class Loop:
 
         With ``depth``, the list ends after that many loops.
         """
-        chain = [self]
+        chain: list[Loop] = [self]
         while (depth is None or len(chain) < depth) and (
             inner := chain[-1].find_inner()
         ) is not None:
