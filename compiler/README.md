@@ -231,7 +231,7 @@ through `fort_scope_external_execute_v1`, which checks the effects it declares.
 | `FORT_SCOPE_CUDA_GRAPHS` | `0` or `1` | `1` | `0` launches queued kernels one by one instead of as CUDA graphs | when a context is created |
 | `FORT_SCOPE_GRAPH_CACHE` | an integer from 1 to 2^64-1 | 1024 | How many launch sequences a context keeps, with their graphs | when a context is created |
 | `FORT_RUNTIME_TRACE` | `0` or `1` | `0` | `1` writes what the runtime does to standard error | checked when a context is created |
-| `FORT_RESIDENT_DEVICE_BUDGET` | a positive count of bytes, or one followed by `K`, `M` or `G` (powers of 1024), below 2^64 bytes | from the free device memory | The device memory that a resident domain may hold | when a domain is created without a `budget` |
+| `FORT_RESIDENT_DEVICE_BUDGET` | a positive count of bytes, or one followed by `K`, `M` or `G` in either case (powers of 1024), below 2^64 bytes | from the free device memory | The device memory that a resident domain may hold | when a domain is created without a `budget` |
 | `FORT_RESIDENT_HOST_THREADS` | an integer from 1 to 2147483647 | the application's count | The most OpenMP threads the host uses during an epoch | when an epoch begins without `keep_team` |
 | `FORT_RESIDENT_WORK_SHAPES` | an integer from 1 to 2147483647 | 8 | How many idle slots a site of lent storage keeps | when a domain is created |
 
