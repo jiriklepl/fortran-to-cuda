@@ -1854,6 +1854,38 @@ def _name_captures(interface: Interface) -> None:
             interface.lowers[name, axis] = lower
 
 
+def _read_helper_lower(helper: Routine, node: Base | None) -> int | str:
+    """
+    Read a constant lower bound or the name of a read-only scalar dummy.
+
+    For ``u(lb:)``, keep ``lb`` in the shifted subscript so inlining gives it
+    the actual argument at each call. A bound is fixed on entry, so reading
+    a variable that can change later in the helper would be wrong.
+    """
+    if node is None:
+        return 1
+
+    name = str(node).lower()
+    if kind_of(node) == "Name" and name in helper.arguments:
+        bound = helper.scope.bindings.get(name)
+        if (
+            bound is not None
+            and bound.intent == "in"
+            and bound.rank == 0
+            and (bound.dtype, bound.kind) == DEFAULT_INTEGER
+            and "pointer" not in bound.attributes
+        ):
+            return name
+
+    try:
+        return helper.scope.evaluate_constant(node)
+    except CompilationError as error:
+        raise CompilationError(
+            "inline helper array lower bounds must be constant or "
+            "read-only scalar INTEGER dummy arguments"
+        ) from error
+
+
 def _name_helpers(
     analysis: SourceEffects,
     interface: Interface,
@@ -1864,12 +1896,10 @@ def _name_helpers(
     helpers declare for their array dummy arguments.
 
     The copies are named ``fort_helper_0``, ``fort_helper_1`` and so on. A
-    helper may declare its array dummy arguments with constant lower bounds,
-    as in ``real(8) :: arr(0:)``. The copied helper declares them from one and
-    shifts each element reference, which addresses the same element of the
-    actual argument. Raises an error for a lower bound that is not constant,
-    and where the helper names such an array other than by its elements or to
-    hand it on to another helper.
+    helper may declare ``arr(0:)`` or ``arr(lb:)`` with a read-only dummy
+    argument ``lb``. The copy declares the array from one and shifts each
+    element reference. Such an array may otherwise only be handed on to
+    another helper.
     """
     interface.helper_names = {
         name: _HELPER_PREFIX + str(index) for index, name in enumerate(helpers)
@@ -1891,15 +1921,10 @@ def _name_helpers(
             ):
                 continue
 
-            try:
-                interface.helper_lowers[id(binding)] = tuple(
-                    1 if node is None else helper.scope.evaluate_constant(node)
-                    for node in binding.lower_bound_nodes
-                )
-            except CompilationError as error:
-                raise CompilationError(
-                    "inline helper array lower bounds must be constant"
-                ) from error
+            interface.helper_lowers[id(binding)] = tuple(
+                _read_helper_lower(helper, node)
+                for node in binding.lower_bound_nodes
+            )
 
             for name in walk(helper.execution, F.Name):
                 if (
