@@ -61,8 +61,86 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
     return reported
 
 
+# Only suggest getters that return the field itself.
+CALL = {0: "get_designator", 1: "get_argument_list"}
+ENTITY = {1: "find_entity_bounds"}
+HEADER = {0: "get_header_prefix", 3: "get_header_suffix"}
+GETTERS = {
+    "Call_Stmt": CALL,
+    "Entity_Decl": ENTITY,
+    "Subroutine_Stmt": HEADER,
+    "Function_Stmt": HEADER,
+}
+
+
+def name_of(node: ast.expr | None) -> str:
+    """Read a possibly qualified name such as f2003.Call_Stmt."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def get_fields(argument: ast.arg) -> dict[int, str]:
+    """Recognize the compiler's call and entity parameters typed as Base."""
+    kind = name_of(argument.annotation)
+    if kind == "Base":
+        return {"call": CALL, "entity": ENTITY}.get(argument.arg, {})
+    return GETTERS.get(kind, {})
+
+
+def get_loop_fields(values: ast.expr) -> dict[int, str]:
+    """Recognize a walk of one node kind or a declaration's entities."""
+    if (
+        isinstance(values, ast.Call)
+        and name_of(values.func) == "walk"
+        and len(values.args) == 2
+    ):
+        return GETTERS.get(name_of(values.args[1]), {})
+    if (
+        isinstance(values, ast.Attribute)
+        and values.attr == "entities"
+        and name_of(values.value) == "declaration"
+    ):
+        return ENTITY
+    return {}
+
+
+def find_reads(
+    node: ast.AST, known: dict[str, dict[int, str]], owner: str
+) -> Iterator[Finding]:
+    """Suggest getters only within the scope that identifies the node."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        owner = node.name
+        args = node.args
+        known = {
+            arg.arg: get_fields(arg)
+            for arg in args.posonlyargs + args.args + args.kwonlyargs
+        }
+    elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+        known = known | {node.target.id: get_loop_fields(node.iter)}
+    elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        items = node.value
+        index = node.slice
+        if (
+            isinstance(items, ast.Attribute)
+            and items.attr == "items"
+            and isinstance(items.value, ast.Name)
+            and isinstance(index, ast.Constant)
+            and type(index.value) is int
+        ):
+            name = items.value.id
+            getter = known.get(name, {}).get(index.value)
+            if getter and getter != owner:
+                yield Finding(node.lineno, f"use {getter}({name})")
+    for child in ast.iter_child_nodes(node):
+        yield from find_reads(child, known, owner)
+
+
 def check_source(source: str) -> Iterator[Finding]:
     tree = ast.parse(source)
+    yield from find_reads(tree, {}, "")
     for line in sorted(find_long_lines(source, tree)):
         yield Finding(line, "wrap at 80 columns")
 

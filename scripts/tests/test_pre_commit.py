@@ -113,3 +113,60 @@ def test_only_new_findings_fail_locally_and_in_ci(
     assert result.returncode == 1, result.stdout
     assert f"{MODULE}:3: wrap" in result.stdout
     assert f"{MODULE}:2:" not in result.stdout
+
+
+def test_suggest_getters_for_identifiable_node_fields(repository: Path):
+    result = run_hook(
+        repository,
+        """\
+from fparser.two.Fortran2003 import Call_Stmt, Function_Stmt
+from fparser.two.utils import Base, walk
+
+
+def inspect(call: Base, entity: Base, statement: Function_Stmt):
+    name = call.items[0]
+    bounds = entity.items[1]
+    suffix = statement.items[3]
+    return name, bounds, suffix
+
+
+def visit(tree, declaration):
+    for node in walk(tree, Call_Stmt):
+        print(node.items[0])
+    for entity in declaration.entities:
+        print(entity.items[1])
+""",
+    )
+    assert result.returncode == 1, result.stdout
+    assert f"{MODULE}:6: use get_designator(call)" in result.stdout
+    assert f"{MODULE}:7: use find_entity_bounds(entity)" in result.stdout
+    assert f"{MODULE}:8: use get_header_suffix(statement)" in result.stdout
+    assert f"{MODULE}:14: use get_designator(node)" in result.stdout
+    assert f"{MODULE}:16: use find_entity_bounds(entity)" in result.stdout
+
+
+def test_allow_getters_and_unrelated_reads(repository: Path):
+    result = run_hook(
+        repository,
+        """\
+from fparser.two.utils import Base
+
+
+def get_designator(call: Base):
+    return call.items[0]
+
+
+def find_entity_bounds(entity: Base):
+    return entity.items[1]
+
+
+def inspect(call: Base, entity: Base, node: Base):
+    print(get_designator(call), find_entity_bounds(entity))
+    print(node.items[0], entity.items[2], call.items[1:])
+
+
+def inspect_other(call: object, entity: object):
+    print(call.items[0], entity.items[1])
+""",
+    )
+    assert result.returncode == 0, result.stdout
