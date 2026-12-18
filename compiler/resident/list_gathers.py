@@ -131,6 +131,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    list_prefix_specs,
     parse_fortran,
     parse_fortran_once,
 )
@@ -2036,7 +2037,13 @@ def _check_helper_versionable(callee: Procedure) -> None:
             "versioned"
         )
 
-    binding = get_header_binding(read_heading(callee.node))
+    header = read_heading(callee.node)
+    if "elemental" in list_prefix_specs(header):
+        raise Unchanged(
+            f"{callee.qualified} is ELEMENTAL and cannot take array arguments"
+        )
+
+    binding = get_header_binding(header)
     if binding is not None and binding.name is not None:
         raise Unchanged(
             f"{callee.qualified} has a BIND(C, NAME=...) clause and cannot be "

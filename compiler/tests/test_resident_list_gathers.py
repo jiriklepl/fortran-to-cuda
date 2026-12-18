@@ -995,6 +995,19 @@ WALLS_NESTED_HELPER = dedent("""\
     """)
 
 
+def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS_HELPER.replace("pure real", "pure elemental real"))
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "a helper chooses the list" in rejected["reason"]
+
+
 def test_gathers_lists_read_inside_helper():
     changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
