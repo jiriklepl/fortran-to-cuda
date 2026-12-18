@@ -47,10 +47,10 @@ end module
 CALLING = """program {name}
 use iso_c_binding
 use m
-{uses}implicit none
+implicit none
 real(8), allocatable :: a(:)
 integer(c_int), allocatable, target :: idx(:)
-{declarations}allocate(a(4), idx(4))
+allocate(a(4), idx(4))
 a = 0
 idx = [1, 2, 3, 4]
 !$fort enter
@@ -73,7 +73,7 @@ BETWEEN = {
 
 def build_calling(tmp_path, programs, *, native=True):
     """
-    Build the programs of ``CALLING`` named in ``programs``, each by what
+    Build the programs of ``CALLING`` named in ``programs``, each with what
     stands between its calls, with ``m::step`` and ``m::change`` selected.
 
     Returns the paths of the executables by name.
@@ -84,7 +84,7 @@ def build_calling(tmp_path, programs, *, native=True):
     sources = {}
     for name, between in programs.items():
         source = tmp_path / f"{name}.f90"
-        source.write_text(CALLING.format(name=name, **between))
+        source.write_text(CALLING.format(name=name, between=between))
         sources[name] = source
     prepared = prepare(
         ResidentProject((module, *sources.values()), Selection(("m::*",))),
@@ -129,12 +129,7 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 @pytest.fixture(scope="module")
 def calling(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("calling")
-    programs = {
-        name: {"uses": "", "declarations": "", "between": between}
-        for name, between in BETWEEN.items()
-    }
-    programs["nothing"] = {"uses": "", "declarations": "", "between": ""}
-    return build_calling(tmp_path, programs)
+    return build_calling(tmp_path, {**BETWEEN, "nothing": ""})
 
 
 # The native values: the second call adds 4 to the first element.
@@ -177,10 +172,7 @@ def test_calls_without_write_between_observe_and_check_once(calling):
 # The block keeps the modules of the runtime out of the program's scope, whose
 # calls the preparation would take for host code that may change any array: it
 # would publish them all.
-THROUGH_DEVICE = {
-    "uses": "",
-    "declarations": "",
-    "between": """\
+THROUGH_DEVICE = """\
 block
   use fort_scoped_memory
   use fort_resident_application, only: resident, resident_require
@@ -205,8 +197,7 @@ block
     handles(1), access, device))
   if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
   call resident_require(fort_scope_device_end(resident%context, handles(1)))
-end block""",
-}
+end block"""
 
 
 def test_write_through_device_access_between_calls_is_noticed(tmp_path):
@@ -260,14 +251,19 @@ end program
 """
 
 
-@pytest.mark.parametrize(
-    "between", ["call change()", "jdx = 1"], ids=list(BETWEEN)
-)
+# What changes ``jdx`` between the calls.
+READ_BETWEEN = {
+    "by_entry": "call change()",
+    "by_host": "jdx = 1",
+}
+
+
+@pytest.mark.parametrize("between", list(READ_BETWEEN))
 def test_write_to_read_index_array_between_calls_is_noticed(tmp_path, between):
     device, native = build_and_run(
         tmp_path,
         READING,
-        READ_CALLING.format(between=between),
+        READ_CALLING.format(between=READ_BETWEEN[between]),
         "m::step",
         "m::change",
     )
@@ -276,6 +272,6 @@ def test_write_to_read_index_array_between_calls_is_noticed(tmp_path, between):
     # The first call runs on the device; the second checks again, and its
     # reads race the write of the first iteration: it runs on the host.
     step_launches = len(list_launches(device.trace)) - (
-        1 if between == "call change()" else 0
+        1 if between == "by_entry" else 0
     )
     assert step_launches == 1, "\n".join(device.trace[-40:])
