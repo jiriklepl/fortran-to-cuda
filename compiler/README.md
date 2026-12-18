@@ -894,8 +894,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   stays on the host where such a read stands in other loops than the writes
   or in a helper, and where an array or field that the checks of the nest
   read is a dummy argument or has the TARGET or POINTER attribute: the check
-  does not notice host code that changes it through a pointer, so its answer
-  would be kept across the change. A check of written tuples alone has the
+  does not notice host code outside the selected routines that changes it
+  through a pointer, so its answer would be kept across the change. A check of written tuples alone has the
   same blind spot, and keeps its answer across such a change. A nest that
   only reads the array runs in a launch of its own. In a loop that an OpenMP
   directive calls parallel, the promise covers the reads.
