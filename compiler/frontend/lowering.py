@@ -2724,9 +2724,7 @@ class _Lowerer:
             self.check_writable_storage_disjoint(call)
 
         if callee.result is not None:
-            call.actuals[callee.result] = self.create_function_result(
-                call, callee.result
-            )
+            call.actuals[callee.result] = self.create_function_result(call)
 
         self.save_copy_back_subscripts(call)
 
@@ -3141,9 +3139,9 @@ class _Lowerer:
             raise call.make_mismatch_error(dummy_name)
         return actual
 
-    def create_function_result(self, call: _Call, result: str) -> _Storage:
+    def create_function_result(self, call: _Call) -> _Storage:
         """
-        Create the result variable `result` of a function helper.
+        Create the result variable of a function helper.
 
         It is a new scalar, or a new private array for a result of constant
         bounds.
@@ -3168,7 +3166,9 @@ class _Lowerer:
                 location,
             )
 
-        declaration = call.dummy_declarations[result]
+        # Only a function helper has a result.
+        assert callee.result is not None
+        declaration = call.dummy_declarations[callee.result]
         if declaration.rank and not declaration.bounds:
             raise CompilationError(
                 "numerical helper function results must be scalars or fixed arrays",
