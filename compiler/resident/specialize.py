@@ -652,10 +652,10 @@ def _specialize_procedure(
 
         # The conditions are tested once, at entry: the body must not be able to
         # change them.
-        # A name that the body gives anew to another variable would be folded
-        # as if it were the tested one.
+        # Where the body gives a tested variable's name to another variable,
+        # an IF on that name could be decided as if it tested the variable.
         given = list_given_names(node)
-        hiding = {item.name for item in given if item.base not in tested}
+        hiding = {item.name for item in given if not item.whole}
         if (list_changed_names(node) | hiding) & tested:
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "

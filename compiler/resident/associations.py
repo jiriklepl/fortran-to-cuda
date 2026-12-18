@@ -50,6 +50,9 @@ selector reads, and uses that selector's associate name.
 A construct is written out by whole lines. It stays as it is where another
 statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
+
+What a statement may change, and which names it gives anew, is read here for
+**Specialization** too (``list_changed_names``, ``list_given_names``).
 """
 
 from __future__ import annotations
@@ -637,10 +640,7 @@ def _list_inner_scopes(
             )
             yield _InnerScope(
                 indexed,
-                {
-                    _read_counted_name(index)
-                    for index in walk(node, Forall_Triplet_Spec)
-                },
+                _list_indices(node),
                 [indexed],
             )
         elif kind == "Ac_Implied_Do":
@@ -664,6 +664,16 @@ def _list_loop_variables(construct: Base, routine: Base) -> set[str]:
         if kind_of(outer).endswith("Do_Construct") and opening is not None:
             found |= _collect_changed_names(opening)
     return found
+
+
+def _list_indices(node: Base) -> set[str]:
+    """
+    List the lower-case indices of the DO CONCURRENT and FORALL headers in
+    ``node``: ``m`` and ``k`` for ``forall (m = 1:n, k = 1:n)``.
+    """
+    return {
+        _read_counted_name(index) for index in walk(node, Forall_Triplet_Spec)
+    }
 
 
 def _read_counted_name(control: Base) -> str:
@@ -1041,6 +1051,7 @@ def _collect_changed_names(node: Base) -> set[str]:
             _read_base(item)
             for item in list_children(require_part(node, _OBJECTS[kind]))
         }
+    # The parser reads the items of ``read *, k`` as an output list.
     if kind == "Read_Stmt" and (
         items := find_part(node, "Input_Item_List")
         or find_part(node, "Output_Item_List")
@@ -1066,15 +1077,15 @@ def _list_read_bases(items: Base) -> set[str]:
     Those in an implied DO count too: ``w`` and ``n`` for ``(w(k), k = 1, m),
     n``.
     """
-    lists = [items] + [
+    item_lists = [items] + [
         node
         for node in walk(items)
         if kind_of(node) == "Io_Implied_Do_Object_List"
     ]
     return {
         _read_base(item)
-        for listed in lists
-        for item in list_children(listed)
+        for item_list in item_lists
+        for item in list_children(item_list)
         if kind_of(item) != "Io_Implied_Do"
     }
 
@@ -1112,8 +1123,12 @@ class GivenName(NamedTuple):
     # The name of the variable that an associate name stands for, in lower
     # case: ``a`` for ``p => a(j)``.
     # None for an index of a DO CONCURRENT or a FORALL, and for an associate
-    # name of a constant.
+    # name of an expression that is no variable, such as ``n + 1``.
     base: str | None
+
+    # Whether the associate name stands for the whole of ``base``, which it
+    # names: ``select type (shape)`` or ``associate (mode => mode)``.
+    whole: bool
 
 
 def list_given_names(statement: Base) -> list[GivenName]:
@@ -1124,18 +1139,16 @@ def list_given_names(statement: Base) -> list[GivenName]:
     and ``p`` standing for ``a`` for ``associate (p => a(j))`` or ``select
     type (p => a(j))``.
     """
-    given = [
-        GivenName(_read_counted_name(index), None)
-        for index in walk(statement, Forall_Triplet_Spec)
-    ]
+    given = [GivenName(name, None, False) for name in _list_indices(statement)]
     if kind_of(statement) in _OPENINGS.values():
-        given += [
-            GivenName(
-                str(name).lower(),
-                _read_base(selector) if walk(selector, Name) else None,
+        for name, selector in _pair_associations(statement):
+            base = (
+                _read_base(selector)
+                if kind_of(selector) in {"Name", "Part_Ref", "Data_Ref"}
+                else None
             )
-            for name, selector in _pair_associations(statement)
-        ]
+            name = str(name).lower()
+            given.append(GivenName(name, base, str(selector).lower() == name))
     return given
 
 

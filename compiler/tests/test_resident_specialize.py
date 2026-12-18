@@ -573,6 +573,10 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             associate (mode => n)
                     u(mode) = 0
                   end associate"""),
+        dedent("""\
+            associate (mode => mode + 1)
+                    u(mode) = 0
+                  end associate"""),
     ],
 )
 def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
