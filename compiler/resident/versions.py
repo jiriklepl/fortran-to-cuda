@@ -1,25 +1,19 @@
 """
-What keeps a **Routine** from getting a **Version** of either kind: a
-**Pruned copy** (see ``helpers``), or a version that takes an element's index
-(see ``element_versions``).
+What the two kinds of **Version** share: a **Pruned copy** (see ``helpers``),
+and a version that takes an element's index (see ``element_versions``).
 
-A version is a copy of the routine's text under a name of its own, which a
-call names in place of the routine's.
-It computes what the routine computes only where the copy is a routine of its
-own that shares nothing with the original:
+A version is a copy of a **Routine**'s text under a name of its own, which a
+call names in place of the routine's (see ``rename_in_copy``).
+It computes what the routine computes only where:
 
 - the routine has no ENTRY statement, which the copy would define a second
   time;
 - it keeps no values between calls, which the original and the copy would
   keep apart;
 - a function whose result goes by the function's name names itself as no
-  keyword: the copy names itself wherever the function does (see
-  ``rename_in_copy``).
-
-And the call calls the routine only where its name means the routine there,
-as the resolver finds it (see ``resolver.Resolver.find_meaning``): the
-routine that holds the call, and those around it, give the name no meaning of
-their own, nor bring another routine of the name by a USE statement.
+  keyword;
+- the name of the call means the routine where the call stands (see
+  ``find_reason_in_caller``).
 """
 
 from __future__ import annotations
@@ -43,6 +37,7 @@ from compiler.resident.editing import Code, rename_in_lines
 from compiler.resident.names import Unchanged
 from compiler.resident.procedures import (
     Procedure,
+    has_entry_statement,
     read_declarations,
     read_heading,
     read_routine_name,
@@ -61,11 +56,8 @@ def find_reason_against_copy(routine: Procedure) -> str | None:
     Returns None where the routine has no ENTRY statement and keeps no values
     between calls.
     """
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(routine.node)):
+    if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-
-    # A version has variables of its own: what the routine keeps between
-    # calls, the two would keep apart.
     if _keeps_values(routine.node):
         return f"{routine.qualified} keeps values between calls"
     return None
@@ -134,8 +126,8 @@ def find_reason_in_caller(
     The name must mean ``callee`` where the call stands, as ``resolver`` finds
     it, and be no generic name, whose routines the arguments of the call
     choose among.
-    The resolver does not read statement functions: the parser reads one as
-    an assignment to an element.
+    A statement function of the name, which the resolver does not read, gives
+    it a meaning of its own too.
     Returns None where the call calls ``callee``.
     """
     reason = f"{caller.qualified} gives {name} a meaning of its own"
@@ -154,22 +146,38 @@ def find_reason_in_caller(
             if not callee.hosts
             else f"{caller.qualified} does not see {callee.qualified}"
         )
+
     if not isinstance(found, Declared):
         return (
             f"the sources do not show what {name} means in {caller.qualified}"
         )
-    if not _means(found, callee):
-        return reason
+
     if resolver.is_generic(found):
         return (
             f"{found.name} is a generic name of "
-            f"{callee.qualified.rpartition('::')[0]}, which may mean another "
+            f"{_read_declaring_scope(caller, found)}, which may mean another "
             "routine"
         )
-    return None
+
+    return None if _is_meant(found, callee) else reason
 
 
-def _means(found: Declared, routine: Procedure) -> bool:
+def _read_declaring_scope(caller: Procedure, found: Declared) -> str:
+    """
+    Read the name of the scope that declares a name that the resolver found
+    from ``caller``: its module, ``walls``, or a scope of ``caller``,
+    ``walls::sample``.
+    """
+    if found.node is None:
+        return str(found.module)
+
+    depth = next(
+        depth for depth, node in enumerate(caller.chain) if node is found.node
+    )
+    return caller.qualified.rsplit("::", depth)[0]
+
+
+def _is_meant(found: Declared, routine: Procedure) -> bool:
     """
     Tell whether a name that the resolver found declared means ``routine``:
     the scope that declares it is the one that ``routine`` is written in.

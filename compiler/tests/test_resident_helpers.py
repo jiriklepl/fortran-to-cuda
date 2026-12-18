@@ -2257,3 +2257,31 @@ def test_call_of_generic_name_in_another_source_stays(tmp_path):
         assert _run_with_main(
             tmp_path / directory, list(built.values()), SCALED_MAIN
         ) == ["-1.0", "-2.0", "-3.0"]
+
+
+# A module whose generic name `scaled` takes an INTEGER.
+GENERIC_SCALED = """\
+module third
+implicit none
+interface scaled
+  module procedure scaled_whole
+end interface
+contains
+real(8) function scaled_whole(k)
+  integer, intent(in) :: k
+  scaled_whole = -k
+end function
+end module
+"""
+
+
+def test_record_names_generic_that_caller_brings():
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n", PLAIN_SCALED, "  use third\n"
+    )
+    _prepared, records = prepare_helpers(
+        text, ["example::step"], others=[GENERIC_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "scaled is a generic name of third, which may mean another routine"
+    ]
