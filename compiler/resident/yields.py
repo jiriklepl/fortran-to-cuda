@@ -14,6 +14,9 @@ terms that do not depend on where the sources are, on their line numbers or
 on the module a procedure stands in. Every preparation writes it down;
 ``compare`` tells what one has worse or better than another, such as the one
 made before the sources or the compiler changed.
+
+Two preparations can match in every count and still cover other **Nests**:
+``compare_entries`` tells which **Entries** one has that the other does not.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 
 class Yield(TypedDict):
@@ -274,3 +277,69 @@ def compare(
         )
 
     return worse, better
+
+
+class EntryKey(NamedTuple):
+    """
+    An **Entry** of a preparation, as another preparation of the same sources
+    would have it.
+    """
+
+    # The **Routine key** of the **Selected routine** that the **Entry nests**
+    # stand in, as ``module::name``, such as ``flow::outer::scale``.
+    routine: str
+
+    # The first and the last line of each of the **Entry nests**.
+    spans: tuple[tuple[int, int], ...]
+
+    def format(self) -> str:
+        """Write the key as ``flow::step, lines 10-20, 22-30``."""
+        lines = ", ".join(f"{first}-{last}" for first, last in self.spans)
+        return f"{self.routine}, lines {lines}"
+
+
+class EntryChanges(NamedTuple):
+    """
+    The **Entries** of one preparation that another has not, each as often
+    as it has more of them, sorted.
+    """
+
+    added: list[EntryKey]
+    removed: list[EntryKey]
+
+
+def count_entry_keys(
+    packages: Iterable[Mapping[str, Any]],
+) -> Counter[EntryKey]:
+    """
+    Count the **Entries** of the packages of a preparation by their keys.
+
+    Paths and generated names are not part of a key, so the preparations of
+    one application in two directories have the same keys.
+    """
+    return Counter(
+        EntryKey(
+            item["region"]["procedure"],
+            tuple(
+                (first, last)
+                for first, last in item["region"]["source_loop_spans"]
+            ),
+        )
+        for package in packages
+        for item in package["entries"]
+    )
+
+
+def compare_entries(
+    before: Iterable[Mapping[str, Any]], found: Iterable[Mapping[str, Any]]
+) -> EntryChanges:
+    """
+    Compare the **Entries** of the packages ``found`` with those ``before``.
+
+    An **Entry** that ``found`` has twice and ``before`` once is added once.
+    """
+    now, earlier = count_entry_keys(found), count_entry_keys(before)
+    return EntryChanges(
+        added=sorted((now - earlier).elements()),
+        removed=sorted((earlier - now).elements()),
+    )
