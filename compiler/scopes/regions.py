@@ -1064,6 +1064,35 @@ def _admit(
                 )
 
 
+def _read_list(binding: Binding) -> Binding:
+    """
+    Return the **List** that a binding is or whose **Element field** it is,
+    such as ``points(p)%ip`` for ``points(p)%ip%coef``.
+
+    Returns the binding itself where it is neither.
+    """
+    return getattr(binding, "component_object", binding)
+
+
+def _chooses_list(binding: Binding, reference: Base) -> bool:
+    """
+    Tell whether a reference names a **List** by subscripts other than integer
+    literals, such as ``points(p)%ip(k)%coef``.
+
+    An entry binds a list once, as the caller names it.
+    A **Helper** that names it by its own variables, such as the index that a
+    **Version** takes, uses another list at every call.
+    """
+    if "list" not in _read_list(binding).attributes:
+        return False
+
+    table = reference.items[0]
+    return kind_of(table) != "Part_Ref" or any(
+        kind_of(subscript) != "Int_Literal_Constant"
+        for subscript in list_children(table.items[1])
+    )
+
+
 def _collect_used(
     analysis: SourceEffects,
     routine: Routine,
@@ -1093,6 +1122,12 @@ def _collect_used(
                 # A helper's dummy arguments and its own variables stay the
                 # helper's: the entry is not given them.
                 continue
+
+            if owner is not routine and _chooses_list(binding, reference):
+                raise CompilationError(
+                    "a helper chooses the list it uses: "
+                    + _read_list(binding).name
+                )
 
             if is_element_count(binding, reference):
                 # SIZE of an array of derived type is read from one of its
