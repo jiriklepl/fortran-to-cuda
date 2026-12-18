@@ -16,7 +16,7 @@ from compiler.tests.test_resident_index_reads import (
 )
 
 # Only the first two iterations add, through index values of which there are
-# two: the example of the issue.
+# two: the last two would read past the index array.
 FIRST_TWO = """module m
 implicit none
 contains
@@ -230,7 +230,7 @@ def test_tuple_reached_on_several_ways_is_checked_once_per_iteration(
 
 
 # Each point adds to its cell from the cell on its left, in the first two
-# iterations of four: the example of the issue for a tuple only read.
+# iterations of four, of which the last two would read past the points.
 FIRST_TWO_READ = """module m
 implicit none
 type point

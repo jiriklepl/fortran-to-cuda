@@ -140,7 +140,7 @@ def test_internal_failures_are_not_proof_failures(tmp_path, monkeypatch):
         build_execution_plan(function)
 
 
-# The nest of #65: independent only where `n` keeps the copies apart.
+# A copy under an IF, independent only where `n` keeps the copies apart.
 _GUARDED_HALO_COPY = """\
 {before}
 if ({guard}) then
