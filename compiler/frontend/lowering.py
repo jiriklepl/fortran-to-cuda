@@ -1080,7 +1080,7 @@ class _Lowerer:
 
     def check_subroutine_suffix(self, statement: Base) -> None:
         """
-        Reject a subroutine's suffix, such as `bind(c)` in
+        Reject a subroutine's BIND clause, its only suffix: `bind(c)` in
         `subroutine scale(x) bind(c)`.
         """
         if get_header_binding(statement) is not None:

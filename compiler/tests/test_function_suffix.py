@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import pytest
 from fparser.two.Fortran2003 import (
+    Derived_Type_Stmt,
     Function_Stmt,
     Function_Subprogram,
     Module,
@@ -16,11 +17,13 @@ from compiler.frontend import discover_file, lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
     HeaderBinding,
+    get_extended_type,
     get_header_binding,
     get_module_name,
     get_result_name,
     get_routine_name,
     kind_of,
+    list_prefix_specs,
     parse_fortran,
     require_part,
 )
@@ -108,15 +111,15 @@ class BindingCase(NamedTuple):
     name_kind: str | None = None
 
     # Routine keyword: "function" or "subroutine".
-    kind: str = "function"
+    keyword: str = "function"
 
 
 BINDING_CASES = (
     BindingCase("", False),
     BindingCase("result(r)", False),
-    BindingCase("", False, kind="subroutine"),
+    BindingCase("", False, keyword="subroutine"),
     BindingCase("bind(c)", True),
-    BindingCase("bind(c)", True, kind="subroutine"),
+    BindingCase("bind(c)", True, keyword="subroutine"),
     BindingCase("bind(c, name='x')", True, "'x'", "Char_Literal_Constant"),
     BindingCase('BIND(C,NAME="x")', True, '"x"', "Char_Literal_Constant"),
     BindingCase("bind(c, name=label)", True, "label", "Name"),
@@ -131,7 +134,7 @@ BINDING_CASES = (
         True,
         "'x'",
         "Char_Literal_Constant",
-        kind="subroutine",
+        keyword="subroutine",
     ),
 )
 
@@ -139,13 +142,15 @@ BINDING_CASES = (
 @pytest.mark.parametrize(
     "case",
     BINDING_CASES,
-    ids=[f"{case.kind} {case.suffix or 'no suffix'}" for case in BINDING_CASES],
+    ids=[
+        f"{case.keyword} {case.suffix or 'no suffix'}" for case in BINDING_CASES
+    ],
 )
 def test_header_gives_binding(case: BindingCase) -> None:
     tree = parse_fortran(
         dedent(f"""\
-            {case.kind} f(i) {case.suffix}
-            end {case.kind}
+            {case.keyword} f(i) {case.suffix}
+            end {case.keyword}
             """)
     )
     (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
@@ -454,3 +459,44 @@ def test_pruned_copy_assigns_to_own_result(
         end function
         """)
     assert pruned_copy in text
+
+
+@pytest.mark.parametrize(
+    ("prefix", "specs"),
+    [
+        ("", set()),
+        ("pure", {"pure"}),
+        ("PURE Elemental", {"pure", "elemental"}),
+        ("recursive integer", {"recursive", "integer"}),
+    ],
+)
+def test_header_lists_prefix_specs(prefix: str, specs: set[str]) -> None:
+    tree = parse_fortran(f"{prefix} function f(i)\nend function\n")
+    (statement,) = walk(tree, Function_Stmt)
+    assert list_prefix_specs(statement) == specs
+
+
+@pytest.mark.parametrize(
+    ("attributes", "extended"),
+    [
+        ("", None),
+        (", public", None),
+        (", public, EXTENDS ( Base )", "base"),
+        (", extends(base), abstract", "base"),
+    ],
+)
+def test_type_statement_gives_extended_type(
+    attributes: str, extended: str | None
+) -> None:
+    tree = parse_fortran(
+        dedent(f"""\
+            module shapes
+            type :: base
+            end type
+            type{attributes} :: point
+            end type
+            end module
+            """)
+    )
+    statement = walk(tree, Derived_Type_Stmt)[-1]
+    assert get_extended_type(statement) == extended

@@ -20,11 +20,11 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
-    get_header_prefix,
     get_item_span,
     get_routine_name,
     kind_of,
     list_children,
+    list_prefix_specs,
     parse_fortran,
     walk_ancestors,
 )
@@ -150,10 +150,11 @@ def keep_automatic_arrays(
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
         heading = read_heading(scope.node)
-        if kind_of(heading) == "Program_Stmt" or any(
-            str(item).lower() in {"recursive", "pure", "elemental"}
-            for item in list_children(get_header_prefix(heading))
-        ):
+        if kind_of(heading) == "Program_Stmt" or list_prefix_specs(heading) & {
+            "recursive",
+            "pure",
+            "elemental",
+        }:
             continue
 
         # The dummy arguments and the result of a function are the caller's:

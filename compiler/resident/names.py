@@ -34,10 +34,10 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     find_part,
     get_array_specs,
+    get_extended_type,
     get_module_name,
     get_reference_name,
     kind_of,
-    list_attributes,
     list_children,
     list_declared_names,
     list_equivalence_objects,
@@ -424,14 +424,10 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
             continue
 
         statement = require_part(definition, "Derived_Type_Stmt")
-        extended = re.search(
-            r"(?i)\bextends\s*\(\s*(\w+)\s*\)",
-            ", ".join(list_attributes(statement)),
-        )
         (name,) = list_declared_names(statement)
         found[name] = DerivedType(
             read_declarations(definition),
-            extended[1].lower() if extended else None,
+            get_extended_type(statement),
             any(
                 kind_of(item) == "Private_Components_Stmt"
                 for item in list_children(definition)

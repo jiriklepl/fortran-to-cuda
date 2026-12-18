@@ -121,7 +121,6 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_assignment_target,
     get_header_binding,
-    get_header_prefix,
     get_literal_kind,
     get_reference_name,
     get_result_name,
@@ -129,6 +128,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    list_prefix_specs,
     parse_fortran_once,
     walk_ancestors,
 )
@@ -769,9 +769,8 @@ def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
     other statement of the specification part names it.
     """
     header = read_heading(callee.node)
-    if kind_of(header) != "Function_Stmt" or any(
-        str(item).lower() == "elemental"
-        for item in list_children(get_header_prefix(header))
+    if kind_of(header) != "Function_Stmt" or "elemental" in list_prefix_specs(
+        header
     ):
         return False
 

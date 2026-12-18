@@ -729,6 +729,23 @@ def list_type_parameters(statement: Base) -> list[str]:
     return [str(item).lower() for item in list_children(statement.items[2])]
 
 
+def get_extended_type(statement: Base) -> str | None:
+    """
+    Read the lower-case name of the type that a ``Derived_Type_Stmt`` extends.
+
+    ``base`` for ``type, extends(base) :: point``; None where it extends none.
+    """
+    return next(
+        (
+            str(item.items[1]).lower()
+            for item in list_children(statement.items[0])
+            if kind_of(item) == "Type_Attr_Spec"
+            and str(item.items[0]).upper() == "EXTENDS"
+        ),
+        None,
+    )
+
+
 def list_declared_names(statement: Base) -> list[str]:
     """
     List the lower-case names that a declaration declares.
@@ -1181,6 +1198,18 @@ def get_header_prefix(header: Base) -> Base | None:
     return header.items[0]
 
 
+def list_prefix_specs(header: Base) -> set[str]:
+    """
+    List the prefix specs of a routine's header, in lower case.
+
+    ``{"pure", "elemental"}`` of ``pure elemental function f(x)``; the empty
+    set without a prefix.
+    """
+    return {
+        str(item).lower() for item in list_children(get_header_prefix(header))
+    }
+
+
 def is_declared_pure(routine: Base) -> bool:
     """
     Tell whether a routine's header says that it is PURE.
@@ -1195,10 +1224,7 @@ def is_declared_pure(routine: Base) -> bool:
     if header is None:
         return False
 
-    prefixes = {
-        str(prefix).lower()
-        for prefix in list_children(get_header_prefix(header))
-    }
+    prefixes = list_prefix_specs(header)
     return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})
 
 
