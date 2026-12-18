@@ -46,9 +46,13 @@ from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
+    list_dummy_argument_names,
+    read_header_prefix,
     read_intrinsic_type_spec,
+    read_module_name,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -316,7 +320,7 @@ def _list_interface_names(node: Base) -> list[str]:
         for item in list_children(node)
     )
     return [
-        str(header.items[1]).lower() for header in headers if header is not None
+        get_routine_name(header) for header in headers if header is not None
     ]
 
 
@@ -538,7 +542,10 @@ class SourceEffects:
                 elif kind_of(node) == "Subroutine_Subprogram":
                     external_nodes.append((filename, node))
                 elif kind_of(node) == "Function_Subprogram":
-                    name = f"{_EXTERNAL}::{str(require_part(node, 'Function_Stmt').items[1]).lower()}"
+                    name = (
+                        f"{_EXTERNAL}::"
+                        f"{get_routine_name(require_part(node, 'Function_Stmt'))}"
+                    )
                     if name in self.functions:
                         raise CompilationError(
                             "duplicate external source procedure " + name
@@ -551,7 +558,7 @@ class SourceEffects:
                 if kind_of(node) != "Module":
                     continue
 
-                module = str(require_part(node, "Module_Stmt").items[1]).lower()
+                module = read_module_name(node)
                 if module in self.modules:
                     raise CompilationError(f"duplicate source module {module}")
 
@@ -592,7 +599,7 @@ class SourceEffects:
         stmt = require_part(
             node, "Function_Stmt" if function else "Subroutine_Stmt"
         )
-        name = str(stmt.items[1]).lower()
+        name = get_routine_name(stmt)
         qualified = getattr(parent, "qualified", parent.module) + "::" + name
         if qualified in self.routines or qualified in self.functions:
             raise CompilationError("duplicate source procedure " + qualified)
@@ -605,9 +612,7 @@ class SourceEffects:
         )
         child.qualified = qualified
         parent.procedures[name] = qualified
-        arguments = tuple(
-            str(argument).lower() for argument in list_children(stmt.items[2])
-        )
+        arguments = tuple(list_dummy_argument_names(stmt))
         issues = parent.issues + self._read_specification(
             child, arguments, qualified
         )
@@ -646,7 +651,7 @@ class SourceEffects:
         prefix_type = next(
             (
                 item
-                for item in list_children(stmt.items[0])
+                for item in list_children(read_header_prefix(stmt))
                 if kind_of(item) == "Intrinsic_Type_Spec"
             ),
             None,

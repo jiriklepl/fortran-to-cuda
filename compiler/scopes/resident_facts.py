@@ -19,6 +19,7 @@ from compiler.frontend.syntax import (
     list_attributes,
     list_children,
     list_declared_names,
+    require_part,
 )
 
 
@@ -217,11 +218,11 @@ def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
             if kind_of(definition) != "Derived_Type_Def":
                 continue
 
-            header = definition.content[0]
-            owner = str(header.items[1]).lower()
+            header = require_part(definition, "Derived_Type_Stmt")
+            (owner,) = list_declared_names(header)
             extended = re.search(
                 r"\bextends\s*\(\s*(\w+)\s*\)",
-                str(header.items[0] or "").lower(),
+                ", ".join(list_attributes(header)).lower(),
             )
             if extended:
                 parents.setdefault(owner, set()).add(extended[1])

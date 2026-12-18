@@ -432,7 +432,7 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
                 continue
 
             scope = Procedure(
-                prefix + "::" + str(statement.items[1]).lower(), node, hosts
+                prefix + "::" + get_routine_name(statement), node, hosts
             )
             yield scope
             yield from list_internal(scope)

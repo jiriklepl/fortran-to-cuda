@@ -8,8 +8,6 @@ never to less than the call reaches.
 
 from __future__ import annotations
 
-import re
-
 from fparser.two.Fortran2003 import (
     Call_Stmt,
     Function_Reference,
@@ -456,6 +454,7 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         for item in list_children(routine.scope.node)
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
-    return not re.search(
-        r"(?i)\b(pure|elemental)\b", str(read_header_prefix(heading) or "")
+    return not any(
+        str(item).lower() in {"pure", "elemental"}
+        for item in list_children(read_header_prefix(heading))
     )

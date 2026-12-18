@@ -587,9 +587,14 @@ def read_keyword_argument(argument: Base) -> KeywordArgument | None:
     return KeywordArgument(keyword.lower(), argument.items[1])
 
 
-def read_module_name(module: Base) -> str:
-    """Read the lower-case name of a module: ``flow`` for ``module flow``."""
-    return str(require_part(module, "Module_Stmt").items[1]).lower()
+def read_module_name(module: Base, *, lower: bool = True) -> str:
+    """
+    Read the name of a module: ``flow`` for ``module Flow``.
+
+    Pass ``lower=False`` to keep the case as written.
+    """
+    name = str(require_part(module, "Module_Stmt").items[1])
+    return name.lower() if lower else name
 
 
 def read_access_spec(statement: Base) -> str:
@@ -628,6 +633,15 @@ def list_attributes(statement: Base) -> list[str]:
         else statement.items[1]
     )
     return [str(item) for item in list_children(attributes)]
+
+
+def list_type_parameters(statement: Base) -> list[str]:
+    """
+    List the lower-case type parameter names of a ``Derived_Type_Stmt``.
+
+    ``["k", "n"]`` for ``type :: matrix(k, n)``; ``[]`` without parameters.
+    """
+    return [str(item).lower() for item in list_children(statement.items[2])]
 
 
 def list_declared_names(statement: Base) -> list[str]:
@@ -875,14 +889,15 @@ def read_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
-def get_routine_name(statement: Base) -> str:
+def get_routine_name(statement: Base, *, lower: bool = True) -> str:
     """
-    Get a routine's lower-case name from its ``Subroutine_Stmt`` or
-    ``Function_Stmt``.
+    Get a routine's name from its ``Subroutine_Stmt`` or ``Function_Stmt``.
 
-    For ``subroutine Scale(arr, val)``: ``scale``.
+    For ``subroutine Scale(arr, val)``: ``scale``, or ``Scale`` with
+    ``lower=False``.
     """
-    return str(statement.items[1]).lower()
+    name = str(statement.items[1])
+    return name.lower() if lower else name
 
 
 def get_header_suffix(statement: Base) -> Base | None:

@@ -116,9 +116,12 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_header_binding,
     get_result_name,
+    get_routine_name,
     has_result_clause,
     kind_of,
     list_children,
+    list_dummy_argument_names,
+    list_entity_names,
     parse_alone,
     parse_fortran,
     parse_fortran_once,
@@ -255,15 +258,7 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
     ``{"b"}``. The names are in lower case.
     """
     heading = read_heading(scope.node)
-
-    # The procedure's name: the names of its dummies are of its class.
-    own_name: Base = heading.items[1]
-
-    dummies = (
-        [str(name).lower() for name in walk(heading.items[2], type(own_name))]
-        if len(heading.items) > 2 and heading.items[2] is not None
-        else []
-    )
+    dummies = list_dummy_argument_names(heading)
     optional = {
         read_entity_name(entity)
         for declaration in list_type_declarations(scope.node)
@@ -271,12 +266,12 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
         for entity in declaration.entities
     }
     optional |= {
-        str(name).lower()
+        name
         for statement in list_children(
             find_part(scope.node, "Specification_Part")
         )
         if kind_of(statement) == "Optional_Stmt"
-        for name in walk(statement, type(own_name))
+        for name in list_entity_names(statement)
     }
     return dummies, optional & set(dummies)
 
@@ -319,7 +314,7 @@ def _copy(
     _first, last = read_line_span(scope.node)
     heading = read_heading(scope.node)
     head_first, head_last = read_line_span(heading)
-    original = str(heading.items[1])
+    original = get_routine_name(heading)
 
     # The header without its comments, which may hold any text.
     text = "".join(

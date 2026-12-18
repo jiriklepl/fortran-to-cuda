@@ -109,6 +109,7 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     read_assignment_target,
     read_assignment_value,
+    read_header_prefix,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -316,7 +317,7 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
     """
     statement = find_part(scope, "Function_Stmt")
     if statement is not None:
-        prefix = statement.items[0]
+        prefix = read_header_prefix(statement)
         typed = next(
             (
                 item

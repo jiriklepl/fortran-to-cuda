@@ -127,6 +127,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran_once,
     read_assignment_target,
+    read_header_prefix,
     read_literal_kind,
     read_reference_name,
     walk_ancestors,
@@ -768,8 +769,9 @@ def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
     other statement of the specification part names it.
     """
     header = read_heading(callee.node)
-    if kind_of(header) != "Function_Stmt" or re.search(
-        r"(?i)\belemental\b", str(header)
+    if kind_of(header) != "Function_Stmt" or any(
+        str(item).lower() == "elemental"
+        for item in list_children(read_header_prefix(header))
     ):
         return False
 

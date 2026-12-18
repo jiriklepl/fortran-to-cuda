@@ -36,11 +36,14 @@ from compiler.frontend.syntax import (
     get_first_line,
     get_header_binding,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
+    list_dummy_argument_names,
+    read_header_prefix,
     read_keyword,
+    read_module_name,
     read_reference_name,
-    require_part,
     run_parser,
     walk_ancestors,
 )
@@ -902,7 +905,7 @@ class _Lowerer:
         for module in (
             node for node in list_children(tree) if kind_of(node) == "Module"
         ):
-            module_name = str(require_part(module, "Module_Stmt").items[1])
+            module_name = read_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part")
             )
@@ -927,7 +930,7 @@ class _Lowerer:
         annotated: bool = False,
     ) -> None:
         statement = _read_heading(node)
-        name = str(statement.items[1]).lower()
+        name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
             raise self.make_error(f"duplicate procedure {name}", statement)
@@ -983,16 +986,12 @@ class _Lowerer:
         declarations of `x` and `twice`, and one statement.
         """
         statement = _read_heading(node)
-        _, name, argument_list, _ = statement.items
+        name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
         prefix = self.read_prefix(statement)
 
-        arguments = (
-            tuple(str(value).lower() for value in argument_list.items)
-            if argument_list is not None
-            else ()
-        )
+        arguments = tuple(list_dummy_argument_names(statement))
         if len(set(arguments)) != len(arguments):
             raise self.make_error("duplicate dummy argument names", statement)
 
@@ -1049,7 +1048,7 @@ class _Lowerer:
             )
 
         return _Routine(
-            str(name),
+            name,
             module,
             arguments,
             tuple(declarations),
@@ -1109,7 +1108,7 @@ class _Lowerer:
         spec of a function's result.
         Anything else is rejected.
         """
-        prefix = statement.items[0]
+        prefix = read_header_prefix(statement)
         result_type = next(
             (
                 value
@@ -4916,7 +4915,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
         candidates.append(
             ProcedureCandidate(
                 module,
-                str(statement.items[1]),
+                get_routine_name(statement, lower=False),
                 index.read_file_line(statement),
                 key in index.annotated,
                 reason is None,

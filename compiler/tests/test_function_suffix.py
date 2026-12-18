@@ -7,6 +7,7 @@ import pytest
 from fparser.two.Fortran2003 import (
     Function_Stmt,
     Function_Subprogram,
+    Module,
     Subroutine_Stmt,
 )
 from fparser.two.utils import walk
@@ -17,8 +18,10 @@ from compiler.frontend.syntax import (
     HeaderBinding,
     get_header_binding,
     get_result_name,
+    get_routine_name,
     kind_of,
     parse_fortran,
+    read_module_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -180,6 +183,25 @@ def test_header_gives_binding(case: BindingCase) -> None:
         assert binding.name is not None
         assert str(binding.name) == case.name_text
         assert kind_of(binding.name) == case.name_kind
+
+
+def test_name_getters_keep_written_case_when_asked() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            module FlowStep
+            contains
+            subroutine ScaleGrid(x)
+                real(8), intent(inout) :: x(:)
+            end subroutine
+            end module
+            """)
+    )
+    (module,) = walk(tree, Module)
+    (statement,) = walk(tree, Subroutine_Stmt)
+    assert read_module_name(module) == "flowstep"
+    assert read_module_name(module, lower=False) == "FlowStep"
+    assert get_routine_name(statement) == "scalegrid"
+    assert get_routine_name(statement, lower=False) == "ScaleGrid"
 
 
 def write_called_function(tmp_path: Path, suffix: FunctionSuffix) -> Path:

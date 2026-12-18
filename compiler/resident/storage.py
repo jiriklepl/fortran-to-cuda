@@ -20,6 +20,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_routine_name,
     kind_of,
     list_children,
     parse_fortran,
@@ -149,9 +150,9 @@ def keep_automatic_arrays(
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
         heading = read_heading(scope.node)
-        if kind_of(heading) == "Program_Stmt" or re.search(
-            r"(?i)\b(recursive|pure|elemental)\b",
-            str(read_header_prefix(heading) or ""),
+        if kind_of(heading) == "Program_Stmt" or any(
+            str(item).lower() in {"recursive", "pure", "elemental"}
+            for item in list_children(read_header_prefix(heading))
         ):
             continue
 
@@ -597,9 +598,9 @@ def _describes_external(body: Base) -> bool:
         ),
         None,
     )
-    return host is None or str(
-        heading.items[1]
-    ).lower() not in list_dummy_names(host)
+    return host is None or get_routine_name(heading) not in list_dummy_names(
+        host
+    )
 
 
 def make_arrays_addressable(text: str, *, own: bool = True) -> str:

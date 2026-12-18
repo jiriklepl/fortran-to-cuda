@@ -952,7 +952,10 @@ def _returns_derived(function: Base) -> bool:
     declaration of its result says.
     """
     header = read_heading(function)
-    if _DERIVED_TYPE_SPEC.search(str(read_header_prefix(header) or "")):
+    if any(
+        kind_of(item) == "Declaration_Type_Spec"
+        for item in list_children(read_header_prefix(header))
+    ):
         return True
 
     declaration = read_declarations(function).get(get_result_name(header))

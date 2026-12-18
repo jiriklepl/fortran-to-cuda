@@ -34,7 +34,9 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_attributes,
     list_children,
+    list_declared_names,
     read_array_specs,
     read_module_name,
     read_reference_name,
@@ -372,9 +374,11 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
 
         statement = require_part(definition, "Derived_Type_Stmt")
         extended = re.search(
-            r"(?i)\bextends\s*\(\s*(\w+)\s*\)", str(statement.items[0] or "")
+            r"(?i)\bextends\s*\(\s*(\w+)\s*\)",
+            ", ".join(list_attributes(statement)),
         )
-        found[str(statement.items[1]).lower()] = DerivedType(
+        (name,) = list_declared_names(statement)
+        found[name] = DerivedType(
             read_declarations(definition),
             extended[1].lower() if extended else None,
             any(
