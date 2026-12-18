@@ -1156,6 +1156,7 @@ class Rewriter:
                 )
 
         if captured_array:
+            # A captured array is one of a binding.
             assert binding is not None
             name = interface.capture_names[binding.root]
             indices = list_children(value.items[1])
