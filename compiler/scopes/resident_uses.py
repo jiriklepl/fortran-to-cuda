@@ -1519,8 +1519,8 @@ class _OptionalArrayKeys(TypedDict, total=False):
     """
     The keys of an ``ArrayItem`` that some arrays have and others do not.
 
-    ``list_touched_arrays`` spreads them in between the keys every array has,
-    where the written records have them.
+    ``list_touched_arrays`` spreads them between the keys every array has, so
+    that each keeps its place in the written records.
     """
 
     section: bool
