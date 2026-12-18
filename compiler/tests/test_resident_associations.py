@@ -1990,6 +1990,43 @@ end module
     ]
 
 
+# ``rd`` reads a group of its own, which holds its own ``k`` and hides the
+# group of ``step``.
+def test_construct_whose_internal_routine_reads_own_namelist_is_written_out(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, k
+    namelist /grp/ k
+    k = 1
+    do i = 1, 2
+      associate (p => a(k))
+        call rd()
+        b(i) = p
+      end associate
+    end do
+  contains
+    subroutine rd()
+      integer :: k
+      character(len=20) :: buf
+      namelist /grp/ k
+      buf = '&grp k=3 /'
+      read (buf, nml=grp)
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert "        b(i) = a(k)\n" in written
+    assert records == [{"procedure": "m::step", "line": 10, "names": ["p"]}]
+    assert build_and_run(module, STEPPING, tmp_path) == "  10  10\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  10  10\n"
+
+
 # The group of a host holds the host's ``k``, which the internal routine reads.
 def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
     tmp_path: Path,

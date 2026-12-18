@@ -1203,10 +1203,16 @@ class Names:
 
         A namelist group of the routine that they name brings the group's
         objects: ``read (buf, nml=grp)`` changes them.
+        A name that an internal routine gives a meaning of its own, such as a
+        group of its own, is none of these (see ``resolver.ScopeNames``).
         """
         found: set[str] = set()
         for inner in list_written_in(self.node):
-            own = {*read_declarations(inner), *collect_escaping_names(inner)}
+            own = {
+                *read_declarations(inner),
+                *collect_escaping_names(inner),
+                *self.resolver.find_scope_names(inner).named,
+            }
             found |= set(list_names_in(inner)) - own
 
         groups = self.resolver.find_scope_names(self.node).namelists
