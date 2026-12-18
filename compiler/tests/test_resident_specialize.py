@@ -142,14 +142,19 @@ end module
 """
 
 
-def fold_step(source):
-    """Write the body of `config::step` that `specialize` folds for mode 1."""
-    text = specialize(
+def specialize_step(source, condition="mode == 1"):
+    """Specialize `config::step` of `source` for `condition`."""
+    return specialize(
         source,
         ["config::step"],
-        ("mode == 1",),
+        (condition,),
         collect_integer_constants([source]),
     )
+
+
+def fold_step(source):
+    """Write the body of `config::step` that `specialize` folds for mode 1."""
+    text = specialize_step(source)
     return text[
         text.index("if ((mode == 1)) then\n") : text.index("    else\n")
     ]
@@ -588,8 +593,9 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
         )
 
 
-# `step` sets `v` by what `mode` is after `{statement}`.
-CHANGING_STEP = """module config
+# `step` sets `v` by what `mode` is after `{statement}`, with `buf` holding
+# `{buffer}`.
+STEP_AFTER_STATEMENT = """module config
   implicit none
 contains
   subroutine step(mode, v)
@@ -654,10 +660,10 @@ def run_program(directory, *texts):
         ),
     ],
 )
-def test_body_changing_tested_variable_without_assignment_is_refused(
+def test_body_changing_tested_variable_without_assigning_its_name_is_refused(
     tmp_path, buffer, statement
 ):
-    source = CHANGING_STEP.format(buffer=buffer, statement=statement)
+    source = STEP_AFTER_STATEMENT.format(buffer=buffer, statement=statement)
 
     # The statement changes `mode` before the IF tests it: called with mode 1,
     # the routine takes the ELSE branch.
@@ -665,12 +671,7 @@ def test_body_changing_tested_variable_without_assignment_is_refused(
     with pytest.raises(
         ValueError, match="may change what an assumed condition tests"
     ):
-        specialize(
-            source,
-            ["config::step"],
-            ("mode==1",),
-            collect_integer_constants([source]),
-        )
+        specialize_step(source)
 
 
 @pytest.mark.parametrize(
@@ -693,13 +694,8 @@ def test_body_changing_tested_variable_without_assignment_is_refused(
     ],
 )
 def test_body_only_reading_tested_variable_is_specialized(tmp_path, statement):
-    source = CHANGING_STEP.format(buffer="2", statement=statement)
-    text = specialize(
-        source,
-        ["config::step"],
-        ("mode==1",),
-        collect_integer_constants([source]),
-    )
+    source = STEP_AFTER_STATEMENT.format(buffer="2", statement=statement)
+    text = specialize_step(source)
     assert run_program(tmp_path / "original", source, CALL_STEP) == ["1"]
     assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
 
@@ -742,12 +738,7 @@ end program
     with pytest.raises(
         ValueError, match="may change what an assumed condition tests"
     ):
-        specialize(
-            source,
-            ["config::step"],
-            ("cfg%mode == 1",),
-            collect_integer_constants([source]),
-        )
+        specialize_step(source, "cfg%mode == 1")
 
 
 def test_index_hiding_tested_variable_is_refused(tmp_path):
@@ -782,12 +773,7 @@ end program
     with pytest.raises(
         ValueError, match="may change what an assumed condition tests"
     ):
-        specialize(
-            source,
-            ["config::step"],
-            ("mode==1",),
-            collect_integer_constants([source]),
-        )
+        specialize_step(source)
 
 
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
