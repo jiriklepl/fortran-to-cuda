@@ -175,11 +175,8 @@ def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(
     ] == [("types::state%total", "read")]
 
 
-def test_what_host_code_does_through_an_associate_name_it_does_to_the_array(
-    tmp_path,
-):
-    source = tmp_path / "m.f90"
-    source.write_text("""module m
+# An entry, and host statements that reach its array through associate names.
+ASSOCIATING = """module m
 implicit none
 real :: a(10), b(10)
 contains
@@ -197,7 +194,14 @@ associate (p => a)
 end associate
 end subroutine
 end module
-""")
+"""
+
+
+def test_what_host_code_does_through_an_associate_name_it_does_to_the_array(
+    tmp_path,
+):
+    source = tmp_path / "m.f90"
+    source.write_text(ASSOCIATING)
     exported = export_resident_entries(
         [source], ["m::s"], tmp_path / "exported"
     )

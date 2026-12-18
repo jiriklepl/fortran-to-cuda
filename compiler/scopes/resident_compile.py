@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import islpy as isl
+
 from compiler.ir import CompilationError
 from compiler.scopes.resident_records import (
     CompiledEntry,
@@ -136,7 +138,7 @@ def _attempt(job: _Job) -> _Outcome:
             checked_reads=job.checked_reads,
             independent=job.independent,
         ), None
-    except CompilationError as error:
+    except (CompilationError, isl.Error) as error:
         return None, str(error)
 
 

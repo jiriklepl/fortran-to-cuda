@@ -26,20 +26,18 @@ The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
 **Helper**:
-A **Routine** of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
-the generated code: **Inlining** puts its body in the **Entry**.
+A **Routine** that an **Entry** calls, directly or through other **Helpers**. It may belong to another module.
+**Inlining** puts its body in the **Entry**, so the generated code has no call to it.
 _Avoid_: subprocedure
 
 **Embedded helper**:
-A copy of a **Routine**, put inside an **Entry** made from a **Selected routine**, so that the entry can call it as a
-**Helper**.
-The original stays unchanged, because the **Selected routine** still calls it.
+A copy of a **Helper** that the compiler puts inside an **Entry** made from a **Selected routine**.
+The original stays in its own scope for calls that still run on the host.
 _Avoid_: helper copy, copied helper, helper clone
 
 **Pruned copy**:
-A **Version** of a **Routine** without some of its optional **Dummy arguments**, called in place of the original by
-calls that leave those arguments out.
-The compiler writes it next to the original when a **Selected routine** reaches such a call.
+A **Version** without some of the original **Routine**'s optional **Dummy arguments**.
+Calls that leave those arguments out can use the pruned copy.
 _Avoid_: routine version, helper version
 
 **Routine key**:
@@ -79,9 +77,10 @@ the statement names it after "inlined through".
 _Avoid_: provenance (the runtime trace records of generated code), stack trace (that is recorded while a program runs)
 
 **Version**:
-A copy of a **Routine** that the compiler writes beside it for calls that **Inlining** cannot take in as they are,
-such as `weighted_fort_1` for `weighted`. A call that leaves out optional **Dummy arguments** calls a **Pruned copy**;
-one that hands an element of an array of derived type calls a version that takes the element's index.
+A copy of a **Routine** that the compiler writes beside it for certain calls reached from a **Selected routine**,
+such as `weighted_fort_1` for `weighted`. The call can become part of an **Entry** or stay on the host.
+A **Pruned copy** leaves out absent optional **Dummy arguments**. A version for an element of an array of derived
+type takes the element's index or the values of the **Element fields** the routine reads.
 _Avoid_: variant (a build of a description, such as `sp`), specialization (a **Specialization** is a second body
 inside the routine)
 
@@ -126,6 +125,10 @@ An allocatable or pointer array component of derived type that an element of a *
 in `points(i)%ip(j)%coef`. Each element holds a list of its own. The lists of the table, `points%ip`, are those of all
 its elements.
 _Avoid_: sublist
+
+**Stand-in**:
+What a reference through an ASSOCIATE name stands for, written with the variables of the **Routine**, such as
+`points%left` for `p%left` in `associate (p => points(5))`. An element or a section stands for all of its array.
 
 **Table**:
 An array of derived type whose elements hold **Lists**, such as `points` in `points(i)%ip(j)%coef`, or `faces` in
