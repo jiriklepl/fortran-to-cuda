@@ -6,6 +6,7 @@ values.
 import resource
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -23,121 +24,122 @@ from compiler.scopes.resident_splice import (
 )
 from compiler.tests.resident_application_support import require_fortran
 
-SOURCE = """module walls
-implicit none
-type point
-  integer :: xi, yj
-  real(8) :: flux
-  real(8) :: history(3)
-  logical :: active
-end type
-type(point), allocatable :: points(:), others(:)
-type(point), allocatable :: grid(:,:)
-integer, allocatable :: cell(:), cells(:,:)
-integer :: n
-contains
-subroutine correct(u)
-real(8), contiguous, intent(inout) :: u(0:,0:)
-integer :: i
-do i = 1, size(points)
-  u(points(i)%xi, points(i)%yj) = u(points(i)%xi, points(i)%yj) + points(i)%flux
-end do
-end subroutine
-subroutine relax(u)
-real(8), contiguous, intent(in) :: u(0:,0:)
-integer :: i
-do i = 1, size(points)
-  points(i)%flux = 0.5d0*points(i)%flux + u(points(i)%xi, points(i)%yj)
-end do
-end subroutine
-subroutine two_lists(u)
-real(8), contiguous, intent(inout) :: u(0:,0:)
-integer :: i
-do i = 1, size(points)
-  points(i)%flux = u(points(i)%xi, points(i)%yj)
-end do
-do i = 1, size(others)
-  others(i)%flux = u(others(i)%xi, others(i)%yj)
-end do
-do i = 1, n
-  others(i)%flux = 2*others(i)%flux
-end do
-end subroutine
-subroutine by_index(a, v)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), contiguous, intent(in) :: v(:)
-integer :: i
-do i = 1, n
-  a(cell(i)) = a(cell(i)) + v(i)
-end do
-end subroutine
-subroutine shifted(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-  a(cell(i)) = a(cell(i) + 1)
-end do
-end subroutine
-subroutine pair(a, v)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), contiguous, intent(in) :: v(:)
-integer :: i
-do i = 1, n
-  a(cell(i)) = a(cell(i)) + v(i)
-end do
-do i = 1, n
-  a(cell(i) + 1) = a(cell(i) + 1) - v(i)
-end do
-end subroutine
-subroutine mixed(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-  a(cell(i)) = a(i)
-end do
-end subroutine
-subroutine computed(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i, k
-do i = 1, n
-  k = cell(i)
-  a(k) = a(k) + 1
-end do
-end subroutine
-subroutine coloured(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: c, l, k
-do c = 1, 2
-  do l = 1, n
-    k = cells(l, c)
-    a(k) = a(k) + 1
-  end do
-end do
-end subroutine
-subroutine accumulated(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i, k
-k = 0
-do i = 1, n
-  k = k + cell(i)
-  a(k) = a(k) + 1
-end do
-end subroutine
-subroutine unsupported(u)
-real(8), contiguous, intent(inout) :: u(0:,0:)
-integer :: i
-do i = 1, n
-  u(i, 0) = grid(i, 1)%flux
-end do
-do i = 1, n
-  u(i, 0) = points(i)%history(2)
-end do
-do i = 1, n
-  if (points(i)%active) u(i, 0) = 0
-end do
-end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yj
+      real(8) :: flux
+      real(8) :: history(3)
+      logical :: active
+    end type
+    type(point), allocatable :: points(:), others(:)
+    type(point), allocatable :: grid(:,:)
+    integer, allocatable :: cell(:), cells(:,:)
+    integer :: n
+    contains
+    subroutine correct(u)
+    real(8), contiguous, intent(inout) :: u(0:,0:)
+    integer :: i
+    do i = 1, size(points)
+      u(points(i)%xi, points(i)%yj) = u(points(i)%xi, points(i)%yj) + points(i)%flux
+    end do
+    end subroutine
+    subroutine relax(u)
+    real(8), contiguous, intent(in) :: u(0:,0:)
+    integer :: i
+    do i = 1, size(points)
+      points(i)%flux = 0.5d0*points(i)%flux + u(points(i)%xi, points(i)%yj)
+    end do
+    end subroutine
+    subroutine two_lists(u)
+    real(8), contiguous, intent(inout) :: u(0:,0:)
+    integer :: i
+    do i = 1, size(points)
+      points(i)%flux = u(points(i)%xi, points(i)%yj)
+    end do
+    do i = 1, size(others)
+      others(i)%flux = u(others(i)%xi, others(i)%yj)
+    end do
+    do i = 1, n
+      others(i)%flux = 2*others(i)%flux
+    end do
+    end subroutine
+    subroutine by_index(a, v)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), contiguous, intent(in) :: v(:)
+    integer :: i
+    do i = 1, n
+      a(cell(i)) = a(cell(i)) + v(i)
+    end do
+    end subroutine
+    subroutine shifted(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 1, n
+      a(cell(i)) = a(cell(i) + 1)
+    end do
+    end subroutine
+    subroutine pair(a, v)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), contiguous, intent(in) :: v(:)
+    integer :: i
+    do i = 1, n
+      a(cell(i)) = a(cell(i)) + v(i)
+    end do
+    do i = 1, n
+      a(cell(i) + 1) = a(cell(i) + 1) - v(i)
+    end do
+    end subroutine
+    subroutine mixed(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 1, n
+      a(cell(i)) = a(i)
+    end do
+    end subroutine
+    subroutine computed(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i, k
+    do i = 1, n
+      k = cell(i)
+      a(k) = a(k) + 1
+    end do
+    end subroutine
+    subroutine coloured(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: c, l, k
+    do c = 1, 2
+      do l = 1, n
+        k = cells(l, c)
+        a(k) = a(k) + 1
+      end do
+    end do
+    end subroutine
+    subroutine accumulated(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i, k
+    k = 0
+    do i = 1, n
+      k = k + cell(i)
+      a(k) = a(k) + 1
+    end do
+    end subroutine
+    subroutine unsupported(u)
+    real(8), contiguous, intent(inout) :: u(0:,0:)
+    integer :: i
+    do i = 1, n
+      u(i, 0) = grid(i, 1)%flux
+    end do
+    do i = 1, n
+      u(i, 0) = points(i)%history(2)
+    end do
+    do i = 1, n
+      if (points(i)%active) u(i, 0) = 0
+    end do
+    end subroutine
+    end module
+    """)
 
 
 @pytest.fixture(scope="module")
@@ -482,31 +484,32 @@ def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
 
 # A list of a type that extends another: its elements have the components of
 # both.
-EXTENDED = """module sources
-implicit none
-type :: grid_volume
-  integer :: xi, yj
-end type
-type, extends(grid_volume) :: flux_volume
-  real(8) :: flux
-end type
-type, extends(flux_volume) :: heat_volume
-end type
-type(heat_volume), allocatable :: heat(:)
-contains
-subroutine add_sources(t)
-real(8), contiguous, intent(inout) :: t(:,:)
-integer :: i
-associate (x => t, src => heat)
-do i = 1, size(src)
-associate (xi => src(i)%xi, yj => src(i)%yj)
-x(xi, yj) = x(xi, yj) + src(i)%flux
-end associate
-end do
-end associate
-end subroutine
-end module
-"""
+EXTENDED = dedent("""\
+    module sources
+    implicit none
+    type :: grid_volume
+      integer :: xi, yj
+    end type
+    type, extends(grid_volume) :: flux_volume
+      real(8) :: flux
+    end type
+    type, extends(flux_volume) :: heat_volume
+    end type
+    type(heat_volume), allocatable :: heat(:)
+    contains
+    subroutine add_sources(t)
+    real(8), contiguous, intent(inout) :: t(:,:)
+    integer :: i
+    associate (x => t, src => heat)
+    do i = 1, size(src)
+    associate (xi => src(i)%xi, yj => src(i)%yj)
+    x(xi, yj) = x(xi, yj) + src(i)%flux
+    end associate
+    end do
+    end associate
+    end subroutine
+    end module
+    """)
 
 
 def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_type_too(
@@ -541,24 +544,25 @@ def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_
     )
 
 
-LEVELS = """module grids
-implicit none
-type level_t
-  integer :: nx
-  real(8) :: weight
-end type
-type(level_t), allocatable :: levels(:)
-contains
-subroutine smooth(level, a)
-integer, intent(in) :: level
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, levels(level)%nx
-  a(i) = a(i) * levels(level)%weight
-end do
-end subroutine
-end module
-"""
+LEVELS = dedent("""\
+    module grids
+    implicit none
+    type level_t
+      integer :: nx
+      real(8) :: weight
+    end type
+    type(level_t), allocatable :: levels(:)
+    contains
+    subroutine smooth(level, a)
+    integer, intent(in) :: level
+    real(8), intent(inout) :: a(:)
+    integer :: i
+    do i = 1, levels(level)%nx
+      a(i) = a(i) * levels(level)%weight
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_nest_may_read_the_fields_of_one_element_that_its_loops_do_not_choose(
@@ -577,32 +581,33 @@ def test_a_nest_may_read_the_fields_of_one_element_that_its_loops_do_not_choose(
     assert {resource["name"] for resource in entry["resources"]} >= {"a"}
 
 
-HANDED = """module walls
-implicit none
-type point
-  integer :: xi
-  real(8) :: flux
-end type
-type(point), allocatable :: points(:)
-integer :: n
-contains
-subroutine kept(u)
-real(8), contiguous, intent(inout) :: u(:)
-integer :: i
-do i = 1, n
-  u(points(i)%xi) = points(i)%flux
-end do
-end subroutine
-subroutine handed(objects, u)
-type(point), intent(inout) :: objects(:)
-real(8), contiguous, intent(in) :: u(:)
-integer :: i
-do i = 1, n
-  objects(i)%flux = u(objects(i)%xi)
-end do
-end subroutine
-end module
-"""
+HANDED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+      real(8) :: flux
+    end type
+    type(point), allocatable :: points(:)
+    integer :: n
+    contains
+    subroutine kept(u)
+    real(8), contiguous, intent(inout) :: u(:)
+    integer :: i
+    do i = 1, n
+      u(points(i)%xi) = points(i)%flux
+    end do
+    end subroutine
+    subroutine handed(objects, u)
+    type(point), intent(inout) :: objects(:)
+    real(8), contiguous, intent(in) :: u(:)
+    integer :: i
+    do i = 1, n
+      objects(i)%flux = u(objects(i)%xi)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one_piece(
@@ -651,35 +656,36 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
 
 # Points of two kinds in one list, each of which changes the field of its own
 # kind: two points of different kinds may stand at one place.
-KINDS = """module stresses
-implicit none
-type point
-  integer :: component, i
-  real(8) :: force
-end type
-type(point), allocatable :: points(:)
-real(8) :: limit
-contains
-subroutine add(u, v)
-real(8), contiguous, intent(inout) :: u(:), v(:)
-integer :: m
-do m = 1, size(points)
-  if (points(m)%component == 1) then
-    if (points(m)%force > limit) u(points(m)%i) = u(points(m)%i) + points(m)%force
-  else
-    v(points(m)%i) = v(points(m)%i) + points(m)%force
-  end if
-end do
-end subroutine
-subroutine any_kind(u)
-real(8), contiguous, intent(inout) :: u(:)
-integer :: m
-do m = 1, size(points)
-  if (points(m)%force > limit) u(points(m)%i) = 0
-end do
-end subroutine
-end module
-"""
+KINDS = dedent("""\
+    module stresses
+    implicit none
+    type point
+      integer :: component, i
+      real(8) :: force
+    end type
+    type(point), allocatable :: points(:)
+    real(8) :: limit
+    contains
+    subroutine add(u, v)
+    real(8), contiguous, intent(inout) :: u(:), v(:)
+    integer :: m
+    do m = 1, size(points)
+      if (points(m)%component == 1) then
+        if (points(m)%force > limit) u(points(m)%i) = u(points(m)%i) + points(m)%force
+      else
+        v(points(m)%i) = v(points(m)%i) + points(m)%force
+      end if
+    end do
+    end subroutine
+    subroutine any_kind(u)
+    real(8), contiguous, intent(inout) :: u(:)
+    integer :: m
+    do m = 1, size(points)
+      if (points(m)%force > limit) u(points(m)%i) = 0
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements(
@@ -760,67 +766,67 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
 # process may still take.
 # Each call reports where it ran, and the program ends with the values of the
 # two elements of ``q`` that the nest writes.
-MASKED = """\
-program masked
-use iso_c_binding
-implicit none
-type :: stand_in
-  integer(c_int64_t) :: generation = 1, stamp = 1
-end type
-type :: chunk
-  character, allocatable :: bytes(:)
-end type
-type(stand_in) :: resident
-type(chunk) :: held(4096)
-real(c_double), allocatable, target :: storage(:)
-real(c_double), pointer :: q(:,:,:)
-integer :: cx(2), cy(2) = 1, cz(2) = 1
-integer :: i, n, call_number
-character(16) :: argument
-character(8) :: ran
-logical :: fort_resident
-{declarations}
-call get_command_argument(1, argument)
-! Only the elements that the nest writes are there where q is huge or overflowing: the check reads only its bounds.
-select case (argument)
-case ('huge')
-  allocate(storage(2))
-  call c_f_pointer(c_loc(storage), q, [2**20, 2**20, 2**10])
-case ('overflowing')
-  allocate(storage(2))
-  call c_f_pointer(c_loc(storage), q, [2**30, 2**30, 2**30])
-case default
-  allocate(storage(8388608))
-  call c_f_pointer(c_loc(storage), q, [size(storage), 1, 1])
-end select
-storage = 1
-call get_command_argument(2, argument)
-cx = merge([1, 1], [1, 2], argument == 'repeated')
-do call_number = 3, command_argument_count()
-  call get_command_argument(call_number, argument)
-  read(argument(1:1), *) n
-  if (argument(2:2) == 'h') call hold()
-{call}
-  call release()
-{report}
-end do
-print '(2f12.1)', storage(1:2)
-contains
-subroutine hold()
-  integer :: k, status
-  do k = 1, size(held)
-    allocate(held(k)%bytes(1048576), stat=status)
-    if (status /= 0) exit
-  end do
-end subroutine
-subroutine release()
-  integer :: k
-  do k = 1, size(held)
-    if (allocated(held(k)%bytes)) deallocate(held(k)%bytes)
-  end do
-end subroutine
-end program
-"""
+MASKED = dedent("""\
+    program masked
+    use iso_c_binding
+    implicit none
+    type :: stand_in
+      integer(c_int64_t) :: generation = 1, stamp = 1
+    end type
+    type :: chunk
+      character, allocatable :: bytes(:)
+    end type
+    type(stand_in) :: resident
+    type(chunk) :: held(4096)
+    real(c_double), allocatable, target :: storage(:)
+    real(c_double), pointer :: q(:,:,:)
+    integer :: cx(2), cy(2) = 1, cz(2) = 1
+    integer :: i, n, call_number
+    character(16) :: argument
+    character(8) :: ran
+    logical :: fort_resident
+    {declarations}
+    call get_command_argument(1, argument)
+    ! Only the elements that the nest writes are there where q is huge or overflowing: the check reads only its bounds.
+    select case (argument)
+    case ('huge')
+      allocate(storage(2))
+      call c_f_pointer(c_loc(storage), q, [2**20, 2**20, 2**10])
+    case ('overflowing')
+      allocate(storage(2))
+      call c_f_pointer(c_loc(storage), q, [2**30, 2**30, 2**30])
+    case default
+      allocate(storage(8388608))
+      call c_f_pointer(c_loc(storage), q, [size(storage), 1, 1])
+    end select
+    storage = 1
+    call get_command_argument(2, argument)
+    cx = merge([1, 1], [1, 2], argument == 'repeated')
+    do call_number = 3, command_argument_count()
+      call get_command_argument(call_number, argument)
+      read(argument(1:1), *) n
+      if (argument(2:2) == 'h') call hold()
+    {call}
+      call release()
+    {report}
+    end do
+    print '(2f12.1)', storage(1:2)
+    contains
+    subroutine hold()
+      integer :: k, status
+      do k = 1, size(held)
+        allocate(held(k)%bytes(1048576), stat=status)
+        if (status /= 0) exit
+      end do
+    end subroutine
+    subroutine release()
+      integer :: k
+      do k = 1, size(held)
+        if (allocated(held(k)%bytes)) deallocate(held(k)%bytes)
+      end do
+    end subroutine
+    end program
+    """)
 
 # A call with the check: an **Entry**'s stand-in runs the iterations backwards,
 # so that on repeated indices its values are not the native ones.

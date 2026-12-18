@@ -5,6 +5,7 @@ UBOUND along its one axis.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -15,46 +16,48 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-SCATTER = """module points
-implicit none
-type pt
-  integer :: xi
-  real(8) :: d
-end type
-type(pt), allocatable, save :: pts(:)
-end module
-module work
-implicit none
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine scatter()
-use points, only: up => pts
-integer :: i
-do i = lbound(up, 1), ubound(up, 1)
-  u(up(i)%xi) = w(i) + up(i)%d * size(up, 1)
-end do
-end subroutine
-end module
-"""
+SCATTER = dedent("""\
+    module points
+    implicit none
+    type pt
+      integer :: xi
+      real(8) :: d
+    end type
+    type(pt), allocatable, save :: pts(:)
+    end module
+    module work
+    implicit none
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine scatter()
+    use points, only: up => pts
+    integer :: i
+    do i = lbound(up, 1), ubound(up, 1)
+      u(up(i)%xi) = w(i) + up(i)%d * size(up, 1)
+    end do
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use points
-use work
-implicit none
-integer :: i
-allocate(pts(0:29), u(40), w(0:29))
-do i = 0, 29
-  pts(i) = pt(mod(7 * i, 40) + 1, 0.5d0 * i)
-  w(i) = sin(0.4d0 * i)
-end do
-u = 0
-!$fort enter
-call scatter()
-!$fort leave
-print '(es25.17)', sum(u * [(i, i = 1, 40)])
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use points
+    use work
+    implicit none
+    integer :: i
+    allocate(pts(0:29), u(40), w(0:29))
+    do i = 0, 29
+      pts(i) = pt(mod(7 * i, 40) + 1, 0.5d0 * i)
+      w(i) = sin(0.4d0 * i)
+    end do
+    u = 0
+    !$fort enter
+    call scatter()
+    !$fort leave
+    print '(es25.17)', sum(u * [(i, i = 1, 40)])
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.parametrize(

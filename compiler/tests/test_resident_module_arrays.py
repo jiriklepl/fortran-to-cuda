@@ -23,71 +23,72 @@ pytestmark = pytest.mark.skipif(
     reason="GNU Fortran is required for preprocessing",
 )
 
-SOURCE = """module state
-implicit none
-private
-public :: u, n, relax, show, deeper, tune, peek, drop
-integer :: n
-real(8), allocatable :: u(:), hidden(:)
-contains
-subroutine relax()
-integer :: i
-do i = 1, n
-hidden(i) = 0.5d0 * (hidden(i) + u(i))
-enddo
-end subroutine
-subroutine show(total)
-real(8), intent(out) :: total
-total = sum(u)
-end subroutine
-subroutine deeper(total)
-real(8), intent(out) :: total
-call show(total)
-end subroutine
-subroutine tune()
-u(1) = 0
-end subroutine
-subroutine peek(total)
-real(8), intent(out) :: total
-total = hidden(1)
-end subroutine
-subroutine drop()
-deallocate(u)
-end subroutine
-end module
-module work
-use state, only: w => u, n, relax, show, deeper, tune, peek, drop
-implicit none
-contains
-subroutine step(a, total)
-real(8), contiguous, intent(inout) :: a(:)
-real(8), intent(out) :: total
-real(8) :: u(3)
-integer :: i
-do i = 1, n
-w(i) = w(i) + a(i)
-enddo
-call relax()
-call show(total)
-call deeper(total)
-call tune()
-call peek(total)
-call cpu_time(total)
-u = total
-a(1) = u(1)
-end subroutine
-subroutine finish()
-call drop()
-end subroutine
-subroutine maybe(wanted)
-logical, intent(in) :: wanted
-if (wanted) call drop()
-end subroutine
-subroutine unless_empty()
-if (w(1) > 0) call drop()
-end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module state
+    implicit none
+    private
+    public :: u, n, relax, show, deeper, tune, peek, drop
+    integer :: n
+    real(8), allocatable :: u(:), hidden(:)
+    contains
+    subroutine relax()
+    integer :: i
+    do i = 1, n
+    hidden(i) = 0.5d0 * (hidden(i) + u(i))
+    enddo
+    end subroutine
+    subroutine show(total)
+    real(8), intent(out) :: total
+    total = sum(u)
+    end subroutine
+    subroutine deeper(total)
+    real(8), intent(out) :: total
+    call show(total)
+    end subroutine
+    subroutine tune()
+    u(1) = 0
+    end subroutine
+    subroutine peek(total)
+    real(8), intent(out) :: total
+    total = hidden(1)
+    end subroutine
+    subroutine drop()
+    deallocate(u)
+    end subroutine
+    end module
+    module work
+    use state, only: w => u, n, relax, show, deeper, tune, peek, drop
+    implicit none
+    contains
+    subroutine step(a, total)
+    real(8), contiguous, intent(inout) :: a(:)
+    real(8), intent(out) :: total
+    real(8) :: u(3)
+    integer :: i
+    do i = 1, n
+    w(i) = w(i) + a(i)
+    enddo
+    call relax()
+    call show(total)
+    call deeper(total)
+    call tune()
+    call peek(total)
+    call cpu_time(total)
+    u = total
+    a(1) = u(1)
+    end subroutine
+    subroutine finish()
+    call drop()
+    end subroutine
+    subroutine maybe(wanted)
+    logical, intent(in) :: wanted
+    if (wanted) call drop()
+    end subroutine
+    subroutine unless_empty()
+    if (w(1) > 0) call drop()
+    end subroutine
+    end module
+    """)
 
 
 @pytest.fixture(scope="module")
@@ -242,32 +243,35 @@ def test_host_code_that_reads_a_field_of_a_list_gets_that_field_and_one_that_cha
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
-    source.write_text("""module walls
-type point
-integer :: xi
-real(8) :: flux
-end type
-type(point), allocatable :: points(:)
-integer :: n
-contains
-subroutine relax(u, total)
-real(8), contiguous, intent(inout) :: u(:)
-real(8), intent(out) :: total
-integer :: i
-do i = 1, size(points)
-points(i)%flux = u(points(i)%xi)
-enddo
-n = n + 1
-total = points(1)%flux
-call show(total)
-points(1)%flux = 0
-end subroutine
-subroutine show(total)
-real(8), intent(inout) :: total
-total = total + points(2)%flux
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module walls
+            type point
+            integer :: xi
+            real(8) :: flux
+            end type
+            type(point), allocatable :: points(:)
+            integer :: n
+            contains
+            subroutine relax(u, total)
+            real(8), contiguous, intent(inout) :: u(:)
+            real(8), intent(out) :: total
+            integer :: i
+            do i = 1, size(points)
+            points(i)%flux = u(points(i)%xi)
+            enddo
+            n = n + 1
+            total = points(1)%flux
+            call show(total)
+            points(1)%flux = 0
+            end subroutine
+            subroutine show(total)
+            real(8), intent(inout) :: total
+            total = total + points(2)%flux
+            end subroutine
+            end module
+            """)
+    )
     record = prepare(
         ResidentProject((source,), Selection(("walls::relax",))),
         tmp_path / "prepared",
@@ -312,30 +316,31 @@ end module
     )
 
 
-KINDS = """module flow
-implicit none
-integer, parameter :: we = 1, ea = 2
-integer :: kinds(2)
-real(8), allocatable :: u(:)
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-  if (wall(i)) a(i) = a(i) + u(i)
-end do
-if (kinds(we) == 3) then
-  do i = 1, size(a)
-    a(i) = 2 * a(i)
-  end do
-end if
-end subroutine
-pure logical function wall(i)
-integer, intent(in) :: i
-wall = (kinds(we) == 1 .and. i > 2) .or. kinds(ea) == 1
-end function
-end module
-"""
+KINDS = dedent("""\
+    module flow
+    implicit none
+    integer, parameter :: we = 1, ea = 2
+    integer :: kinds(2)
+    real(8), allocatable :: u(:)
+    contains
+    subroutine step(a)
+    real(8), intent(inout) :: a(:)
+    integer :: i
+    do i = 1, size(a)
+      if (wall(i)) a(i) = a(i) + u(i)
+    end do
+    if (kinds(we) == 3) then
+      do i = 1, size(a)
+        a(i) = 2 * a(i)
+      end do
+    end if
+    end subroutine
+    pure logical function wall(i)
+    integer, intent(in) :: i
+    wall = (kinds(we) == 1 .and. i > 2) .or. kinds(ea) == 1
+    end function
+    end module
+    """)
 
 
 def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_values(
@@ -387,30 +392,31 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     )
 
 
-LIMITS = """module m
-integer :: lim(3), kinds(2)
-contains
-subroutine s(a)
-real(8), intent(inout) :: a(:,:,:)
-integer :: i, j, k
-do k = 1, size(a, 3)
-  do j = 1, BOUND
-    do i = 1, size(a, 1)
-      if (wall(i)) a(i,j,k) = a(i,j,k) + 1
+LIMITS = dedent("""\
+    module m
+    integer :: lim(3), kinds(2)
+    contains
+    subroutine s(a)
+    real(8), intent(inout) :: a(:,:,:)
+    integer :: i, j, k
+    do k = 1, size(a, 3)
+      do j = 1, BOUND
+        do i = 1, size(a, 1)
+          if (wall(i)) a(i,j,k) = a(i,j,k) + 1
+        end do
+      end do
     end do
-  end do
-end do
-end subroutine
-pure logical function wall(i)
-integer, intent(in) :: i
-wall = kinds(1) == 1 .and. i > lim(1)
-end function
-pure integer function upto(k)
-integer, intent(in) :: k
-upto = lim(2) + k
-end function
-end module
-"""
+    end subroutine
+    pure logical function wall(i)
+    integer, intent(in) :: i
+    wall = kinds(1) == 1 .and. i > lim(1)
+    end function
+    pure integer function upto(k)
+    integer, intent(in) :: k
+    upto = lim(2) + k
+    end function
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -447,30 +453,31 @@ def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_
 
 # A procedure that the nest calls reads an array of its own module, which the
 # calling module does not use.
-CELLS = """module cells
-implicit none
-private
-public :: solid{public}
-logical, allocatable :: mask(:)
-contains
-pure logical function solid(i)
-integer, intent(in) :: i
-solid = .not. mask(i)
-end function
-end module
-module fields
-use cells, only: solid
-implicit none
-contains
-subroutine clear(a)
-real(8), contiguous, intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-if (solid(i)) a(i) = 0
-end do
-end subroutine
-end module
-"""
+CELLS = dedent("""\
+    module cells
+    implicit none
+    private
+    public :: solid{public}
+    logical, allocatable :: mask(:)
+    contains
+    pure logical function solid(i)
+    integer, intent(in) :: i
+    solid = .not. mask(i)
+    end function
+    end module
+    module fields
+    use cells, only: solid
+    implicit none
+    contains
+    subroutine clear(a)
+    real(8), contiguous, intent(inout) :: a(:)
+    integer :: i
+    do i = 1, size(a)
+    if (solid(i)) a(i) = 0
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blocks_own(
@@ -514,45 +521,46 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
     assert "fort_device_run" not in text
 
 
-OBJECT = """module types
-implicit none
-type t
-  real :: total(3)
-end type
-type(t) :: state
-end module
-module other
-use types
-implicit none
-contains
-subroutine bump(k)
-  integer :: k
-  state%total(k) = 0
-end subroutine
-end module
-module first
-use types
-implicit none
-contains
-subroutine init()
-  integer :: k
-  do k = 1, 3
-    state%total(k) = 1
-  end do
-end subroutine
-end module
-module second
-use other, only: bump
-implicit none
-contains
-subroutine step()
-  integer :: k
-  do k = 1, 3
-    call bump(k)
-  end do
-end subroutine
-end module
-"""
+OBJECT = dedent("""\
+    module types
+    implicit none
+    type t
+      real :: total(3)
+    end type
+    type(t) :: state
+    end module
+    module other
+    use types
+    implicit none
+    contains
+    subroutine bump(k)
+      integer :: k
+      state%total(k) = 0
+    end subroutine
+    end module
+    module first
+    use types
+    implicit none
+    contains
+    subroutine init()
+      integer :: k
+      do k = 1, 3
+        state%total(k) = 1
+      end do
+    end subroutine
+    end module
+    module second
+    use other, only: bump
+    implicit none
+    contains
+    subroutine step()
+      integer :: k
+      do k = 1, 3
+        call bump(k)
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_handed_to_the_host(
@@ -577,45 +585,46 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
 
 # A function of the nest reads an element field of an array of another module,
 # which the routine that holds the nest does not use.
-GASES = """module gases
-implicit none
-type gas
-  real(8) :: eps
-end type
-type(gas), allocatable :: species(:)
-logical :: enabled = .false.
-end module
-module forces
-implicit none
-real(8), allocatable :: w(:), scalar(:)
-contains
-subroutine buoyancy()
-  use gases, only: enabled
-  if (enabled) then
-    call apply(1)
-    call apply(2)
-  end if
-contains
-  subroutine apply(start)
-    integer, intent(in) :: start
-    integer :: i
-    do i = start, size(w), 2
-      w(i) = w(i) + theta(i)
-    end do
-  end subroutine
+GASES = dedent("""\
+    module gases
+    implicit none
+    type gas
+      real(8) :: eps
+    end type
+    type(gas), allocatable :: species(:)
+    logical :: enabled = .false.
+    end module
+    module forces
+    implicit none
+    real(8), allocatable :: w(:), scalar(:)
+    contains
+    subroutine buoyancy()
+      use gases, only: enabled
+      if (enabled) then
+        call apply(1)
+        call apply(2)
+      end if
+    contains
+      subroutine apply(start)
+        integer, intent(in) :: start
+        integer :: i
+        do i = start, size(w), 2
+          w(i) = w(i) + theta(i)
+        end do
+      end subroutine
 
-  real(8) function theta(i)
-    use gases
-    integer, intent(in) :: i
-    integer :: n
-    theta = 0
-    do n = 1, size(species)
-      theta = theta + species(n)%eps * scalar(i)
-    end do
-  end function
-end subroutine
-end module
-"""
+      real(8) function theta(i)
+        use gases
+        integer, intent(in) :: i
+        integer :: n
+        theta = 0
+        do n = 1, size(species)
+          theta = theta + species(n)%eps * scalar(i)
+        end do
+      end function
+    end subroutine
+    end module
+    """)
 
 
 def test_host_code_names_an_element_field_of_another_module_through_its_array(
@@ -656,24 +665,27 @@ def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(
     # the call cannot ask it whether to run the entry, so the branch that only
     # the host can run keeps the nest on the host.
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-implicit none
-real :: c(4)
-contains
-subroutine fail(k)
-integer :: k
-stop 1
-end subroutine
-subroutine s(a, b, n, k)
-integer :: n, k, i
-real :: a(n), b(n)
-do i = 1, n
-  if (c(3) <= 0) call fail(k)
-  a(i) = a(i) + c(3) * b(i)
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            implicit none
+            real :: c(4)
+            contains
+            subroutine fail(k)
+            integer :: k
+            stop 1
+            end subroutine
+            subroutine s(a, b, n, k)
+            integer :: n, k, i
+            real :: a(n), b(n)
+            do i = 1, n
+              if (c(3) <= 0) call fail(k)
+              a(i) = a(i) + c(3) * b(i)
+            end do
+            end subroutine
+            end module
+            """)
+    )
     exported = export_resident_entries(
         [source], ["m::s"], tmp_path / "exported"
     )

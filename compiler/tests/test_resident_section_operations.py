@@ -26,37 +26,38 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-FLOWS = """module flows
-implicit none
-integer, parameter :: knd = kind(1d0)
-real(knd), allocatable :: rhs(:,:,:), dx(:), dy(:), dz(:), u(:,:,:)
-integer, allocatable :: kinds(:,:,:)
-contains
-subroutine rate(a, r, nx, ny, nz)
-real(knd), intent(in) :: a(:,:)
-real(knd), intent(out) :: r
-integer, intent(in) :: nx, ny, nz
-real(knd) :: w(3), mean
-integer :: j, k, n
-r = 0
-do k = 1, size(a, 2)
-  r = r + sum(a(:,k)) * dz(k)
-end do
-mean = 0
-do k = 1, nz
-  mean = mean + sum(rhs(1:nx,1:ny,k) * spread(dx(1:nx),2,ny) * spread(dy(1:ny),1,nx)) * dz(k)
-end do
-do k = 1, nz
-  do j = 1, ny
-    if (kinds(nx,j,k) <= 0) u(nx:nx+ny,j,k) = u(nx:nx+ny,j,k) + 1
-    n = count(kinds(1:nx,j,k) > 0)
-    w(1) = sum(w(1:3))
-  end do
-end do
-r = r + mean + n + sum(a)
-end subroutine
-end module
-"""
+FLOWS = dedent("""\
+    module flows
+    implicit none
+    integer, parameter :: knd = kind(1d0)
+    real(knd), allocatable :: rhs(:,:,:), dx(:), dy(:), dz(:), u(:,:,:)
+    integer, allocatable :: kinds(:,:,:)
+    contains
+    subroutine rate(a, r, nx, ny, nz)
+    real(knd), intent(in) :: a(:,:)
+    real(knd), intent(out) :: r
+    integer, intent(in) :: nx, ny, nz
+    real(knd) :: w(3), mean
+    integer :: j, k, n
+    r = 0
+    do k = 1, size(a, 2)
+      r = r + sum(a(:,k)) * dz(k)
+    end do
+    mean = 0
+    do k = 1, nz
+      mean = mean + sum(rhs(1:nx,1:ny,k) * spread(dx(1:nx),2,ny) * spread(dy(1:ny),1,nx)) * dz(k)
+    end do
+    do k = 1, nz
+      do j = 1, ny
+        if (kinds(nx,j,k) <= 0) u(nx:nx+ny,j,k) = u(nx:nx+ny,j,k) + 1
+        n = count(kinds(1:nx,j,k) > 0)
+        w(1) = sum(w(1:3))
+      end do
+    end do
+    r = r + mean + n + sum(a)
+    end subroutine
+    end module
+    """)
 
 
 def find_rate_body(text: str) -> str:
@@ -245,32 +246,33 @@ def test_a_loop_that_calls_a_procedure_is_host_code_and_keeps_its_statements():
     ) in find_rate_body(text)
 
 
-NORMS = """module norms
-implicit none
-integer, parameter :: knd = kind(1d0)
-real(knd), allocatable :: r(:,:,:), weight(:,:,:)
-integer, allocatable :: counts(:)
-contains
-real(knd) function maxabs(a) result(res)
-real(knd), intent(in) :: a(:,:,:)
-res = maxval(abs(a))
-end function
-subroutine solve(n, rnorm, low, total)
-integer, intent(in) :: n
-real(knd), intent(out) :: rnorm, low
-integer, intent(out) :: total
-integer :: it, i
-do it = 1, 10
-  do i = 1, n
-    r(i,1,1) = 2 * r(i,1,1)
-  end do
-  rnorm = max(maxval(abs(r(1:n,1:n,1:n))), minval(1 - weight, weight > 0))
-  low = sum(r)
-  if (rnorm < 1) total = sum(counts)
-end do
-end subroutine
-end module
-"""
+NORMS = dedent("""\
+    module norms
+    implicit none
+    integer, parameter :: knd = kind(1d0)
+    real(knd), allocatable :: r(:,:,:), weight(:,:,:)
+    integer, allocatable :: counts(:)
+    contains
+    real(knd) function maxabs(a) result(res)
+    real(knd), intent(in) :: a(:,:,:)
+    res = maxval(abs(a))
+    end function
+    subroutine solve(n, rnorm, low, total)
+    integer, intent(in) :: n
+    real(knd), intent(out) :: rnorm, low
+    integer, intent(out) :: total
+    integer :: it, i
+    do it = 1, 10
+      do i = 1, n
+        r(i,1,1) = 2 * r(i,1,1)
+      end do
+      rnorm = max(maxval(abs(r(1:n,1:n,1:n))), minval(1 - weight, weight > 0))
+      low = sum(r)
+      if (rnorm < 1) total = sum(counts)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
@@ -489,40 +491,42 @@ def test_the_maximum_of_a_dummy_called_with_a_section_is_a_reduction_on_the_devi
     ]
 
 
-PLANE = """module plane
-implicit none
-real(8), allocatable :: a(:,:), dz(:)
-contains
-subroutine flow(rate)
-real(8), intent(out) :: rate
-integer :: k
-rate = 0
-do k = 1, size(a, 2)
-  rate = rate + sum(a(:,k)) * dz(k)
-end do
-end subroutine
-end module
-"""
+PLANE = dedent("""\
+    module plane
+    implicit none
+    real(8), allocatable :: a(:,:), dz(:)
+    contains
+    subroutine flow(rate)
+    real(8), intent(out) :: rate
+    integer :: k
+    rate = 0
+    do k = 1, size(a, 2)
+      rate = rate + sum(a(:,k)) * dz(k)
+    end do
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use plane
-implicit none
-real(8) :: rate
-integer :: i, k
-allocate(a(37, 23), dz(23))
-do k = 1, 23
-  dz(k) = 0.25d0 * mod(k, 5)
-  do i = 1, 37
-    a(i, k) = 0.5d0 * mod(3 * i + 7 * k, 9)
-  end do
-end do
-!$fort enter
-call flow(rate)
-!$fort leave
-print '(es25.17)', rate
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use plane
+    implicit none
+    real(8) :: rate
+    integer :: i, k
+    allocate(a(37, 23), dz(23))
+    do k = 1, 23
+      dz(k) = 0.25d0 * mod(k, 5)
+      do i = 1, 37
+        a(i, k) = 0.5d0 * mod(3 * i + 7 * k, 9)
+      end do
+    end do
+    !$fort enter
+    call flow(rate)
+    !$fort leave
+    print '(es25.17)', rate
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.skipif(
@@ -609,14 +613,15 @@ def test_the_device_gives_the_flow_rate_the_host_gives(tmp_path):
 
 
 def test_a_bound_of_a_kind_and_one_that_names_a_constant_are_read_as_the_front_end_reads_them():
-    text = """module m
-integer, parameter :: n = 8
-contains
-subroutine s(k)
-integer, intent(in) :: k
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        integer, parameter :: n = 8
+        contains
+        subroutine s(k)
+        integer, intent(in) :: k
+        end subroutine
+        end module
+        """)
     scope = next(list_procedures(parse_fortran(text)))
     names = Names(scope, Modules.read(text, []))
 
