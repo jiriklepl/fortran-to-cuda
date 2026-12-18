@@ -24,11 +24,11 @@ from compiler.frontend.source_effects import (
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_part,
+    get_designator,
+    get_keyword_argument,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
-    read_designator,
-    read_keyword_argument,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
@@ -83,7 +83,7 @@ def _is_named_call(node: object) -> bool:
     """
     return (
         kind_of(node) in _CALLS
-        and kind_of(read_designator(node)) in FUNCTION_NAMES
+        and kind_of(get_designator(node)) in FUNCTION_NAMES
     )
 
 
@@ -293,7 +293,7 @@ def resolve_helper_actuals(
     if not _is_named_call(node):
         return None, ()
 
-    helper = find_helper_of(analysis, routine, read_designator(node))
+    helper = find_helper_of(analysis, routine, get_designator(node))
     if helper is None:
         return None, ()
 
@@ -305,7 +305,7 @@ def resolve_helper_actuals(
 
     positional = 0
     for value in list_actual_arguments(node):
-        keyword_argument = read_keyword_argument(value)
+        keyword_argument = get_keyword_argument(value)
         if keyword_argument is not None:
             dummy, value = keyword_argument.name, keyword_argument.value
         else:

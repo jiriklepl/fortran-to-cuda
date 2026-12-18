@@ -20,12 +20,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_header_prefix,
+    get_item_span,
     get_routine_name,
     kind_of,
     list_children,
     parse_fortran,
-    read_header_prefix,
-    read_item_span,
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
@@ -152,7 +152,7 @@ def keep_automatic_arrays(
         heading = read_heading(scope.node)
         if kind_of(heading) == "Program_Stmt" or any(
             str(item).lower() in {"recursive", "pure", "elemental"}
-            for item in list_children(read_header_prefix(heading))
+            for item in list_children(get_header_prefix(heading))
         ):
             continue
 
@@ -371,7 +371,7 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
             if lent is None:
                 continue
 
-            local.append(Edit(*read_item_span(node), [lent.text]))
+            local.append(Edit(*get_item_span(node), [lent.text]))
             handled[kind].update(lent.names)
 
         if not all(found == names for found in handled.values()):
@@ -449,7 +449,7 @@ def _write_domain_block(indent: str, calls: Iterable[str]) -> str:
 
 def _read_statement_indent(node: Base, lines: Sequence[str]) -> str:
     """Read what the first line of a statement is indented by."""
-    return read_indent(lines[read_item_span(node)[0] - 1])
+    return read_indent(lines[get_item_span(node)[0] - 1])
 
 
 def _lend_declaration(
@@ -670,7 +670,7 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
         elif "allocatable" not in attrs or not own:
             continue
 
-        first, last = read_item_span(node)
+        first, last = get_item_span(node)
         before, after = str(node).split("::", 1)
         changes.append(
             Edit(first, last, [before.rstrip() + ", TARGET ::" + after + "\n"])

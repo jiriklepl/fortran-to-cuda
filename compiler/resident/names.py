@@ -33,13 +33,13 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_array_specs,
+    get_module_name,
+    get_reference_name,
     kind_of,
     list_attributes,
     list_children,
     list_declared_names,
-    read_array_specs,
-    read_module_name,
-    read_reference_name,
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
@@ -328,7 +328,7 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind in SHAPING:
-            given = read_array_specs(statement)
+            given = get_array_specs(statement)
         elif kind in ELSEWHERE:
             given = dict.fromkeys(
                 str(name).lower()
@@ -408,7 +408,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         },
         imports=names.imports,
         types=read_derived_types(node),
-        module=read_module_name(node) if kind_of(node) == "Module" else None,
+        module=get_module_name(node) if kind_of(node) == "Module" else None,
         arrays=frozenset(
             {
                 name
@@ -656,7 +656,7 @@ def read_path(reference: Base) -> list[str] | None:
         return None
 
     return [
-        read_reference_name(part)
+        get_reference_name(part)
         if kind_of(part) == "Part_Ref"
         else str(part).lower()
         for part in parts
@@ -1061,7 +1061,7 @@ class Names:
                 kind_of(node.parent) != "Data_Ref"
                 or list_children(node.parent)[0] is node
             )
-            and not self.is_array(read_reference_name(node))
+            and not self.is_array(get_reference_name(node))
         )
 
     def read_rank(self, name: str) -> int:

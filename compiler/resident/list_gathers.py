@@ -108,20 +108,20 @@ from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_assignment_target,
+    get_construct_name,
+    get_header_prefix,
+    get_intrinsic_type_spec,
+    get_keyword_argument,
+    get_label,
+    get_literal_kind,
+    get_module_name,
+    get_reference_name,
     get_result_name,
     is_declared_pure,
     is_inside,
     kind_of,
     list_children,
-    read_assignment_target,
-    read_construct_name,
-    read_header_prefix,
-    read_intrinsic_type_spec,
-    read_keyword_argument,
-    read_label,
-    read_literal_kind,
-    read_module_name,
-    read_reference_name,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -449,10 +449,10 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if kind_of(item) == "Nonlabel_Do_Stmt"
         and (variable := find_do_variable(item)) is not None
     } | {
-        str(read_assignment_target(item)).lower()
+        str(get_assignment_target(item)).lower()
         for item in walk(nest)
         if kind_of(item) == "Assignment_Stmt"
-        and kind_of(read_assignment_target(item)) == "Name"
+        and kind_of(get_assignment_target(item)) == "Name"
     }
 
     reads: dict[str, _Read] = {}
@@ -480,8 +480,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
 
         # The table, the list and the field are as the module's description
         # asks.
-        table = read_reference_name(element_reference)
-        component = read_reference_name(list_reference)
+        table = get_reference_name(element_reference)
+        component = get_reference_name(list_reference)
         table_declaration = names.find(table)
         list_declaration = names.find_component([table, component])
         field_located = names.locate_component(
@@ -529,7 +529,7 @@ def _check_place(scope: Procedure, nest: Base) -> None:
         )
 
     for item in walk(nest):
-        name = read_label(item) or read_construct_name(item)
+        name = get_label(item) or get_construct_name(item)
         if name:
             raise Unchanged(f"the nest has a label or a construct name: {name}")
 
@@ -568,7 +568,7 @@ def _check_only_reads(
             )
 
         if kind == "Assignment_Stmt":
-            _check_assigned(read_assignment_target(item), reads, names)
+            _check_assigned(get_assignment_target(item), reads, names)
 
         if kind in DEFINED_OPERATIONS:
             raise Unchanged(
@@ -579,7 +579,7 @@ def _check_only_reads(
             _check_object(item, reads, names)
 
         if _is_call(item, scope, scopes, names):
-            _check_called(read_reference_name(item), scope, scopes, names)
+            _check_called(get_reference_name(item), scope, scopes, names)
 
     kinds = _read_kinds(scope)
     for read in reads.values():
@@ -613,7 +613,7 @@ def _is_call(
     """
     kind = kind_of(item)
     if kind == "Intrinsic_Function_Reference":
-        return find_called(scope, read_reference_name(item), scopes) is not None
+        return find_called(scope, get_reference_name(item), scopes) is not None
     return kind in CALL_REFERENCES or names.is_call(item)
 
 
@@ -671,7 +671,7 @@ def _may_read_lists(
                 return True
 
             if kind == "Call_Stmt" or _is_call(item, routine, scopes, names):
-                called = find_called(routine, read_reference_name(item), scopes)
+                called = find_called(routine, get_reference_name(item), scopes)
                 if called is None:
                     return True
                 pending.append(called)
@@ -735,7 +735,7 @@ def _check_kind_names(
     """
     module = read.module or next(
         (
-            read_module_name(host)
+            get_module_name(host)
             for host in scope.hosts
             if kind_of(host) == "Module"
         ),
@@ -785,11 +785,11 @@ def _list_kind_names(selector: Base) -> list[str]:
     its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
     names an argument.
     """
-    literal_kind = read_literal_kind(selector)
+    literal_kind = get_literal_kind(selector)
     if literal_kind is not None:
         return [] if literal_kind.isdigit() else [literal_kind.lower()]
 
-    keyword = read_keyword_argument(selector)
+    keyword = get_keyword_argument(selector)
     if keyword is not None:
         return _list_kind_names(keyword.value)
 
@@ -836,7 +836,7 @@ def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
     # The error is dropped, so the routine's name can stand for its file.
     location = SourceLocation(FileLine(scope.qualified), ())
     try:
-        type_and_kind = read_intrinsic_type_spec(spec, kinds, location)
+        type_and_kind = get_intrinsic_type_spec(spec, kinds, location)
     except CompilationError:
         return True
     return type_and_kind in NUMERIC_TYPES
@@ -942,7 +942,7 @@ def _is_inquired(item: Base) -> bool:
         holder = holder.parent
     return (
         kind_of(holder) == "Intrinsic_Function_Reference"
-        and read_reference_name(holder) in ARRAY_INQUIRIES
+        and get_reference_name(holder) in ARRAY_INQUIRIES
     )
 
 
@@ -954,7 +954,7 @@ def _returns_derived(function: Base) -> bool:
     header = read_heading(function)
     if any(
         kind_of(item) == "Declaration_Type_Spec"
-        for item in list_children(read_header_prefix(header))
+        for item in list_children(get_header_prefix(header))
     ):
         return True
 

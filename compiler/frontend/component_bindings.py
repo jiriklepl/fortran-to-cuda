@@ -31,13 +31,13 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_part,
+    get_intrinsic_type_spec,
     kind_of,
     list_attributes,
     list_children,
     list_declared_names,
     list_type_parameters,
     parse_alone,
-    read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer
@@ -541,7 +541,7 @@ def _read_field_type(
             )
 
         try:
-            base, width = read_intrinsic_type_spec(
+            base, width = get_intrinsic_type_spec(
                 dtype,
                 defining.kinds,
                 SourceLocation(FileLine(str(scope.path)), ()),

@@ -119,17 +119,17 @@ from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_assignment_target,
     get_header_binding,
+    get_header_prefix,
+    get_literal_kind,
+    get_reference_name,
     get_result_name,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
     list_children,
     parse_fortran_once,
-    read_assignment_target,
-    read_header_prefix,
-    read_literal_kind,
-    read_reference_name,
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
@@ -362,9 +362,9 @@ def _fits_default_integer(index: Base, caller: _Caller) -> bool:
     if kind == "Name":
         return _is_default_integer(str(index), caller.names)
     if kind == "Int_Literal_Constant":
-        return read_literal_kind(index) is None
+        return get_literal_kind(index) is None
     if kind == "Part_Ref":
-        name = read_reference_name(index)
+        name = get_reference_name(index)
         declared = caller.names.find(name)
         return (
             declared is not None
@@ -372,7 +372,7 @@ def _fits_default_integer(index: Base, caller: _Caller) -> bool:
             and normalize(declared.dtype) == "integer"
         )
     if kind == "Intrinsic_Function_Reference":
-        name = read_reference_name(index)
+        name = get_reference_name(index)
         if caller.may_shadow(name):
             return False
 
@@ -726,7 +726,7 @@ def _find_reason_in_assignments(
         place = "the statement of the call, which may give many values,"
 
     assigned = {
-        str(next(iter(walk(read_assignment_target(statement), Name)))).lower()
+        str(next(iter(walk(get_assignment_target(statement), Name)))).lower()
         for statement in walk(holder)
         if kind_of(statement) == "Assignment_Stmt"
     }
@@ -771,7 +771,7 @@ def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
     header = read_heading(callee.node)
     if kind_of(header) != "Function_Stmt" or any(
         str(item).lower() == "elemental"
-        for item in list_children(read_header_prefix(header))
+        for item in list_children(get_header_prefix(header))
     ):
         return False
 
@@ -1047,7 +1047,7 @@ def _read_element_array(
     if len(subscripts) != 1 or kind_of(subscripts[0]) == "Subscript_Triplet":
         return None
 
-    name = read_reference_name(actual)
+    name = get_reference_name(actual)
     declared = caller_names.find(name)
     if declared is None or not is_derived_array_of_rank_one(declared):
         return None
@@ -1285,7 +1285,7 @@ def _find_reason_in_routine(
         kind_of(argument) == "Name" and str(argument).lower() in names
         for statement in list_children(find_part(node, "Execution_Part"))
         if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
+        and kind_of(target := get_assignment_target(statement)) == "Part_Ref"
         for argument in list_subscripts(target)
     ):
         return (

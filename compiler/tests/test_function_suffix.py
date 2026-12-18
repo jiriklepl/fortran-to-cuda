@@ -17,11 +17,11 @@ from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
     HeaderBinding,
     get_header_binding,
+    get_module_name,
     get_result_name,
     get_routine_name,
     kind_of,
     parse_fortran,
-    read_module_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -198,8 +198,8 @@ def test_name_getters_keep_written_case_when_asked() -> None:
     )
     (module,) = walk(tree, Module)
     (statement,) = walk(tree, Subroutine_Stmt)
-    assert read_module_name(module) == "flowstep"
-    assert read_module_name(module, lower=False) == "FlowStep"
+    assert get_module_name(module) == "flowstep"
+    assert get_module_name(module, lower=False) == "FlowStep"
     assert get_routine_name(statement) == "scalegrid"
     assert get_routine_name(statement, lower=False) == "ScaleGrid"
 

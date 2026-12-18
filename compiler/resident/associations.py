@@ -95,12 +95,12 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_assignment_target,
+    get_reference_name,
     is_inside,
     kind_of,
     list_children,
     parse_fortran,
-    read_assignment_target,
-    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -545,7 +545,7 @@ def _may_repoint(construct: Base, scopes: _Scopes) -> bool:
         isinstance(node, _REASSOCIATING)
         or (
             isinstance(node, Assignment_Stmt)
-            and scopes.may_hold_pointer(read_assignment_target(node), node)
+            and scopes.may_hold_pointer(get_assignment_target(node), node)
         )
         for node in walk(_list_body(construct))
     )
@@ -738,7 +738,7 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
     # alone.
     # A scope that names it makes it a routine of its own, or an array.
     if kind == "Intrinsic_Function_Reference":
-        found = scopes.find(read_reference_name(node), at)
+        found = scopes.find(get_reference_name(node), at)
         return isinstance(found, Named) and not found.is_array
 
     # The parts of a path of components are looked at with the path.

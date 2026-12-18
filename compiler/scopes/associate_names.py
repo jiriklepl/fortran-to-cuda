@@ -16,10 +16,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    get_designator,
     kind_of,
     list_reference_parts,
     parse_alone,
-    read_designator,
     walk_ancestors,
 )
 from compiler.scopes.resident_syntax import list_subscripts_of
@@ -77,7 +77,7 @@ def find_leading_name(reference: Base) -> Base:
         if kind_of(reference) == "Data_Ref"
         else reference
     )
-    return read_designator(first) if kind_of(first) == "Part_Ref" else first
+    return get_designator(first) if kind_of(first) == "Part_Ref" else first
 
 
 def _write_subscripts(part: Base) -> str:
@@ -114,7 +114,7 @@ def _write_holder(selector: Base) -> Base:
     element of its array.
     """
     if kind_of(selector) == "Part_Ref":
-        return read_designator(selector)
+        return get_designator(selector)
 
     *leading, last = list_reference_parts(selector)
     return parse_alone(
@@ -122,13 +122,13 @@ def _write_holder(selector: Base) -> Base:
         " % ".join(
             [
                 *(
-                    f"{read_designator(part)}"
+                    f"{get_designator(part)}"
                     f"({', '.join('1' for _ in list_subscripts_of(part))})"
                     if kind_of(part) == "Part_Ref"
                     else str(part)
                     for part in leading
                 ),
-                str(read_designator(last))
+                str(get_designator(last))
                 if kind_of(last) == "Part_Ref"
                 else str(last),
             ]

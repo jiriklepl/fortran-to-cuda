@@ -25,12 +25,12 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 from compiler.frontend import lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
+    get_reference_name,
     kind_of,
     load_parser,
     parse_alone,
     parse_fortran,
     parse_fortran_once,
-    read_reference_name,
     take_fortran_tree,
 )
 from compiler.ir import CompilationError
@@ -178,7 +178,7 @@ def _write_scaling_module(header: str) -> str:
 
 def _list_intrinsics(tree: Base) -> list[str]:
     return [
-        read_reference_name(node)
+        get_reference_name(node)
         for node in walk(tree)
         if kind_of(node) == "Intrinsic_Function_Reference"
     ]

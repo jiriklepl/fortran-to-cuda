@@ -10,7 +10,7 @@ from typing import NamedTuple
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import find_sole_actual
-from compiler.frontend.syntax import kind_of, read_intrinsic_type_spec
+from compiler.frontend.syntax import get_intrinsic_type_spec, kind_of
 from compiler.frontend.uses import read_use_statement
 from compiler.ir import (
     Binary,
@@ -308,7 +308,7 @@ def convert_intrinsic_type_spec(
     ``location``. INTEGER and LOGICAL are supported in the default kind, with
     or without a selector that says so.
     """
-    dtype, kind = read_intrinsic_type_spec(spec, kinds, location)
+    dtype, kind = get_intrinsic_type_spec(spec, kinds, location)
     return (
         kinds.resolve_real_type(kind, location)
         if dtype == "real"

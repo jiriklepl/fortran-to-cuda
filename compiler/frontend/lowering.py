@@ -35,15 +35,15 @@ from compiler.frontend.syntax import (
     find_part,
     get_first_line,
     get_header_binding,
+    get_header_prefix,
+    get_keyword,
+    get_module_name,
+    get_reference_name,
     get_result_name,
     get_routine_name,
     kind_of,
     list_children,
     list_dummy_argument_names,
-    read_header_prefix,
-    read_keyword,
-    read_module_name,
-    read_reference_name,
     run_parser,
     walk_ancestors,
 )
@@ -905,7 +905,7 @@ class _Lowerer:
         for module in (
             node for node in list_children(tree) if kind_of(node) == "Module"
         ):
-            module_name = read_module_name(module, lower=False)
+            module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part")
             )
@@ -1108,7 +1108,7 @@ class _Lowerer:
         spec of a function's result.
         Anything else is rejected.
         """
-        prefix = read_header_prefix(statement)
+        prefix = get_header_prefix(statement)
         result_type = next(
             (
                 value
@@ -2796,13 +2796,13 @@ class _Lowerer:
         keywords = [
             keyword
             for node in actual_nodes
-            if (keyword := read_keyword(node)) is not None
+            if (keyword := get_keyword(node)) is not None
         ]
 
         # Keyword arguments, after the positional ones, name the dummies they
         # are for.
         if keywords and any(
-            read_keyword(node) is None
+            get_keyword(node) is None
             for node in actual_nodes[len(actual_nodes) - len(keywords) :]
         ):
             raise CompilationError(
@@ -4413,7 +4413,7 @@ class _Lowerer:
         # A structure constructor, such as `twice(y=a(i))`, that names a Helper
         # is a function reference (see `KEYWORD_ARGUMENTS`).
         if kind == "Structure_Constructor" and self.is_helper_name(
-            read_reference_name(node)
+            get_reference_name(node)
         ):
             return self.lower_function_reference(node, location)
 

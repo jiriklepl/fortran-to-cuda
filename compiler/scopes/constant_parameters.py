@@ -29,10 +29,10 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    get_intrinsic_type_spec,
     kind_of,
     list_children,
     parse_alone,
-    read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer, write_integer
@@ -231,7 +231,7 @@ def _read_parameter_declaration(
                         "inline constant descriptor differs from its original declaration"
                     )
 
-                base, width = read_intrinsic_type_spec(
+                base, width = get_intrinsic_type_spec(
                     dtype,
                     scope.kinds,
                     SourceLocation(FileLine(str(scope.path)), ()),

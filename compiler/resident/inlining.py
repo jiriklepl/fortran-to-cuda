@@ -64,9 +64,9 @@ from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_literal_kind,
     kind_of,
     list_children,
-    read_literal_kind,
     require_part,
     walk_ancestors,
 )
@@ -324,7 +324,7 @@ def _list_unnamed_names(node: Base) -> Iterator[str]:
         if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
             yield str(item).lower()
 
-        kind = read_literal_kind(item)
+        kind = get_literal_kind(item)
         if kind is not None and not kind.isdigit():
             yield kind.lower()
 

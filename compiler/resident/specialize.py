@@ -29,10 +29,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_item_span,
     kind_of,
     parse_alone,
     parse_fortran,
-    read_item_span,
     walk_ancestors,
 )
 from compiler.resident.associations import list_changed_names, list_given_names
@@ -351,7 +351,7 @@ def _collect_leading_lines(
         if getattr(item, "item", None) is None:
             continue
 
-        text = lines[read_item_span(item)[0] - 1 : read_item_span(item)[1]]
+        text = lines[get_item_span(item)[0] - 1 : get_item_span(item)[1]]
         if all(
             not line.strip() or line.lstrip().startswith("!") for line in text
         ):
@@ -470,7 +470,7 @@ class Folder:
         )
         opening, ending = node.content[position], node.content[-1]
         output = _collect_leading_lines(node.content[:position], self.lines)
-        output += self._write_unwritten_lines(*read_item_span(opening))
+        output += self._write_unwritten_lines(*get_item_span(opening))
         for item in node.content[position + 1 : -1]:
             if kind_of(item) == "Comment":
                 continue
@@ -481,7 +481,7 @@ class Folder:
             output += self.fold([item])
 
         return output + self._write_unwritten_lines(
-            self.covered + 1, read_item_span(ending)[1]
+            self.covered + 1, get_item_span(ending)[1]
         )
 
     def _fold_if_construct(
@@ -544,11 +544,11 @@ class Folder:
                 break
 
         if kept and kept[0].value:
-            self.covered = max(self.covered, read_item_span(kept[0].header)[1])
+            self.covered = max(self.covered, get_item_span(kept[0].header)[1])
             output += self.fold(kept[0].body)
         elif kept:
             for position, branch in enumerate(kept):
-                start, stop = read_item_span(branch.header)
+                start, stop = get_item_span(branch.header)
                 text = list(self.lines[start - 1 : stop])
                 if branch.value:
                     text = [read_indent(text[0]) + "else\n"]
@@ -564,7 +564,7 @@ class Folder:
                 self.covered = max(self.covered, stop)
                 output += self.fold(branch.body)
 
-            end = read_item_span(node.content[-1])
+            end = get_item_span(node.content[-1])
             output += self.lines[end[0] - 1 : end[1]]
 
         # The construct's lines are written or folded away, the comment after

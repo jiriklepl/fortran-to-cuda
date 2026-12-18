@@ -45,14 +45,14 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_header_prefix,
+    get_intrinsic_type_spec,
+    get_module_name,
     get_result_name,
     get_routine_name,
     kind_of,
     list_children,
     list_dummy_argument_names,
-    read_header_prefix,
-    read_intrinsic_type_spec,
-    read_module_name,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -300,7 +300,7 @@ def _read_declared_type(spec: Base, scope: Scope) -> tuple[str, int | None]:
     be evaluated yet.
     """
     try:
-        return read_intrinsic_type_spec(
+        return get_intrinsic_type_spec(
             spec, scope.kinds, SourceLocation(FileLine(str(scope.path)), ())
         )
     except CompilationError:
@@ -558,7 +558,7 @@ class SourceEffects:
                 if kind_of(node) != "Module":
                     continue
 
-                module = read_module_name(node)
+                module = get_module_name(node)
                 if module in self.modules:
                     raise CompilationError(f"duplicate source module {module}")
 
@@ -651,7 +651,7 @@ class SourceEffects:
         prefix_type = next(
             (
                 item
-                for item in list_children(read_header_prefix(stmt))
+                for item in list_children(get_header_prefix(stmt))
                 if kind_of(item) == "Intrinsic_Type_Spec"
             ),
             None,

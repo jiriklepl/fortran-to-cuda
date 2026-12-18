@@ -115,6 +115,7 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_header_binding,
+    get_item_span,
     get_result_name,
     get_routine_name,
     has_result_clause,
@@ -125,7 +126,6 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     parse_fortran_once,
-    read_item_span,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -534,7 +534,7 @@ def _take_out_return(
         final = max(
             [
                 read_line_span(statements[-1])[1],
-                *(read_item_span(item)[1] for item in closing),
+                *(get_item_span(item)[1] for item in closing),
             ]
         )
 
@@ -1182,7 +1182,7 @@ def _write_element_assignments(
         ):
             continue
 
-        first, last = read_item_span(statement)
+        first, last = get_item_span(statement)
         code = [read_code(line) for line in lines[first - 1 : last]]
         if any(";" in line for line in code) or not code[
             0
@@ -1373,7 +1373,7 @@ def _write_left_loop(
             for position, item in enumerate(items):
                 kind = kind_of(item)
                 start, stop = (
-                    read_item_span(item)
+                    get_item_span(item)
                     if kind == "Comment"
                     else read_line_span(item)
                 )
@@ -2016,7 +2016,7 @@ def _replace_element_pointer(
             or len(uses) != len(fields)
             or not all(
                 any(
-                    after < read_item_span(find_statement_of(item))[0] <= stop
+                    after < get_item_span(find_statement_of(item))[0] <= stop
                     for after, stop in spans
                 )
                 for item in fields
@@ -2141,7 +2141,7 @@ def _rewrite_select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
                     cases.append(current)
             elif current is not None and not (
                 kind_of(item) == "Comment"
-                and read_item_span(item)[0] == read_line_span(current[0])[0]
+                and get_item_span(item)[0] == read_line_span(current[0])[0]
             ):
                 current[1].append(item)
 

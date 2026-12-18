@@ -15,9 +15,9 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
     find_statement_of,
+    get_item_span,
     kind_of,
     list_children,
-    read_item_span,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
@@ -603,7 +603,7 @@ def find_stay_spans(
 
     nodes = _list_own_nodes(routine)
     places = [
-        read_item_span(node)[0]
+        get_item_span(node)[0]
         for node in nodes
         if kind_of(node) == "Comment"
         and node.item is not None
@@ -619,12 +619,12 @@ def find_stay_spans(
 
     end = read_statement_span(routine.execution)[1]
     closing = [
-        read_item_span(node)[0]
+        get_item_span(node)[0]
         for node in routine.execution.content
         if kind_of(node) == "Comment"
         and node.item is not None
         and _CLOSING.match(str(node))
-        and read_item_span(node)[0] > max(places)
+        and get_item_span(node)[0] > max(places)
     ]
 
     spans = [(min(places), min(closing, default=end))]

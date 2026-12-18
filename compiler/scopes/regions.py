@@ -33,12 +33,12 @@ from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_part,
+    get_item_span,
     get_result_name,
     kind_of,
     list_children,
     parse_alone,
     parse_fortran,
-    read_item_span,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -320,13 +320,13 @@ def list_do_line_comments(loop: Base) -> list[str]:
     removes its OpenMP directive, as in
     ``do i = 1, n !$fort private(t, w) collapse(2)``.
     """
-    line = read_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0]
+    line = get_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0]
     return [
         str(item)
         for item in loop.content
         if kind_of(item) == "Comment"
         and getattr(item, "item", None) is not None
-        and read_item_span(item)[0] == line
+        and get_item_span(item)[0] == line
     ]
 
 
@@ -416,8 +416,8 @@ def _locate_promised_loops(
 
     return tuple(
         IndependentLoop(
-            read_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0],
-            read_item_span(require_part(loop, "End_Do_Stmt"))[1],
+            get_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0],
+            get_item_span(require_part(loop, "End_Do_Stmt"))[1],
             promise.loops,
             promise.private,
         )

@@ -37,6 +37,11 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_access_spec,
+    get_array_specs,
+    get_entry_names,
+    get_generic_name,
+    get_module_name,
     get_result_name,
     get_routine_name,
     kind_of,
@@ -53,11 +58,6 @@ from compiler.frontend.syntax import (
     list_namelist_groups,
     list_written_in,
     parse_fortran,
-    read_access_spec,
-    read_array_specs,
-    read_entry_names,
-    read_generic_name,
-    read_module_name,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -93,7 +93,7 @@ _LISTING = frozenset(
 _UNDECIDING = frozenset({"Asynchronous_Stmt", "Volatile_Stmt"})
 
 # The statements that give names an array spec or storage, which
-# ``syntax.read_array_specs`` reads.
+# ``syntax.get_array_specs`` reads.
 SHAPING = frozenset(
     {
         "Allocatable_Stmt",
@@ -285,7 +285,7 @@ def read_access(node: Base) -> Access:
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind == "Access_Stmt":
-            is_public = read_access_spec(statement) == "public"
+            is_public = get_access_spec(statement) == "public"
             listed = list_access_names(statement)
             if listed is None:
                 public = is_public
@@ -368,7 +368,7 @@ def _list_named_by(statement: Base) -> Iterator[str]:
     elif kind == "Enum_Def":
         yield from list_enumerators(statement)
     elif kind in SHAPING:
-        yield from read_array_specs(statement)
+        yield from get_array_specs(statement)
     elif kind == "Equivalence_Stmt":
         yield from map(_read_first_name, list_equivalence_objects(statement))
 
@@ -388,7 +388,7 @@ def _list_interface_names(block: Base) -> Iterator[str]:
     List the lower-case names that an interface block gives: its generic
     name and the names of its interface bodies.
     """
-    generic = read_generic_name(block)
+    generic = get_generic_name(block)
     if generic is not None:
         yield generic
 
@@ -537,7 +537,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
             attributed |= names
 
         generic = (
-            read_generic_name(statement) if kind == "Interface_Block" else None
+            get_generic_name(statement) if kind == "Interface_Block" else None
         )
         if generic is not None:
             generics.add(generic)
@@ -547,9 +547,9 @@ def _read_scope_names(node: Base) -> ScopeNames:
         if header is not None:
             not_variables.add(get_routine_name(header))
         for entry in _list_entries(routine):
-            not_variables.add(read_entry_names(entry).name)
+            not_variables.add(get_entry_names(entry).name)
 
-    for entry in map(read_entry_names, _list_entries(node)):
+    for entry in map(get_entry_names, _list_entries(node)):
         named.update((entry.name, *entry.dummy_arguments))
         named.update([entry.result] if entry.result is not None else [])
 
@@ -709,7 +709,7 @@ class Resolver:
             for item in parse_fortran(holding[module][0]).content:
                 if (
                     kind_of(item) == "Module"
-                    and read_module_name(item) == module
+                    and get_module_name(item) == module
                 ):
                     return item
             return None

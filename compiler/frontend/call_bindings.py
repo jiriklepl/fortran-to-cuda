@@ -37,11 +37,11 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     get_header_binding,
+    get_header_prefix,
+    get_intrinsic_type_spec,
+    get_keyword,
     kind_of,
     list_children,
-    read_header_prefix,
-    read_intrinsic_type_spec,
-    read_keyword,
     require_part,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -211,7 +211,7 @@ def _find_external_interface_reason(routine: Routine) -> str | None:
     reason: str | None = None
     if get_header_binding(statement) is not None or any(
         str(item).lower() == "elemental"
-        for item in list_children(read_header_prefix(statement))
+        for item in list_children(get_header_prefix(statement))
     ):
         reason = (
             "external calling convention requires a proven explicit interface"
@@ -311,7 +311,7 @@ def _resolve_candidates(
                 if reason is not None:
                     raise CompilationError(reason + ": " + procedure)
 
-                if any(read_keyword(item) is not None for item in original):
+                if any(get_keyword(item) is not None for item in original):
                     raise CompilationError(
                         "external keyword arguments require a proven explicit interface: "
                         + procedure
@@ -545,7 +545,7 @@ class _OriginalTypes:
                 )
 
             if kind_of(spec) == "Intrinsic_Type_Spec":
-                dtype, width = read_intrinsic_type_spec(
+                dtype, width = get_intrinsic_type_spec(
                     spec,
                     schema.scope.kinds,
                     SourceLocation(FileLine(str(scope.path)), ()),

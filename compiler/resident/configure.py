@@ -14,7 +14,7 @@ from typing import NamedTuple, TypedDict
 from fparser.two.Fortran2003 import Block_Nonlabel_Do_Construct
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import parse_fortran, read_item_span, require_part
+from compiler.frontend.syntax import get_item_span, parse_fortran, require_part
 from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.editing import normalize_line_ends, separate_statements
 from compiler.resident.files import Identity, make_distinct_name, read_identity
@@ -206,8 +206,8 @@ def configure_sources(
         if selected.may_hold(text):
             for scope in selected.select_from(parse_fortran(text)):
                 first, last = (
-                    read_item_span(read_heading(scope.node))[0],
-                    read_item_span(scope.node.content[-1])[1],
+                    get_item_span(read_heading(scope.node))[0],
+                    get_item_span(scope.node.content[-1])[1],
                 )
                 ends = _find_loop_ends(scope.node) if promising else None
                 removed += [
@@ -357,8 +357,8 @@ def _find_loop_ends(node: Base) -> dict[int, int]:
     """
     ends: dict[int, int] = {}
     for loop in walk(node, Block_Nonlabel_Do_Construct):
-        ends[read_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0] - 1] = (
-            read_item_span(require_part(loop, "End_Do_Stmt"))[1] - 1
+        ends[get_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0] - 1] = (
+            get_item_span(require_part(loop, "End_Do_Stmt"))[1] - 1
         )
     return ends
 
