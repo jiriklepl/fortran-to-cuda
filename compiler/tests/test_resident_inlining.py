@@ -390,6 +390,49 @@ contains
 end module
 """
 
+# `f()` in `run` calls the function of `unrelated`.
+CALL_USE = """module unrelated
+contains
+  integer function f()
+    f = 1
+  end function
+end module
+module config
+contains
+  integer function f()
+    f = 2
+  end function
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = f()
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: f
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+# `1.0_rk` in `run` is of the kind of `unrelated`.
+LITERAL_USE = """module unrelated
+  integer, parameter :: rk = 4
+end module
+module config
+  integer, parameter :: rk = 8
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = exponent(huge(1.0_rk))
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: rk
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
 # The declaration of `t` stands in `run` for the local that `t` becomes.
 KIND_USE = """module unrelated
   integer, parameter :: rk = 4
@@ -464,6 +507,18 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
             RUN_V_MAIN,
             "the caller brings size from unrelated",
             ["1"],
+        ),
+        (
+            CALL_USE,
+            RUN_V_MAIN,
+            "the caller brings f from unrelated",
+            ["2"],
+        ),
+        (
+            LITERAL_USE,
+            RUN_V_MAIN,
+            "the caller brings rk from unrelated",
+            ["1024"],
         ),
         (
             KIND_USE,

@@ -54,7 +54,7 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
 
@@ -66,7 +66,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
-    read_reference_name,
+    read_literal_kind,
     require_part,
     walk_ancestors,
 )
@@ -163,7 +163,7 @@ class _Callee:
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
-    # module's, its host's, or the intrinsic procedures'.
+    # module's, its host's, or those of intrinsic functions.
     free: set[str]
 
     execution: Base | None
@@ -300,18 +300,33 @@ class _Callee:
                 for name in _list_selector_names(type_spec)
             ),
         }
-        # The parser tells an intrinsic function by its name alone, which a
-        # scope of the caller may give another meaning.
-        intrinsics = {
-            read_reference_name(item)
-            for item in walk(self.execution)
-            if kind_of(item) == "Intrinsic_Function_Reference"
-        }
+
         self.free = (
-            {*list_names_in(self.execution), *intrinsics, *declaration_names}
+            {
+                *list_names_in(self.execution),
+                *_list_unnamed_names(self.execution),
+                *declaration_names,
+            }
             - set(self.dummies)
             - set(self.locals)
         )
+
+
+def _list_unnamed_names(node: Base) -> Iterator[str]:
+    """
+    List the lower-case names in statements that the parser holds in no
+    ``Name`` node, which a scope may give a meaning all the same.
+
+    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
+    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
+    """
+    for item in walk(node):
+        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
+            yield str(item).lower()
+
+        kind = read_literal_kind(item)
+        if kind is not None and not kind.isdigit():
+            yield kind.lower()
 
 
 def _list_selector_names(type_spec: str) -> list[str]:
