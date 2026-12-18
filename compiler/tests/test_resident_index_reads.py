@@ -1002,10 +1002,6 @@ class Moved(NamedTuple):
     calls: str
 
 
-# The shape of which host code misses what the mover's entry wrote (see
-# ``MOVED_AT_RUN_TIME`` of the run-time tests).
-FIELD_OF_MOVED = "through a field of the mover's dummy argument"
-
 # By what the mover's dummy argument stands for, where the reader names the
 # module's arrays.
 MOVED_BY_DUMMY = {
@@ -1029,7 +1025,7 @@ MOVED_BY_DUMMY = {
             call shift(lefts)
             call fill()"""),
     ),
-    FIELD_OF_MOVED: Moved(
+    "through a field of the mover's dummy argument": Moved(
         dedent("""\
             subroutine shift(moved)
               type(point), intent(inout) :: moved(:)
@@ -1096,8 +1092,6 @@ READ_BY_DUMMY = {
     ),
 }
 
-MOVED_THROUGH = {**MOVED_BY_DUMMY, **READ_BY_DUMMY}
-
 
 @pytest.mark.parametrize(
     ("source", "routines"),
@@ -1109,10 +1103,10 @@ MOVED_THROUGH = {**MOVED_BY_DUMMY, **READ_BY_DUMMY}
                 MOVED.format(routines=item.routines),
                 ("walls::shift", "walls::fill"),
             )
-            for item in MOVED_THROUGH.values()
+            for item in MOVED_BY_DUMMY.values()
         ),
     ],
-    ids=["in the routine", "in another routine", *MOVED_THROUGH],
+    ids=["in the routine", "in another routine", *MOVED_BY_DUMMY],
 )
 def test_a_nest_whose_reads_another_entry_moves_keeps_them(
     tmp_path, source, routines
@@ -1275,15 +1269,36 @@ POINTED_AT = {
 
 
 @pytest.mark.parametrize("pointed", POINTED_AT.values(), ids=list(POINTED_AT))
-def test_a_read_through_what_a_pointer_may_change_keeps_its_check(
+def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
     tmp_path, pointed
 ):
-    # The host access of the routine that writes through the pointer finds the
-    # storage that the pointer is associated with, and the check runs again.
-    prepare_source(
+    # No host access announces a change through a pointer, so no write version
+    # moves: the check would keep its answer and the device its copy of the
+    # index values.
+    prepared = prepare_source(
         tmp_path, POINTED.format(routines=pointed.routines), "walls::fill"
     )
-    assert list_read_requirements(tmp_path)
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    "moved", READ_BY_DUMMY.values(), ids=list(READ_BY_DUMMY)
+)
+def test_a_read_through_a_dummy_argument_stays_on_the_host(tmp_path, moved):
+    # The actual argument may be what a pointer is associated with.
+    prepared = prepare_source(
+        tmp_path,
+        MOVED.format(routines=moved.routines),
+        "walls::shift",
+        "walls::fill",
+    )
+    assert [
+        entry["region"]["injective"] for entry in read_entries(tmp_path)
+    ] == [[]]
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
 
 
 # Each point loops over cells from its own, as many as its flag says.

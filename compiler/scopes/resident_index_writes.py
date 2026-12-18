@@ -182,7 +182,10 @@ def list_indirect_writes(
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
-      reaches it (see ``_find_reach``).
+      reaches it (see ``_find_reach``);
+    - the nests read it through index values, and the check reads an array
+      or a field that a pointer may be associated with: host code that
+      changes it through the pointer makes no host access.
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
@@ -510,12 +513,29 @@ def list_indirect_writes(
 
         refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
-    return [
+    # The entry has one check, whose answer it keeps for all its arrays. Host
+    # code that changes index values through a pointer makes no host access,
+    # so no write version moves: the arrays with reads keep requirements only
+    # where no array or field that the check reads, and that the entry binds,
+    # may be what a pointer is associated with (see ``_Storage.pointed``).
+    kept = [
         requirement
         for root in sorted(found)
         if root not in refused
         for requirement in found[root]
     ]
+    if any(
+        resource in bound
+        and _read_storage(resource, region["resources"]).pointed
+        for requirement in kept
+        for resource in requirement["index_resources"]
+    ):
+        return [
+            requirement
+            for requirement in kept
+            if requirement["resource"] not in with_reads
+        ]
+    return kept
 
 
 class _Storage(NamedTuple):
