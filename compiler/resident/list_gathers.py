@@ -104,10 +104,6 @@ from typing import Any, NamedTuple, NotRequired, TypedDict
 from fparser.two.Fortran2003 import Intrinsic_Type_Spec
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.arguments import (
-    MisplacedArgument,
-    match_actuals_to_dummies,
-)
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
@@ -129,7 +125,6 @@ from compiler.frontend.syntax import (
     is_declared_pure,
     is_inside,
     kind_of,
-    list_actual_arguments,
     list_children,
     list_prefix_specs,
     parse_fortran,
@@ -393,7 +388,6 @@ class _HelperCall(NamedTuple):
     """A resolved call to a routine inside a statement or helper."""
 
     name: str
-    node: Base
     callee: Procedure
 
 
@@ -423,9 +417,6 @@ class _HelperPlan(NamedTuple):
 
     # Direct and transitive (lists, field) copies passed to this helper.
     needed: dict[_Lists, list[str]]
-
-    # Varying dummy names across every call site in the nest.
-    varying_dummies: frozenset[str]
 
     def find_local_reads(self) -> dict[str, _Read]:
         """Name the tables of the reads as the helper does."""
@@ -530,7 +521,7 @@ def gather_lists(
             first, last = read_line_span(nest)
             record: GatherRecord = {"procedure": scope.qualified, "line": first}
             try:
-                helpers = _plan_helpers(nest, scope, scopes, names, varying)
+                helpers = _plan_helpers(nest, scope, scopes, names)
                 all_reads = _merge_reads(direct_reads, helpers.values())
                 if not all_reads:
                     continue
@@ -1787,7 +1778,6 @@ def _plan_helpers(
     scope: Procedure,
     scopes: Mapping[str, Procedure],
     caller_names: Names,
-    caller_varying: Collection[str],
 ) -> dict[str, _HelperPlan]:
     """
     Find pure **Helpers** called from ``nest`` whose list reads can be
@@ -1795,19 +1785,13 @@ def _plan_helpers(
     """
     plans: dict[str, _HelperPlan] = {}
     calls = _collect_helper_calls(nest, scope, scopes, caller_names)
-    varying_by_callee = _intersect_varying_dummies(
-        calls, scopes, caller_names.modules, caller_varying
-    )
+    for call in calls:
+        qualified = call.callee.qualified
+        if qualified in plans:
+            continue
 
-    seen_callees: dict[str, Procedure] = {
-        call.callee.qualified: call.callee
-        for call in calls
-        if call.callee.qualified in varying_by_callee
-    }
-    for qualified, called in seen_callees.items():
         plan = _collect_helper_plan(
-            called,
-            frozenset(varying_by_callee[qualified]),
+            call.callee,
             scope,
             scopes,
             caller_names,
@@ -1817,39 +1801,6 @@ def _plan_helpers(
         if plan is not None:
             plans[qualified] = plan
     return plans
-
-
-def _intersect_varying_dummies(
-    calls: Sequence[_HelperCall],
-    scopes: Mapping[str, Procedure],
-    modules: Modules,
-    caller_varying: Collection[str],
-) -> dict[str, set[str]]:
-    """
-    Find dummies that receive a varying actual at every call of each pure
-    list-reading helper in ``calls``.
-    """
-    varying_by_callee: dict[str, set[str]] = {}
-    for call in calls:
-        if (
-            not is_declared_pure(call.callee.node)
-            or _returns_derived(call.callee.node)
-            or not _may_read_lists(call.callee, scopes, modules)
-        ):
-            continue
-
-        varying_dummies = _find_varying_dummies(
-            call.callee, call.node, caller_varying
-        )
-        if varying_dummies is None:
-            continue
-
-        qualified = call.callee.qualified
-        if qualified in varying_by_callee:
-            varying_by_callee[qualified] &= varying_dummies
-        else:
-            varying_by_callee[qualified] = set(varying_dummies)
-    return varying_by_callee
 
 
 def _collect_helper_calls(
@@ -1867,36 +1818,12 @@ def _collect_helper_calls(
         name = get_reference_name(item)
         called = find_called(scope, item, name, scopes, names.resolver)
         if called is not None:
-            found.append(_HelperCall(name, item, called))
+            found.append(_HelperCall(name, called))
     return found
-
-
-def _find_varying_dummies(
-    callee: Procedure, call_node: Base, caller_varying: Collection[str]
-) -> set[str] | None:
-    """
-    Find the lower-case dummy names of ``callee`` whose actual argument at
-    ``call_node`` names a variable in ``caller_varying``.
-
-    Returns None when the actual arguments do not match the header.
-    """
-    dummies = list_dummy_names(callee.node)
-    actuals = list_actual_arguments(call_node)
-    try:
-        matched = match_actuals_to_dummies(dummies, actuals)
-    except MisplacedArgument:
-        return None
-
-    varying: set[str] = set()
-    for dummy, actual in matched.items():
-        if set(list_names_in(actual)) & set(caller_varying):
-            varying.add(dummy.lower())
-    return varying
 
 
 def _collect_helper_plan(
     callee: Procedure,
-    varying_dummies: frozenset[str],
     root_scope: Procedure,
     scopes: Mapping[str, Procedure],
     root_names: Names,
@@ -1911,6 +1838,13 @@ def _collect_helper_plan(
     shadowed or invisible in ``root_scope``, or when ``callee`` is recursive
     or cannot be versioned.
     """
+    if (
+        not is_declared_pure(callee.node)
+        or _returns_derived(callee.node)
+        or not _may_read_lists(callee, scopes, root_names.modules)
+    ):
+        return None
+
     if callee.qualified in ancestors:
         raise Unchanged(f"recursive helper reads a list: {callee.qualified}")
 
@@ -1922,7 +1856,11 @@ def _collect_helper_plan(
         return None
 
     callee_names = Names(callee, root_names.modules)
-    callee_varying = set(varying_dummies) | _collect_varying(execution)
+    # The version indexes the starts with the dummy. Its actual argument
+    # can differ between calls as well as between iterations of the nest.
+    callee_varying = set(list_dummy_names(callee.node)) | _collect_varying(
+        execution
+    )
     raw_reads = _find_list_reads(execution, callee_names, callee_varying)
     reads: dict[str, _Read] = {}
     local_tables: dict[str, str] = {}
@@ -1958,21 +1896,11 @@ def _collect_helper_plan(
 
     called_versions: dict[str, str] = {}
     subcalls = _collect_helper_calls(execution, callee, scopes, callee_names)
-    nested_varying = _intersect_varying_dummies(
-        subcalls, scopes, root_names.modules, callee_varying
-    )
-
     for call in subcalls:
         subcallee = call.callee
-        if subcallee.qualified not in nested_varying:
-            continue
-
-        expected_varying = frozenset(nested_varying[subcallee.qualified])
-        existing = plans.get(subcallee.qualified)
-        if existing is None:
+        if subcallee.qualified not in plans:
             subplan = _collect_helper_plan(
                 subcallee,
-                expected_varying,
                 root_scope,
                 scopes,
                 root_names,
@@ -1982,11 +1910,6 @@ def _collect_helper_plan(
             if subplan is None:
                 continue
             plans[subcallee.qualified] = subplan
-        elif existing.varying_dummies != expected_varying:
-            raise Unchanged(
-                f"the helper {subcallee.qualified} is called with different "
-                "varying arguments"
-            )
         called_versions[call.name.lower()] = subcallee.qualified
 
     if not reads and not called_versions:
@@ -2011,7 +1934,6 @@ def _collect_helper_plan(
         local_tables=local_tables,
         called_versions=called_versions,
         needed=needed,
-        varying_dummies=varying_dummies,
     )
 
 

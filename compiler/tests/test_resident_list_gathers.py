@@ -1024,6 +1024,20 @@ def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
     )
 
 
+def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(
+        WALLS_HELPER.replace("interp(i)", "interp(i) + interp(1)")
+    )
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+
+
 def test_gathers_lists_read_inside_helper():
     changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
