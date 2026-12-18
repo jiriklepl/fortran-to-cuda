@@ -41,6 +41,7 @@ record = {{
 }}
 with open({log!r}, "a") as log:
     log.write(json.dumps(record) + "\\n")
+print("The stand-in ran the tests.")
 sys.exit({status})
 """
 
@@ -190,6 +191,35 @@ def test_tests_pushed_commit_not_working_folder(repository):
     assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert run.code == "pushed"
+
+
+def test_writes_output_to_log(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "The stand-in ran the tests." in result.stdout
+    log = (repository.folder / ".git/pre-push.log").read_text()
+    assert f"pre-push: testing {pushed}." in log
+    assert "The stand-in ran the tests." in log
+
+
+def test_log_holds_last_push(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    repository.push(f"refs/heads/main {remote} refs/heads/main {ABSENT}")
+    pushed = repository.commit("README.md", "changed")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    log = (repository.folder / ".git/pre-push.log").read_text()
+    assert "pre-push: refs/heads/main changes none of" in log
+    assert "The stand-in ran the tests." not in log
 
 
 def test_removes_export_after_tests(repository):
