@@ -621,7 +621,7 @@ def list_actual_arguments(reference: Base) -> list[Base]:
     if listed is None:
         return []
     if kind_of(listed) in _ARGUMENT_LISTS:
-        return list_children(listed)
+        return list(list_children(listed))
     return [listed]
 
 

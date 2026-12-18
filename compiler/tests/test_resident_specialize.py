@@ -1023,6 +1023,7 @@ end program
         "call mutate_val(get_ptr(k = 1))",
         "k = bump_val(get_ptr())",
         "call mutate_holder((obj))",
+        "call mutate_holder(merge(obj, obj, .true.))",
     ],
 )
 def test_pointer_returning_function_and_parenthesized_args_with_target_refused(
@@ -1423,19 +1424,29 @@ end module
     text = specialize_step(source)
     assert "if ((mode == 1)) then" in text
 
+    # Targeting an undeclared tested variable with => is still refused.
+    targeting = source.replace("p = 2", "p => mode")
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(targeting)
+
 
 @pytest.mark.parametrize(
-    "body",
+    ("attribute", "body"),
     [
-        "m%mode = 2",
-        "k = bump(m)",
-        dedent("""\
-            p => m%mode
-                  p = 2"""),
+        ("", "m%mode = 2"),
+        ("", "k = bump(m)"),
+        (
+            ", target",
+            dedent("""\
+                p => m%mode
+                      p = 2"""),
+        ),
     ],
 )
 def test_associate_name_of_select_type_changing_tested_variable_is_refused(
-    tmp_path, body
+    tmp_path, attribute, body
 ):
     source = f"""module config
   implicit none
@@ -1450,7 +1461,7 @@ contains
   end function
 
   subroutine step(cfg, v)
-    class(t), intent(inout), target :: cfg
+    class(t), intent(inout){attribute} :: cfg
     integer, intent(out) :: v
     integer, pointer :: p
     integer :: k
@@ -1466,10 +1477,10 @@ contains
   end subroutine
 end module
 """
-    main = """program check
+    main = f"""program check
   use config
   implicit none
-  type(t), target :: cfg
+  type(t){attribute} :: cfg
   integer :: v
   cfg%mode = 1
   call step(cfg, v)

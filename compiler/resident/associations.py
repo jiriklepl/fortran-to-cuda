@@ -1251,13 +1251,28 @@ _PASSED_KINDS = (
 )
 
 
-def _unwrap_passed(value: Base) -> Base | None:
+def _collect_passed_references(value: Base) -> list[ChangedReference]:
     """
-    Unwrap parentheses around a passed argument and return it if it may carry
-    storage or a pointer (see ``_PASSED_KINDS``); None otherwise.
+    Collect references from a passed argument that may carry storage or a
+    pointer (see ``_PASSED_KINDS``).
+
+    Descends into the actual arguments of an unshadowed intrinsic function
+    such as ``merge(obj, obj2, .true.)`` so pointer-holding operands are
+    checked without flagging ``abs(k)``.
     """
     unwrapped = unwrap_parentheses(value)
-    return unwrapped if kind_of(unwrapped) in _PASSED_KINDS else None
+    kind = kind_of(unwrapped)
+    if kind in _PASSED_KINDS:
+        return [ChangedReference(unwrapped, True)]
+    if kind == "Intrinsic_Function_Reference":
+        found: list[ChangedReference] = []
+        for argument in list_actual_arguments(unwrapped):
+            keyword = read_keyword_argument(argument)
+            item = argument if keyword is None else keyword.value
+            if isinstance(item, Base):
+                found.extend(_collect_passed_references(item))
+        return found
+    return []
 
 
 def _list_passed_references(call: Base) -> list[ChangedReference]:
@@ -1268,14 +1283,14 @@ def _list_passed_references(call: Base) -> list[ChangedReference]:
     """
     found: list[ChangedReference] = []
     receiver = read_call_receiver(read_designator(call))
-    if receiver is not None and (passed := _unwrap_passed(receiver)):
-        found.append(ChangedReference(passed, True))
+    if receiver is not None:
+        found.extend(_collect_passed_references(receiver))
 
     for argument in list_actual_arguments(call):
         keyword = read_keyword_argument(argument)
         value = argument if keyword is None else keyword.value
-        if isinstance(value, Base) and (passed := _unwrap_passed(value)):
-            found.append(ChangedReference(passed, True))
+        if isinstance(value, Base):
+            found.extend(_collect_passed_references(value))
     return found
 
 
@@ -1292,9 +1307,10 @@ def list_call_argument_references(
     kind = kind_of(expr)
     if kind in DEFINED_OPERATIONS:
         return [
-            ChangedReference(passed, True)
+            ref
             for item in list_children(expr)
-            if (passed := _unwrap_passed(item)) is not None
+            if isinstance(item, Base)
+            for ref in _collect_passed_references(item)
         ]
 
     if kind != "Data_Ref":
@@ -1302,7 +1318,7 @@ def list_call_argument_references(
 
     parts = list_path_parts(expr)
     path = read_path(expr)
-    found: list[ChangedReference] = []
+    receiver: Base | None = None
     call_nodes: list[Base] = []
     for place, part in enumerate(parts):
         if kind_of(part) != "Part_Ref":
@@ -1311,10 +1327,11 @@ def list_call_argument_references(
         if path is not None and scopes.is_array(path[: place + 1], expr):
             continue
 
-        if place > 0 and not found:
-            found.append(ChangedReference(parts[0], True))
+        if place > 0 and receiver is None:
+            receiver = parts[0]
         call_nodes.append(part)
 
+    found = _collect_passed_references(receiver) if receiver is not None else []
     for call in call_nodes:
         found.extend(_list_passed_references(call))
     return found
