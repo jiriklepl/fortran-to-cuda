@@ -73,9 +73,4 @@ jobs:
       - name: Compare the pyright errors with the merge base
         env:
           BASE_BRANCH: ${{ github.base_ref }}
-        run: |
-          # The base branch may have moved on since the pull request left it;
-          # its new commits are not the pull request's to check.
-          base=$(git merge-base "origin/$BASE_BRANCH" HEAD)
-          echo "Merge base with $BASE_BRANCH: $base"
-          .venv/bin/python scripts/check_pyright.py "$base"
+        run: .venv/bin/python scripts/check_pyright.py "origin/$BASE_BRANCH"
