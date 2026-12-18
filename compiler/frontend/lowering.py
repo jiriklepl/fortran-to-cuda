@@ -4375,10 +4375,8 @@ class _Lowerer:
         if kind == "Intrinsic_Function_Reference":
             return self.lower_intrinsic_reference(node, bindings, location)
 
-        # fparser cannot tell a function reference with keyword arguments,
-        # such as `twice(y=a(i))`, from a structure constructor of a derived
-        # type `twice`.
-        # One that names a Helper is a function reference.
+        # A structure constructor, such as `twice(y=a(i))`, that names a Helper
+        # is a function reference (see `KEYWORD_ARGUMENTS`).
         if kind == "Structure_Constructor" and self.is_helper_name(
             read_reference_name(node)
         ):
@@ -4599,7 +4597,7 @@ class _Lowerer:
         return self.lower_intrinsic_call(node, bindings, location)
 
     def is_helper_name(self, name: str) -> bool:
-        """Whether `name` is a Helper that the routine being lowered can call."""
+        """Tell whether the routine being lowered can call a Helper `name`."""
         return (
             self.find_callee_key(name, self.active_frames[-1].routine)
             is not None
