@@ -13,7 +13,8 @@ python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
 Two git hooks check the code.
-The pre-commit hook runs `ruff` (the formatter and linter) and a check of `GLOSSARY.md`.
+The pre-commit hook runs `ruff` (the formatter and linter) and checks `GLOSSARY.md`.
+It also checks staged Python files under `compiler/` for new violations of [coding standards](CODING_STANDARDS.md).
 The pre-push hook runs the tests.
 Activate both
 ```bash
@@ -31,11 +32,12 @@ It skips the tests when a push changes no file they check.
 It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
 GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 
-To invoke the linter, the formatter and the glossary check manually use
+Run the pre-commit checks together with `scripts/pre-commit` or separately with
 ```bash
 python -m ruff check .
 python -m ruff format --check .
 python scripts/check_glossary.py GLOSSARY.md
+python scripts/check_standards.py
 ```
 
 To find the pyright errors that your change adds to the compiler, compare the working folder with a base revision, such as `main` or a commit id:

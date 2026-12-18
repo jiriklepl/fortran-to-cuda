@@ -1,6 +1,5 @@
 #!/bin/sh
-# Stops a commit when ruff finds a lint error or an unformatted file,
-# or when scripts/check_glossary.py finds a mistake in GLOSSARY.md.
+# Check lint, formatting, compiler coding standards and GLOSSARY.md.
 
 root=$(git rev-parse --show-toplevel) || exit 1
 python="$root/.venv/bin/python"
@@ -26,6 +25,11 @@ fi
 
 if ! "$python" scripts/check_glossary.py GLOSSARY.md; then
     echo "pre-commit: 'scripts/check_glossary.py GLOSSARY.md' failed." >&2
+    status=1
+fi
+
+if ! "$python" scripts/check_standards.py; then
+    echo "pre-commit: compiler coding standards check failed." >&2
     status=1
 fi
 
