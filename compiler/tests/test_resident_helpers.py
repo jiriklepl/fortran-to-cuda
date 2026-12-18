@@ -1452,6 +1452,19 @@ def test_function_referenced_with_keywords_is_inlined(statement, tmp_path):
     assert "= x - y" in read_entry_source(result["entries"][0])
 
 
+def test_keyword_named_like_named_constant_stays_keyword(tmp_path):
+    text = _write_scaling_module(
+        "a(i) = subtract(a(i), y=y)", "", SUBTRACT
+    ).replace(
+        "implicit none\n", "implicit none\nreal(8), parameter :: y = 1d0\n"
+    )
+    result = _prepare_scaling_module(text, tmp_path)
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.

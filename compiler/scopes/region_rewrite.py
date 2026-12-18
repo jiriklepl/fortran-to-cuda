@@ -1271,6 +1271,7 @@ class Rewriter:
         "Comment": _keep,
         "End_Do_Stmt": _copy,
         "Actual_Arg_Spec": _rewrite_second_item,
+        "Component_Spec": _rewrite_second_item,
         "Nonlabel_Do_Stmt": _rewrite_second_item,
         "Intrinsic_Function_Reference": _rewrite_intrinsic,
         "Part_Ref": _rewrite_part_ref,
