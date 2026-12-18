@@ -481,6 +481,11 @@ class ScopeNames(NamedTuple):
     # scope's own, so what they mean the sources do not show.
     undecided: frozenset[str]
 
+    # The objects of each namelist group that it declares, by the group's name:
+    # ``{"settings": {"k", "x"}}`` for ``namelist /settings/ k, x``.
+    # A group that several NAMELIST statements name has the objects of each.
+    namelists: Mapping[str, frozenset[str]]
+
     imports: list[Import]
     includes: bool
 
@@ -517,12 +522,17 @@ def _read_scope_names(node: Base) -> ScopeNames:
     generics: set[str] = set()
     attributed: set[str] = set()
     undecided: set[str] = set()
+    namelists: dict[str, frozenset[str]] = {}
     for statement in _list_specification_statements(node):
         kind = kind_of(statement)
         if kind == "Namelist_Stmt":
             for group in list_namelist_groups(statement):
+                objects = frozenset(map(_read_first_name, group.objects))
                 not_variables.add(group.name)
-                undecided.update(map(_read_first_name, group.objects))
+                undecided |= objects
+                namelists[group.name] = (
+                    namelists.get(group.name, frozenset()) | objects
+                )
             continue
 
         names = set(_list_named_by(statement))
@@ -566,6 +576,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         ),
         attributed=frozenset(attributed & named),
         undecided=frozenset(undecided - named),
+        namelists=namelists,
         imports=read_imports(node),
         includes=_includes_file(node),
     )
@@ -888,6 +899,17 @@ class Resolver:
         if node is None:
             raise ValueError(f"Expected a source to hold {found.module}")
         return node
+
+    def list_namelist_objects(self, found: Declared) -> frozenset[str] | None:
+        """
+        List the objects of the namelist group that a scope names, as that
+        scope names them: ``k`` and ``x`` after ``namelist /settings/ k, x``.
+
+        Returns None where the scope gives the name no namelist group.
+        """
+        return self.find_scope_names(
+            self.find_declaring_node(found)
+        ).namelists.get(found.name)
 
     def may_bring_unknown_names(self, imports: Iterable[Import]) -> bool:
         """
