@@ -1819,7 +1819,7 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
         check(clean=False, revision="0" * 40)
 
 
-def test_missing_or_absent_input_is_named_with_what_to_pass(tmp_path):
+def test_wrong_input_is_named_with_what_to_pass(tmp_path):
     application = load(ROOT / "benchmarks/elmm/master.toml")
     pinned = application.inputs["elmm"]
 

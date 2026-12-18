@@ -1818,6 +1818,7 @@ def _unpack(
     What its ``copy`` list names is copied to ``target``. An archive whose
     members all lie in one directory is unpacked without that directory.
     Returns the records of ``_copy_tree``.
+    The archive's digest is not checked here: ``check_inputs`` checks it first.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as unpacked:
