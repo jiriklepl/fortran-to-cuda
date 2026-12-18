@@ -522,6 +522,15 @@ def read_designator(reference: Base) -> Base:
     return reference.items[0]
 
 
+def list_reference_parts(reference: Base) -> list[Base]:
+    """
+    List the parts of a component reference.
+
+    ``a(i)``, ``b`` and ``c`` for ``a(i)%b%c``.
+    """
+    return list(reference.items)
+
+
 def read_argument_list(reference: Base) -> Base | None:
     """
     Read the list of actual arguments of a reference with arguments.
@@ -639,6 +648,20 @@ def list_declared_names(statement: Base) -> list[str]:
     return [
         str(item if kind_of(item) == "Name" else item.items[0]).lower()
         for item in statement.items[2].items
+    ]
+
+
+def list_names_given_values(statement: Base) -> list[str]:
+    """
+    List the lower-case names that a type declaration gives a value after
+    ``=`` or a target after ``=>``.
+
+    ``["p"]`` for ``integer, pointer :: p => null(), q(:)``.
+    """
+    return [
+        str(entity.items[0]).lower()
+        for entity in walk(statement)
+        if kind_of(entity) == "Entity_Decl" and entity.items[3] is not None
     ]
 
 
@@ -914,6 +937,15 @@ def read_item_span(node: Base) -> tuple[int, int]:
             f"A {kind_of(node)} that was not read from a source has no source lines"
         )
     return node.item.span
+
+
+def get_first_line(node: object) -> int | None:
+    """
+    Get the first source line of a statement or comment.
+    Return None for constructs with no source lines of their own.
+    """
+    span = getattr(getattr(node, "item", None), "span", None)
+    return span[0] if span else None
 
 
 def walk_ancestors(node: Base) -> Iterator[Base]:

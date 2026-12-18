@@ -34,7 +34,12 @@ names ``points(i)%dist`` itself.
 A call in the version that hands the dummy on to another routine hands the
 element, which gets a version again.
 
-The version reads the element where the routine reads the dummy.
+Where the routine's module defines the type but cannot see the caller's
+array, a pure routine that reads only public scalar fields can instead take
+those fields as arguments. The caller passes ``points(i)%dist``, for example,
+for a new dummy ``p_dist`` that the version reads in place of ``p%dist``.
+
+The index version reads the element where the routine reads the dummy.
 That is what the routine does where it only reads the dummy and the array is
 the one the call names:
 
@@ -45,11 +50,9 @@ the one the call names:
 - the routine names it in its statements only, in no other declaration and
   for no other entity of its own, never as a keyword, nor as an argument of a
   statement function;
-- a function whose result goes by the function's name names itself as no
-  keyword: a version names itself wherever its routine does;
-- the routine has no routines written inside it, no ENTRY statement, no
-  FORMAT statement, no directive and no line that no check reads (see
-  ``_find_unread_line``), and it keeps no values between calls;
+- a copy of the routine computes what it computes (see ``versions``);
+- the routine has no routines written inside it, no FORMAT statement, no
+  directive and no line that no check reads (see ``_find_unread_line``);
 - neither the dummy's name nor the routine's stands right before a quote, as
   ``b`` does in ``b'0101'``, and the version parses: the dummy's name may be
   a word that a statement has as no name, as ``then`` is;
@@ -69,15 +72,8 @@ the one the call names:
   array, by any name it has there, or makes variables private by default;
 - neither that routine nor a routine that holds it has a line that no check
   reads;
-- they give ``weighted`` no meaning of their own either: no dummy argument,
-  interface, declaration or statement function of the name, no other routine
-  of the name written inside them, nor a USE statement that brings it where
-  ``weighted`` is of their own module;
-- where ``weighted`` is of another module, one of them or their module
-  brings the name, and the nearest that does brings ``weighted`` with each
-  USE statement that brings the name;
-- ``weighted`` is no generic name, of its module or of the module of the
-  call;
+- the name of the call means ``weighted`` where the call stands (see
+  ``versions``);
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
@@ -104,11 +100,8 @@ no version: the two would share the name.
 For a routine of another module, ``helpers`` keeps more calls (see
 ``_make_element_versions_elsewhere``).
 
-One limit is not checked.
-A version takes the index as a default INTEGER, and an index that is no
-variable of that kind goes through ``int``: a call whose index lies beyond
-the default kind, into an array with such bounds, gets its version all the
-same and does not read its element.
+An index version takes a default INTEGER. Where the index might
+exceed that kind, the call stays, even in host code that gets no entry.
 """
 
 from __future__ import annotations
@@ -119,7 +112,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Association, Comment, Name
+from fparser.two.Fortran2003 import Comment, Name
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import read_imports
@@ -127,16 +120,17 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_result_name,
+    is_declared_pure,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran_once,
     read_assignment_target,
-    read_generic_name,
-    read_module_name,
+    read_literal_kind,
     read_reference_name,
-    require_part,
     walk_ancestors,
 )
+from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -148,10 +142,9 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import (
-    Entity,
-    Modules,
     Names,
     Unchanged,
+    list_path_parts,
     list_subscripts,
 )
 from compiler.resident.procedures import (
@@ -161,14 +154,16 @@ from compiler.resident.procedures import (
     find_line_span,
     is_derived_array_of_rank_one,
     list_dummy_names,
-    list_written_in,
     map_actual_arguments,
     normalize,
     read_called_name,
-    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
+)
+from compiler.resident.versions import (
+    find_reason_against_version,
+    find_reason_in_caller,
     rename_in_copy,
 )
 
@@ -209,16 +204,8 @@ _SENTINEL = re.compile(r"\s*!\$")
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
 
-# What the declaration of a pointer at a routine keeps it by: SAVE, or the
-# ``=>`` of ``procedure(step), pointer :: taken => null()``.
-_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
-
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
-
-# A line that only OpenMP compiles, ``!$ n = int(x)``, which names ``int`` or
-# is a USE statement.
-_CONDITIONAL_NAMING = re.compile(r"(?i)\s*!\$\s+(?:use\b|.*\bint\b)")
 
 # What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
@@ -247,6 +234,14 @@ _MANY_ASSIGNING = frozenset(
 )
 
 
+class _Field(NamedTuple):
+    """One read of ``p%dist`` becomes a scalar dummy ``p_dist``."""
+
+    component: str
+    dummy: str
+    type_spec: str
+
+
 class HandedElement(NamedTuple):
     """
     An element that a call hands to a dummy argument: ``points(i)`` to ``p``.
@@ -255,12 +250,14 @@ class HandedElement(NamedTuple):
     # The dummy argument, in lower case.
     dummy: str
 
-    # The array, by the name the routine sees it by, in lower case: the
-    # version names it so.
-    array: str
+    # The name the routine sees, absent for a version taking fields.
+    array: str | None
 
     # The array, by the name the call gives it, in lower case.
     given: str
+
+    # Where the routine cannot name the array, the caller names the fields.
+    fields: tuple[_Field, ...] = ()
 
 
 class ElementVersionRecord(TypedDict):
@@ -291,7 +288,7 @@ def version_element_calls(
 ) -> dict[int, Edit]:
     """
     Make the calls of a routine that hand elements of arrays of derived type
-    call the versions that take their indices.
+    call versions that take their indices or fields.
 
     ``lines`` are the lines of the routine's source, ``find`` finds a routine
     by the lower-case name a call calls it by, ``read_names`` reads the names
@@ -306,7 +303,7 @@ def version_element_calls(
     """
     caller = _Caller(scope, read_names(scope))
     edits: dict[int, Edit] = {}
-    for statement, calls in _list_handing(scope, find, read_names, records):
+    for statement, calls in _list_handing(caller, find, read_names, records):
         edit = _version_handing(
             statement, calls.values(), lines, caller, ensure, records
         )
@@ -335,27 +332,90 @@ class _Caller:
         names it or is a USE statement, or where the unit has an INCLUDE line
         or a line of the preprocessor.
         """
-        hosts = self.routine.hosts
-        unit = hosts[-1] if hosts else self.routine.node
-        named = any(
-            str(item).lower() == _CONVERSION
-            if isinstance(item, Name)
-            else _CONDITIONAL_NAMING.match(str(item))
-            if isinstance(item, Comment)
-            else kind_of(item) == "Include_Stmt"
-            or kind_of(item).startswith("Cpp_")
-            for item in walk(unit)
-        )
-        brought = any(
-            self.names.modules.holds(read_imports(node), _CONVERSION)
-            for node in (self.routine.node, *hosts)
-        )
-        if named or brought:
+        if self.may_shadow(_CONVERSION):
             return (
                 "an index would go through int, which may not be the "
                 f"intrinsic function in {self.routine.qualified}"
             )
         return None
+
+    def may_shadow(self, name: str) -> bool:
+        """Tell whether the caller might give an intrinsic another meaning."""
+        hosts = self.routine.hosts
+        unit = hosts[-1] if hosts else self.routine.node
+        named = any(
+            str(item).lower() == name
+            if isinstance(item, Name)
+            else _CONDITIONAL.match(str(item))
+            and re.search(rf"(?i)\b(use|{name})\b", str(item)) is not None
+            if isinstance(item, Comment)
+            else kind_of(item) == "Include_Stmt"
+            or kind_of(item).startswith("Cpp_")
+            for item in walk(unit)
+        )
+        # Multiple modules may each extend a generic intrinsic. An unknown
+        # origin cannot prove that the intrinsic will be selected.
+        return named or self.names.find_named(name) is not None
+
+
+def _fits_default_integer(index: Base, caller: _Caller) -> bool:
+    """Recognize indices that INT can convert without narrowing."""
+    kind = kind_of(index)
+    if kind == "Name":
+        return _is_default_integer(str(index), caller.names)
+    if kind == "Int_Literal_Constant":
+        return read_literal_kind(index) is None
+    if kind == "Part_Ref":
+        name = read_reference_name(index)
+        declared = caller.names.find(name)
+        return (
+            declared is not None
+            and declared.bounds is not None
+            and normalize(declared.dtype) == "integer"
+        )
+    if kind == "Intrinsic_Function_Reference":
+        name = read_reference_name(index)
+        if caller.may_shadow(name):
+            return False
+
+        # An explicit KIND can be positional or a keyword, even when DIM
+        # is absent from an inquiry.
+        if name in {
+            "size",
+            "lbound",
+            "ubound",
+            "int",
+            "nint",
+            "floor",
+            "ceiling",
+        }:
+            dummies = (
+                ("array", "dim", "kind")
+                if name in {"size", "lbound", "ubound"}
+                else ("a", "kind")
+            )
+            arguments = map_actual_arguments(index, dummies)
+            return arguments is not None and "kind" not in arguments
+
+        return name in {"abs", "max", "min", "mod", "modulo", "sign"} and all(
+            _fits_default_integer(argument, caller)
+            for argument in list_actual_arguments(index)
+        )
+    if kind in {
+        "Parenthesis",
+        "Level_2_Unary_Expr",
+        "Level_2_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Array_Constructor",
+        "Ac_Value_List",
+    }:
+        return all(
+            _fits_default_integer(child, caller)
+            for child in list_children(index)
+            if isinstance(child, Base)
+        )
+    return False
 
 
 class _Handing(NamedTuple):
@@ -386,7 +446,7 @@ class _HandingStatement(NamedTuple):
 
 
 def _list_handing(
-    scope: Procedure,
+    caller: _Caller,
     find: Callable[[str], Procedure | None],
     read_names: Callable[[Procedure], Names],
     records: list[ElementVersionRecord],
@@ -399,11 +459,14 @@ def _list_handing(
     Each call that stays gets a record with the reason in ``records`` (see the
     module's description).
     """
+    scope = caller.routine
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, _HandingStatement] = {}
     for call in walk(execution) if execution is not None else ():
         written = read_called_name(call)
-        callee = find(written.lower()) if written is not None else None
+        if written is None:
+            continue
+        callee = find(written.lower())
         if callee is None:
             continue
 
@@ -411,7 +474,7 @@ def _list_handing(
         first, _last = read_line_span(statement)
         try:
             handed = _list_handed_elements(
-                call, callee, read_names(scope), read_names(callee)
+                call, callee, caller, read_names(callee)
             )
         except Unchanged as error:
             records.append(_make_record(scope, callee, first, [], str(error)))
@@ -422,17 +485,20 @@ def _list_handing(
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
         reason = (
-            _find_reason_in_caller(
-                scope, written.lower(), callee, read_names(scope).modules
+            _find_reason_around(
+                statement,
+                sorted({str(name).lower() for name in walk(call, Name)}),
             )
-            or _find_reason_in_interfaces(scope, written.lower(), callee)
+            or find_reason_in_caller(
+                scope,
+                statement,
+                written.lower(),
+                callee,
+                read_names(scope).modules.resolver,
+            )
             or _find_reason_in_names(scope, [item.given for item in handed])
             or _find_reason_in_directives(
                 scope, _list_names_of_arrays(handed, read_names(scope))
-            )
-            or _find_reason_around(
-                statement,
-                sorted({str(name).lower() for name in walk(call, Name)}),
             )
             or _find_reason_in_assignments(
                 call, callee, handed, read_names(scope), read_names(callee)
@@ -464,110 +530,6 @@ def _list_handing(
             # calls: the inner one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
-
-
-def _find_reason_in_caller(
-    scope: Procedure, name: str, callee: Procedure, modules: Modules
-) -> str | None:
-    """
-    Find why the routine ``scope``, or a routine that holds it, may give the
-    name of the routine ``callee`` a meaning of its own.
-
-    One may where ``name`` is one of its dummy arguments, where its
-    specification part names it (an interface, a PROCEDURE statement, a
-    declaration), where its statements define a statement function of the
-    name, or where another routine of the name is written inside it.
-    A USE statement that brings the name, as ``modules`` show, hides
-    ``callee`` where it is of the module of ``scope``.
-    Where it is of another module, the nearest scope that brings the name
-    must bring ``callee`` with each USE statement that brings the name, and
-    some scope must bring it: its module may keep it PRIVATE.
-    Returns None where none may.
-    """
-    reason = f"{scope.qualified} gives {name} a meaning of its own"
-    module, _separator, routine = callee.qualified.partition("::")
-    own = module == scope.qualified.split("::")[0]
-    for node in (scope.node, *scope.hosts):
-        imports = read_imports(node)
-        brought = any(name in item.names for item in imports) or modules.holds(
-            imports, name
-        )
-        if kind_of(node) != "Module":
-            named = {
-                str(item).lower()
-                for statement in list_children(
-                    find_part(node, "Specification_Part")
-                )
-                if kind_of(statement) != "Use_Stmt"
-                for item in walk(statement, Name)
-            } | _list_statement_functions(node)
-            named |= {
-                read_routine_name(written)
-                for written in list_written_in(node)
-                if written is not callee.node
-            }
-            if (
-                name in named
-                or name in list_dummy_names(node)
-                or (own and brought)
-            ):
-                return reason
-
-        if brought and not own:
-            origins = {modules.find_origin([item], name) for item in imports}
-            return (
-                None
-                if origins - {None} == {Entity(module, routine)}
-                else reason
-            )
-    return None if own else f"{scope.qualified} does not see {callee.qualified}"
-
-
-def _list_statement_functions(node: Base) -> set[str]:
-    """
-    List the lower-case names that the statements of a routine may define as
-    statement functions: ``{"f"}`` for ``f(x) = 2 * x``.
-
-    The parser reads such a statement as an assignment to an element.
-    """
-    return {
-        read_reference_name(target)
-        for statement in list_children(find_part(node, "Execution_Part"))
-        if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
-    }
-
-
-def _find_reason_in_interfaces(
-    scope: Procedure, name: str, callee: Procedure
-) -> str | None:
-    """
-    Find why a call of the routine ``callee`` by ``name``, in the routine
-    ``scope``, may be of another routine.
-
-    It may where the module of ``scope`` gives ``name`` to an interface block,
-    or the module of ``callee`` the name of ``callee``: the arguments of the
-    call then choose among the routines of the block.
-    Returns None where neither does.
-    """
-    for routine, generic in (
-        (scope, name),
-        (callee, read_routine_name(callee.node)),
-    ):
-        for module in routine.hosts[-1:]:
-            if kind_of(module) == "Module" and any(
-                kind_of(block) == "Interface_Block"
-                and read_generic_name(block) == generic
-                for block in list_children(
-                    find_part(module, "Specification_Part")
-                )
-            ):
-                return (
-                    f"{generic} is a generic name of "
-                    f"{read_module_name(module)}, which may mean another "
-                    "routine"
-                )
-    return None
 
 
 def _list_names_of_arrays(
@@ -687,7 +649,7 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
             return None
 
         if kind == "Associate_Construct":
-            associated = _list_associate_names(construct)
+            associated = list_associate_names(construct)
             rebound = next((name for name in names if name in associated), None)
             if rebound is not None:
                 return f"an ASSOCIATE around the call rebinds {rebound}"
@@ -698,20 +660,6 @@ def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
         elif kind not in _PLAIN_CONSTRUCTS:
             return "a construct around the call may rebind its names"
     return None
-
-
-def _list_associate_names(construct: Base) -> set[str]:
-    """
-    List the lower-case names that an ASSOCIATE construct associates.
-
-    ``{"q"}`` for ``associate (q => points(i))``.
-    """
-    names: set[str] = set()
-    opening = require_part(construct, "Associate_Stmt")
-    for association in walk(opening, Association):
-        name, _arrow, _selector = association.items
-        names.add(str(name).lower())
-    return names
 
 
 def _find_reason_in_block(
@@ -794,7 +742,7 @@ def _find_reason_in_assignments(
             name
             for construct in walk_ancestors(holder)
             if kind_of(construct) == "Associate_Construct"
-            for name in sorted(_list_associate_names(construct))
+            for name in sorted(list_associate_names(construct))
         ),
     ]
     array = next((name for name in names if name in assigned), None)
@@ -889,8 +837,7 @@ def _version_handing(
     records: list[ElementVersionRecord],
 ) -> Edit | None:
     """
-    Make the calls of one statement that hand elements call the versions that
-    take their indices.
+    Rewrite calls in one statement to pass indices or fields.
 
     ``caller`` is the routine that holds the statement.
     ``ensure`` finds or makes the version of a routine for its elements.
@@ -931,28 +878,93 @@ class _ElementArray(NamedTuple):
     declared: Declaration
 
 
+def _list_public_fields(
+    callee: Procedure, dummy: str, names: Names
+) -> tuple[_Field, ...]:
+    """
+    List the fields a caller can hand a pure routine in place of an object.
+
+    Check visibility against the type definition in the routine's module.
+    Only direct reads of public numeric scalars qualify. A whole object,
+    even one handed on to another routine, needs the original argument.
+    """
+    execution = find_part(callee.node, "Execution_Part")
+    if (
+        execution is None
+        or not is_declared_pure(callee.node)
+        or not callee.hosts
+        or kind_of(callee.hosts[0]) != "Module"
+    ):
+        return ()
+
+    definition = names.find_module_type(dummy)
+    if definition is None:
+        return ()
+
+    fields: dict[str, _Field] = {}
+    occupied = {str(node).lower() for node in walk(callee.node, Name)}
+    for node in walk(execution, Name):
+        if str(node).lower() != dummy:
+            continue
+
+        if node.parent is None:
+            return ()
+        match list_path_parts(node.parent):
+            case [base, Name() as selected] if base is node:
+                component = str(selected).lower()
+            case _:
+                return ()
+        if component in fields:
+            continue
+
+        field = definition.components.get(component)
+        if (
+            field is None
+            or field.bounds is not None
+            or field.attributes not in {"", "public"}
+            or (definition.private_components and field.attributes != "public")
+            or not re.fullmatch(
+                r"(integer|real)(?:\((?:kind=)?\d+\))?|doubleprecision",
+                normalize(field.dtype),
+            )
+        ):
+            return ()
+
+        # An unrestricted USE can bring names absent from the source text.
+        name = f"{dummy}_{component}"
+        while len(name) <= 63:
+            if name not in occupied and names.find_named(name) is None:
+                break
+            name += "_"
+        else:
+            return ()
+        occupied.add(name)
+        fields[component] = _Field(component, name, field.dtype)
+    return tuple(fields.values())
+
+
 def _list_handed_elements(
     call: Base,
     callee: Procedure,
-    caller_names: Names,
+    caller: _Caller,
     callee_names: Names,
 ) -> list[HandedElement]:
     """
     List the elements of arrays of derived type that a call hands to dummy
     arguments of ``callee``.
 
-    ``caller_names`` and ``callee_names`` are the names of the calling
-    routine and of ``callee``.
+    ``caller`` describes the calling routine.
+    ``callee_names`` gives names visible in the callee.
     ``[HandedElement("p", "points", "points")]`` for
     ``weighted(points(i), u)``, where ``weighted`` takes ``p`` and ``f``.
-    Raises ``Unchanged`` where an element goes to a dummy that a version cannot
-    take its index for (see the module's description).
+    Raises ``Unchanged`` where neither an index nor fields can be passed.
     """
     dummies = list_dummy_names(callee.node)
     actuals = map_actual_arguments(call, dummies)
     if actuals is None:
         return []
 
+    caller_names = caller.names
     handed: list[HandedElement] = []
     for dummy, actual in actuals.items():
         array = _read_element_array(actual, caller_names)
@@ -990,11 +1002,33 @@ def _list_handed_elements(
 
         seen = callee_names.find_name_of(variable)
         if seen is None:
+            # Handing several fields repeats the index.
+            # Never repeat a call with possible side effects.
+            index = list_subscripts(actual)[0]
+            if (
+                variable.module != callee.qualified.split("::")[0]
+                and kind_of(index) in {"Name", "Int_Literal_Constant"}
+                and (fields := _list_public_fields(callee, dummy, callee_names))
+            ):
+                handed.append(HandedElement(dummy, None, array.name, fields))
+                continue
+
             raise Unchanged(
                 f"{callee.qualified} does not see "
                 f"{variable.module}::{variable.name}"
             )
+        if not callee.hosts:
+            raise Unchanged(
+                f"{callee.qualified} is written in no module or routine, where "
+                "its caller would not see that a version takes an index by value"
+            )
+        if not _fits_default_integer(list_subscripts(actual)[0], caller):
+            raise Unchanged(
+                f"the index of {array.name} may not fit the default INTEGER kind"
+            )
         handed.append(HandedElement(dummy, seen, array.name))
+    if any(item.fields for item in handed) and len(handed) != 1:
+        raise Unchanged("a field version requires a single object argument")
     return handed
 
 
@@ -1028,8 +1062,7 @@ def write_element_version(
     handed: Sequence[HandedElement],
 ) -> list[str]:
     """
-    Write the text of a routine as its version ``name``, which takes the index
-    of each element in ``handed`` in place of the element.
+    Write version ``name`` taking indices or fields in place of ``handed``.
 
     ``lines`` are the lines of the routine's source.
     Raises ``Unchanged`` where the version would not read what the routine
@@ -1072,17 +1105,23 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
-    if _C_NAME.search(
-        _read_plain_code(Code(lines[header_first - 1 : header_last]))
-    ):
+    if _C_NAME.search(Code(lines[header_first - 1 : header_last]).read_plain()):
         raise Unchanged(
             f"the header of {callee.qualified} gives it a C name that a "
             "version would share"
         )
 
-    # The declarations, with each dummy that takes an index declared as one.
+    # Replace object dummies with indices or fields in the header and body.
     arrays = {item.dummy: item.array for item in handed}
     dummies_pattern = compile_name_pattern(sorted(arrays))
+    fields = handed[0].fields
+    if fields:
+        dummy = handed[0].dummy
+        if len(compile_name_pattern(dummy).findall(renamed)) != 1:
+            raise Unchanged(f"{callee.qualified} repeats {dummy} in its header")
+        renamed = compile_name_pattern(dummy).sub(
+            ", ".join(field.dummy for field in fields), renamed
+        )
     output = [renamed]
     covered = header_last
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -1125,10 +1164,16 @@ def write_element_version(
         indent = read_indent(lines[first - 1])
         if kept:
             output.append(declaration.write_line(indent, kept))
-        output += [
-            f"{indent}integer, value, intent(in) :: {entity}\n"
-            for entity in indices
-        ]
+        for entity in indices:
+            if fields:
+                output.extend(
+                    f"{indent}{field.type_spec}, intent(in) :: {field.dummy}\n"
+                    for field in fields
+                )
+            else:
+                output.append(
+                    f"{indent}integer, value, intent(in) :: {entity}\n"
+                )
 
     # Each line so far was written once, for the statement it was read with,
     # and the version stands after the last line.
@@ -1145,7 +1190,7 @@ def write_element_version(
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
-        statements = _read_plain_code(Code(body))
+        statements = Code(body).read_plain()
 
         # A dummy before ``=``, but for ``==`` and ``=>``, is a keyword or is
         # assigned.
@@ -1155,31 +1200,38 @@ def write_element_version(
                 f"{callee.qualified} names the dummy as a keyword, or assigns it"
             )
 
-        names = [*arrays, *arrays.values()]
+        names = [*arrays, *(name for name in arrays.values() if name)]
         rebound = _find_rebound_name(statements, names)
         if rebound is not None:
             raise Unchanged(f"{callee.qualified} rebinds {rebound}")
 
         _check_blocks(callee, execution, names)
 
-        rest = [
-            *lines[covered : start - 1],
-            *rename_in_lines(
+        if fields:
+            code = Code(body)
+            for field in fields:
+                pattern = compile_name_pattern(
+                    handed[0].dummy, rf"[ \t]*%[ \t]*{field.component}\b"
+                )
+                for match in pattern.finditer(code.masked):
+                    code.change(match.start(), match.end(), field.dummy)
+            rewritten = code.write_lines()
+            if dummies_pattern.search(Code(rewritten).masked):
+                raise Unchanged(
+                    f"{callee.qualified} has a split field reference"
+                )
+        else:
+            rewritten = rename_in_lines(
                 body,
                 {dummy: f"{array}({dummy})" for dummy, array in arrays.items()},
-            ),
+            )
+        rest = [
+            *lines[covered : start - 1],
+            *rewritten,
             *lines[stop:routine_last],
         ]
 
-    version = rename_in_copy([*output, *rest], node, name)
-
-    # No source has the version's name: it stands where the routine names
-    # itself, and before ``=`` in a list it is a keyword.
-    if re.search(
-        rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])",
-        _read_plain_code(Code(version[1:])),
-    ):
-        raise Unchanged(f"{callee.qualified} names itself as a keyword")
+    version = rename_in_copy([*output, *rest], callee, name)
 
     # A word that the code has as no name, ``then`` or ``do``, may be the
     # dummy's name all the same: the version writes an element there.
@@ -1202,24 +1254,15 @@ def _find_reason_in_routine(
     Returns None where the tree of the routine shows no reason.
     """
     node = callee.node
-    if not callee.hosts:
-        return (
-            f"{callee.qualified} is written in no module or routine, where "
-            "its caller would not see that a version takes an index by value"
-        )
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
-        return f"{callee.qualified} has an ENTRY statement"
+    reason = find_reason_against_version(callee)
+    if reason is not None:
+        return reason
 
     # The letters of a format are no names: ``p`` of ``1p, e12.4``.
     if any(kind_of(item) == "Format_Stmt" for item in walk(node)):
         return f"{callee.qualified} has a FORMAT statement"
-
-    # A version has variables of its own: what the routine keeps between
-    # calls, the two would keep apart.
-    if _keeps_values(node):
-        return f"{callee.qualified} keeps values between calls"
 
     # A directive may give each thread a copy of the array, or name the dummy,
     # which is an index in a version.
@@ -1235,7 +1278,9 @@ def _find_reason_in_routine(
 
     # The dummy argument of a statement function is a name of that statement
     # alone.
-    names = {name for item in handed for name in (item.dummy, item.array)}
+    names = {
+        name for item in handed for name in (item.dummy, item.array) if name
+    }
     if any(
         kind_of(argument) == "Name" and str(argument).lower() in names
         for statement in list_children(find_part(node, "Execution_Part"))
@@ -1249,7 +1294,9 @@ def _find_reason_in_routine(
         )
 
     # A version names the array where the routine names the dummy.
-    return _find_reason_in_names(callee, [item.array for item in handed])
+    return _find_reason_in_names(
+        callee, [item.array for item in handed if item.array]
+    )
 
 
 def _find_reason_in_names(
@@ -1296,34 +1343,6 @@ def _list_names_given(routine: Procedure) -> set[str]:
     return given
 
 
-def _keeps_values(node: Base) -> bool:
-    """
-    Tell whether a routine keeps values of its own between calls.
-
-    It does where a variable of its, or of a BLOCK of its, has SAVE or a
-    declaration that gives it a value, and where it holds a SAVE or a DATA
-    statement.
-    A pointer at a routine counts as a variable.
-    """
-    scopes = [node]
-    for item in walk(node):
-        kind = kind_of(item)
-        if kind in {"Save_Stmt", "Data_Stmt"} or (
-            kind == "Procedure_Declaration_Stmt"
-            and _KEPT_POINTER.search(str(item))
-        ):
-            return True
-        if kind == "Block_Construct":
-            scopes.append(item)
-
-    return any(
-        re.search(r"\bsave\b", declared.attributes)
-        or (declared.initialized and "parameter" not in declared.attributes)
-        for scope in scopes
-        for declared in read_declarations(scope).values()
-    )
-
-
 def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     """
     Find one of ``names`` that a routine's statements rebind.
@@ -1331,7 +1350,7 @@ def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     A statement rebinds a name in an association such as
     ``associate (points => f)``, in a pointer assignment such as
     ``points => spare``, and as the name of a construct, ``points: do``.
-    ``statements`` is their code as one text (see ``_read_plain_code``).
+    ``statements`` is their code as one text (see ``Code.read_plain``).
     Returns None where they rebind none of them.
     """
     return next(
@@ -1361,18 +1380,6 @@ def _check_blocks(
             raise Unchanged(reason)
 
 
-def _read_plain_code(code: Code) -> str:
-    """
-    Read the code of some lines as one text, with each character constant and
-    each ``&`` blanked.
-
-    Outside character constants, an ``&`` only says that a line goes on: as a
-    blank, a statement reads the same on one line as over several, where it
-    splits no token over lines (see ``_may_split_a_token``).
-    """
-    return code.masked.replace("&", " ")
-
-
 def _may_split_a_token(code: Code) -> bool:
     """
     Tell whether some lines may split a name, a component, an operator or a
@@ -1398,8 +1405,7 @@ def _write_calls_of_version(
 ) -> list[str]:
     """
     Write the lines of a statement with each of its calls of a routine
-    calling ``version``, and handing the index of each element in place of
-    the element.
+    calling ``version`` with indices or fields in place of elements.
 
     ``handing`` holds the calls, and ``caller`` is the routine that holds the
     statement.
@@ -1434,7 +1440,7 @@ def _write_calls_of_version(
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
     arrays = {item.dummy: item.given for item in handing.handed}
-    plain = _read_plain_code(code)
+    plain = code.read_plain()
     cursor = 0
     rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
@@ -1453,6 +1459,8 @@ def _write_calls_of_version(
             )
 
         code.change(found.start(), found.start() + len(written), version)
+        fields = handing.handed[0].fields
+        actuals: dict[str, str] = {}
         parts = find_top_level_parts(plain[opening + 1 : closing], ",")
         for position, (begin, end) in enumerate(parts):
             first, last = opening + 1 + begin, opening + 1 + end
@@ -1464,12 +1472,15 @@ def _write_calls_of_version(
                 if position < len(dummies)
                 else None
             )
+            start = keyword.end() if keyword is not None else first
+            if dummy is None:
+                raise Unchanged(f"a call of {written} has too many arguments")
             if dummy not in arrays:
+                if fields:
+                    actuals[dummy] = code.text[start:last].strip()
                 continue
 
-            element = _ELEMENT.match(
-                plain, keyword.end() if keyword is not None else first, last
-            )
+            element = _ELEMENT.match(plain, start, last)
             subscript_end = (
                 find_closing_parenthesis(plain, element.end() - 1)
                 if element is not None
@@ -1484,6 +1495,13 @@ def _write_calls_of_version(
                 raise Unchanged(
                     f"a call of {written} hands {dummy} another argument"
                 )
+
+            if fields:
+                actual = code.text[element.start(1) : subscript_end + 1]
+                actuals[dummy] = ", ".join(
+                    f"{actual}%{field.component}" for field in fields
+                )
+                continue
 
             # The index as written, with the ends of lines in it.
             index = code.text[element.end() : subscript_end].strip(" \t")
@@ -1501,6 +1519,21 @@ def _write_calls_of_version(
                 element.start(1),
                 subscript_end + 1,
                 code.text[element.end(1) : element.end() - 1] + index,
+            )
+        if fields:
+            # Write arguments in dummy order.
+            # With keywords fparser reads p=points(i)%dist as a procedure
+            # component.
+            if "\n" in code.text[opening:closing] or set(actuals) != set(
+                dummies
+            ):
+                raise Unchanged(
+                    "field arguments need a complete call on one line"
+                )
+            code.change(
+                opening + 1,
+                closing,
+                ", ".join(actuals[name] for name in dummies),
             )
         cursor = closing + 1
 

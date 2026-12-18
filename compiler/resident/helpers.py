@@ -9,7 +9,7 @@ prepared source and only there:
 
 * A call that hands an element of an array of derived type, ``points(i)``,
   where the routine takes an object, calls a version of the routine that
-  takes the element's index (see ``element_versions``).
+  takes the element's index or its fields (see ``element_versions``).
 * A call that leaves out optional arguments gets a copy of the procedure of
   its own, without the absent dummies. ``present`` of each dummy is the
   constant it is at that call, and the branches those constants decide are
@@ -20,7 +20,9 @@ prepared source and only there:
   calls ``wmflatstress_fort_1``, which has no ``tan_vect`` and in which
   ``if (present(tan_vect)) tan_vect = tan_vect_loc`` is gone. The copy stands
   right after the procedure. It is made only where nothing names an absent
-  dummy once the branches are folded.
+  dummy once the branches are folded, and where the copy computes what the
+  routine computes (see ``versions``). It has no BIND clause (see
+  ``_drop_binding``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -102,7 +104,7 @@ from itertools import product
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import (
     Resolver,
@@ -127,6 +129,8 @@ from compiler.resident.editing import (
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
+    find_closing_parenthesis,
+    mask_literals,
     read_code,
     read_comment,
     read_indent,
@@ -142,6 +146,7 @@ from compiler.resident.procedures import (
     declare,
     find_called,
     find_line_span,
+    has_entry_statement,
     list_procedures,
     list_type_declarations,
     map_actual_arguments,
@@ -151,7 +156,6 @@ from compiler.resident.procedures import (
     read_entity_name,
     read_heading,
     read_line_span,
-    rename_in_copy,
 )
 
 from .associations import write_out_association
@@ -169,9 +173,18 @@ from .names import (
     list_subscripts,
 )
 from .specialize import Decider, Folder
+from .versions import (
+    find_reason_against_version,
+    find_reason_in_caller,
+    rename_in_copy,
+)
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
+
+# The BIND clause of a **Header**, up to its opening parenthesis: `` bind(``
+# of ``function f(x) bind(c, name='f_c')``.
+_BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
 
 # Each rewrite takes one step per round; a procedure has few of them.
 _ROUNDS = 64
@@ -303,12 +316,18 @@ def _copy(
     Returns None where that is not exact: the header is not found on its
     lines, or the statements name an absent dummy once the branches are
     folded.
+    Raises ``Unchanged`` where the function names itself as a keyword (see
+    ``versions.rename_in_copy``), and where the copy would not parse.
     """
     _first, last = read_line_span(scope.node)
     heading = read_heading(scope.node)
     head_first, head_last = read_line_span(heading)
     original = str(heading.items[1])
-    text = "".join(lines[head_first - 1 : head_last])
+
+    # The header without its comments, which may hold any text.
+    text = "".join(
+        read_code(line) + "\n" for line in lines[head_first - 1 : head_last]
+    )
     pattern = re.compile(
         r"(?is)(\b(?:subroutine|function)\s+)"
         + re.escape(original)
@@ -330,7 +349,7 @@ def _copy(
         + match.group(2)
         + ", ".join(kept)
         + match.group(4)
-        + text[match.end() :]
+        + _drop_binding(text[match.end() :])
     )
     output = [header if header.endswith("\n") else header + "\n"]
 
@@ -413,12 +432,42 @@ def _copy(
         )
         rest = [*lines[covered : start - 1], *folded, *lines[stop:last]]
 
-    output = rename_in_copy([*output, *rest], scope.node, name)
+    output = rename_in_copy([*output, *rest], scope, name)
 
     used = compile_name_pattern(sorted(absent))
     if any(used.search(read_code(line)) for line in output[1:]):
         return None
+
+    # A header that the rewrite leaves in a form no check foresaw would stop
+    # the preparation where the source is parsed next.
+    try:
+        parse_fortran_once("".join(output))
+    except FortranSyntaxError:
+        raise Unchanged(
+            f"a copy of {scope.qualified} would not parse"
+        ) from None
     return output
+
+
+def _drop_binding(suffix: str) -> str:
+    """
+    Write the rest of a **Header**, after its dummy arguments, without its
+    BIND clause: `` result(r)`` for `` result(r) bind(c, name='x')``.
+
+    Only the rewritten Fortran calls call a **Pruned copy**: the original
+    keeps its C name for its C callers, which the copy would share.
+    """
+    masked = mask_literals(suffix)
+    binding = _BINDING.search(masked)
+    if binding is None:
+        return suffix
+
+    closing = find_closing_parenthesis(masked, binding.end() - 1)
+    if closing is None:
+        return suffix
+
+    # The ``&`` of a line that goes on to the clause goes with it.
+    return suffix[: binding.start()].rstrip(" \t\n&") + suffix[closing + 1 :]
 
 
 def _count_returns(node: Base) -> int:
@@ -1499,8 +1548,8 @@ def _find_reached(
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
-# arguments it is without or, for one that takes the indices of elements,
-# ``dummy->array`` for each element.
+# arguments it is without or ``dummy->array`` or ``dummy->%fields`` for each
+# element.
 VersionKey = tuple[str, frozenset[str]]
 
 
@@ -1508,12 +1557,15 @@ def _make_element_version_key(
     callee: Procedure, handed: Sequence[HandedElement]
 ) -> VersionKey:
     """
-    Make the key of the version of ``callee`` that takes the indices of the
-    elements ``handed``: ``("walls::weighted", frozenset({"p->points"}))``.
+    Key a version by the array it reads or the fields the caller supplies.
+
+    A field version can serve calls with different arrays.
     """
     return (
         callee.qualified,
-        frozenset(f"{item.dummy}->{item.array}" for item in handed),
+        frozenset(
+            f"{item.dummy}->{item.array or '%fields'}" for item in handed
+        ),
     )
 
 
@@ -1548,12 +1600,17 @@ class _Versioning:
 
         ``optional`` are all the optional dummy arguments of ``callee``.
 
-        Raises ``Unchanged`` where the statements name an absent dummy, and
-        ValueError where what the absent dummies decide cannot be folded away
-        (see ``specialize.Folder``).
+        Raises ``Unchanged`` where a copy of ``callee`` would not compute what
+        it computes (see ``versions``) or the statements name an absent dummy,
+        and ValueError where what the absent dummies decide cannot be folded
+        away (see ``specialize.Folder``).
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
+            reason = find_reason_against_version(callee)
+            if reason is not None:
+                raise Unchanged(reason)
+
             name = self._find_free_name(callee)
             copy = _copy(callee, self.lines, name, absent, optional)
             if copy is None:
@@ -1566,8 +1623,7 @@ class _Versioning:
         self, callee: Procedure, handed: Sequence[HandedElement]
     ) -> str:
         """
-        Find the name of the version of ``callee`` that takes the indices of
-        the elements ``handed``, and make the version if it is not there yet.
+        Find or make the version of ``callee`` for the elements ``handed``.
 
         Raises ``Unchanged`` where such a version would not read what
         ``callee`` reads (see ``element_versions``).
@@ -1656,6 +1712,7 @@ def _make_optional_versions(
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
     versioning = _Versioning(lines, versions, others)
+    resolver = Resolver.read((text, *others))
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1728,6 +1785,13 @@ def _make_optional_versions(
                 )
                 continue
 
+            reason = find_reason_in_caller(
+                scope, find_statement_of(call), name.lower(), callee, resolver
+            )
+            if reason is not None:
+                records.append({**record, "reason": reason})
+                continue
+
             try:
                 version = versioning.ensure_version(callee, absent, optional)
             except (Unchanged, ValueError) as error:
@@ -1777,6 +1841,13 @@ def _make_optional_versions(
                             "reason": "one statement leaves out different arguments of it",
                         }
                     )
+                    continue
+
+                reason = find_reason_in_caller(
+                    scope, statement, name, callee, resolver
+                )
+                if reason is not None:
+                    records.append({**record, "reason": reason})
                     continue
 
                 try:
@@ -2351,6 +2422,17 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
     if execution is None or not _count_returns(execution):
         return None
 
+    # An ENTRY statement may stand in no branch, and the flag would not be set
+    # where a call enters there.
+    if has_entry_statement(step.scope.node):
+        return _Rewrite(
+            [],
+            {
+                "procedure": step.scope.qualified,
+                "reason": "an ENTRY statement may stand in no branch",
+            },
+        )
+
     record: RewriteRecord = {"procedure": step.scope.qualified, "returns": True}
     found = _take_out_return(list(execution.content), step.lines)
     if found is not None and not isinstance(found, str):
@@ -2629,7 +2711,7 @@ class _Elsewhere[Source: Hashable]:
         self._declared: dict[tuple[str, str], bool] = {}
         self._resolved: _Resolved | None = None
 
-    def _read_resolver(self) -> Resolver:
+    def read_resolver(self) -> Resolver:
         """
         Read the resolver of the texts as they are: anew where a text changed.
         """
@@ -2687,7 +2769,7 @@ class _Elsewhere[Source: Hashable]:
         names it, or their USE statements bring something else, or what the
         sources do not show.
         """
-        found = self._read_resolver().find_declared(scope.chain, name)
+        found = self.read_resolver().find_declared(scope.chain, name)
         if found is None or found.module is None:
             return None
 
@@ -2746,13 +2828,14 @@ def _make_element_versions_elsewhere[Source: Hashable](
 ) -> _ElementsElsewhere[Source]:
     """
     Make the calls of a routine that hand elements to routines of other
-    modules call versions that take their indices (see ``element_versions``).
+    modules pass indices or fields to versions (see ``element_versions``).
 
     ``scope`` is the routine, of ``source``.
     A version goes in the routine's source, which declares it PUBLIC, and
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
-    Nor does a routine of another module of the same source.
+    In the same source only field versions are made across modules. Their
+    edits wait with the caller's so both use the same line numbers.
     A call stays where ``scope`` names the module of the version otherwise
     (see ``_names_outside_use_statements``).
     """
@@ -2782,7 +2865,9 @@ def _make_element_versions_elsewhere[Source: Hashable](
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
         definition = defined[callee.qualified]
-        reason = _find_reason_for_no_version(definition, source, selected)
+        reason = _find_reason_for_no_version(
+            definition, source, selected, fields=bool(handed[0].fields)
+        )
         if reason is not None:
             raise Unchanged(reason)
         if _names_outside_use_statements(scope, definition.module):
@@ -2791,23 +2876,31 @@ def _make_element_versions_elsewhere[Source: Hashable](
                 "could not use the module of a version"
             )
 
-        # The routine as its source stands now: versions made in this round
-        # may have moved its lines.
         other = definition.source
-        fresh = {
-            item.qualified: item
-            for item in list_procedures(parse_fortran(texts[other]))
-        }[callee.qualified]
-        versioning = _make_versioning_of(texts, versions, other)
-        version = versioning.ensure_element_version(fresh, handed)
+        if other != source:
+            # Earlier versions may have moved the callee in its source.
+            callee = {
+                item.qualified: item
+                for item in list_procedures(parse_fortran(texts[other]))
+            }[callee.qualified]
 
-        published = versioning.write_published(fresh, version)
-        if published != texts[other]:
+        versioning = _make_versioning_of(texts, versions, other)
+        version = versioning.ensure_element_version(callee, handed)
+        if other == source:
+            # Apply both edits together against the original line numbers.
+            changed = bool(versioning.edits)
+            if changed:
+                result.edits.extend(versioning.edits)
+                result.edits.append(_declare_public(lines, callee, version))
+        else:
+            published = versioning.write_published(callee, version)
+            changed = published != texts[other]
             texts[other] = published
+
+        if changed:
             result.changed.append(
                 _VersionElsewhere(other, f"{definition.module}::{version}")
             )
-
         _add_use(result.used, scope, definition.module, version)
         return version
 
@@ -2833,21 +2926,20 @@ def _publish_version(text: str, callee: Procedure, version: str) -> str:
         return text
 
     lines = text.splitlines(keepends=True)
+    return "".join(
+        apply_edits(lines, [_declare_public(lines, callee, version)])
+    )
+
+
+def _declare_public(
+    lines: Sequence[str], callee: Procedure, version: str
+) -> Edit:
+    """Declare the version PUBLIC before the module's CONTAINS."""
     first = read_line_span(
         list_children(find_part(callee.hosts[-1], "Module_Subprogram_Part"))[0]
     )[0]
-    return "".join(
-        apply_edits(
-            lines,
-            [
-                Edit.insert_before(
-                    first,
-                    [
-                        f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"
-                    ],
-                )
-            ],
-        )
+    return Edit.insert_before(
+        first, [f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"]
     )
 
 
@@ -2859,7 +2951,11 @@ def _list_other_texts[Source: Hashable](
 
 
 def _find_reason_for_no_version[Source: Hashable](
-    definition: _Definition[Source], source: Source, selected: Selected
+    definition: _Definition[Source],
+    source: Source,
+    selected: Selected,
+    *,
+    fields: bool = False,
 ) -> str | None:
     """
     Find why a routine of another module gets no version for a caller of
@@ -2867,7 +2963,7 @@ def _find_reason_for_no_version[Source: Hashable](
 
     Returns None where it may get one.
     """
-    if definition.source == source:
+    if definition.source == source and not fields:
         return "the routine is of another module of the same source"
     if definition.procedure.qualified in selected:
         return (
@@ -3002,8 +3098,7 @@ def prepare_helpers_across[Source: Hashable](
                     if written is None:
                         continue
 
-                    # A statement that hands elements calls the version that
-                    # takes their indices.
+                    # A statement that hands elements calls a version.
                     # Its optional arguments wait for the next round.
                     if id(find_statement_of(call)) in handing.statements:
                         continue
@@ -3056,7 +3151,13 @@ def prepare_helpers_across[Source: Hashable](
                         )
                         continue
 
-                    reason = _find_reason_for_no_version(
+                    reason = find_reason_in_caller(
+                        scope,
+                        find_statement_of(call),
+                        name,
+                        callee,
+                        elsewhere.read_resolver(),
+                    ) or _find_reason_for_no_version(
                         definition, source, selected
                     )
                     if reason is not None:

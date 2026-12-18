@@ -925,15 +925,16 @@ Each procedure of the selection then gets a specialization, a second body with
 the branches these conditions decide folded away, in loops as well. The
 procedure tests the conditions once at entry, in every call, and runs the
 specialization where they hold and its body as written otherwise: a run in
-which they do not hold is still right, and slower. The nests
-that end up next to each other share an entry, and those that write different
-sections of one array, such as the ghost layers of opposite faces, share a
-launch. A procedure that assigns to a variable the conditions name, or passes
-one to a call, is refused, and so are conditions that decide no branch of a
-procedure. What is not checked is that the variables keep their values from
-the test to the end of the call: a procedure that is called from there could
-change one as a module variable. The conditions are for values that are set
-before the time step, such as a configuration.
+which they do not hold is still right, and slower. The nests that end up next
+to each other share an entry, and those that write different sections of one
+array, such as the ghost layers of opposite faces, share a launch. A procedure
+that may change a variable the conditions name, or uses that variable's name
+for an index or for an associate name of another variable, is refused, and so
+are conditions that decide no branch of a procedure. What is not checked is
+that the variables keep their values from the test to the end of the call: a
+procedure that is called from there could change one as a module variable. The
+conditions are for values that are set before the time step, such as a
+configuration.
 
 Calls keep nests apart as well: a small procedure that is called once per
 field, such as a halo update, gives each call its own entries. A selection
@@ -1289,7 +1290,12 @@ end module example
   parallel iterations. Identical squared affine subscripts, such as `a(i*i)`,
   receive a simple injectivity proof when every access shares that expression
   and its operand is proven nonnegative or nonpositive throughout the region.
-- Calls to same-module helpers, by position or by keyword. Inlining creates fresh
+- Calls to helpers by position or by keyword. Resident preparation can embed
+  helpers from other modules. For an element of a module array of derived type,
+  a version can take its index when it fits the default INTEGER kind. If the
+  helper defines the type in its module and cannot see the array, the caller
+  can pass the public numeric fields that the pure helper reads.
+  Inlining creates fresh
   locals per call and preserves actual storage identities and case-insensitive
   Fortran name resolution. An array constructor or another fixed vector may
   be the actual for a fixed `INTENT(IN)` array dummy; it is copied into an
@@ -1307,11 +1313,12 @@ end module example
   passed to a writable scalar dummy is copied in and back around the call. Helper work remains
   at its original expression evaluation point, including guarded `ELSEIF` paths.
   Recursion rejects; numerical inlining is bounded to depth eight and 128 calls.
-  In exported resident entries a helper's array arguments may declare constant
-  lower bounds (`a(-2:,-2:,-2:)`, also in a DIMENSION attribute) when the helper uses them by element or
-  hands them whole to another helper; the copied helper addresses them from one, by the bounds it
-  declares, which is the same element of the actual argument whatever the
-  array is called where the helper is called. A helper that asks for the bounds or the size of
+  In exported resident entries a helper's array arguments may declare lower
+  bounds as constants (`a(-2:,-2:)`) or read-only default INTEGER dummy arguments
+  (`a(lb:,lb:)`), including in a DIMENSION attribute. The helper must use the
+  array by element or hand it whole to another helper. The embedded helper
+  counts from one and shifts subscripts by the bound supplied at each call.
+  A helper that asks for the bounds or the size of
   such a dummy is taken in where every call hands it the array of that name.
 - Fixed-size private numerical arrays with constant explicit bounds, including
   negative bounds, scalarize to independently defined scalar storage. Each array

@@ -5,6 +5,7 @@ version of the routine that takes the element's index.
 
 import json
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -153,17 +154,117 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
     } >= {"points%dist", "points%xi", "points%yj", "points%zk"}
 
 
-def test_an_index_that_is_no_default_integer_variable_goes_as_one(tmp_path):
+@pytest.mark.parametrize(
+    "index",
+    ["k", "k + 0_8", "low + int(k - low)", "max(k,1_8)", "int(k, kind=8)"],
+)
+def test_large_index_survives_both_rewrites(tmp_path, index):
+    walls = dedent(f"""\
+        module walls
+        implicit none
+        type point
+          real(8) :: dist
+        end type
+        integer(8), parameter :: low = 3000000000_8
+        type(point) :: points(low + 1:low + 3)
+        real(8) :: w(3), u(1)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:)
+          real(8) :: r
+          r = p%dist * f(1)
+        end function
+        subroutine sample()
+          integer(8) :: k
+          do k = low + 1, low + 3
+            w(k - low) = weighted(points({index}), u)
+          end do
+        end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program check
+        use walls
+        implicit none
+        integer :: n
+        u = 1
+        do n = 1, 3
+          points(low + n) = point(real(n, 8))
+        end do
+        call sample()
+        print '(3f8.1)', w
+        end program
+        """)
+    rewritten, records = prepare_helpers_across(
+        {"walls": walls}, ["walls::sample"]
+    )
+    _prepare(tmp_path, {"walls.f90": walls}, "walls::sample")
+    prepared = (tmp_path / "prepared/sources/walls.f90").read_text()
+    for stage, source in [("helpers", rewritten["walls"]), ("gpu", prepared)]:
+        assert _run(
+            tmp_path / stage, [source, main], ["-fcheck=bounds"]
+        ).split() == ["1.0", "2.0", "3.0"]
+    assert _list_reasons(records) == [
+        "the index of points may not fit the default INTEGER kind"
+    ]
+
+
+def test_overloaded_size_is_not_proof_of_default_integer():
+    modules = dedent("""\
+        module extra
+        interface size
+          module procedure big
+        end interface
+        contains
+        integer(8) function big(i)
+          integer :: i
+          big = 3000000000_8 + i
+        end function
+        end module
+        module second
+        interface size
+          module procedure small
+        end interface
+        contains
+        integer function small(x)
+          real :: x
+          small = int(x)
+        end function
+        end module
+        """)
+    walls = WALLS.replace(
+        "implicit none", "use extra\nuse second\nimplicit none"
+    ).replace("weighted(points(i),", "weighted(points(size(i)),")
+    original = {"walls": modules + walls}
+    rewritten, records = prepare_helpers_across(original, ["walls::sample"])
+    assert rewritten == original
+    assert _list_reasons(records) == [
+        "the index of points may not fit the default INTEGER kind"
+    ]
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        "size(points) + 1 - i",
+        "size(points, 1) + 1 - i",
+        "abs(i)",
+        "max(i,1)",
+        "int(i)",
+    ],
+)
+def test_default_integer_expression_keeps_version(tmp_path, index):
     shifted = WALLS.replace(
         "    w(i) = weighted(points(i), u)",
-        "    w(i) = weighted(points(size(points) + 1 - i), u)",
+        f"    w(i) = weighted(points({index}), u)",
     )
     prepared, records = _prepare(
         tmp_path, {"walls.f90": shifted}, "walls::sample"
     )
     assert records[0]["version"] == "weighted_fort_1"
     assert (
-        "    w(i) = weighted_fort_1(int(size(points) + 1 - i), u)\n"
+        f"    w(i) = weighted_fort_1(int({index}), u)\n"
         in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
     assert prepared["selection"]["entries"] == 1
@@ -3188,3 +3289,120 @@ type(point) :: points(max(n, 1))
     )
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
     assert prepared["selection"]["entries"] == 1
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_caller_supplies_fields_from_own_module(tmp_path, separate):
+    geometry = dedent("""\
+        module constants
+        real(8), parameter :: p_dist = 2d0
+        end module
+        module geometry
+        implicit none
+        type hidden
+          private
+          integer :: val
+        end type
+        type point
+          integer :: xi, yj, zk
+          real(8) :: dist
+        end type
+        contains
+        pure function weighted(p, f) result(r)
+          use constants
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
+        end module
+        """)
+    walls = dedent("""\
+        module walls
+        use geometry, only: point, weighted
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """)
+    if separate:
+        walls = walls.replace(
+            "weighted(points(i), u)", "weighted(f=u, p=points(i))"
+        )
+    texts = (
+        {"geometry.f90": geometry, "walls.f90": walls}
+        if separate
+        else {"both.f90": geometry + walls}
+    )
+    prepared, records = _prepare(tmp_path, texts, "walls::sample")
+    assert prepared["selection"]["entries"] == 1, records
+    rewritten, _records = prepare_helpers_across(texts, ["walls::sample"])
+    main = dedent("""\
+        program check
+        use walls
+        implicit none
+        allocate(points(2), u(2,2,2), w(2))
+        points = [point(1,2,1,3d0), point(2,1,2,4d0)]
+        u = 0
+        u(1,2,1) = 5
+        u(2,1,2) = 7
+        call sample()
+        print '(2f8.1)', w
+        end program
+        """)
+    assert (
+        _run_before_and_after(
+            tmp_path,
+            texts.values(),
+            rewritten.values(),
+            main,
+            ["-fcheck=bounds"],
+        )
+        == [["15.0", "28.0"]] * 2
+    )
+
+
+def test_imported_type_hides_different_field_type_in_host():
+    # The host type has a different precision. Its fields cannot be used to
+    # declare arguments for a routine that imports its own type.
+    source = dedent("""\
+        module other
+        type point
+          real :: dist
+        end type
+        end module
+        module geometry
+        type point
+          real(8) :: dist
+        end type
+        contains
+        pure real function weighted(p)
+          use other, only: point
+          type(point), intent(in) :: p
+          weighted = p%dist
+        end function
+        end module
+        module walls
+        use geometry, only: weighted
+        use other, only: point
+        type(point) :: points(1)
+        real :: w
+        contains
+        subroutine sample()
+          w = weighted(points(1))
+        end subroutine
+        end module
+        """)
+    original = {"walls": source}
+    rewritten, records = prepare_helpers_across(original, ["walls::sample"])
+    assert rewritten == original
+    assert _list_reasons(records) == [
+        "geometry::weighted does not see walls::points"
+    ]

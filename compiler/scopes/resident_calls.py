@@ -20,7 +20,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
-from compiler.frontend.source_effects import Routine, SourceEffects
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     kind_of,
     list_children,
@@ -94,17 +94,108 @@ def find_procedure(analysis: SourceEffects, name: str | None) -> Routine | None:
     )
 
 
+def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
+    """
+    Find the first dummy argument of a routine of the sources.
+
+    None where the routine has none, or is not known.
+    """
+    callee = find_procedure(analysis, name)
+    return (
+        callee.scope.bindings.get(callee.arguments[0])
+        if callee is not None and callee.arguments
+        else None
+    )
+
+
+def _read_type_spec(binding: Binding) -> str:
+    """
+    Read the **Type spec** of a variable without spaces, in lower case:
+    ``type(box)`` for ``TYPE (Box)``.
+    """
+    return binding.dtype.replace(" ", "").lower()
+
+
+def _takes_type(facts: ExportFacts, dummy: Binding, variable: Binding) -> bool:
+    """
+    Tell whether a dummy argument takes ``variable``, of any rank.
+
+    A ``class(box)`` dummy takes a ``box`` and every type that extends it, and
+    a ``class(*)`` dummy takes any.
+    """
+    dummy_spec, variable_spec = (
+        _read_type_spec(dummy),
+        _read_type_spec(variable),
+    )
+    if dummy_spec == "class(*)":
+        return True
+
+    dummy_type = DERIVED_TYPE.fullmatch(dummy_spec)
+    variable_type = DERIVED_TYPE.fullmatch(variable_spec)
+    if dummy_type is None or variable_type is None:
+        return dummy_spec == variable_spec and (
+            None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
+        )
+
+    if dummy_spec.startswith("type("):
+        return dummy_type[1] == variable_type[1]
+
+    parents = facts.bound_procedures["parents"]
+    return dummy_type[1] in compute_closure(
+        [variable_type[1]], lambda owner: parents.get(owner, ())
+    )
+
+
+def list_assigning_routines(
+    facts: ExportFacts, routine: Routine, target: Binding | None
+) -> list[str] | None:
+    """
+    List the routines that an assignment to ``target`` in ``routine`` may run as
+    a defined assignment.
+
+    They are the routines of the ``assignment(=)`` interfaces that ``routine``
+    sees, and those that the type of ``target`` or a type it extends binds to
+    ``assignment(=)``. Of them, those count whose first dummy argument takes
+    the type of ``target``, of any rank: an elemental routine takes an array.
+    Where the type of ``target`` is not known (None), every routine of the
+    interfaces counts. None where what the type binds is not known.
+    """
+    analysis = facts.analysis
+    candidates = list(analysis._list_candidates(routine.scope, "assignment(=)"))
+    declared = (
+        DERIVED_TYPE.fullmatch(_read_type_spec(target))
+        if target is not None
+        else None
+    )
+    if declared is not None:
+        bound = find_bound_targets(facts, declared[1], "assignment(=)")
+        if bound is None:
+            return None
+
+        candidates += sorted(name for name, _object_first in bound)
+
+    return [
+        name
+        for name in candidates
+        if target is None
+        or (first := find_first_dummy(analysis, name)) is None
+        or _takes_type(facts, first, target)
+    ]
+
+
 def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     """
     Tell whether a call that did not resolve may still reach a procedure of
     the sources.
 
-    A dummy procedure may be any of them. Another name is one of them only if
-    the sources define a procedure of that name; else it is an intrinsic or a
-    library's, which sees no array it is not handed.
+    A routine given as a dummy argument may be any of them, and so may a
+    pointer at a routine. Another name is one of them only if the sources
+    define a routine of that name; else it is an intrinsic or a library's,
+    which sees no array it is not handed.
     """
     return (
         name in routine.scope.procedure_arguments
+        or name in facts.routine_pointers
         or name in facts.procedure_names
     )
 
