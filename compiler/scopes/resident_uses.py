@@ -50,6 +50,7 @@ from compiler.frontend.syntax import (
     list_reference_parts,
     read_assignment_target,
     read_designator,
+    read_keyword_argument,
     read_reference_name,
 )
 from compiler.ir import CompilationError
@@ -1143,11 +1144,9 @@ def _associate_arguments(
     ``arr``, and ``m`` with ``n``.
     """
     for position, argument in enumerate(list_children(arguments), first):
-        if kind_of(argument) == "Actual_Arg_Spec":
-            dummy_name, value = (
-                str(argument.items[0]).lower(),
-                argument.items[1],
-            )
+        keyword_argument = read_keyword_argument(argument)
+        if keyword_argument is not None:
+            dummy_name, value = keyword_argument.name, keyword_argument.value
         else:
             dummy_name = (
                 callee.arguments[position]
