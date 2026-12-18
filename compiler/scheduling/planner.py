@@ -227,9 +227,10 @@ def _compute_reaches(region: ParallelRegion) -> tuple[int, ...]:
 
     def note_reaches(expression: Expr, inner: Mapping[Symbol, _Span]) -> None:
         for node in walk_expr(expression):
-            for dimension, index in enumerate(
-                node.indices if isinstance(node, ArrayAccess) else ()
-            ):
+            if not isinstance(node, ArrayAccess):
+                continue
+
+            for dimension, index in enumerate(node.indices):
                 value = find_span(index, inner)
                 for name, coefficient in (
                     value.terms if value is not None else ()
