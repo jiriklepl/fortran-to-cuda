@@ -25,6 +25,9 @@ from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
     list_children,
+    read_assignment_target,
+    read_assignment_value,
+    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -383,7 +386,7 @@ def list_indirect_writes(
                     evaluated_condition = (
                         condition,
                         *(
-                            assignment.items[2]
+                            read_assignment_value(assignment)
                             for assignment in before.values()
                         ),
                     )
@@ -1179,7 +1182,7 @@ def _list_passed_elements(
 
             if (
                 binding.dtype != "integer"
-                or str(reference.items[0]).lower() in changed
+                or read_reference_name(reference) in changed
                 or any(
                     str(name).lower() in variables
                     for name in walk(list_subscripts_of(reference), Name)
@@ -1332,16 +1335,16 @@ def _list_arrays_set(loop: Base) -> set[str]:
     ``jdx``.
     """
     found = {
-        str(statement.items[0].items[0]).lower()
+        read_reference_name(read_assignment_target(statement))
         for statement in walk(loop, Assignment_Stmt)
-        if kind_of(statement.items[0]) == "Part_Ref"
+        if kind_of(read_assignment_target(statement)) == "Part_Ref"
     }
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
             keyword = read_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Part_Ref":
-                found.add(str(value.items[0]).lower())
+                found.add(read_reference_name(value))
     return found
 
 
