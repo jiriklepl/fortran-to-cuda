@@ -752,8 +752,9 @@ def _read_target_name(target_node: Base) -> str:
 @dataclass(frozen=True)
 class EntryCandidate:
     """
-    A module subroutine that could become an entry as a whole, and its frontend
-    result, before dependence checks.
+    A module subroutine that could become an entry as a whole.
+
+    It holds the frontend's result, before dependence checks.
     """
 
     # The names of the module and of the subroutine, as the source writes them.
