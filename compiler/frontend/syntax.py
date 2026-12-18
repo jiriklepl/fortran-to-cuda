@@ -555,10 +555,27 @@ def get_left_operand(expression: Base) -> Base:
 def get_operator(operation: Base) -> str:
     """
     Read the operator of a unary or binary operation, as written: ``+`` for
-    ``a + b`` and for ``-a``'s ``-``, ``.TWICE.`` for ``.twice. x``.
+    ``a + b``, ``-`` for ``-a``, ``.TWICE.`` for ``.twice. x``.
     """
     items = operation.items
     return str(items[0] if len(items) == 2 else items[1])
+
+
+def list_operands(operation: Base) -> list[Base]:
+    """
+    List the operands of a unary or binary operation: ``a`` and ``b`` for
+    ``a + b``, ``x`` for ``-x``.
+    """
+    items = operation.items
+    return [items[1]] if len(items) == 2 else [items[0], items[2]]
+
+
+def get_pointer_initializer(declaration: Base) -> Base:
+    """
+    Read what a ``Proc_Decl`` makes its procedure pointer point to at first:
+    ``f`` for ``pp => f``.
+    """
+    return declaration.items[2]
 
 
 def get_bound_name(designator: Base) -> str:
