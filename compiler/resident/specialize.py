@@ -21,7 +21,7 @@ from __future__ import annotations
 import operator
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
@@ -34,7 +34,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     read_item_span,
 )
-from compiler.resident.associations import list_changed_names
+from compiler.resident.associations import list_changed_names, list_given_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -317,41 +317,6 @@ class Conditions(Decider):
         return None
 
 
-def _list_names_given_anew(statement: Base) -> set[str]:
-    """
-    List the names, in lower case, that a statement gives anew to the
-    construct it opens, or to itself.
-
-    These are the indices of a DO CONCURRENT or a FORALL, ``k`` for ``do
-    concurrent (k = 1:n)``, and the associate names of an ASSOCIATE
-    statement, ``p`` for ``associate (p => a(j))``.
-    """
-    return {
-        str(given.items[0]).lower()
-        for given in walk(
-            statement,
-            (Fortran2003.Forall_Triplet_Spec, Fortran2003.Association),
-        )
-    }
-
-
-def _list_aliases(statement: Base, tested: Collection[str]) -> set[str]:
-    """
-    List the associate names, in lower case, that an ASSOCIATE statement gives
-    variables of ``tested``: ``m`` for ``associate (m => mode)`` where
-    ``mode`` is tested.
-
-    A selector counts by the variable it starts from: ``m`` for ``associate
-    (m => bc(west))`` where ``bc`` is tested.
-    """
-    return {
-        str(association.items[0]).lower()
-        for association in walk(statement, Fortran2003.Association)
-        if str(next(iter(walk(association.items[2], Fortran2003.Name)))).lower()
-        in tested
-    }
-
-
 def _decides(node: Base, conditions: Decider, one_line: bool) -> bool:
     """
     Tell whether the conditions decide an IF somewhere in ``node``.
@@ -630,7 +595,8 @@ def specialize(
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
-    ``associations.list_changed_names``), or when its body cannot be written
+    ``associations.list_changed_names``) or gives its name to an index or to
+    an associate name of another variable, or when its body cannot be written
     twice.
     """
     scopes = {
@@ -669,8 +635,6 @@ def _specialize_procedure(
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
-    # An associate name of a tested variable is that variable under another
-    # name.
     tested = set(known.names)
     for node in walk(execution):
         item = getattr(node, "item", None)
@@ -682,20 +646,25 @@ def _specialize_procedure(
                 f"Procedure {name} has a labelled or named statement; its body cannot be written twice"
             )
 
-        # The conditions are tested once, at entry: the body must not be able to
-        # change them.
-        # A name that the body gives anew would be folded as if it were the
-        # tested variable.
+        # A statement counts with its parts, such as its specifiers.
         if not kind_of(node).endswith("_Stmt"):
             continue
 
-        if (list_changed_names(node) | _list_names_given_anew(node)) & tested:
+        # The conditions are tested once, at entry: the body must not be able to
+        # change them.
+        # A name that the body gives anew to another variable would be folded
+        # as if it were the tested one.
+        given = list_given_names(node)
+        hiding = {item.name for item in given if item.base not in tested}
+        if (list_changed_names(node) | hiding) & tested:
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
                 + collapse_blanks(node)
             )
 
-        tested |= _list_aliases(node, tested)
+        # An associate name of a tested variable is that variable under another
+        # name.
+        tested |= {item.name for item in given if item.base in tested}
 
     first, last = read_statement_span(execution)
     folder = Folder(lines, known)

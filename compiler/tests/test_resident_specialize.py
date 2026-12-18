@@ -704,6 +704,52 @@ def test_body_only_reading_tested_variable_is_specialized(tmp_path, statement):
     assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
 
 
+def test_associate_name_of_select_type_changing_tested_variable_is_refused(
+    tmp_path,
+):
+    source = """module config
+  implicit none
+  type t
+    integer :: mode
+  end type
+contains
+  subroutine step(cfg, v)
+    class(t), intent(inout) :: cfg
+    integer, intent(out) :: v
+    select type (m => cfg)
+    type is (t)
+      m%mode = 2
+    end select
+    if (cfg%mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+    main = """program check
+  use config
+  implicit none
+  type(t) :: cfg
+  integer :: v
+  cfg%mode = 1
+  call step(cfg, v)
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("cfg%mode == 1",),
+            collect_integer_constants([source]),
+        )
+
+
 def test_index_hiding_tested_variable_is_refused(tmp_path):
     source = """module config
   implicit none

@@ -76,7 +76,6 @@ from fparser.two.Fortran2003 import (
     Inquire_Stmt,
     Io_Control_Spec,
     Io_Implied_Do_Control,
-    Io_Implied_Do_Object_List,
     Label_Do_Stmt,
     Name,
     Nonlabel_Do_Stmt,
@@ -383,7 +382,14 @@ def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
     and ``(w, a(j))``. ``select type (shape)`` gives the name of its selector
     anew: its pair is ``(shape, shape)``.
     """
-    opening = _read_opening(construct)
+    return _pair_associations(_read_opening(construct))
+
+
+def _pair_associations(opening: Base) -> list[tuple[Base, Base]]:
+    """
+    List the ``(associate name, selector)`` pairs of an ASSOCIATE or a SELECT
+    TYPE statement, as ``_list_associations`` does for its construct.
+    """
     if kind_of(opening) == "Select_Type_Stmt":
         name, selector = opening.items
         return [(selector if name is None else name, selector)]
@@ -1060,9 +1066,14 @@ def _list_read_bases(items: Base) -> set[str]:
     Those in an implied DO count too: ``w`` and ``n`` for ``(w(k), k = 1, m),
     n``.
     """
+    lists = [items] + [
+        node
+        for node in walk(items)
+        if kind_of(node) == "Io_Implied_Do_Object_List"
+    ]
     return {
         _read_base(item)
-        for listed in (items, *walk(items, Io_Implied_Do_Object_List))
+        for listed in lists
         for item in list_children(listed)
         if kind_of(item) != "Io_Implied_Do"
     }
@@ -1087,6 +1098,45 @@ def _find_assigned_unit(statement: Base) -> Base | None:
         if keyword in {None, "UNIT"}
     )
     return unit if kind_of(unit) in {"Name", "Part_Ref", "Data_Ref"} else None
+
+
+class GivenName(NamedTuple):
+    """
+    A name that a statement gives anew to the construct it opens, or to
+    itself.
+    """
+
+    # In lower case.
+    name: str
+
+    # The name of the variable that an associate name stands for, in lower
+    # case: ``a`` for ``p => a(j)``.
+    # None for an index of a DO CONCURRENT or a FORALL, and for an associate
+    # name of a constant.
+    base: str | None
+
+
+def list_given_names(statement: Base) -> list[GivenName]:
+    """
+    List the names that a statement gives anew.
+
+    These are ``k`` for ``do concurrent (k = 1:n)`` or ``forall (k = 1:n)``,
+    and ``p`` standing for ``a`` for ``associate (p => a(j))`` or ``select
+    type (p => a(j))``.
+    """
+    given = [
+        GivenName(_read_counted_name(index), None)
+        for index in walk(statement, Forall_Triplet_Spec)
+    ]
+    if kind_of(statement) in _OPENINGS.values():
+        given += [
+            GivenName(
+                str(name).lower(),
+                _read_base(selector) if walk(selector, Name) else None,
+            )
+            for name, selector in _pair_associations(statement)
+        ]
+    return given
 
 
 def list_changed_names(statement: Base) -> set[str]:
