@@ -18,8 +18,8 @@ from compiler.tests.resident_application_support import (
     UNITS,
     find_fortran_compiler,
     make_box_project,
-    read_compiler_report,
     read_entry_source,
+    read_execution_plans,
     require_fortran,
 )
 
@@ -1122,14 +1122,6 @@ def prepare_march(tmp_path, more=""):
         fortran=require_fortran(),
     )
     return prepared, (tmp_path / "prepared/sources/march.f90").read_text()
-
-
-def read_execution_plans(prepared):
-    """Read the execution plan of each entry from its compiler report."""
-    return [
-        read_compiler_report(entry)["execution_plan"]
-        for entry in prepared["entries"]
-    ]
 
 
 def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
