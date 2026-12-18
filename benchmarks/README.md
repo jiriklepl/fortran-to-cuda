@@ -81,11 +81,8 @@ python -m compiler.resident benchmarks/elmm/master.toml \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 ```
 
-The inputs are checked before anything is copied:
-
-- VkFFT must be a clean checkout of its pinned revision.
-- The other inputs must be checkouts of their pinned revision or of a
-  descendant.
+The inputs are checked before anything is copied: each must be a checkout of
+its pinned revision or of a descendant.
 
 `--variant sp` builds single precision. `--fast-fp` replaces the strict
 options: it allows FMA contraction and fast CUDA division and square root, and
