@@ -645,41 +645,6 @@ def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     ]
 
 
-def collect_integer_variables(texts: Iterable[str]) -> dict[str, str]:
-    """
-    Collect the integer scalar variables of the modules in ``texts``.
-
-    Each lower-case name comes with its type spec in lower case and without
-    spaces, such as ``integer(kind=8)``. A name that modules declare with
-    different types is left out: without scoping, which one a use means is
-    not known.
-    """
-    types: dict[str, str] = {}
-    conflicting: set[str] = set()
-    for text in texts:
-        if not re.search(r"(?im)^\s*module\s+(?!procedure\b)\w", text):
-            continue
-
-        for module in (
-            node
-            for node in parse_fortran(text).content
-            if kind_of(node) == "Module"
-        ):
-            for name, declared in read_declarations(module).items():
-                dtype = normalize(declared.dtype)
-                if (
-                    declared.bounds is None
-                    and "parameter" not in declared.attributes
-                    and types.setdefault(name, dtype) != dtype
-                ):
-                    conflicting.add(name)
-    return {
-        name: dtype
-        for name, dtype in types.items()
-        if dtype.startswith("integer") and name not in conflicting
-    }
-
-
 def read_entity_name(entity: Base) -> str:
     """
     Read the lower-case name that an entity of a type declaration declares.

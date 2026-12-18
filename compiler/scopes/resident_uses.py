@@ -41,7 +41,12 @@ from compiler.frontend.source_effects import (
     Scope,
     SourceEffects,
 )
-from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    read_keyword_argument,
+    walk_ancestors,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
@@ -829,11 +834,9 @@ def _associate_arguments(
     ``arr``, and ``m`` with ``n``.
     """
     for position, argument in enumerate(list_children(arguments), first):
-        if kind_of(argument) == "Actual_Arg_Spec":
-            dummy_name, value = (
-                str(argument.items[0]).lower(),
-                argument.items[1],
-            )
+        keyword_argument = read_keyword_argument(argument)
+        if keyword_argument is not None:
+            dummy_name, value = keyword_argument.name, keyword_argument.value
         else:
             dummy_name = (
                 callee.arguments[position]

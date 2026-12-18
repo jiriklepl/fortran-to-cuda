@@ -38,7 +38,10 @@ the whole story of the call:
   lines, such as ``u(:,j,k)``: each subscript is then written as the element
   of the array it stands for;
 * each scalar dummy is INTENT(IN), is not assigned, and gets a name, a
-  constant or an expression that the callee's statements do not change.
+  constant or an expression that the callee's statements do not change;
+* each other name of the callee means in the caller what it means in the
+  callee: no scope of the caller that the callee does not stand in gives it
+  another meaning.
 
 The callee's OpenMP directives are dropped as those of the caller are, with
 their reduction clauses kept as ``!$fort reduction`` lines. A constant actual
@@ -51,18 +54,19 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     kind_of,
     list_children,
+    read_literal_kind,
     require_part,
     walk_ancestors,
 )
@@ -101,12 +105,11 @@ from compiler.resident.procedures import (
 from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
-from .names import Unchanged, list_subscripts
+from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
 
-_NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
-
-# A name in the bounds of an array: a variable, an inquiry or a named constant.
+# A name in the bounds of an array or in the selector of a type spec: a
+# variable, an inquiry, a named constant or a derived type.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
@@ -148,10 +151,6 @@ class _Callee:
     # What the procedure itself declares, by name.
     declared: dict[str, Declaration]
 
-    # What its names stand for: its own declarations, then those of its hosts,
-    # the innermost first.
-    visible: dict[str, Declaration]
-
     # The names its statements may change: the variables they assign to as a
     # whole or count a loop with, and all that they pass to a call.
     assigned: set[str]
@@ -162,8 +161,9 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
-    # The names the statements take from where the callee stands: its module's,
-    # or its host's.
+    # The names that its statements, the bounds of its array dummies and the
+    # type specs of its locals take from where the callee stands: its
+    # module's, its host's, or those of intrinsic functions.
     free: set[str]
 
     execution: Base | None
@@ -176,13 +176,11 @@ class _Callee:
         (
             self.dummies,
             self.declared,
-            self.visible,
             self.assigned,
             self.passed,
             self.locals,
         ) = (
             [],
-            {},
             {},
             set(),
             set(),
@@ -199,7 +197,6 @@ class _Callee:
 
         self.dummies = list(list_dummy_names(node))
         self.declared = read_declarations(node)
-        self.visible = read_visible_declarations(scope)
 
         kinds = {
             kind_of(item)
@@ -288,11 +285,63 @@ class _Callee:
             for name, found in self.declared.items()
             if name not in self.dummies
         }
+
+        # The bounds of an array dummy are read in the caller's names, and the
+        # type spec of a local stands in the caller's declaration of it.
+        declaration_names = {
+            *(
+                name.lower()
+                for found in self.declared.values()
+                for name in _BOUND_NAME.findall(found.bounds or "")
+            ),
+            *(
+                name
+                for type_spec in self.locals.values()
+                for name in _list_selector_names(type_spec)
+            ),
+        }
+
         self.free = (
-            set(list_names_in(self.execution))
+            {
+                *list_names_in(self.execution),
+                *_list_unnamed_names(self.execution),
+                *declaration_names,
+            }
             - set(self.dummies)
             - set(self.locals)
         )
+
+
+def _list_unnamed_names(node: Base) -> Iterator[str]:
+    """
+    List the lower-case names in statements that the parser holds in no
+    ``Name`` node, which a scope may give a meaning all the same.
+
+    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
+    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
+    """
+    for item in walk(node):
+        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
+            yield str(item).lower()
+
+        kind = read_literal_kind(item)
+        if kind is not None and not kind.isdigit():
+            yield kind.lower()
+
+
+def _list_selector_names(type_spec: str) -> list[str]:
+    """
+    List the lower-case names in what a type spec selects, its kind, length or
+    derived type: ``["rk"]`` for ``real(kind=rk)``, none for ``INTEGER``.
+
+    A keyword is no name: ``real(kind=selected_real_kind(p=15))`` gives
+    ``["selected_real_kind"]``.
+    """
+    _type, _, selector = type_spec.partition("(")
+    return [
+        name.lower()
+        for name in _BOUND_NAME.findall(re.sub(r"\b\w+\s*=(?!=)", "", selector))
+    ]
 
 
 @dataclass
@@ -524,24 +573,18 @@ def _resubscript(
     return code.write_lines()
 
 
-def _converts_nothing(
-    value: str,
-    callee: _Callee,
-    dtype: str,
-    integers: Mapping[str, str],
-    constants: Mapping[str, int],
-) -> bool:
+def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
     """
-    Check whether assigning ``value`` to an integer local of type ``dtype``
+    Tell whether assigning ``value`` to an integer local of type ``dtype``
     leaves it as it is.
 
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
-    the local's value. A name is the callee's or its hosts', else one of the
-    module variables ``integers`` (see ``collect_integer_variables``), else one
-    of the named constants that the callee sees, ``constants``, for a default
-    integer. A real, a call, an element or another kind would lose the
-    conversion of the assignment.
+    the local's value.
+    A name has the type that its declaration gives it where the callee's
+    ``names`` mean it, a USE statement of the callee's module included.
+    A real, a call, an element or another kind would lose the conversion of
+    the assignment.
     """
     wanted = normalize(dtype)
     if not wanted.startswith("integer"):
@@ -554,15 +597,11 @@ def _converts_nothing(
             if not token.isdigit():
                 return False
         elif token[0].isalpha() or token[0] == "_":
-            declared = callee.visible.get(token)
-            if declared is not None:
-                if (
-                    declared.bounds is not None
-                    or normalize(declared.dtype) != wanted
-                ):
-                    return False
-            elif integers.get(token) != wanted and not (
-                token in constants and wanted == "integer"
+            declared = None if token.endswith("(") else names.find(token)
+            if (
+                declared is None
+                or declared.bounds is not None
+                or normalize(declared.dtype) != wanted
             ):
                 return False
         elif token not in "+-*/()":
@@ -571,11 +610,7 @@ def _converts_nothing(
 
 
 def _substitute_locals(
-    lines: Sequence[str],
-    callee: _Callee,
-    indent: str,
-    integers: Mapping[str, str],
-    constants: Mapping[str, int],
+    lines: Sequence[str], callee: _Callee, indent: str, names: Names
 ) -> tuple[list[str], set[str]]:
     """
     Replace locals that are assigned once, at the top, from values the
@@ -590,8 +625,8 @@ def _substitute_locals(
 
     Returns the lines without those assignments, indented by ``indent`` in
     place of the indentation they share, and the names of the locals
-    replaced. ``integers`` and ``constants`` say which values keep the type
-    of the local (see ``_converts_nothing``).
+    replaced. ``names`` are the callee's, which say which values keep the
+    type of the local (see ``_converts_nothing``).
     """
     code = [read_code(line) for line in lines]
     base = min(
@@ -623,9 +658,7 @@ def _substitute_locals(
             and depth == 0
             and name in callee.locals
             and name not in callee.passed
-            and _converts_nothing(
-                match.group(2), callee, callee.locals[name], integers, constants
-            )
+            and _converts_nothing(match.group(2), names, callee.locals[name])
             and sum(
                 bool(compile_name_pattern(name, r"\s*=(?!=)").search(other))
                 for other in code
@@ -757,7 +790,7 @@ def _write_statements(
     indent: str,
     lines: Sequence[str],
     constants: IntegerConstants,
-    integers: Mapping[str, str],
+    modules: Modules,
 ) -> _Taken:
     """
     Write the statements of a callee for one call, the ``number``-th inlined.
@@ -765,6 +798,7 @@ def _write_statements(
     ``given`` is what the call gives the callee, ``indent`` the indentation
     of the call and ``lines`` the lines of the source. A local ``x`` that the
     statements keep is called ``fort_inl3_x`` for the number 3.
+    ``modules`` are those of the project's sources.
 
     Raises ``Unchanged`` where the statements cannot be written for the call,
     and ValueError where what the call's constants decide cannot be folded
@@ -784,7 +818,7 @@ def _write_statements(
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
-        body_lines, callee, indent, integers, known
+        body_lines, callee, indent, Names(callee.scope, modules)
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
@@ -892,12 +926,83 @@ def _keeps_nest_on_host(
     return False
 
 
+def _check_names_keep_meaning(
+    callee: _Callee, call: Base, caller: Procedure, resolver: Resolver
+) -> None:
+    """
+    Refuse a call where a name that the callee takes from where it stands
+    (see ``_Callee.free``) means something else where the call stands, or
+    something that the sources do not show.
+
+    The scopes around the call that the callee does not stand in, BLOCK
+    constructs, the caller and a host routine of it, may name the name:
+    declare it, have it in their **Header**, write a routine of it, or bring it
+    by a USE statement (see ``resolver.Resolver.find_meaning``).
+    Only a USE statement that brings the entity that the callee means leaves
+    the name as it is.
+    A local of the callee that implicit typing declares is refused too: where
+    the call stands, it would be a variable of the caller.
+    In::
+
+        module config
+          integer, parameter :: flag = 2
+        contains
+          subroutine step(v)
+            ...
+            v(1) = flag
+          end subroutine
+          subroutine run(v)
+            use unrelated, only: flag
+            ...
+
+    ``flag`` in ``run`` is the constant of ``unrelated``, not that of
+    ``config`` that ``step`` means.
+    """
+    blocks = [
+        node
+        for node in walk_ancestors(call)
+        if kind_of(node) == "Block_Construct"
+    ]
+
+    # The callee's hosts are its module, or a host routine and its module.
+    around = [
+        node
+        for node in (*blocks, *caller.chain)
+        if all(node is not host for host in callee.scope.hosts)
+    ]
+
+    for name in sorted(callee.free):
+        # A name that no scope of the callee names and that its statements
+        # change is a local that IMPLICIT typing declares.
+        if (
+            name in callee.assigned
+            and resolver.find_meaning(callee.scope.chain, name) is None
+        ):
+            raise Unchanged(f"its local {name} has no type declaration")
+
+        found = resolver.find_meaning(around, name)
+        if found is None:
+            continue
+        if found is UNKNOWN:
+            raise Unchanged(
+                f"the sources do not show what {name} means in the caller"
+            )
+        if found.node is caller.node:
+            raise Unchanged(f"the caller names {name} itself")
+        if any(found.node is block for block in blocks):
+            raise Unchanged(f"a BLOCK construct around the call names {name}")
+        if found.module is None:
+            raise Unchanged(f"the caller's host names {name} itself")
+        if found != resolver.find_meaning(callee.scope.chain, name):
+            raise Unchanged(f"the caller brings {name} from {found.module}")
+
+
 def inline_calls(
     text: str,
     callers: Iterable[str],
     callees: Iterable[str],
     constants: IntegerConstants = NO_CONSTANTS,
-    integers: Mapping[str, str] = _NO_INTEGERS,
+    others: Sequence[str] = (),
 ) -> tuple[str, list[InlineRecord]]:
     """
     Replace calls to ``callees`` in the procedures matching ``callers`` by the
@@ -908,8 +1013,8 @@ def inline_calls(
     description). ``constants`` are the integer named constants of the sources
     (see ``named_constants.collect_integer_constants``), for folding the
     branches a constant argument decides and for telling the arrays of run-time
-    size; ``integers`` gives the types of the integer variables of modules (see
-    ``collect_integer_variables``), for taking a local's value in its place.
+    size. ``others`` are the texts of the project's other sources, which hold
+    the modules that USE statements may bring names from.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.
@@ -920,6 +1025,7 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
+    modules = Modules(text, others)
     procedures = {
         scope.qualified: scope for scope in list_procedures(rewrite.tree)
     }
@@ -984,17 +1090,7 @@ def inline_calls(
 
                 given = _bind_arguments(arguments, callee, declared)
 
-                # A name of the callee's module that the caller declares for
-                # itself would mean the caller's.
-                captured = (
-                    []
-                    if any(host is scope.node for host in callee.scope.hosts)
-                    else sorted(
-                        callee.free & set(read_declarations(scope.node))
-                    )
-                )
-                if captured:
-                    raise Unchanged(f"the caller declares {captured[0]} itself")
+                _check_names_keep_meaning(callee, call, scope, modules.resolver)
 
                 taken = _write_statements(
                     callee,
@@ -1003,7 +1099,7 @@ def inline_calls(
                     read_indent(lines[first - 1]),
                     lines,
                     constants,
-                    integers,
+                    modules,
                 )
             except (Unchanged, ValueError) as reason:
                 records.append({**record, "reason": str(reason)})
