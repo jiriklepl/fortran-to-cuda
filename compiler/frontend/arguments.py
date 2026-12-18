@@ -42,8 +42,12 @@ def read_keyword(actual: Base) -> str | None:
     In ``scale(a, N=3)`` it is ``N`` for ``N=3``, and None for ``a``, which is
     positional.
     """
+    # fparser reads ``f(N=3)`` as a structure constructor where it does not
+    # know ``f``.
     return (
-        str(actual.items[0]) if kind_of(actual) == "Actual_Arg_Spec" else None
+        str(actual.items[0])
+        if kind_of(actual) in {"Actual_Arg_Spec", "Component_Spec"}
+        else None
     )
 
 

@@ -1005,6 +1005,44 @@ def test_assignment_to_a_function_reference_is_rejected(
     assert failure.value.location.line == lines.index(statement) + 1
 
 
+def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
+    """
+    Lower an entry that assigns `reference`, a reference to the **Helper**
+    `twice`, to each element of `a`, and return its loop.
+
+    `twice(y)` returns `2 * y`.
+    """
+    path = write_source_file(
+        tmp_path,
+        dedent(f"""\
+            ! kernel
+            subroutine entry(a, n)
+                real(knd), intent(inout) :: a(:)
+                integer, intent(in) :: n
+                integer :: i
+                do i = 1, n
+                    a(i) = {reference}
+                end do
+            end subroutine entry
+            pure real(knd) function twice(y)
+                real(knd), intent(in) :: y
+                twice = 2 * y
+            end function twice
+            """),
+    )
+    loop = lower_file(path, "entry").body.statements[0]
+    assert isinstance(loop, Loop)
+    return loop
+
+
+def test_keyword_function_reference_lowers_as_positional(
+    tmp_path: Path,
+) -> None:
+    assert lower_function_reference(
+        tmp_path, "twice(y=a(i))"
+    ) == lower_function_reference(tmp_path, "twice(a(i))")
+
+
 @pytest.mark.parametrize(
     ("action", "message"),
     [("a(1)=missing", "unknown or undeclared"), ("n=0", "cannot write INTENT")],

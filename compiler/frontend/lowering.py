@@ -4374,6 +4374,19 @@ class _Lowerer:
         if kind == "Intrinsic_Function_Reference":
             return self.lower_intrinsic_reference(node, bindings, location)
 
+        # fparser cannot tell a function reference with keyword arguments,
+        # such as `twice(y=a(i))`, from a structure constructor of a derived
+        # type `twice`.
+        # One that names a Helper is a function reference.
+        if (
+            kind == "Structure_Constructor"
+            and self.find_callee_key(
+                str(node.items[0]), self.active_frames[-1].routine
+            )
+            is not None
+        ):
+            return self.lower_function_reference(node, location)
+
         # fparser gives each operator its own kind of node, such as
         # `Level_2_Expr` for `a + b` and `Or_Operand` for `a .and. b`.
         # So an operator is found by its items: `-x` has ("-", x), and `a + b`
