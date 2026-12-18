@@ -1370,12 +1370,17 @@ def _add_input_arrays(text: str, names: list[str]) -> str:
     )
 
 
-def _prepare_scaling_module(text: str, directory: Path) -> PreparedProject:
-    """Prepare the routine `step` of a module as the only selected one."""
+def _prepare_scaling_module(
+    text: str, directory: Path, libraries: tuple[Path, ...] = ()
+) -> PreparedProject:
+    """
+    Prepare the routine `step` of a module as the only selected one, with the
+    sources `libraries` before it.
+    """
     source = directory / "scaling.f90"
     source.write_text(text)
     return prepare(
-        ResidentProject((source,), Selection(("scaling::step",))),
+        ResidentProject((*libraries, source), Selection(("scaling::step",))),
         directory / "prepared",
         fortran=require_fortran(),
     )
@@ -1575,18 +1580,15 @@ def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
 def test_function_of_used_module_referenced_with_keywords_is_inlined(
     tmp_path,
 ):
-    library, source = tmp_path / "library.f90", tmp_path / "scaling.f90"
-    library.write_text(f"module library\ncontains\n{SUBTRACT}end module\n")
-    source.write_text(
-        _write_scaling_module("a(i) = subtract(y=1d0, x=a(i))", "", "").replace(
-            "implicit none\n", "use library\nimplicit none\n"
-        )
-    )
-    result = prepare(
-        ResidentProject((library, source), Selection(("scaling::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    library = tmp_path / "library.f90"
+    library.write_text(f"""module library
+contains
+{SUBTRACT}end module
+""")
+    text = _write_scaling_module(
+        "a(i) = subtract(y=1d0, x=a(i))", "", ""
+    ).replace("implicit none\n", "use library\nimplicit none\n")
+    result = _prepare_scaling_module(text, tmp_path, (library,))
     assert (
         result["selection"]["entries"],
         result["selection"]["rejected"],
