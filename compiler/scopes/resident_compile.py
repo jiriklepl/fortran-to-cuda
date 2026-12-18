@@ -20,7 +20,8 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     Rejection,
-    is_described,
+    make_rejection,
+    mark_as_alternative,
 )
 from compiler.scopes.resident_syntax import ID_LENGTH
 
@@ -365,8 +366,7 @@ def _compile_pending(
             "first_line": region["first_line"],
             "last_line": region["last_line"],
         }
-        if "alternative_of" in region:
-            span["alternative_of"] = region["alternative_of"]
+        mark_as_alternative(span, region.get("alternative_of", ()))
         key = _Span(
             region["procedure"], region["first_line"], region["last_line"]
         )
@@ -403,11 +403,11 @@ def _compile_pending(
             compiled.expanded_rejected += more["rejected"]
             compiled.expanded_host_statements += more["host_statements"]
         else:
-            rejection: Rejection = {**span, **failure}
-            host_code = region.get("host_code", {})
-            if is_described(host_code):
-                rejection = {**rejection, **host_code}
-            compiled.rejected.append(rejection)
+            compiled.rejected.append(
+                make_rejection(
+                    {**span, **failure}, (), region.get("host_code", {})
+                )
+            )
     return compiled
 
 

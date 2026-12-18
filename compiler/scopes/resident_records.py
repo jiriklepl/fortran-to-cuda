@@ -8,6 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
@@ -243,6 +244,37 @@ class Rejection(TypedDict, total=False):
     action: str
     condition_names: list[str]
     runs: str
+
+
+def mark_as_alternative(
+    record: HostStatement | Rejection | EntryRegion,
+    outer: Sequence[Sequence[int]],
+) -> None:
+    """
+    Mark a record as used only where given loops are no entries.
+
+    ``outer`` holds the spans of the loops: what carries the mark is used
+    only where they did not compile as entries. For the spans (12, 40) and
+    (14, 20) the mark is ``"alternative_of": [[12, 40], [14, 20]]``, and no
+    span leaves the record as it is.
+    """
+    if outer:
+        record["alternative_of"] = [list(span) for span in outer]
+
+
+def make_rejection(
+    fields: Rejection,
+    outer: Sequence[Sequence[int]],
+    host_code: HostCode | dict[str, Any],
+) -> Rejection:
+    """
+    Make a Rejection of its fields, marked as an alternative of the loops of
+    ``outer`` (see ``mark_as_alternative``), with the keys of its host code
+    after them where that is described.
+    """
+    rejection: Rejection = {**fields}
+    mark_as_alternative(rejection, outer)
+    return {**rejection, **host_code} if is_described(host_code) else rejection
 
 
 class IndependentRecord(TypedDict):

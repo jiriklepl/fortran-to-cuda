@@ -47,10 +47,9 @@ from compiler.scopes.resident_followed import (
     find_stay_spans,
 )
 from compiler.scopes.resident_records import (
-    Rejection,
     RetriedExport,
     Temporary,
-    is_described,
+    make_rejection,
 )
 from compiler.scopes.resident_temporaries import _list_temporaries
 
@@ -208,21 +207,20 @@ def _keep_unnamed_fields_on_host(
                 kept.append(entry)
                 continue
 
-            rejection: Rejection = {
-                "procedure": entry["procedure"],
-                "source": entry["source"],
-                "first_line": entry["first_line"],
-                "last_line": entry["last_line"],
-                "reason": "host code that the selection calls reaches fields the entry would keep where no access "
-                "names them: " + ", ".join(reached),
-            }
-            if "alternative_of" in entry:
-                rejection["alternative_of"] = entry["alternative_of"]
-
-            host_code = entry["host_code"]
-            if is_described(host_code):
-                rejection = {**rejection, **host_code}
-            export.rejected.append(rejection)
+            export.rejected.append(
+                make_rejection(
+                    {
+                        "procedure": entry["procedure"],
+                        "source": entry["source"],
+                        "first_line": entry["first_line"],
+                        "last_line": entry["last_line"],
+                        "reason": "host code that the selection calls reaches fields the entry would keep where "
+                        "no access names them: " + ", ".join(reached),
+                    },
+                    entry.get("alternative_of", ()),
+                    entry["host_code"],
+                )
+            )
 
         export.entries[:] = kept
 

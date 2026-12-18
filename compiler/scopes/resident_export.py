@@ -61,7 +61,8 @@ from compiler.scopes.resident_records import (
     Rejection,
     ResourceRecord,
     Structure,
-    is_described,
+    make_rejection,
+    mark_as_alternative,
 )
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
@@ -199,22 +200,6 @@ def make_host_statement_id(procedure: str, text: str) -> str:
     keep their text.
     """
     return make_short_id(procedure + "\n" + text)
-
-
-def mark_as_alternative(
-    record: HostStatement | Rejection | EntryRegion,
-    outer: Sequence[tuple[int, int]],
-) -> None:
-    """
-    Mark a record as used only where given loops are no entries.
-
-    ``outer`` holds the spans of the loops: what carries the mark is used
-    only where they did not compile as entries. For the spans (12, 40) and
-    (14, 20) the mark is ``"alternative_of": [[12, 40], [14, 20]]``, and no
-    span leaves the record as it is.
-    """
-    if outer:
-        record["alternative_of"] = [list(span) for span in outer]
 
 
 def _split_into_runs(
@@ -1111,18 +1096,19 @@ class _SelectedProcedure(_ProcedureScan):
             # stands in its body is looked at in its own right.
             return
 
-        rejection: Rejection = {
-            "procedure": self.procedure,
-            "source": str(self.routine.scope.path),
-            "first_line": group.first,
-            "last_line": group.last,
-            "reason": str(error),
-        }
-        mark_as_alternative(rejection, outer)
-        host_code = self.describe_host_code(nodes)
-        if is_described(host_code):
-            rejection = {**rejection, **host_code}
-        self.found.rejected.append(rejection)
+        self.found.rejected.append(
+            make_rejection(
+                {
+                    "procedure": self.procedure,
+                    "source": str(self.routine.scope.path),
+                    "first_line": group.first,
+                    "last_line": group.last,
+                    "reason": str(error),
+                },
+                outer,
+                self.describe_host_code(nodes),
+            )
+        )
 
     def _list_structures(
         self, nodes: Sequence[Base], spelled: Mapping[str, str]
