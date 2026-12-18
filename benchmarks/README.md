@@ -177,6 +177,56 @@ What the description contains:
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
 
+### Two revisions of the compiler
+
+`scripts/check_elmm.py` prepares a description with two revisions of the
+compiler and compares what they make of it. It compares a base revision
+with HEAD, the commit checked out:
+
+```bash
+python scripts/check_elmm.py --base main \
+    --input elmm=PATH/elmm --input PoisFFT=PATH/PoisFFT \
+    --input VkFFT=PATH/VkFFT --input solver=PATH/poisson-solver
+```
+
+It leaves the working folder as it is, and changes that are not committed do
+not count. Its options:
+
+- `--base REVISION`: the revision to compare with, such as `main`; required.
+- `--description PATH`: relative to the repository,
+  `benchmarks/elmm/master.toml` by default. Each revision prepares its own
+  file at that path.
+- `--variant NAME`: `dp` by default.
+- `--input NAME=PATH`: one for each input the description names. They are
+  checked against HEAD's description, as `python -m compiler.resident`
+  checks them, before anything is prepared.
+- `--jobs N`: entries compiled at a time in each preparation, 2 by default.
+- `--fortran COMPILER`: the compiler that preprocesses the sources,
+  `gfortran` by default.
+- `--report FOLDER`: a new folder for the report, a new temporary one by
+  default.
+
+It prepares the base and then HEAD, one after the other, and builds nothing.
+It prints the two commits and the report's folder, which keeps each
+revision's export, preparation and log. Then it prints, for each revision,
+its entries and the loop nests they cover, and compares the two:
+
+- the yields, as `--compare` does: what HEAD yields better, and what it
+  yields worse, with its reasons and statements;
+- the entries that HEAD has and the base has not, and the reverse. An entry
+  is its procedure and the lines of its loop nests, without paths or
+  generated names; one that a revision has twice counts twice.
+
+It exits with:
+
+- 0: the same entries, and nothing yields worse;
+- 1: something yields worse, whether or not the entries changed;
+- 2: entries were added or removed, but nothing yields worse;
+- 3: the comparison could not run: a revision could not be resolved or
+  exported, an input is missing or not what the description pins, or a
+  preparation failed or is incomplete. The message names the revision and
+  the folder of its run.
+
 ## PolyBench/Fortran
 
 `polybench/` adapts PolyBench/Fortran 1.0, the Fortran port of the
