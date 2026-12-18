@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_alone,
+    read_argument_list,
     read_designator,
     read_header_prefix,
     read_reference_name,
@@ -861,8 +862,8 @@ class Rewriter:
         self, value: Base, owner: Routine
     ) -> object | None:
         """
-        Rewrite a reference of a helper function to name its copy, and
-        `ieee_is_nan(x=...)` as `_rewrite_nan_test` does.
+        Rewrite a reference of a helper function to name its Embedded helper,
+        and `ieee_is_nan(x=...)` as `_rewrite_nan_test` does.
         """
         helper, _ = resolve_helper_actuals(self.analysis, owner, value)
         if helper is None:
@@ -878,7 +879,7 @@ class Rewriter:
         it where the compiler has none.
         Returns None for a reference of anything else.
         """
-        argument = find_sole_actual(value.items[1], "x")
+        argument = find_sole_actual(read_argument_list(value), "x")
         if read_reference_name(value) != "ieee_is_nan" or argument is None:
             return None
 

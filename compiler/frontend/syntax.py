@@ -522,13 +522,22 @@ def read_designator(reference: Base) -> Base:
     return reference.items[0]
 
 
+def read_argument_list(reference: Base) -> Base | None:
+    """
+    Read the list of actual arguments of a reference with arguments.
+
+    ``a, n=3`` for ``call scale(a, n=3)``; None for ``call step``.
+    """
+    return reference.items[1]
+
+
 def list_actual_arguments(reference: Base) -> list[Base]:
     """
     List the actual arguments of a reference with arguments.
 
     ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
     """
-    return list(getattr(reference.items[1], "items", ()))
+    return list(getattr(read_argument_list(reference), "items", ()))
 
 
 class KeywordArgument(NamedTuple):
