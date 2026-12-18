@@ -6,6 +6,7 @@ and are inlined into it.
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -1383,15 +1384,22 @@ def _prepare_scaling_module(
     )
 
 
-def _read_selection(result: PreparedProject) -> tuple[int, list[str]]:
-    """
-    Read how many Entries a preparation made, and why it rejected each nest it
-    rejected.
-    """
+class _Selection(NamedTuple):
+    """What a preparation selected."""
+
+    entries: int
+
+    # Why it rejected each nest it rejected.
+    reasons: list[str]
+
+
+def _read_selection(result: PreparedProject) -> _Selection:
+    """Read what a preparation selected."""
     selection = result["selection"]
-    return selection["entries"], [
-        nest["reason"] for nest in selection["rejected"]
-    ]
+    return _Selection(
+        selection["entries"],
+        [nest["reason"] for nest in selection["rejected"]],
+    )
 
 
 @pytest.mark.parametrize(
