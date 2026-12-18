@@ -6,6 +6,7 @@ to procedures that see to their own.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -16,66 +17,68 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-FLOW = """module flow
-implicit none
-real(8), allocatable :: u(:), w(:)
-real(8) :: beta(3) = [0.5d0, 0.25d0, 0.125d0]
-contains
-subroutine axpy(y, x, a)
-real(8), intent(inout) :: y(:)
-real(8), intent(in) :: x(:)
-real(8), intent(in) :: a
-integer :: i
-do i = 1, size(y)
-  y(i) = y(i) + a * x(i)
-end do
-end subroutine
-subroutine grow()
-integer :: i
-do i = 1, 3
-  beta(i) = 2 * beta(i) + 1
-end do
-end subroutine
-real(8) function total()
-integer :: i
-total = 0
-!$fort reduction(+: total)
-do i = 1, size(w)
-  total = total + w(i)
-end do
-end function
-! Host code that reaches an entry, and reads beta after it.
-subroutine peek(k)
-integer, intent(in) :: k
-call axpy(u, w, 1d0)
-w(1) = beta(k)
-end subroutine
-subroutine stage(k)
-integer, intent(in) :: k
-call grow()
-call axpy(u, w, beta(k))
-call peek(k)
-w(2) = total()
-end subroutine
-end module
-"""
+FLOW = dedent("""\
+    module flow
+    implicit none
+    real(8), allocatable :: u(:), w(:)
+    real(8) :: beta(3) = [0.5d0, 0.25d0, 0.125d0]
+    contains
+    subroutine axpy(y, x, a)
+    real(8), intent(inout) :: y(:)
+    real(8), intent(in) :: x(:)
+    real(8), intent(in) :: a
+    integer :: i
+    do i = 1, size(y)
+      y(i) = y(i) + a * x(i)
+    end do
+    end subroutine
+    subroutine grow()
+    integer :: i
+    do i = 1, 3
+      beta(i) = 2 * beta(i) + 1
+    end do
+    end subroutine
+    real(8) function total()
+    integer :: i
+    total = 0
+    !$fort reduction(+: total)
+    do i = 1, size(w)
+      total = total + w(i)
+    end do
+    end function
+    ! Host code that reaches an entry, and reads beta after it.
+    subroutine peek(k)
+    integer, intent(in) :: k
+    call axpy(u, w, 1d0)
+    w(1) = beta(k)
+    end subroutine
+    subroutine stage(k)
+    integer, intent(in) :: k
+    call grow()
+    call axpy(u, w, beta(k))
+    call peek(k)
+    w(2) = total()
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use flow
-implicit none
-integer :: k
-allocate(u(64), w(64))
-u = 1
-w = 0.5d0
-!$fort enter
-do k = 1, 3
-  call stage(k)
-end do
-!$fort leave
-print '(3es25.17)', sum(u), sum(w), sum(beta)
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use flow
+    implicit none
+    integer :: k
+    allocate(u(64), w(64))
+    u = 1
+    w = 0.5d0
+    !$fort enter
+    do k = 1, 3
+      call stage(k)
+    end do
+    !$fort leave
+    print '(3es25.17)', sum(u), sum(w), sum(beta)
+    !$fort close
+    end program
+    """)
 
 SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
@@ -167,34 +170,35 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
     assert run("main") == run("main-native")
 
 
-PARTS = """module parts
-implicit none
-contains
-subroutine double(v)
-real(8), intent(inout) :: v(:)
-integer :: i
-do i = 1, size(v)
-  v(i) = 2 * v(i)
-end do
-end subroutine
-subroutine triple(v, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: v(n)
-integer :: i
-do i = 1, n
-  v(i) = 3 * v(i)
-end do
-end subroutine
-subroutine run(line, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: line(:)
-call double(line)
-call double(line(2:n-1))
-call double(line(1:n:2))
-call triple(line(2:n-1), n-2)
-end subroutine
-end module
-"""
+PARTS = dedent("""\
+    module parts
+    implicit none
+    contains
+    subroutine double(v)
+    real(8), intent(inout) :: v(:)
+    integer :: i
+    do i = 1, size(v)
+      v(i) = 2 * v(i)
+    end do
+    end subroutine
+    subroutine triple(v, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: v(n)
+    integer :: i
+    do i = 1, n
+      v(i) = 3 * v(i)
+    end do
+    end subroutine
+    subroutine run(line, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: line(:)
+    call double(line)
+    call double(line(2:n-1))
+    call double(line(1:n:2))
+    call triple(line(2:n-1), n-2)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_procedures(
@@ -216,62 +220,64 @@ def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_pr
     assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}
 
 
-HELD = """module held
-implicit none
-type :: profile
-  real(8), allocatable :: flux(:), other(:)
-end type
-type(profile) :: current
-contains
-subroutine double(v)
-real(8), intent(inout) :: v(:)
-integer :: i
-do i = 1, size(v)
-  v(i) = 2 * v(i)
-end do
-end subroutine
-subroutine triple(v, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: v(n)
-integer :: i
-do i = 1, n
-  v(i) = 3 * v(i)
-end do
-end subroutine
-! An entry of its own names the components.
-subroutine smooth(n)
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-  current % other(i) = current % other(i) + 0.25d0 * current % flux(i)
-end do
-end subroutine
-subroutine run(n)
-integer, intent(in) :: n
-call smooth(n)
-call double(current % flux)
-call double(current % flux(2:n-1))
-call triple(current % other(2:n-1), n-2)
-end subroutine
-end module
-"""
+HELD = dedent("""\
+    module held
+    implicit none
+    type :: profile
+      real(8), allocatable :: flux(:), other(:)
+    end type
+    type(profile) :: current
+    contains
+    subroutine double(v)
+    real(8), intent(inout) :: v(:)
+    integer :: i
+    do i = 1, size(v)
+      v(i) = 2 * v(i)
+    end do
+    end subroutine
+    subroutine triple(v, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: v(n)
+    integer :: i
+    do i = 1, n
+      v(i) = 3 * v(i)
+    end do
+    end subroutine
+    ! An entry of its own names the components.
+    subroutine smooth(n)
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, n
+      current % other(i) = current % other(i) + 0.25d0 * current % flux(i)
+    end do
+    end subroutine
+    subroutine run(n)
+    integer, intent(in) :: n
+    call smooth(n)
+    call double(current % flux)
+    call double(current % flux(2:n-1))
+    call triple(current % other(2:n-1), n-2)
+    end subroutine
+    end module
+    """)
 
-HELD_MAIN = """program main
-use held
-implicit none
-integer :: k
-allocate(current % flux(40), current % other(40))
-current % flux = 1
-current % other = 0.5d0
-!$fort enter
-do k = 1, 3
-  call run(40)
-end do
-!$fort leave
-print '(2es25.17)', sum(current % flux), sum(current % other)
-!$fort close
-end program
-"""
+HELD_MAIN = dedent("""\
+    program main
+    use held
+    implicit none
+    integer :: k
+    allocate(current % flux(40), current % other(40))
+    current % flux = 1
+    current % other = 0.5d0
+    !$fort enter
+    do k = 1, 3
+      call run(40)
+    end do
+    !$fort leave
+    print '(2es25.17)', sum(current % flux), sum(current % other)
+    !$fort close
+    end program
+    """)
 
 
 def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
