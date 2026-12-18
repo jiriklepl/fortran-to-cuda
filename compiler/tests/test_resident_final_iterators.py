@@ -207,19 +207,19 @@ end do
 last = j + k
 """,
     )
-    (region,) = result["entries"]
+    (entry_nests,) = result["entries"]
     package = {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
         "rejected": [],
         "entries": [
             {
-                "entry_nests": region,
+                "entry_nests": entry_nests,
                 "entry": {
                     "fortran_module": "fort_halo",
                     "argument_order": [
                         "context",
                         "mode",
-                        *(item["name"] for item in region["parameters"]),
+                        *(item["name"] for item in entry_nests["parameters"]),
                     ],
                 },
             }

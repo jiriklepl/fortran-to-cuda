@@ -298,8 +298,7 @@ class _Flag(NamedTuple):
 class Rewriter:
     """
     Writes the loops of entry nests and the helpers they call as an entry
-    holds
-    them.
+    holds them.
 
     Captures go by their names in the entry, arrays are subscripted from one,
     helpers are called by the names of their copies, and constants are the

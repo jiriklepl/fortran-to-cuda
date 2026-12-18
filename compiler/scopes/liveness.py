@@ -2,10 +2,9 @@
 What the statements of a routine may read of the variables entry nests set.
 
 Entry nests keep the scalars and the private arrays they set to themselves.
-That holds
-only where nothing reads them afterwards, and where each iteration sets them
-before it reads them. The answers here are on the safe side: a statement that
-cannot be followed counts as reading everything it names.
+That holds only where nothing reads them afterwards, and where each iteration
+sets them before it reads them. The answers here are on the safe side: a
+statement that cannot be followed counts as reading everything it names.
 
 A variable is named by its root (``Binding.root``), such as ``chain::work::i``
 for the variable ``i`` of the routine ``work`` in the module ``chain``.

@@ -54,8 +54,7 @@ def read_entries(tmp_path):
 
 def list_read_checked_tuples(tmp_path):
     """
-    List the checked tuples that the nests of the one entry only
-    read.
+    List the checked tuples that the nests of the one entry only read.
     """
     (entry,) = read_entries(tmp_path)
     return [
@@ -153,8 +152,8 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
     )
     assert prepared["selection"]["entries"] == 1
 
-    # A nest that does not write the array has no checked tuple: the check covers
-    # only the tuple that writes.
+    # A nest that does not write the array has no checked tuple: the check
+    # covers only the tuple that writes.
     (entry,) = read_entries(tmp_path)
     assert [
         item["indices"] for item in entry["entry_nests"]["checked_tuples"]

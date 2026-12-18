@@ -1386,8 +1386,8 @@ def export_selected(setting: ExportSetting, procedure: str) -> Exported:
 
 def export_followed(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a routine that selected code calls: its host statements, its loop
-    nests among them.
+    Export a routine that selected code calls: its host statements, its nests
+    among them.
     """
     return _FollowedProcedure(setting, procedure).run()
 

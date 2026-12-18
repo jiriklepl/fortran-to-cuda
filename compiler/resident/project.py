@@ -83,8 +83,7 @@ EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 
 # What a preparation writes into its directory: the preprocessed sources, those
 # a pass changed, the exported entry nests, the compiled entries, the sources
-# with
-# the entry calls, and the resident sources.
+# with the entry calls, and the resident sources.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = (
     "configured",
     "rewritten",

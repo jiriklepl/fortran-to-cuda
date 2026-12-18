@@ -5,8 +5,8 @@ A statement such as
 
     a = a + b(1:n) * w
 
-is a nest that the source does not spell out. Entries are made from loop
-nests, so in a selected routine such a statement is replaced by its nest, which
+is a nest that the source does not spell out. Entries are made from nests, so
+in a selected routine such a statement is replaced by its nest, which
 has one loop per dimension, the last dimension outermost:
 
     do fort_arr1_1 = lbound(a,1), ubound(a,1)

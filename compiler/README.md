@@ -288,8 +288,7 @@ the domain is active and keeps the original loops for when it is not, and
 writes the changed sources. An entry is not called where none of its nests
 has an iteration: there is then nothing to bind and nothing to launch. A nest
 the compiler rejects stays host code and gets the host access to its arrays
-that
-any host statement gets (see below). `minimum_nests` makes lost coverage an
+that any host statement gets (see below). `minimum_nests` makes lost coverage an
 error; an application described in TOML can record what a preparation yields,
 routine by routine, and have every later one compared with the record
 (`expected`, see `compiler/resident/application.py`).
@@ -1368,8 +1367,8 @@ end module example
 An original rank-one numeric `PARAMETER` can also be forwarded unchanged to a
 required fixed-shape `INTENT(IN)` module companion. This association keeps the
 original argument and native ABI; it adds no `TARGET`, temporary, address or
-device registration for the coefficient array. A serial reached perfect loop
-nest may capture an invariant element as a separate typed scalar operand.
+device registration for the coefficient array. A serial reached perfect nest
+may capture an invariant element as a separate typed scalar operand.
 Ordered nonempty checks precede queries and operand preparation, and the value
 is read from the original formal only after its original guards and a valid
 index check. Empty nests execute their original source without querying or

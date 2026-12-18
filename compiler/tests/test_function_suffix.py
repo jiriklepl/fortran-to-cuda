@@ -309,8 +309,8 @@ def test_header_declares_result(tmp_path: Path, suffix: FunctionSuffix) -> None:
 def test_loop_setting_result_cannot_become_entry(
     tmp_path: Path, suffix: FunctionSuffix
 ) -> None:
-    # `extract_entry_nests` makes an entry from a selected routine's loops, here
-    # `f`.
+    # `extract_entry_nests` makes an entry from a selected routine's loops,
+    # here `f`.
     # The entry does not pass back scalars, such as `f`'s result.
     # So the loop must be rejected, or `f`'s caller would get a wrong value.
     analysis = analyze_loop_setting_result(tmp_path, suffix)

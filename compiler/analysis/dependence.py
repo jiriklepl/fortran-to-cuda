@@ -947,9 +947,8 @@ class _Scalars:
         Returns it as a new record: this one stays as it is.
 
         Scalar recurrences run sequentially within one mapped iteration, but
-        their
-        values cannot be modeled as one affine substitution reused for every
-        iteration of the loop.
+        their values cannot be modeled as one affine substitution reused for
+        every iteration of the loop.
         """
         carried = block_writes(loop.body) & effects.collect_upward_reads(
             loop.body

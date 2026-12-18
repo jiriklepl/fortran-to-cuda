@@ -404,9 +404,9 @@ def _locate_promised_loops(
     """
     Locate the loops with a promise in an entry's ``source``, by their lines.
 
-    ``promises`` stand for the loops of the region in their order, which are the
-    loops among the statements of the entry's routine; none are found where that
-    does not hold.
+    ``promises`` stand for the loops of the entry nests in their order, which
+    are the loops among the statements of the entry's routine; none are found
+    where that does not hold.
     """
     procedure = walk(parse_fortran(source), F.Subroutine_Subprogram)[0]
     loops = [
@@ -681,17 +681,17 @@ def _check_allocation(
 ) -> None:
     """
     Check that the routine allocates its own allocatable array ahead of the
-    region.
+    entry nests.
 
-    ``preceding`` are the statements ahead of the region: one of them must be
-    an ALLOCATE of the array. Whether the array is allocated when the region
-    is reached is left to a guard.
+    ``preceding`` are the statements ahead of the entry nests: one of them must
+    be an ALLOCATE of the array. Whether the array is allocated when the entry
+    nests are reached is left to a guard.
 
     A conditional allocation need not execute on this invocation.  Fresh
     ALLOCATED/bounds checks at the reached point establish the actual
     descriptor; no earlier allocation address, counter or proof is reused.
-    Allocation and unknown operations before this point remain outside this
-    owning region.
+    Allocation and unknown operations before this point remain outside these
+    entry nests.
     """
     if binding.rank == 0 or "allocatable" not in binding.attributes:
         raise CompilationError(
@@ -962,8 +962,8 @@ def _check_origin(routine: Routine, items: Iterable[Base]) -> None:
         )
 
 
-# Statements and constructs that the loops of a region and the helpers they call
-# may hold.
+# Statements and constructs that the loops of entry nests and the helpers they
+# call may hold.
 _ADMITTED = frozenset(
     {
         "Execution_Part",
@@ -986,13 +986,14 @@ _ADMITTED = frozenset(
 
 @dataclass
 class _Effects:
-    """What the loops of a region, and the helpers they call, use and change."""
+    """What the loops of entry nests, and the helpers they call, use and
+    change."""
 
     # The helpers the loops reach, by qualified name.
     helpers: dict[str, Routine]
 
-    # Every body with the routine it is a part of: the loops with the region's
-    # routine, and the statements of each helper with the helper.
+    # Every body with the routine it is a part of: the loops with the entry
+    # nests' routine, and the statements of each helper with the helper.
     bodies: list[tuple[Routine, Base]]
 
     # What the bodies name, by resource.
@@ -1316,7 +1317,7 @@ def _collect_call_writes(
 
 def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
     """
-    Check that the scalars the region sets are plain numeric or LOGICAL
+    Check that the scalars the entry nests set are plain numeric or LOGICAL
     variables of the routine's own.
 
     A DO variable must be a default INTEGER. The scalars are asked in
@@ -1372,8 +1373,8 @@ def _collect_effects(
     _collect_writes(analysis, routine, effects)
     _check_scalar_writes(routine, effects)
 
-    # Private arrays that the region only reads can only be used if initialized
-    # inside the reached numerical work.
+    # Private arrays that the entry nests only read can only be used if
+    # initialized inside the reached numerical work.
     # The ordinary frontend checks every scalarized element's definition before
     # use; they must not be captured as live arrays.
     effects.written_private_arrays = set(effects.private_arrays)
@@ -1391,8 +1392,8 @@ def _collect_effects(
 @dataclass
 class _Privacy:
     """
-    What the loops of a region keep to themselves, and what is read of it after
-    them.
+    What the loops of entry nests keep to themselves, and what is read of it
+    after them.
     """
 
     # The names that the OpenMP directives of the loops made private.
@@ -1403,7 +1404,7 @@ class _Privacy:
     undefined: dict[int, list[Binding]]
 
     # The lines of the loops without their statements, for the DO variables
-    # that are read after the region (see ``liveness.write_loop_control``).
+    # that are read after the entry nests (see ``liveness.write_loop_control``).
     final_iterators: tuple[str, ...]
 
 
@@ -1462,8 +1463,7 @@ def _check_private_arrays(
     ``private`` has the names each loop's directive made private, by the
     loop's ``id``. ``live`` holds the variables that what follows the entry
     nests may read. The arrays are asked in alphabetical order, so that a
-    refusal
-    names the same one in every run.
+    refusal names the same one in every run.
     """
     for root in sorted(effects.private_arrays):
         binding = effects.used[root]
@@ -1562,7 +1562,7 @@ def _collect_privacy(
     )
 
     # A scalar that a loop's OpenMP directive made private has no value after
-    # the loop either: what follows does not read the region's.
+    # the loop either: what follows does not read the entry nests'.
     # That holds for a scalar that each loop which names it makes private; one
     # that a loop shares keeps the value it leaves.
     openmp_private = set[str]().union(*private.values())
@@ -1610,7 +1610,7 @@ def _collect_module_values(
     analysis: SourceEffects, routine: Routine, effects: _Effects
 ) -> set[str]:
     """
-    Collect the short arrays of modules that the region only reads, by
+    Collect the short arrays of modules that the entry nests only read, by
     resource.
 
     An entry is given the values of such an array, which has constant bounds and
@@ -1659,11 +1659,12 @@ def _collect_valued_arrays(
     captures: dict[str, Binding],
 ) -> dict[str, Valued]:
     """
-    Collect the short arrays that the region only reads, by resource, each with
-    its elements.
+    Collect the short arrays that the entry nests only read, by resource, each
+    with its elements.
 
     They are the short arrays of modules (``module_values``) and the short
-    private arrays that the region only reads. Such a private array holds the
+    private arrays that the entry nests only read. Such a private array holds
+    the
     values the routine gave it before: they come to the entry one scalar per
     element, and each iteration puts them into its own copy of the array. Each
     element is added to ``captures`` as a scalar: the element ``w(2)`` of the
@@ -1715,10 +1716,10 @@ def _check_captures(
     Check that an entry can be given each capture.
 
     Also raises an error where no capture is an array, and where there are
-    more than ``_CAPTURES`` of them. ``writes`` are the arrays that the region
-    writes, by resource, ``present`` the optional arguments that are there
-    wherever the region runs, and ``preceding`` the statements ahead of the
-    region.
+    more than ``_CAPTURES`` of them. ``writes`` are the arrays that the entry
+    nests write, by resource, ``present`` the optional arguments that are there
+    wherever the entry nests run, and ``preceding`` the statements ahead of the
+    entry nests.
     """
     captures = interface.captures
     for binding in captures.values():
@@ -2023,8 +2024,8 @@ def _declare_interface(
 
     Returns the dummy arguments of the entry in their order, and the
     declarations of its constants, its dummy arguments and its own variables.
-    For an array ``a`` that the region writes, a scalar ``n`` that it reads
-    and a scalar ``i`` that it sets, the declarations are:
+    For an array ``a`` that the entry nests write, a scalar ``n`` that they read
+    and a scalar ``i`` that they set, the declarations are:
 
         real(8), intent(inout) :: a(:)
         integer, value, intent(in) :: fort_region_lb_a_1
@@ -2033,10 +2034,10 @@ def _declare_interface(
 
     The lower bounds of the arrays come by VALUE: the caller evaluates them once
     it has bound the arrays. So does a scalar that the entry only reads where
-    the caller can read it wherever the region is reached (``readable``), and a
-    constant that the caller evaluates. Any other scalar comes by reference,
-    which reads it only where the original statements would. ``writes`` are
-    the arrays that the region writes, by resource.
+    the caller can read it wherever the entry nests are reached (``readable``),
+    and a constant that the caller evaluates. Any other scalar comes by
+    reference, which reads it only where the original statements would.
+    ``writes`` are the arrays that the entry nests write, by resource.
     """
     parameters: list[DummyArgument] = []
     declarations = list(interface.constants.declarations)

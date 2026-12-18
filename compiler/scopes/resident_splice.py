@@ -5,8 +5,8 @@ The application has one residency domain, the object ``resident`` of the
 runtime's module ``fort_resident_application``, which says whether it is
 active. Each compiled entry replaces its source span with a block that binds
 the arrays to the domain and calls the entry while the domain is active, and
-runs the original statements otherwise, with the access to arrays they
-would have as host code. A span the compiler rejected stays native, with that
+runs the original statements otherwise, with the **Host access** they would
+have as host code. A span the compiler rejected stays native, with that host
 access, unless the caller supplies its own text; where nothing is known of
 what it touches, the domain publishes its device values first. The local names
 of a generated block start with ``fort``. This module infers no effects and
@@ -356,7 +356,7 @@ def _list_loops_and_guards(checked_tuple: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _write_writes_index_check(
+def _write_write_only_index_check(
     checked_tuples: Sequence[Mapping[str, Any]], number: int
 ) -> list[str]:
     """
@@ -1101,7 +1101,7 @@ def _write_index_check_block(
         lines = (
             _write_numbered_index_check(numbered[number], number)
             if number in numbered
-            else _write_writes_index_check(group, number)
+            else _write_write_only_index_check(group, number)
         )
         code += ["          " + line for line in lines]
 
@@ -1188,11 +1188,10 @@ def write_entry_call_block(
     - where an array of which a part is bound is not allocated or does not
       have that part.
 
-    They run with the **Host access** they need as host code that stays on the
-    host
-    (the entry nests' ``fallback``, as the audit judges it; ``kept`` holds the
-    resources entries bind): the arrays they read come up to date and those
-    they change are taken by the host, and nothing else moves.
+    They run with the **Host access** they need as host code that stays on
+    the host (the entry nests' ``fallback``, as the audit judges it; ``kept``
+    holds the resources entries bind): the arrays they read come up to date and
+    those they change are taken by the host, and nothing else moves.
     """
     bindings = {
         binding["resource"]: binding for binding in entry_nests["resources"]
@@ -1873,9 +1872,8 @@ def write_host_access_block(
     condition = code.get("condition")
 
     # The **Host access** of a one-line IF belongs to its action where the
-    # condition
-    # reads none of the arrays: a condition that is rarely true must not bring
-    # arrays back, nor end the stay on the device.
+    # condition reads none of the arrays: a condition that is rarely true must
+    # not bring arrays back, nor end the stay on the device.
     inner = condition is not None and not {
         item["name"].split("%", 1)[0].lower() for item in arrays
     } & set(code["condition_names"])
