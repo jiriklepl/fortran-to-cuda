@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial, reduce
+from itertools import chain
 from math import prod
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple, TypeGuard
@@ -857,12 +858,8 @@ class _Lowerer:
         Embedded actions (for example single-line IF assignments/calls) have no
         source lines of their own and take those of the enclosing parser node.
         """
-        for child in _walk_nodes(node):
-            first_line = get_first_line(child)
-            if first_line is not None:
-                return FileLine(self.path, first_line)
-        for parent in walk_ancestors(node):
-            first_line = get_first_line(parent)
+        for candidate in chain(_walk_nodes(node), walk_ancestors(node)):
+            first_line = get_first_line(candidate)
             if first_line is not None:
                 return FileLine(self.path, first_line)
         return FileLine(self.path)
