@@ -576,6 +576,22 @@ def get_reference_name(reference: Base) -> str:
     return str(reference.items[0]).lower()
 
 
+def find_reference_begun_by(name: Base) -> Base | None:
+    """
+    Find the reference with arguments that ``name`` begins.
+
+    ``a(i)`` for the ``a`` in it; None where ``name`` begins none.
+    """
+    parent = name.parent
+    return (
+        parent
+        if parent is not None
+        and kind_of(parent) == "Part_Ref"
+        and parent.items[0] is name
+        else None
+    )
+
+
 def get_designator(reference: Base) -> Base:
     """
     Read what a reference with arguments begins with.
@@ -1097,10 +1113,36 @@ def get_first_line(node: object) -> int | None:
     return span[0] if span else None
 
 
+def get_parent(node: Base) -> Base:
+    """
+    Get the node that ``node`` stands in, for a node the grammar puts in one.
+
+    Such a node is a statement of a block or a part of a statement; the whole
+    tree, which stands in none, raises ``ValueError``.
+    """
+    if node.parent is None:
+        raise ValueError(f"A {kind_of(node)} that stands in nothing")
+    return node.parent
+
+
+def widen_to_one_line_if(statement: Base) -> Base:
+    """
+    Widen a statement to the one-line IF that holds it, where one does.
+
+    ``if (c) a = 1`` for its ``a = 1``; any other statement is its own.
+    """
+    parent = statement.parent
+    return (
+        parent
+        if parent is not None and kind_of(parent) == "If_Stmt"
+        else statement
+    )
+
+
 def walk_ancestors(node: Base) -> Iterator[Base]:
     """Walk what a node stands in, from its parent out to the whole tree."""
-    while getattr(node, "parent", None) is not None:
-        node = node.parent
+    while (parent := getattr(node, "parent", None)) is not None:
+        node = parent
         yield node
 
 
