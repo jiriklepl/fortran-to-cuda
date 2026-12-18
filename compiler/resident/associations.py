@@ -1147,6 +1147,26 @@ class Scopes:
             found = self._find_around(name, found.construct)
         return name
 
+    def find_standing_for(self, name: str, at: Base) -> Change:
+        """
+        Find the variable that ``name`` at ``at`` stands for, with the node
+        whose scopes say what its name means.
+
+        An associate name stands for the variable that its selector starts
+        from, named around its construct: in
+
+            associate(p => a(m))
+              p = 1
+
+        ``p`` at the assignment stands for ``a`` at the ASSOCIATE construct.
+        Any other name stands for itself at ``at``.
+        """
+        found = self._find_around(name, at)
+        while isinstance(found, _Associated):
+            name, at = _read_base(found.selector), found.construct
+            found = self._find_around(name, at)
+        return Change(name, at)
+
     def list_namelist_objects(
         self, group: str, at: Base
     ) -> frozenset[str] | None:
