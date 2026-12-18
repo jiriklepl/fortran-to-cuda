@@ -6,7 +6,7 @@ partial results.
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 from typing import NamedTuple
 
 import pytest
@@ -19,52 +19,53 @@ from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import parse_license, write_license_line
 from compiler.tests.resident_application_support import find_fortran_compiler
 
-SOURCE = """module measures
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-  real(knd), allocatable :: u(:,:,:), mass(:)
-  integer :: nx, ny, nz
-  real(knd) :: dx
-contains
-  subroutine limits(fastest, nan, cells)
-    real(knd), intent(out) :: fastest
-    logical, intent(out) :: nan
-    integer, intent(out) :: cells
-    integer :: i, j, k
-    real(knd) :: p
-    fastest = 0
-    nan = .false.
-    cells = 0
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx, 2
-          p = abs(u(i,j,k)) / dx   ! speed over spacing
-          fastest = max(fastest, p)
-          if (p /= p) nan = .true.
-          if (p > 1) cells = cells + 1
+SOURCE = dedent("""\
+    module measures
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+      real(knd), allocatable :: u(:,:,:), mass(:)
+      integer :: nx, ny, nz
+      real(knd) :: dx
+    contains
+      subroutine limits(fastest, nan, cells)
+        real(knd), intent(out) :: fastest
+        logical, intent(out) :: nan
+        integer, intent(out) :: cells
+        integer :: i, j, k
+        real(knd) :: p
+        fastest = 0
+        nan = .false.
+        cells = 0
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx, 2
+              p = abs(u(i,j,k)) / dx   ! speed over spacing
+              fastest = max(fastest, p)
+              if (p /= p) nan = .true.
+              if (p > 1) cells = cells + 1
+            end do
+          end do
         end do
-      end do
-    end do
-  end subroutine limits
+      end subroutine limits
 
-  real(knd) function total() result(amount)
-    integer :: q
-    amount = 0
-    @LICENSE@
-    do q = 1, size(mass)
-      amount = amount + mass(q)
-    end do
-  end function total
+      real(knd) function total() result(amount)
+        integer :: q
+        amount = 0
+        @LICENSE@
+        do q = 1, size(mass)
+          amount = amount + mass(q)
+        end do
+      end function total
 
-  subroutine plain(w)
-    real(knd), intent(inout) :: w(:)
-    integer :: q
-    do q = 1, size(w)
-      w(q) = 2 * w(q)
-    end do
-  end subroutine plain
-end module measures
-"""
+      subroutine plain(w)
+        real(knd), intent(inout) :: w(:)
+        integer :: q
+        do q = 1, size(w)
+          w(q) = 2 * w(q)
+        end do
+      end subroutine plain
+    end module measures
+    """)
 LICENSED = SOURCE.replace("@LICENSE@", "!$fort reduction(+: amount)")
 UNLICENSED = SOURCE.replace("    @LICENSE@\n", "")
 
@@ -268,42 +269,43 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     assert "!$fort" not in expanded
 
 
-LISTED = """module walls
-  implicit none
-  type point
-    real(8) :: flux
-  end type
-  type face
-    type(point), pointer :: points(:)
-  end type
-  type(face) :: faces(6, 2)
-  real(8), allocatable :: plain(:,:)
-contains
-  real(8) function through() result(total)
-    integer :: i, j, k
-    total = 0
-    !$fort reduction(+: total)
-    do j = 1, 2
-      do i = 1, 6
-        do k = 1, size(faces(i, j)%points)
-          total = total + faces(i, j)%points(k)%flux
+LISTED = dedent("""\
+    module walls
+      implicit none
+      type point
+        real(8) :: flux
+      end type
+      type face
+        type(point), pointer :: points(:)
+      end type
+      type(face) :: faces(6, 2)
+      real(8), allocatable :: plain(:,:)
+    contains
+      real(8) function through() result(total)
+        integer :: i, j, k
+        total = 0
+        !$fort reduction(+: total)
+        do j = 1, 2
+          do i = 1, 6
+            do k = 1, size(faces(i, j)%points)
+              total = total + faces(i, j)%points(k)%flux
+            end do
+          end do
         end do
-      end do
-    end do
-  end function through
+      end function through
 
-  real(8) function whole() result(total)
-    integer :: i, k
-    total = 0
-    !$fort reduction(+: total)
-    do i = 1, size(plain, 2)
-      do k = 1, size(plain, 1)
-        total = total + plain(k, i)
-      end do
-    end do
-  end function whole
-end module walls
-"""
+      real(8) function whole() result(total)
+        integer :: i, k
+        total = 0
+        !$fort reduction(+: total)
+        do i = 1, size(plain, 2)
+          do k = 1, size(plain, 1)
+            total = total + plain(k, i)
+          end do
+        end do
+      end function whole
+    end module walls
+    """)
 
 
 def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_back():
@@ -692,30 +694,31 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     )
 
 
-RESIDUAL = """module solve
-  implicit none
-  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)
-  integer :: nx, ny, nz
-contains
-  subroutine residual(bnorm)
-    real(8), intent(out) :: bnorm
-    integer :: i, j, k
-    real(8) :: t
-    bnorm = 0
-    !$fort reduction(max: bnorm) private(i, j, k, t)
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx
-          t = abs(b(i,j,k))
-          r(i,j,k) = b(i,j,k) - a(i,j,k)
-          bnorm = max(bnorm, t)
+RESIDUAL = dedent("""\
+    module solve
+      implicit none
+      real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)
+      integer :: nx, ny, nz
+    contains
+      subroutine residual(bnorm)
+        real(8), intent(out) :: bnorm
+        integer :: i, j, k
+        real(8) :: t
+        bnorm = 0
+        !$fort reduction(max: bnorm) private(i, j, k, t)
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx
+              t = abs(b(i,j,k))
+              r(i,j,k) = b(i,j,k) - a(i,j,k)
+              bnorm = max(bnorm, t)
+            end do
+          end do
         end do
-      end do
-    end do
-    bnorm = max(bnorm, tiny(1d0))
-  end subroutine residual
-end module solve
-"""
+        bnorm = max(bnorm, tiny(1d0))
+      end subroutine residual
+    end module solve
+    """)
 
 
 def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
@@ -829,23 +832,26 @@ INNER = (
     )
     .replace(
         "    bnorm = max(bnorm, tiny(1d0))\n",
-        """\
-    bnorm = max(bnorm, tiny(1d0))
-  contains
-    real(8) function half(x)
-      real(8), intent(in) :: x
-      half = x / 2
-    end function
-    integer function width(n)
-      integer, intent(in) :: n
-      width = n
-    end function
-    integer function counted(n)
-      integer, intent(in) :: n
-      calls = calls + 1
-      counted = n
-    end function
-""",
+        indent(
+            dedent("""\
+                  bnorm = max(bnorm, tiny(1d0))
+                contains
+                  real(8) function half(x)
+                    real(8), intent(in) :: x
+                    half = x / 2
+                  end function
+                  integer function width(n)
+                    integer, intent(in) :: n
+                    width = n
+                  end function
+                  integer function counted(n)
+                    integer, intent(in) :: n
+                    calls = calls + 1
+                    counted = n
+                  end function
+                """),
+            "  ",
+        ),
     )
 )
 
@@ -889,14 +895,17 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             "          bnorm = max(bnorm, half(t))",
         ).replace(
             "    bnorm = max(bnorm, tiny(1d0))\n",
-            """\
-    bnorm = max(bnorm, tiny(1d0))
-  contains
-    real(8) function half(x)
-      real(8), intent(in) :: x
-      half = x / 2
-    end function
-""",
+            indent(
+                dedent("""\
+                      bnorm = max(bnorm, tiny(1d0))
+                    contains
+                      real(8) function half(x)
+                        real(8), intent(in) :: x
+                        half = x / 2
+                      end function
+                    """),
+                "  ",
+            ),
         ),
     ):
         assert not any(
@@ -982,15 +991,18 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
       counted = n
     end function
 """,
-                """\
-      counted = n
-    end function
-    real(8) function at(p, i, j, k)
-      real(8), pointer, intent(in) :: p(:,:,:)
-      integer, intent(in) :: i, j, k
-      at = p(i, j, k)
-    end function
-""",
+                indent(
+                    dedent("""\
+                          counted = n
+                        end function
+                        real(8) function at(p, i, j, k)
+                          real(8), pointer, intent(in) :: p(:,:,:)
+                          integer, intent(in) :: i, j, k
+                          at = p(i, j, k)
+                        end function
+                        """),
+                    "    ",
+                ),
             ),
         ],
         # A type-bound function, which counts its calls, called through an
@@ -1021,15 +1033,15 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             ),
             (
                 "end module solve\n",
-                """\
-  integer function counter_next(c, k)
-    class(counter), intent(in) :: c
-    integer, intent(in) :: k
-    calls = calls + 1
-    counter_next = k
-  end function
-end module solve
-""",
+                dedent("""\
+                      integer function counter_next(c, k)
+                        class(counter), intent(in) :: c
+                        integer, intent(in) :: k
+                        calls = calls + 1
+                        counter_next = k
+                      end function
+                    end module solve
+                    """),
             ),
         ],
         # A local of a type whose final subroutine counts: the function calls
@@ -1056,13 +1068,13 @@ end module solve
             ),
             (
                 "end module solve\n",
-                """\
-  subroutine drop(t)
-    type(tally), intent(inout) :: t
-    calls = calls + 1
-  end subroutine
-end module solve
-""",
+                dedent("""\
+                      subroutine drop(t)
+                        type(tally), intent(inout) :: t
+                        calls = calls + 1
+                      end subroutine
+                    end module solve
+                    """),
             ),
         ],
         # An assignment through a pointer component writes what the component
@@ -1094,14 +1106,17 @@ end module solve
         [
             (
                 "    integer function width(n)\n",
-                """\
-    real(8) function abs(x)
-      real(8), intent(in) :: x
-      calls = calls + 1
-      abs = x
-    end function
-    integer function width(n)
-""",
+                indent(
+                    dedent("""\
+                        real(8) function abs(x)
+                          real(8), intent(in) :: x
+                          calls = calls + 1
+                          abs = x
+                        end function
+                        integer function width(n)
+                        """),
+                    "    ",
+                ),
             )
         ],
     ],
@@ -1229,15 +1244,15 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
 module solve
   implicit none
 """,
-                """\
-module sizes
-  implicit none
-  integer :: nx
-end module sizes
-module solve
-  use sizes, only: nx
-  implicit none
-""",
+                dedent("""\
+                    module sizes
+                      implicit none
+                      integer :: nx
+                    end module sizes
+                    module solve
+                      use sizes, only: nx
+                      implicit none
+                    """),
             ),
             ("  integer :: nx, ny, nz\n", "  integer :: ny, nz\n"),
             (
@@ -1262,15 +1277,15 @@ module solve
 module solve
   implicit none
 """,
-                """\
-module fields
-  implicit none
-  real(8), allocatable :: w(:,:,:)
-end module fields
-module solve
-  use fields, only: w
-  implicit none
-""",
+                dedent("""\
+                    module fields
+                      implicit none
+                      real(8), allocatable :: w(:,:,:)
+                    end module fields
+                    module solve
+                      use fields, only: w
+                      implicit none
+                    """),
             ),
             (
                 "  subroutine residual(bnorm)\n",
@@ -1347,17 +1362,18 @@ def test_a_nest_that_another_name_reaches_into_is_not_split(edits):
 
 
 # A module whose function counts its calls.
-COUNTERS = """module counters
-  implicit none
-  integer :: calls = 0
-contains
-  real(8) function pick(x)
-    real(8), intent(in) :: x
-    calls = calls + 1
-    pick = x
-  end function
-end module counters
-"""
+COUNTERS = dedent("""\
+    module counters
+      implicit none
+      integer :: calls = 0
+    contains
+      real(8) function pick(x)
+        real(8), intent(in) :: x
+        calls = calls + 1
+        pick = x
+      end function
+    end module counters
+    """)
 
 
 def test_a_routine_calls_the_function_its_own_use_statement_brings():
@@ -1380,13 +1396,13 @@ def test_a_routine_calls_the_function_its_own_use_statement_brings():
             ),
             (
                 "end module solve\n",
-                """\
-  real(8) function pick(x)
-    real(8), intent(in) :: x
-    pick = x
-  end function
-end module solve
-""",
+                dedent("""\
+                      real(8) function pick(x)
+                        real(8), intent(in) :: x
+                        pick = x
+                      end function
+                    end module solve
+                    """),
             ),
         ],
     )
@@ -1432,46 +1448,48 @@ def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
 
 
 # A module with a defined assignment, and a variable to use without it.
-OVERLOADS = """module overloads
-  implicit none
-  integer :: calls = 0
-  real(8) :: scale = 1
-  type cell
-    real(8) :: v
-  end type
-  interface assignment(=)
-    module procedure assign
-  end interface
-contains
-  subroutine assign(c, x)
-    type(cell), intent(out) :: c
-    real(8), intent(in) :: x
-    calls = calls + 1
-    c%v = x
-  end subroutine
-end module overloads
-"""
+OVERLOADS = dedent("""\
+    module overloads
+      implicit none
+      integer :: calls = 0
+      real(8) :: scale = 1
+      type cell
+        real(8) :: v
+      end type
+      interface assignment(=)
+        module procedure assign
+      end interface
+    contains
+      subroutine assign(c, x)
+        type(cell), intent(out) :: c
+        real(8), intent(in) :: x
+        calls = calls + 1
+        c%v = x
+      end subroutine
+    end module overloads
+    """)
 
 # The same assignment, bound by the type.
-BOUND = """module overloads
-  implicit none
-  integer :: calls = 0
-  real(8) :: scale = 1
-  type cell
-    real(8) :: v
-  contains
-    procedure :: assign
-    generic :: assignment(=) => assign
-  end type
-contains
-  subroutine assign(c, x)
-    class(cell), intent(out) :: c
-    real(8), intent(in) :: x
-    calls = calls + 1
-    c%v = x
-  end subroutine
-end module overloads
-"""
+BOUND = dedent("""\
+    module overloads
+      implicit none
+      integer :: calls = 0
+      real(8) :: scale = 1
+      type cell
+        real(8) :: v
+      contains
+        procedure :: assign
+        generic :: assignment(=) => assign
+      end type
+    contains
+      subroutine assign(c, x)
+        class(cell), intent(out) :: c
+        real(8), intent(in) :: x
+        calls = calls + 1
+        c%v = x
+      end subroutine
+    end module overloads
+    """)
 
 
 def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
@@ -1530,31 +1548,32 @@ module solve
     )
 
 
-OPENMP = """module sums
-  implicit none
-  real(8), allocatable :: mass(:)
-contains
-  real(8) function total() result(amount)
-    integer :: q
-    amount = 0
-    !$omp parallel do private(q) &
-    !$omp& reduction(+: amount)
-    do q = 1, size(mass)
-      amount = amount + mass(q)
-    end do
-    !$omp end parallel do
-  end function total
+OPENMP = dedent("""\
+    module sums
+      implicit none
+      real(8), allocatable :: mass(:)
+    contains
+      real(8) function total() result(amount)
+        integer :: q
+        amount = 0
+        !$omp parallel do private(q) &
+        !$omp& reduction(+: amount)
+        do q = 1, size(mass)
+          amount = amount + mass(q)
+        end do
+        !$omp end parallel do
+      end function total
 
-  real(8) function odd() result(amount)
-    integer :: q
-    amount = 0
-    !$omp parallel do reduction(+: amount)
-    do q = 1, size(mass)
-      amount = amount + erf(mass(q))
-    end do
-  end function odd
-end module sums
-"""
+      real(8) function odd() result(amount)
+        integer :: q
+        amount = 0
+        !$omp parallel do reduction(+: amount)
+        do q = 1, size(mass)
+          amount = amount + erf(mass(q))
+        end do
+      end function odd
+    end module sums
+    """)
 
 
 def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_what_compiled(

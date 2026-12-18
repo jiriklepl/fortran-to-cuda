@@ -4,6 +4,7 @@ array.
 """
 
 import re
+from textwrap import dedent
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import export_resident_entries
@@ -105,44 +106,45 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
     assert "call resident%release(current%flux)" in step
 
 
-BOUND = """module types
-implicit none
-type t
-  real :: total(3)
-contains
-  procedure :: add
-  procedure :: peak
-end type
-type(t) :: state
-contains
-subroutine add(self, w)
-  class(t), intent(inout) :: self
-  real, intent(in) :: w(3)
-  self%total = self%total + w
-end subroutine
-function peak(self) result(p)
-  class(t), intent(in) :: self
-  real :: p
-  p = maxval(self%total)
-end function
-end module
-module sel
-use types
-implicit none
-contains
-subroutine step(w, out)
-  real :: w(3), out
-  integer :: k
-  do k = 1, 3
-    state%total(k) = 0
-  end do
-  do k = 1, 3
-    call state%add(w)
-  end do
-  out = state%peak()
-end subroutine
-end module
-"""
+BOUND = dedent("""\
+    module types
+    implicit none
+    type t
+      real :: total(3)
+    contains
+      procedure :: add
+      procedure :: peak
+    end type
+    type(t) :: state
+    contains
+    subroutine add(self, w)
+      class(t), intent(inout) :: self
+      real, intent(in) :: w(3)
+      self%total = self%total + w
+    end subroutine
+    function peak(self) result(p)
+      class(t), intent(in) :: self
+      real :: p
+      p = maxval(self%total)
+    end function
+    end module
+    module sel
+    use types
+    implicit none
+    contains
+    subroutine step(w, out)
+      real :: w(3), out
+      integer :: k
+      do k = 1, 3
+        state%total(k) = 0
+      end do
+      do k = 1, 3
+        call state%add(w)
+      end do
+      out = state%peak()
+    end subroutine
+    end module
+    """)
 
 
 def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(
@@ -176,25 +178,26 @@ def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(
 
 
 # An entry, and host statements that reach its array through associate names.
-ASSOCIATING = """module m
-implicit none
-real :: a(10), b(10)
-contains
-subroutine s(n)
-integer :: n, i
-do i = 1, n
-  a(i) = a(i) + 1
-end do
-associate (p => a)
-  p(1) = 0
-  b(2) = p(2)
-  associate (q => p, p => b)
-    q(3) = p(3)
-  end associate
-end associate
-end subroutine
-end module
-"""
+ASSOCIATING = dedent("""\
+    module m
+    implicit none
+    real :: a(10), b(10)
+    contains
+    subroutine s(n)
+    integer :: n, i
+    do i = 1, n
+      a(i) = a(i) + 1
+    end do
+    associate (p => a)
+      p(1) = 0
+      b(2) = p(2)
+      associate (q => p, p => b)
+        q(3) = p(3)
+      end associate
+    end associate
+    end subroutine
+    end module
+    """)
 
 
 def test_what_host_code_does_through_an_associate_name_it_does_to_the_array(

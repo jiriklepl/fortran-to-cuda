@@ -13,32 +13,33 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
 # Each point interpolates from the points of its own list.
-WALLS = """module walls
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine interpolate()
-  integer :: i, j
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    do j = 1, points(i)%n
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-end module
-"""
+WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine interpolate()
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, points(i)%n
+          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+        end do
+        w(i) = s
+      end do
+    end subroutine
+    end module
+    """)
 
 
 # Lists of several lengths, one of which starts at zero, with an element the

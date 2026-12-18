@@ -25,104 +25,108 @@ from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
-DECLINING = """module work
-  implicit none
-  integer :: n
-contains
-  subroutine step(a, b, idx)
-    real(8), contiguous, intent(inout) :: a(:), b(:)
-    integer, contiguous, intent(in) :: idx(:)
-    integer :: i
-    do i = 1, n
-      a(i) = a(i) + 1
-    end do
-    n = n + 0
-    do i = 1, n
-      b(idx(i)) = b(idx(i)) + a(i)
-    end do
-    n = n + 0
-    do i = 1, n
-      a(i) = 0.5d0 * a(i) + 0.01d0 * b(i)
-    end do
-  end subroutine
-end module
-"""
+DECLINING = dedent("""\
+    module work
+      implicit none
+      integer :: n
+    contains
+      subroutine step(a, b, idx)
+        real(8), contiguous, intent(inout) :: a(:), b(:)
+        integer, contiguous, intent(in) :: idx(:)
+        integer :: i
+        do i = 1, n
+          a(i) = a(i) + 1
+        end do
+        n = n + 0
+        do i = 1, n
+          b(idx(i)) = b(idx(i)) + a(i)
+        end do
+        n = n + 0
+        do i = 1, n
+          a(i) = 0.5d0 * a(i) + 0.01d0 * b(i)
+        end do
+      end subroutine
+    end module
+    """)
 
-FIELDS = """module work
-  implicit none
-  integer :: n
-  type point
-    real(8) :: x, w
-  end type
-  type(point), allocatable :: pts(:)
-contains
-  subroutine step(a, b, idx)
-    real(8), contiguous, intent(inout) :: a(:), b(:)
-    integer, contiguous, intent(in) :: idx(:)
-    integer :: i
-    do i = 1, size(pts)
-      pts(i)%x = pts(i)%x + pts(i)%w
-    end do
-    pts(2)%x = 3 * pts(2)%x
-    do i = 1, size(pts)
-      pts(i)%w = 0.5d0 * pts(i)%w + 0.1d0 * pts(i)%x
-    end do
-    a(1) = a(1) + sum(b(idx(1:1)))
-  end subroutine
-end module
-"""
+FIELDS = dedent("""\
+    module work
+      implicit none
+      integer :: n
+      type point
+        real(8) :: x, w
+      end type
+      type(point), allocatable :: pts(:)
+    contains
+      subroutine step(a, b, idx)
+        real(8), contiguous, intent(inout) :: a(:), b(:)
+        integer, contiguous, intent(in) :: idx(:)
+        integer :: i
+        do i = 1, size(pts)
+          pts(i)%x = pts(i)%x + pts(i)%w
+        end do
+        pts(2)%x = 3 * pts(2)%x
+        do i = 1, size(pts)
+          pts(i)%w = 0.5d0 * pts(i)%w + 0.1d0 * pts(i)%x
+        end do
+        a(1) = a(1) + sum(b(idx(1:1)))
+      end subroutine
+    end module
+    """)
 
-LEAVING = """module work
-  implicit none
-  integer :: n
-contains
-  subroutine step(a, b, idx)
-    real(8), contiguous, intent(inout) :: a(:), b(:)
-    integer, contiguous, intent(in) :: idx(:)
-    integer :: i
-    do i = 1, n
-      a(i) = a(i) + b(i)
-    end do
-    n = n + 0
-    do i = 1, n
-      a(i) = 0.5d0 * a(i)
-      if (a(i) > 1d30) stop 'too large'
-    end do
-    n = n + 0
-    do i = 1, n
-      b(i) = b(i) + 0.1d0 * a(i)
-    end do
-  end subroutine
-end module
-"""
+LEAVING = dedent("""\
+    module work
+      implicit none
+      integer :: n
+    contains
+      subroutine step(a, b, idx)
+        real(8), contiguous, intent(inout) :: a(:), b(:)
+        integer, contiguous, intent(in) :: idx(:)
+        integer :: i
+        do i = 1, n
+          a(i) = a(i) + b(i)
+        end do
+        n = n + 0
+        do i = 1, n
+          a(i) = 0.5d0 * a(i)
+          if (a(i) > 1d30) stop 'too large'
+        end do
+        n = n + 0
+        do i = 1, n
+          b(i) = b(i) + 0.1d0 * a(i)
+        end do
+      end subroutine
+    end module
+    """)
 
-MAIN = """program main
-  use work
-  implicit none
-  real(8), allocatable :: a(:), b(:)
-  integer, allocatable :: idx(:)
-  integer :: steps, s, i
-  character(32) :: argument
-  call get_command_argument(1, argument)
-  read(argument, *) steps
-  n = 64
-  allocate(a(n), b(n), idx(n))
-  do i = 1, n
-    a(i) = sin(0.1d0 * i)
-    b(i) = cos(0.2d0 * i)
-    idx(i) = 1 + mod(i, 7)
-  end do
-  {setup}
-  !$fort enter
-  do s = 1, steps
-    call step(a, b, idx)
-  end do
-  !$fort leave
-  print '(2es24.16)', sum(a), sum(b)
-  {report}
-  !$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+      use work
+      implicit none
+      real(8), allocatable :: a(:), b(:)
+      integer, allocatable :: idx(:)
+      integer :: steps, s, i
+      character(32) :: argument
+      call get_command_argument(1, argument)
+      read(argument, *) steps
+      n = 64
+      allocate(a(n), b(n), idx(n))
+      do i = 1, n
+        a(i) = sin(0.1d0 * i)
+        b(i) = cos(0.2d0 * i)
+        idx(i) = 1 + mod(i, 7)
+      end do
+      {setup}
+      !$fort enter
+      do s = 1, steps
+        call step(a, b, idx)
+      end do
+      !$fort leave
+      print '(2es24.16)', sum(a), sum(b)
+      {report}
+      !$fort close
+    end program
+    """)
 
 
 class Case(NamedTuple):

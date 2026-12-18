@@ -76,6 +76,8 @@ jobs:
         with:
           compilers: "true"
       - name: Run the pre-commit hook
+        env:
+          STANDARDS_BASE: ${{ github.sha }}
         run: scripts/pre-commit
       - name: Run the pre-push hook
         run: |

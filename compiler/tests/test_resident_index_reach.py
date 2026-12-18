@@ -5,6 +5,7 @@ nest tests them.
 """
 
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -20,19 +21,20 @@ from compiler.tests.test_resident_index_writes import (
 
 # Only the first two iterations add, through index values of which there are
 # two: the last two would read past the index array.
-FIRST_TWO = """module m
-implicit none
-contains
-subroutine step(a, idx)
-  real(8), intent(inout) :: a(:)
-  integer, intent(inout) :: idx(:)
-  integer :: i
-  do i = 1, 4
-    if (i <= 2) a(idx(i)) = a(idx(i)) + 1
-  end do
-end subroutine
-end module
-"""
+FIRST_TWO = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine step(a, idx)
+      real(8), intent(inout) :: a(:)
+      integer, intent(inout) :: idx(:)
+      integer :: i
+      do i = 1, 4
+        if (i <= 2) a(idx(i)) = a(idx(i)) + 1
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def read_check(prepared):
@@ -59,29 +61,30 @@ def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
 
 
 # Each iteration adds through its index value where the conditions let it.
-STEP = """module m
-implicit none
-type settings
-  integer :: limit
-end type
-real(8) :: level
-real :: coarse
-logical :: enabled
-type(settings) :: cfg
-integer, allocatable :: spare(:, :)
-contains
-pure subroutine halve(k)
-  integer, intent(inout) :: k
-  k = (k + 1) / 2
-end subroutine
-subroutine step(a, idx, jdx)
-  real(8), intent(inout) :: a(:)
-  integer, intent(inout) :: idx(:), jdx(:)
-  integer :: i, j, k
-  logical :: reached
-{body}end subroutine
-end module
-"""
+STEP = dedent("""\
+    module m
+    implicit none
+    type settings
+      integer :: limit
+    end type
+    real(8) :: level
+    real :: coarse
+    logical :: enabled
+    type(settings) :: cfg
+    integer, allocatable :: spare(:, :)
+    contains
+    pure subroutine halve(k)
+      integer, intent(inout) :: k
+      k = (k + 1) / 2
+    end subroutine
+    subroutine step(a, idx, jdx)
+      real(8), intent(inout) :: a(:)
+      integer, intent(inout) :: idx(:), jdx(:)
+      integer :: i, j, k
+      logical :: reached
+    {body}end subroutine
+    end module
+    """)
 
 
 def write_step(body):
@@ -239,22 +242,23 @@ def test_tuple_reached_on_several_ways_is_checked_once_per_iteration(
 
 # Each point adds to its cell from the cell on its left, in the first two
 # iterations of four, of which the last two would read past the points.
-FIRST_TWO_READ = """module m
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-subroutine fill()
-  integer :: i
-  do i = 1, 4
-    if (i <= 2) v(points(i)%xi) = v(points(i)%left) + 1
-  end do
-end subroutine
-end module
-"""
+FIRST_TWO_READ = dedent("""\
+    module m
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i
+      do i = 1, 4
+        if (i <= 2) v(points(i)%xi) = v(points(i)%left) + 1
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_tuple_only_read_is_checked_under_condition_that_reaches_it(
@@ -442,23 +446,24 @@ def test_check_asks_whether_array_whose_size_it_keys_is_there(tmp_path):
 
 # Each point writes its cell, and reads the cell on its left where a condition
 # lets it.
-READ_UNDER = """module m
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:), w(:)
-contains
-subroutine fill()
-  integer :: i, k
-  do i = 1, size(points)
-{body}    v(points(i)%xi) = 0
-    if ({condition}) v(points(i)%xi) = v(points(i)%left) + 1
-  end do
-end subroutine
-end module
-"""
+READ_UNDER = dedent("""\
+    module m
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:), w(:)
+    contains
+    subroutine fill()
+      integer :: i, k
+      do i = 1, size(points)
+    {body}    v(points(i)%xi) = 0
+        if ({condition}) v(points(i)%xi) = v(points(i)%left) + 1
+      end do
+    end subroutine
+    end module
+    """)
 
 # Conditions of the read that the check could not test before the nest, with
 # what the nest sets before them.

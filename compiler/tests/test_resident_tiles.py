@@ -5,6 +5,7 @@ points, while its tiles cover them.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -15,52 +16,54 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-TILED = """module tiled
-implicit none
-integer :: tn = 8
-contains
-subroutine differences(u, du, n)
-integer, intent(in) :: n
-real(8), contiguous, intent(in) :: u(0:,0:)
-real(8), contiguous, intent(inout) :: du(:,:)
-integer :: i, j, bi, bj
-do bj = 1, n, tn
-do bi = 1, n, tn
-do j = bj, min(bj+tn-1, n)
-do i = bi, min(bi+tn-1, n)
-du(i,j) = u(i+1,j) - u(i-1,j) + u(i,j+1)
-end do
-end do
-end do
-end do
-end subroutine
-end module
-"""
+TILED = dedent("""\
+    module tiled
+    implicit none
+    integer :: tn = 8
+    contains
+    subroutine differences(u, du, n)
+    integer, intent(in) :: n
+    real(8), contiguous, intent(in) :: u(0:,0:)
+    real(8), contiguous, intent(inout) :: du(:,:)
+    integer :: i, j, bi, bj
+    do bj = 1, n, tn
+    do bi = 1, n, tn
+    do j = bj, min(bj+tn-1, n)
+    do i = bi, min(bi+tn-1, n)
+    du(i,j) = u(i+1,j) - u(i-1,j) + u(i,j+1)
+    end do
+    end do
+    end do
+    end do
+    end subroutine
+    end module
+    """)
 
-MAIN = """program run
-use tiled
-implicit none
-integer, parameter :: n = 30
-real(8), allocatable :: u(:,:), du(:,:), dv(:,:)
-integer :: i, j
-allocate(u(0:n+1,0:n+1), du(n,n), dv(n,n))
-do j = 0, n + 1
-  do i = 0, n + 1
-    u(i,j) = sin(0.1d0 * i) + cos(0.2d0 * j)
-  end do
-end do
-du = -1
-dv = -1
-!$fort enter
-call differences(u, du, n)
-! A step that is not positive gives the tiles no iteration: the joined loop would have some.
-tn = -4
-call differences(u, dv, n)
-!$fort leave
-print '(2es25.17)', sum(du), sum(dv)
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program run
+    use tiled
+    implicit none
+    integer, parameter :: n = 30
+    real(8), allocatable :: u(:,:), du(:,:), dv(:,:)
+    integer :: i, j
+    allocate(u(0:n+1,0:n+1), du(n,n), dv(n,n))
+    do j = 0, n + 1
+      do i = 0, n + 1
+        u(i,j) = sin(0.1d0 * i) + cos(0.2d0 * j)
+      end do
+    end do
+    du = -1
+    dv = -1
+    !$fort enter
+    call differences(u, du, n)
+    ! A step that is not positive gives the tiles no iteration: the joined loop would have some.
+    tn = -4
+    call differences(u, dv, n)
+    !$fort leave
+    print '(2es25.17)', sum(du), sum(dv)
+    !$fort close
+    end program
+    """)
 
 
 def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_tiles_cover_the_points(

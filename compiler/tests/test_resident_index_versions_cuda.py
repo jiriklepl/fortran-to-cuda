@@ -5,6 +5,7 @@ entry, by host code or through the runtime's device access.
 """
 
 import os
+from textwrap import dedent
 
 import pytest
 
@@ -22,26 +23,27 @@ pytestmark = pytest.mark.cuda
 
 # Each call of ``step`` adds 1 to the elements that ``idx`` names, and
 # ``change`` names the first element four times.
-STEPPING = """module m
-implicit none
-contains
-subroutine step(a, idx)
-  real(8), intent(inout) :: a(:)
-  integer, intent(inout) :: idx(:)
-  integer :: i
-  do i = 1, 4
-    a(idx(i)) = a(idx(i)) + 1
-  end do
-end subroutine
-subroutine change(idx)
-  integer, intent(inout) :: idx(:)
-  integer :: i
-  do i = 1, size(idx)
-    idx(i) = 1
-  end do
-end subroutine
-end module
-"""
+STEPPING = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine step(a, idx)
+      real(8), intent(inout) :: a(:)
+      integer, intent(inout) :: idx(:)
+      integer :: i
+      do i = 1, 4
+        a(idx(i)) = a(idx(i)) + 1
+      end do
+    end subroutine
+    subroutine change(idx)
+      integer, intent(inout) :: idx(:)
+      integer :: i
+      do i = 1, size(idx)
+        idx(i) = 1
+      end do
+    end subroutine
+    end module
+    """)
 
 # Two calls of ``step`` with what lies between them in one epoch.
 CALLING = """program {name}
@@ -172,32 +174,32 @@ def test_calls_without_write_between_observe_and_check_once(calling):
 # The block keeps the modules of the runtime out of the program's scope, whose
 # calls the preparation would take for host code that may change any array: it
 # would publish them all.
-THROUGH_DEVICE = """\
-block
-  use fort_scoped_memory
-  use fort_resident_application, only: resident, resident_require
-  interface
-    integer(c_int) function copy(destination, source, bytes, kind) &
-        bind(C, name='cudaMemcpy')
-      import :: c_int, c_ptr, c_size_t
-      type(c_ptr), value :: destination, source
-      integer(c_size_t), value :: bytes
-      integer(c_int), value :: kind
-    end function
-  end interface
-  integer(c_int), target :: ones(4)
-  integer(c_int64_t), allocatable :: handles(:)
-  type(fort_scope_access) :: access
-  type(c_ptr) :: device
-  ones = 1
-  handles = resident%held(idx)
-  access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
-  call resident_require(fort_scope_wait(resident%context))
-  call resident_require(fort_scope_device_begin(resident%context, &
-    handles(1), access, device))
-  if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
-  call resident_require(fort_scope_device_end(resident%context, handles(1)))
-end block"""
+THROUGH_DEVICE = dedent("""\
+    block
+      use fort_scoped_memory
+      use fort_resident_application, only: resident, resident_require
+      interface
+        integer(c_int) function copy(destination, source, bytes, kind) &
+            bind(C, name='cudaMemcpy')
+          import :: c_int, c_ptr, c_size_t
+          type(c_ptr), value :: destination, source
+          integer(c_size_t), value :: bytes
+          integer(c_int), value :: kind
+        end function
+      end interface
+      integer(c_int), target :: ones(4)
+      integer(c_int64_t), allocatable :: handles(:)
+      type(fort_scope_access) :: access
+      type(c_ptr) :: device
+      ones = 1
+      handles = resident%held(idx)
+      access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
+      call resident_require(fort_scope_wait(resident%context))
+      call resident_require(fort_scope_device_begin(resident%context, &
+        handles(1), access, device))
+      if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
+      call resident_require(fort_scope_device_end(resident%context, handles(1)))
+    end block""")
 
 
 def test_write_through_device_access_between_calls_is_noticed(tmp_path):
@@ -213,25 +215,26 @@ def test_write_through_device_access_between_calls_is_noticed(tmp_path):
 # Module arrays: each call of ``step`` sets the elements that ``idx`` names
 # from those that ``jdx`` names, and ``change`` points every read at the
 # first element, which the first iteration writes.
-READING = """module m
-implicit none
-real(8), allocatable :: a(:)
-integer, allocatable :: idx(:), jdx(:)
-contains
-subroutine step()
-  integer :: i
-  do i = 1, 4
-    a(idx(i)) = a(jdx(i)) + 1
-  end do
-end subroutine
-subroutine change()
-  integer :: i
-  do i = 1, size(jdx)
-    jdx(i) = 1
-  end do
-end subroutine
-end module
-"""
+READING = dedent("""\
+    module m
+    implicit none
+    real(8), allocatable :: a(:)
+    integer, allocatable :: idx(:), jdx(:)
+    contains
+    subroutine step()
+      integer :: i
+      do i = 1, 4
+        a(idx(i)) = a(jdx(i)) + 1
+      end do
+    end subroutine
+    subroutine change()
+      integer :: i
+      do i = 1, size(jdx)
+        jdx(i) = 1
+      end do
+    end subroutine
+    end module
+    """)
 
 READ_CALLING = """program reading
 use m

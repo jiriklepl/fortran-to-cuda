@@ -18,84 +18,86 @@ from compiler.tests.resident_application_support import (
 
 # The stresses of the wall model, each point's added to the level of the profile
 # that the point stands at.
-STRESS = """module params
-implicit none
-integer, parameter :: knd = 8
-end module
+STRESS = dedent("""\
+    module params
+    implicit none
+    integer, parameter :: knd = 8
+    end module
 
-module grid
-use params
-implicit none
-integer :: nz = 6
-real(knd), allocatable :: dz(:)
-end module
+    module grid
+    use params
+    implicit none
+    integer :: nz = 6
+    real(knd), allocatable :: dz(:)
+    end module
 
-module profiles
-use params
-implicit none
-type profile_set
-  real(knd), allocatable :: uwsgs(:), vwsgs(:)
-end type
-type(profile_set) :: current_profiles
-end module
+    module profiles
+    use params
+    implicit none
+    type profile_set
+      real(knd), allocatable :: uwsgs(:), vwsgs(:)
+    end type
+    type(profile_set) :: current_profiles
+    end module
 
-module wall
-use params
-implicit none
-type wmpoint
-  integer :: xi, yj
+    module wall
+    use params
+    implicit none
+    type wmpoint
+      integer :: xi, yj
 
-  ! The level of the point.
-  integer :: zk
-  real(knd) :: fluxp, fluxm
-end type
-type(wmpoint), allocatable, target :: lower(:), upper(:)
-end module
+      ! The level of the point.
+      integer :: zk
+      real(knd) :: fluxp, fluxm
+    end type
+    type(wmpoint), allocatable, target :: lower(:), upper(:)
+    end module
 
-module kernels
-use params
-use grid
-use profiles, only: current_profiles
-use wall, only: lower, upper
-implicit none
-contains
-subroutine stress_profiles()
-integer :: k, l
-do l = 1, size(lower)
-  k = lower(l)%zk
-  current_profiles%uwsgs(k-1) = current_profiles%uwsgs(k-1) + lower(l)%fluxp * dz(k)
-end do
-do l = 1, size(upper)
-  k = upper(l)%zk
-  current_profiles%uwsgs(k) = current_profiles%uwsgs(k) + upper(l)%fluxm * dz(k)
-end do
-end subroutine
-end module
-"""
+    module kernels
+    use params
+    use grid
+    use profiles, only: current_profiles
+    use wall, only: lower, upper
+    implicit none
+    contains
+    subroutine stress_profiles()
+    integer :: k, l
+    do l = 1, size(lower)
+      k = lower(l)%zk
+      current_profiles%uwsgs(k-1) = current_profiles%uwsgs(k-1) + lower(l)%fluxp * dz(k)
+    end do
+    do l = 1, size(upper)
+      k = upper(l)%zk
+      current_profiles%uwsgs(k) = current_profiles%uwsgs(k) + upper(l)%fluxm * dz(k)
+    end do
+    end subroutine
+    end module
+    """)
 
 # A histogram of cells, and a sum of weights by cell, into dummy arrays, each in
 # an order a directive leaves free.
-HISTOGRAM = """module counts
-implicit none
-integer, allocatable :: cell(:)
-contains
-subroutine histogram(hist, weights, sums)
-integer, intent(inout) :: hist(0:)
-real(8), intent(in) :: weights(:)
-real(8), intent(inout) :: sums(0:)
-integer :: i, c
-!$fort reduction(+: hist)
-do i = 1, size(cell)
-  c = cell(i)
-  hist(c) = hist(c) + 1
-end do
-!$fort reduction(+: sums)
-do i = 1, size(cell)
-  sums(cell(i)) = sums(cell(i)) + weights(i)
-end do
-end subroutine
-end module
-"""
+HISTOGRAM = dedent("""\
+    module counts
+    implicit none
+    integer, allocatable :: cell(:)
+    contains
+    subroutine histogram(hist, weights, sums)
+    integer, intent(inout) :: hist(0:)
+    real(8), intent(in) :: weights(:)
+    real(8), intent(inout) :: sums(0:)
+    integer :: i, c
+    !$fort reduction(+: hist)
+    do i = 1, size(cell)
+      c = cell(i)
+      hist(c) = hist(c) + 1
+    end do
+    !$fort reduction(+: sums)
+    do i = 1, size(cell)
+      sums(cell(i)) = sums(cell(i)) + weights(i)
+    end do
+    end subroutine
+    end module
+    """)
 
 # The histogram alone, without a directive.
 COUNTS = (
@@ -108,37 +110,39 @@ COUNTS = (
 )
 
 # A function of the module, which may read what the nest sums into.
-PICK = """integer function pick(i)
-integer, intent(in), optional :: i
-pick = 0
-end function
-"""
+PICK = dedent("""\
+    integer function pick(i)
+    integer, intent(in), optional :: i
+    pick = 0
+    end function
+    """)
 
-MAIN = """program main
-use params
-use grid
-use profiles
-use wall
-use kernels
-implicit none
-integer :: l
-allocate(dz(0:nz + 1))
-dz = [(0.5_knd * l, l = 0, nz + 1)]
-allocate(current_profiles%uwsgs(0:nz))
-current_profiles%uwsgs = 1
-allocate(lower(1000), upper(700))
-do l = 1, size(lower)
-  lower(l)%zk = 1 + mod(7 * l, nz)
-  lower(l)%fluxp = 0.25_knd * mod(l, 13)
-end do
-do l = 1, size(upper)
-  upper(l)%zk = mod(5 * l, nz)
-  upper(l)%fluxm = 0.5_knd * mod(l, 11)
-end do
-call stress_profiles()
-print '(7es25.17)', current_profiles%uwsgs
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use params
+    use grid
+    use profiles
+    use wall
+    use kernels
+    implicit none
+    integer :: l
+    allocate(dz(0:nz + 1))
+    dz = [(0.5_knd * l, l = 0, nz + 1)]
+    allocate(current_profiles%uwsgs(0:nz))
+    current_profiles%uwsgs = 1
+    allocate(lower(1000), upper(700))
+    do l = 1, size(lower)
+      lower(l)%zk = 1 + mod(7 * l, nz)
+      lower(l)%fluxp = 0.25_knd * mod(l, 13)
+    end do
+    do l = 1, size(upper)
+      upper(l)%zk = mod(5 * l, nz)
+      upper(l)%fluxm = 0.5_knd * mod(l, 11)
+    end do
+    call stress_profiles()
+    print '(7es25.17)', current_profiles%uwsgs
+    end program
+    """)
 
 
 def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_of_each_slot():
@@ -251,34 +255,35 @@ def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
 
 # A histogram over two loops, one of them counting down, whose loop variables
 # are read after the nest.
-GRID = """module cells
-implicit none
-integer, allocatable :: map(:, :), hist(:)
-contains
-subroutine count_cells()
-integer :: i, j, c
-!$fort reduction(+: hist)
-do j = size(map, 2), 1, -2
-  do i = 2, size(map, 1)
-    c = map(i, j)
-    if (c > 0) hist(c) = hist(c) + i * j
-  end do
-end do
-print '(i4, i4)', i, j
-end subroutine
-end module
+GRID = dedent("""\
+    module cells
+    implicit none
+    integer, allocatable :: map(:, :), hist(:)
+    contains
+    subroutine count_cells()
+    integer :: i, j, c
+    !$fort reduction(+: hist)
+    do j = size(map, 2), 1, -2
+      do i = 2, size(map, 1)
+        c = map(i, j)
+        if (c > 0) hist(c) = hist(c) + i * j
+      end do
+    end do
+    print '(i4, i4)', i, j
+    end subroutine
+    end module
 
-program main
-use cells
-implicit none
-integer :: i, j
-allocate(map(7, 9), hist(10))
-map = reshape([((mod(3 * i + 5 * j, 11), i = 1, 7), j = 1, 9)], [7, 9])
-hist = 0
-call count_cells()
-print '(10i6)', hist
-end program
-"""
+    program main
+    use cells
+    implicit none
+    integer :: i, j
+    allocate(map(7, 9), hist(10))
+    map = reshape([((mod(3 * i + 5 * j, 11), i = 1, 7), j = 1, 9)], [7, 9])
+    hist = 0
+    call count_cells()
+    print '(10i6)', hist
+    end program
+    """)
 
 
 @pytest.mark.skipif(
@@ -525,28 +530,29 @@ def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
 # The mass sources of ELMM's immersed boundary: each point adds its flux to the
 # cell on one side of its face and takes it from the cell on the other, so two
 # points next to each other add to one cell.
-SOURCES = """module forcing
-implicit none
-type point
-  integer :: xi, yj, zk
-end type
-type(point), allocatable :: up(:)
-real(8), allocatable :: dx(:)
-contains
-subroutine sources(q, u)
-real(8), intent(inout) :: q(0:,0:,0:)
-real(8), intent(in) :: u(-2:,-2:,-2:)
-integer :: i, xi, yj, zk
-do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)
-  xi = up(i)%xi
-  yj = up(i)%yj
-  zk = up(i)%zk
-  q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)
-  q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)
-end do
-end subroutine
-end module
-"""
+SOURCES = dedent("""\
+    module forcing
+    implicit none
+    type point
+      integer :: xi, yj, zk
+    end type
+    type(point), allocatable :: up(:)
+    real(8), allocatable :: dx(:)
+    contains
+    subroutine sources(q, u)
+    real(8), intent(inout) :: q(0:,0:,0:)
+    real(8), intent(in) :: u(-2:,-2:,-2:)
+    integer :: i, xi, yj, zk
+    do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)
+      xi = up(i)%xi
+      yj = up(i)%yj
+      zk = up(i)%zk
+      q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)
+      q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 # The same, with functions that a nest may call and a loop bound to change: the
@@ -563,44 +569,46 @@ integer :: last = 0
 end subroutine
 end module
 """,
-    """contains
-integer function first(i)
-integer, intent(in) :: i
-first = up(i)%xi
-end function
-integer function counted(i)
-integer, intent(in) :: i
-last = last + 1
-counted = up(i)%xi
-end function
-real(8) function peek(i)
-integer, intent(in) :: i
-peek = q(i,1,1)
-end function
-integer function depth(i)
-integer, intent(in) :: i
-depth = zk + i
-end function
-real(8) function face(i, j, k)
-integer, intent(in) :: i, j, k
-face = merge(0d0, u(i,j,k), closed(i))
-end function
-end subroutine
-end module
-""",
+    dedent("""\
+        contains
+        integer function first(i)
+        integer, intent(in) :: i
+        first = up(i)%xi
+        end function
+        integer function counted(i)
+        integer, intent(in) :: i
+        last = last + 1
+        counted = up(i)%xi
+        end function
+        real(8) function peek(i)
+        integer, intent(in) :: i
+        peek = q(i,1,1)
+        end function
+        integer function depth(i)
+        integer, intent(in) :: i
+        depth = zk + i
+        end function
+        real(8) function face(i, j, k)
+        integer, intent(in) :: i, j, k
+        face = merge(0d0, u(i,j,k), closed(i))
+        end function
+        end subroutine
+        end module
+        """),
 )
 
 # The module of the function that the face calls.
-WALLS = """module walls
-implicit none
-integer :: wall = 0
-contains
-logical function closed(i) result(res)
-integer, intent(in) :: i
-res = i == wall
-end function
-end module
-"""
+WALLS = dedent("""\
+    module walls
+    implicit none
+    integer :: wall = 0
+    contains
+    logical function closed(i) result(res)
+    integer, intent(in) :: i
+    res = i == wall
+    end function
+    end module
+    """)
 
 
 def test_a_split_nest_may_call_functions_that_only_compute_their_results():

@@ -3,6 +3,7 @@ Array assignments outside loops are written as the loop nests they stand for.
 """
 
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -231,19 +232,20 @@ def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_t
     tmp_path,
 ):
     fortran = find_fortran_compiler()
-    main = """program main
-  use work
-  implicit none
-  real(8) :: a(6,3), b(0:5,0:2)
-  integer :: list(1), k, j
-  do k = 2, 5
-    n = k
-    a = reshape([(real(j, 8), j = 1, 18)], [6, 3])
-    call step(a, b, 2d0, list)
-    print '(18f6.1)', a
-  end do
-end program
-"""
+    main = dedent("""\
+        program main
+          use work
+          implicit none
+          real(8) :: a(6,3), b(0:5,0:2)
+          integer :: list(1), k, j
+          do k = 2, 5
+            n = k
+            a = reshape([(real(j, 8), j = 1, 18)], [6, 3])
+            call step(a, b, 2d0, list)
+            print '(18f6.1)', a
+          end do
+        end program
+        """)
     printed = []
     source = (
         HEAD
@@ -409,29 +411,31 @@ def test_working_storage_of_the_procedure_is_not_looked_at():
 
 
 def test_a_name_from_another_module_is_looked_up_where_it_is_declared():
-    data = """module store
-  use sizes, only: count => n
-  real(8), allocatable :: mean(:,:)
-  real(8) :: weight
-end module
-"""
-    sizes = """\
-module sizes
-  integer :: n
-  real(8) :: other(4)
-end module
-"""
-    source = """module work
-  use store
-contains
-  subroutine add(a)
-    real(8), intent(in) :: a(:,:)
-    mean = mean + a * weight
-    mean(1:count, 1) = 0
-    mean(:, 1) = other
-  end subroutine
-end module
-"""
+    data = dedent("""\
+        module store
+          use sizes, only: count => n
+          real(8), allocatable :: mean(:,:)
+          real(8) :: weight
+        end module
+        """)
+    sizes = dedent("""\
+        module sizes
+          integer :: n
+          real(8) :: other(4)
+        end module
+        """)
+    source = dedent("""\
+        module work
+          use store
+        contains
+          subroutine add(a)
+            real(8), intent(in) :: a(:,:)
+            mean = mean + a * weight
+            mean(1:count, 1) = 0
+            mean(:, 1) = other
+          end subroutine
+        end module
+        """)
     text, records = lower_array_statements(
         data + source, ["work::add"], [sizes]
     )
@@ -461,32 +465,34 @@ end module
 
 
 def test_a_module_with_a_type_bound_procedure_is_looked_up_whole():
-    fields = """module fields
-  integer, parameter :: m = 4
-  real(8) :: grid(m, m)
-  type frame
-    integer :: count = 0
-  contains
-    procedure :: next
-  end type
-  real(8) :: late(m, m)
-contains
-  subroutine next(self)
-    class(frame), intent(inout) :: self
-    self%count = self%count + 1
-  end subroutine
-end module
-"""
-    source = """module work
-  use fields, only: grid, late
-contains
-  subroutine step(a)
-    real(8), intent(inout) :: a(:,:)
-    a = grid
-    a = late
-  end subroutine
-end module
-"""
+    fields = dedent("""\
+        module fields
+          integer, parameter :: m = 4
+          real(8) :: grid(m, m)
+          type frame
+            integer :: count = 0
+          contains
+            procedure :: next
+          end type
+          real(8) :: late(m, m)
+        contains
+          subroutine next(self)
+            class(frame), intent(inout) :: self
+            self%count = self%count + 1
+          end subroutine
+        end module
+        """)
+    source = dedent("""\
+        module work
+          use fields, only: grid, late
+        contains
+          subroutine step(a)
+            real(8), intent(inout) :: a(:,:)
+            a = grid
+            a = late
+          end subroutine
+        end module
+        """)
 
     # The CONTAINS of the type does not end the module's declarations: late is
     # declared after it.
@@ -516,27 +522,28 @@ def test_other_statements_and_other_procedures_are_left_alone():
     )
 
 
-MASKED = """module masked
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-  real(knd), allocatable :: p(:,:,:), z(:,:,:), phi(:,:,:), stages(:,:,:,:)
-  logical :: saved(3) = .false.
-contains
-  subroutine solve(stage)
-    integer, intent(in) :: stage
-    integer :: i, j, k
-    p = z
-    if (saved(stage)) phi = stages(:,:,:,stage)
-    do k = 1, size(p, 3)
-      do j = 1, size(p, 2)
-        do i = 1, size(p, 1)
-          p(i,j,k) = 2 * p(i,j,k)
+MASKED = dedent("""\
+    module masked
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+      real(knd), allocatable :: p(:,:,:), z(:,:,:), phi(:,:,:), stages(:,:,:,:)
+      logical :: saved(3) = .false.
+    contains
+      subroutine solve(stage)
+        integer, intent(in) :: stage
+        integer :: i, j, k
+        p = z
+        if (saved(stage)) phi = stages(:,:,:,stage)
+        do k = 1, size(p, 3)
+          do j = 1, size(p, 2)
+            do i = 1, size(p, 1)
+              p(i,j,k) = 2 * p(i,j,k)
+            end do
+          end do
         end do
-      end do
-    end do
-  end subroutine
-end module
-"""
+      end subroutine
+    end module
+    """)
 
 
 def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_shape_holds(

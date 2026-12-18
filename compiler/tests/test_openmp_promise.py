@@ -20,36 +20,37 @@ from compiler.tests.resident_application_support import (
 # neighbours (ELMM's FillSolidTemperature).
 # Which cells the list holds, and that no cell is the free neighbour of another,
 # the model cannot know.
-FILL = """module solid
-implicit none
-integer, allocatable :: prtype(:,:,:)
-integer, allocatable :: cells(:,:)
-contains
-subroutine fill(temperature)
-real(8), contiguous, intent(inout) :: temperature(-2:,-2:,-2:)
-integer :: i, j, k, l, n
-real(8) :: t
-{directive}
-do l = 1, size(cells, 2)
-  i = cells(1,l)
-  j = cells(2,l)
-  k = cells(3,l)
-  t = 0
-  n = 0
-  if (prtype(i-1,j,k) <= 0) then
-    t = t + temperature(i-1,j,k)
-    n = n + 1
-  end if
-  if (prtype(i+1,j,k) <= 0) then
-    t = t + temperature(i+1,j,k)
-    n = n + 1
-  end if
-{update}  temperature(i,j,k) = t / n
-{after}end do
-{closing}
-end subroutine
-end module
-"""
+FILL = dedent("""\
+    module solid
+    implicit none
+    integer, allocatable :: prtype(:,:,:)
+    integer, allocatable :: cells(:,:)
+    contains
+    subroutine fill(temperature)
+    real(8), contiguous, intent(inout) :: temperature(-2:,-2:,-2:)
+    integer :: i, j, k, l, n
+    real(8) :: t
+    {directive}
+    do l = 1, size(cells, 2)
+      i = cells(1,l)
+      j = cells(2,l)
+      k = cells(3,l)
+      t = 0
+      n = 0
+      if (prtype(i-1,j,k) <= 0) then
+        t = t + temperature(i-1,j,k)
+        n = n + 1
+      end if
+      if (prtype(i+1,j,k) <= 0) then
+        t = t + temperature(i+1,j,k)
+        n = n + 1
+      end if
+    {update}  temperature(i,j,k) = t / n
+    {after}end do
+    {closing}
+    end subroutine
+    end module
+    """)
 
 DIRECTIVE = "!$omp parallel do private(i, j, k, n, t)"
 
@@ -159,21 +160,22 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     } == {False, True}
 
 
-SHIFT = """module shift
-implicit none
-contains
-subroutine step(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(:)
-integer :: i
-!$omp parallel do private(i)
-do i = 1, n - 1
-  a(i + 1) = a(i)
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+SHIFT = dedent("""\
+    module shift
+    implicit none
+    contains
+    subroutine step(a, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: a(:)
+    integer :: i
+    !$omp parallel do private(i)
+    do i = 1, n - 1
+      a(i + 1) = a(i)
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_conflict_between_exactly_modelled_accesses_keeps_the_loop_on_the_host(
@@ -190,24 +192,25 @@ def test_a_conflict_between_exactly_modelled_accesses_keeps_the_loop_on_the_host
 # Each row takes the element after each of its elements, through an index array:
 # the rows may run at once, the elements of one row one after another (the index
 # array may well send one to the next).
-ROWS = """module rows
-implicit none
-integer, allocatable :: chosen(:,:)
-contains
-subroutine add(a, n, m)
-integer, intent(in) :: n, m
-real(8), intent(inout) :: a(:)
-integer :: i, j
-!$omp parallel do private(i, j){collapse}
-do i = 1, n
-  do j = 1, m
-    a(chosen(j, i)) = a(chosen(j, i) + 1)
-  end do
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+ROWS = dedent("""\
+    module rows
+    implicit none
+    integer, allocatable :: chosen(:,:)
+    contains
+    subroutine add(a, n, m)
+    integer, intent(in) :: n, m
+    real(8), intent(inout) :: a(:)
+    integer :: i, j
+    !$omp parallel do private(i, j){collapse}
+    do i = 1, n
+      do j = 1, m
+        a(chosen(j, i)) = a(chosen(j, i) + 1)
+      end do
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -230,26 +233,27 @@ def test_the_promise_covers_the_loops_the_directive_covers(
 # Each loop's promise speaks of its own iterations, not of those of the two
 # loops joined, where an iteration of the second would read a cell before an
 # iteration of the first wrote it.
-PAIR = """module pair
-implicit none
-integer, allocatable :: cells(:)
-contains
-subroutine both(a, b)
-real(8), intent(inout) :: a(:), b(:)
-integer :: l
-!$omp parallel do private(l)
-do l = 1, size(cells)
-  a(cells(l)) = a(cells(l) + 1) + b(cells(l))
-end do
-!$omp end parallel do
-!$omp parallel do private(l)
-do l = 1, size(cells)
-  b(cells(l)) = b(cells(l) + 1) + a(cells(l) - 1)
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+PAIR = dedent("""\
+    module pair
+    implicit none
+    integer, allocatable :: cells(:)
+    contains
+    subroutine both(a, b)
+    real(8), intent(inout) :: a(:), b(:)
+    integer :: l
+    !$omp parallel do private(l)
+    do l = 1, size(cells)
+      a(cells(l)) = a(cells(l) + 1) + b(cells(l))
+    end do
+    !$omp end parallel do
+    !$omp parallel do private(l)
+    do l = 1, size(cells)
+      b(cells(l)) = b(cells(l) + 1) + a(cells(l) - 1)
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 
 def test_promised_loops_are_not_joined_on_their_promises(tmp_path):
@@ -261,23 +265,24 @@ def test_promised_loops_are_not_joined_on_their_promises(tmp_path):
 
 # The directive makes the scratch array each thread's own, which the entry's
 # array is not: no promise is taken.
-SCRATCH = """module scratch
-implicit none
-integer, allocatable :: cells(:)
-real(8), allocatable :: work(:)
-contains
-subroutine smooth(a)
-real(8), intent(inout) :: a(:)
-integer :: l
-!$omp parallel do private(l, work)
-do l = 1, size(cells)
-  work(cells(l)) = a(cells(l) + 1)
-  a(cells(l)) = work(cells(l) - 1)
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+SCRATCH = dedent("""\
+    module scratch
+    implicit none
+    integer, allocatable :: cells(:)
+    real(8), allocatable :: work(:)
+    contains
+    subroutine smooth(a)
+    real(8), intent(inout) :: a(:)
+    integer :: l
+    !$omp parallel do private(l, work)
+    do l = 1, size(cells)
+      work(cells(l)) = a(cells(l) + 1)
+      a(cells(l)) = work(cells(l) - 1)
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 
 def test_no_promise_where_the_directive_makes_an_array_private(tmp_path):

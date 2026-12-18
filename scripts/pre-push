@@ -6,6 +6,7 @@
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
+# A ref whose push changes only scripts runs only the scripts' tests.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -20,8 +21,25 @@ cd "$root" || exit 1
 # and with GIT_DIR set their `git commit` would go to this repository instead.
 unset $(git rev-parse --local-env-vars)
 
+# A copy of what the hook prints, to follow a push whose output is out of sight.
+# Each push starts it anew.
+log=$(git rev-parse --path-format=absolute --git-path pre-push.log) || exit 1
+: >"$log"
+
+# Prints the line `$1` to standard error and to the log.
+say() {
+    printf '%s\n' "$1" | tee -a "$log" >&2
+}
+
+# The paths whose change runs every test.
+full_run_paths="compiler benchmarks containers run_on_node.sh pyproject.toml"
+
 # The paths that the tests check.
-tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scripts"
+# No other test needs the scripts, so their change runs only their tests.
+tested_paths="$full_run_paths scripts"
+
+# The tests of the scripts.
+script_tests="scripts/tests"
 
 # The memory in MB that one test worker may take.
 # The most a worker took, with the compilers and programs it ran,
@@ -29,6 +47,10 @@ tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scrip
 worker_memory=1500
 
 commits=
+
+# The pushed commits that run every test, not only the scripts' tests.
+# A commit that two refs push runs every test when one of them needs it.
+full_run_commits=
 
 # Git writes one line per pushed ref to standard input.
 while read -r local_ref local_object _remote_ref remote_object; do
@@ -55,7 +77,7 @@ while read -r local_ref local_object _remote_ref remote_object; do
     fi
 
     if [ -n "$base" ] && git diff --quiet "$base" "$commit" -- $tested_paths; then
-        echo "pre-push: $local_ref changes none of: $tested_paths; skipping its tests." >&2
+        say "pre-push: $local_ref changes none of: $tested_paths; skipping its tests."
         continue
     fi
 
@@ -64,6 +86,11 @@ while read -r local_ref local_object _remote_ref remote_object; do
     *" $commit "*) ;;
     *) commits="$commits $commit" ;;
     esac
+
+    # Without a base, or with a change outside the scripts, every test runs.
+    if [ -z "$base" ] || ! git diff --quiet "$base" "$commit" -- $full_run_paths; then
+        full_run_commits="$full_run_commits $commit"
+    fi
 done
 
 if [ -z "$commits" ]; then
@@ -71,7 +98,7 @@ if [ -z "$commits" ]; then
 fi
 
 if [ ! -x "$python" ]; then
-    echo "pre-push: $python not found; create the virtual environment as README.md describes." >&2
+    say "pre-push: $python not found; create the virtual environment as README.md describes."
     exit 1
 fi
 
@@ -87,7 +114,7 @@ if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
         workers=1
     fi
     limit="--maxprocesses=$workers"
-    echo "pre-push: $available MB available hold $workers test workers of $worker_memory MB." >&2
+    say "pre-push: $available MB available hold $workers test workers of $worker_memory MB."
 fi
 
 # The tests' own session, where the system has setsid.
@@ -95,6 +122,13 @@ session=
 if command -v setsid >/dev/null 2>&1; then
     session=setsid
 fi
+
+# Send the signal $1 to the tests whose process group the file $2 names, or to
+# their process alone without a session of their own.
+stop_tests() {
+    group=$(cat "$2" 2>/dev/null) || return
+    kill -"$1" "-$group" 2>/dev/null || kill -"$1" "$group" 2>/dev/null
+}
 
 exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
 trap 'rm -rf "$exports"' EXIT
@@ -110,26 +144,48 @@ for commit in $commits; do
     if ! { git archive -o "$folder.tar" "$commit" &&
         mkdir "$folder" &&
         tar -x -f "$folder.tar" -C "$folder"; }; then
-        echo "pre-push: could not export $commit, nothing was pushed." >&2
+        say "pre-push: could not export $commit, nothing was pushed."
         exit 1
     fi
 
-    echo "pre-push: testing $commit." >&2
+    # The tests to run; empty runs every test.
+    tests=$script_tests
+    case " $full_run_commits " in
+    *" $commit "*) tests= ;;
+    esac
+
+    say "pre-push: testing $commit${tests:+ with $tests only}."
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
     # The tests run in the background, in a session of their own where setsid
-    # exists, so that a signal to the hook stops them and their workers: the
-    # shell runs a trap only once `wait` returns.
-    (cd "$folder" && exec $session "$python" -m pytest -n auto $limit -q -rfE) &
-    tests=$!
-    trap 'kill -TERM "-$tests" 2>/dev/null || kill -TERM "$tests"; exit 1' HUP INT TERM
-    status=0
-    wait "$tests" || status=$?
+    # exists, whose process group `$folder.pid` names: a signal to the hook
+    # goes on to the tests and their workers, as the shell runs a trap only
+    # once `wait` returns.
+    # A pipe into `tee` drops the tests' exit status, so a file keeps it.
+    # A missing file counts as failed tests.
+    # `tee -i` stays for pytest's summary after Ctrl-C.
+    # A background command ignores SIGINT, so Ctrl-C stops the tests by SIGTERM.
+    interrupted=
+    trap 'stop_tests TERM "$folder.pid"; interrupted=1' HUP INT TERM
+    {
+        (cd "$folder" && exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
+            sh "$folder.pid" "$python" -m pytest -n auto $limit -q -rfE $tests)
+        echo $? >"$folder.status"
+    } 2>&1 | tee -i -a "$log" &
+    pipeline=$!
+    wait "$pipeline"
+    # A signal ends `wait` at once; the tests then stop, and their output ends.
+    while [ -n "$interrupted" ] && kill -0 "$pipeline" 2>/dev/null; do
+        wait "$pipeline"
+    done
     trap 'exit 1' HUP INT TERM
-    if [ "$status" -ne 0 ]; then
-        echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
+    if [ -n "$interrupted" ]; then
+        exit 1
+    fi
+    if [ "$(cat "$folder.status" 2>/dev/null)" != 0 ]; then
+        say "pre-push: the tests of $commit failed, nothing was pushed."
         exit 1
     fi
 
-    rm -rf "$folder" "$folder.tar"
+    rm -rf "$folder" "$folder.tar" "$folder.status" "$folder.pid"
 done

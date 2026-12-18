@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 from fnmatch import fnmatchcase
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -47,20 +47,21 @@ from compiler.tests.resident_application_support import (
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SOURCE = """module m
-contains
-  subroutine first(a)
-    real :: a
-    call helper(a)
-    a = a + 1
-  end subroutine first
+SOURCE = dedent("""\
+    module m
+    contains
+      subroutine first(a)
+        real :: a
+        call helper(a)
+        a = a + 1
+      end subroutine first
 
-  subroutine second(a)
-    real :: a
-    a = a + 1
-  end subroutine second
-end module m
-"""
+      subroutine second(a)
+        real :: a
+        a = a + 1
+      end subroutine second
+    end module m
+    """)
 
 
 def apply_edit_to_source(**fields):
@@ -118,11 +119,14 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     text = apply_edit_to_source(
         procedure="second",
         action="before",
-        text="""\
-  subroutine third
-  end subroutine third
+        text=indent(
+            dedent("""\
+                subroutine third
+                end subroutine third
 
-""",
+                """),
+            "  ",
+        ),
     )
     assert text.index("subroutine third") < text.index("subroutine second(a)")
     text = apply_edit_to_source(
@@ -825,21 +829,22 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
 def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(
     tmp_path,
 ):
-    source = """subroutine mean(a, n, s, t)
-  !$omp parallel
-  !$omp do reduction(+:s)
-  do i = 1, n
-    s = s + a(i)
-  end do
-  !$omp end do
-  !$omp do reduction(max: t)
-  do i = 1, n
-    t = max(t, a(i))
-  end do
-  !$omp end do
-  !$omp end parallel
-end subroutine mean
-"""
+    source = dedent("""\
+        subroutine mean(a, n, s, t)
+          !$omp parallel
+          !$omp do reduction(+:s)
+          do i = 1, n
+            s = s + a(i)
+          end do
+          !$omp end do
+          !$omp do reduction(max: t)
+          do i = 1, n
+            t = max(t, a(i))
+          end do
+          !$omp end do
+          !$omp end parallel
+        end subroutine mean
+        """)
     text = apply_edit(
         source,
         Edit(file="m.f90", action="replace", procedure="mean", serial=("S",)),
@@ -1423,25 +1428,28 @@ def test_a_procedure_inside_a_main_program_is_selected_by_itself_with_its_header
 ):
     (tmp_path / "include").mkdir()
     (tmp_path / "include/sizes.h").write_text("#define N 64\n")
-    (tmp_path / "main.F90").write_text("""#include <sizes.h>
-program scale
-  implicit none
-  real(8), allocatable :: a(:)
-  allocate(a(N))
-  a = 1
-  call twice(N, a)
-  print *, sum(a)
-contains
-  subroutine twice(n, a)
-    integer :: n
-    real(8) :: a(n)
-    integer :: i
-    do i = 1, n
-      a(i) = 2 * a(i)
-    end do
-  end subroutine twice
-end program scale
-""")
+    (tmp_path / "main.F90").write_text(
+        dedent("""\
+            #include <sizes.h>
+            program scale
+              implicit none
+              real(8), allocatable :: a(:)
+              allocate(a(N))
+              a = 1
+              call twice(N, a)
+              print *, sum(a)
+            contains
+              subroutine twice(n, a)
+                integer :: n
+                real(8) :: a(n)
+                integer :: i
+                do i = 1, n
+                  a(i) = 2 * a(i)
+                end do
+              end subroutine twice
+            end program scale
+            """)
+    )
 
     def describe(procedure, include='include = ["include"]\n'):
         path = tmp_path / "scale.toml"

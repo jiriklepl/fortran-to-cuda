@@ -24,7 +24,12 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import find_part, kind_of, require_part
+from compiler.frontend.syntax import (
+    find_part,
+    get_argument_list,
+    kind_of,
+    require_part,
+)
 
 DO_CONSTRUCT = "Block_Nonlabel_Do_Construct"
 DO_STATEMENT = "Nonlabel_Do_Stmt"
@@ -282,7 +287,8 @@ def collect_assigned_scalars(
         if passed:
             for call in walk(node, Call_Stmt):
                 assigned.update(
-                    str(name).lower() for name in walk(call.items[1], Name)
+                    str(name).lower()
+                    for name in walk(get_argument_list(call), Name)
                 )
     return assigned
 

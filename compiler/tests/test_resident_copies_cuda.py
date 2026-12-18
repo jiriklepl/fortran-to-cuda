@@ -15,6 +15,7 @@ that one).
 import os
 import shutil
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -24,67 +25,69 @@ from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
-WORK = """module work
-  implicit none
-contains
-  subroutine scale(x)
-    real(8), contiguous, intent(inout) :: x(-1:, -1:)
-    integer :: i, j
-    do j = lbound(x, 2), ubound(x, 2)
-      do i = lbound(x, 1), ubound(x, 1)
-        x(i, j) = 2 * x(i, j)
-      end do
-    end do
-  end subroutine
-  subroutine middle(y)
-    real(8), intent(inout) :: y(-1:, -1:)
-    call scale(y)
-  end subroutine
-  subroutine strided(y)
-    real(8), intent(inout) :: y(-1:, -1:)
-    call scale(y)
-  end subroutine
-  subroutine spread(x, out)
-    real(8), intent(in) :: x(6, 12)
-    real(8), contiguous, intent(inout) :: out(:, :)
-    integer :: i, j
-    do j = 1, 12
-      do i = 1, 6
-        out(i, j) = out(i, j) + x(i, j)
-      end do
-    end do
-  end subroutine
-  subroutine step(a, b, c)
-    real(8), contiguous, intent(inout) :: a(-1:, -1:), b(-1:, -1:), c(:, :)
-    call middle(a)
-    call strided(b(:, -1:10:2))
-    call spread(a(-1:10:2, :), c)
-  end subroutine
-end module
-"""
+WORK = dedent("""\
+    module work
+      implicit none
+    contains
+      subroutine scale(x)
+        real(8), contiguous, intent(inout) :: x(-1:, -1:)
+        integer :: i, j
+        do j = lbound(x, 2), ubound(x, 2)
+          do i = lbound(x, 1), ubound(x, 1)
+            x(i, j) = 2 * x(i, j)
+          end do
+        end do
+      end subroutine
+      subroutine middle(y)
+        real(8), intent(inout) :: y(-1:, -1:)
+        call scale(y)
+      end subroutine
+      subroutine strided(y)
+        real(8), intent(inout) :: y(-1:, -1:)
+        call scale(y)
+      end subroutine
+      subroutine spread(x, out)
+        real(8), intent(in) :: x(6, 12)
+        real(8), contiguous, intent(inout) :: out(:, :)
+        integer :: i, j
+        do j = 1, 12
+          do i = 1, 6
+            out(i, j) = out(i, j) + x(i, j)
+          end do
+        end do
+      end subroutine
+      subroutine step(a, b, c)
+        real(8), contiguous, intent(inout) :: a(-1:, -1:), b(-1:, -1:), c(:, :)
+        call middle(a)
+        call strided(b(:, -1:10:2))
+        call spread(a(-1:10:2, :), c)
+      end subroutine
+    end module
+    """)
 
-MAIN = """program main
-  use work
-  implicit none
-  real(8), allocatable :: a(:, :), b(:, :), c(:, :)
-  integer :: steps, i, j
-  allocate(a(-1:10, -1:10), b(-1:10, -1:10), c(6, 12))
-  do j = -1, 10
-    do i = -1, 10
-      a(i, j) = 1 + 0.01d0 * i + 0.001d0 * j
-    end do
-  end do
-  b = a
-  c = 0
-  !$fort enter
-  do steps = 1, 4
-    call step(a, b, c)
-  end do
-  !$fort leave
-  print '(3es24.16)', sum(a), sum(b), sum(c)
-  !$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+      use work
+      implicit none
+      real(8), allocatable :: a(:, :), b(:, :), c(:, :)
+      integer :: steps, i, j
+      allocate(a(-1:10, -1:10), b(-1:10, -1:10), c(6, 12))
+      do j = -1, 10
+        do i = -1, 10
+          a(i, j) = 1 + 0.01d0 * i + 0.001d0 * j
+        end do
+      end do
+      b = a
+      c = 0
+      !$fort enter
+      do steps = 1, 4
+        call step(a, b, c)
+      end do
+      !$fort leave
+      print '(3es24.16)', sum(a), sum(b), sum(c)
+      !$fort close
+    end program
+    """)
 
 
 @pytest.mark.parametrize(

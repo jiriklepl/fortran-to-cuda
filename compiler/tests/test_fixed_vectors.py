@@ -23,21 +23,28 @@ from compiler.ir import (
 
 def write_source(tmp_path, declarations, body, *, helpers="", precision=8):
     path = tmp_path / "bounded_vectors.f90"
-    path.write_text(f"""\
-module renamed_vectors
-implicit none
-contains
-subroutine evaluate(a,b,n,origin)
-real({precision}),intent(in)::a(:)
-real({precision}),intent(inout)::b(:)
-integer,intent(in)::n,origin
-integer::i
-{declarations}
-{body}
-{helpers}
-end subroutine
-end module
-""")
+    path.write_text(
+        dedent("""\
+            module renamed_vectors
+            implicit none
+            contains
+            subroutine evaluate(a,b,n,origin)
+            real({precision}),intent(in)::a(:)
+            real({precision}),intent(inout)::b(:)
+            integer,intent(in)::n,origin
+            integer::i
+            {declarations}
+            {body}
+            {helpers}
+            end subroutine
+            end module
+            """).format(
+            precision=precision,
+            declarations=declarations,
+            body=body,
+            helpers=helpers,
+        )
+    )
     return path
 
 
@@ -237,12 +244,13 @@ def test_scalar_helper_broadcast_is_evaluated_once(tmp_path):
 g=[1.d0,2.d0,3.d0]+twice(a(i))
 b(i)=sum(g)
 enddo""",
-            helpers="""contains
-pure function twice(x) result(value)
-real(8),intent(in)::x
-real(8)::value
-value=x+x
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function twice(x) result(value)
+                real(8),intent(in)::x
+                real(8)::value
+                value=x+x
+                end function"""),
         ),
         "evaluate",
     )
@@ -272,12 +280,13 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
                 do i=1,n
                 b(i)=weight(weights)*a(i)
                 enddo"""),
-            helpers="""contains
-pure function weight(g) result(value)
-real(8),intent(in)::g(0:2)
-real(8)::value
-value=sum(g)+g(0)+lbound(g,1)
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function weight(g) result(value)
+                real(8),intent(in)::g(0:2)
+                real(8)::value
+                value=sum(g)+g(0)+lbound(g,1)
+                end function"""),
         ),
         "evaluate",
     )
@@ -363,12 +372,13 @@ def test_integer_vector_helper_broadcast_retains_transitive_float_environment(
             tmp_path,
             "integer::g(3)",
             f"g={expression}\nb(1)=g(1)",
-            helpers="""contains
-pure function convert_value(x) result(value)
-real(8),intent(in)::x
-integer::value
-value=int(sqrt(x))
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function convert_value(x) result(value)
+                real(8),intent(in)::x
+                integer::value
+                value=int(sqrt(x))
+                end function"""),
         ),
         "evaluate",
     )
@@ -402,14 +412,15 @@ def test_integer_vector_helper_loops_carry_the_float_environment_of_their_bodies
             tmp_path,
             "integer::g(3)",
             "g=[1,2,3]+count_values(a,n)\nb(1)=g(1)",
-            helpers=f"""contains
-pure function count_values(x,m) result(value)
-real(8),intent(in)::x(:)
-integer,intent(in)::m
-integer::value,k
-value=0
-{work}
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function count_values(x,m) result(value)
+                real(8),intent(in)::x(:)
+                integer,intent(in)::m
+                integer::value,k
+                value=0
+                {work}
+                end function""").format(work=work),
         ),
         "evaluate",
     )

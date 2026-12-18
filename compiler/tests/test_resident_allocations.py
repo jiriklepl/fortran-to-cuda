@@ -5,6 +5,7 @@ none of its values.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -15,39 +16,41 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-MOLDS = """module molds
-implicit none
-real(8), allocatable :: a(:), b(:), c(:)
-contains
-subroutine step()
-integer :: i
-do i = 1, size(a)
-  a(i) = 0.5d0 * a(i) + 1
-end do
-allocate(b, mold=a)
-allocate(c, source=a)
-do i = 1, size(b)
-  b(i) = 2 * a(i) + c(i)
-end do
-end subroutine
-end module
-"""
+MOLDS = dedent("""\
+    module molds
+    implicit none
+    real(8), allocatable :: a(:), b(:), c(:)
+    contains
+    subroutine step()
+    integer :: i
+    do i = 1, size(a)
+      a(i) = 0.5d0 * a(i) + 1
+    end do
+    allocate(b, mold=a)
+    allocate(c, source=a)
+    do i = 1, size(b)
+      b(i) = 2 * a(i) + c(i)
+    end do
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use molds
-implicit none
-integer :: i
-allocate(a(32))
-do i = 1, 32
-  a(i) = sin(0.2d0 * i)
-end do
-!$fort enter
-call step()
-!$fort leave
-print '(2es25.17)', sum(b), sum(c)
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use molds
+    implicit none
+    integer :: i
+    allocate(a(32))
+    do i = 1, 32
+      a(i) = sin(0.2d0 * i)
+    end do
+    !$fort enter
+    call step()
+    !$fort leave
+    print '(2es25.17)', sum(b), sum(c)
+    !$fort close
+    end program
+    """)
 
 
 def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(

@@ -13,33 +13,34 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_temporaries import _are_paired
 from compiler.tests.resident_application_support import require_fortran
 
-SOURCE = """module smooth
-integer :: n
-contains
-subroutine twice(a)
-real(8), contiguous, intent(inout) :: a(:,:,:)
-real(8), allocatable :: old(:,:,:){more}
-integer :: i, j, k
-allocate(old(0:n+1, n, n))
-do k = 1, n
-do j = 1, n
-do i = 0, n+1
-old(i,j,k) = a(i+1,j,k)
-enddo
-enddo
-enddo
-do k = 1, n
-do j = 1, n
-do i = 1, n
-a(i+1,j,k) = 0.5d0 * (old(i-1,j,k) + old(i+1,j,k))
-enddo
-enddo
-enddo
-{use}
-deallocate(old)
-end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module smooth
+    integer :: n
+    contains
+    subroutine twice(a)
+    real(8), contiguous, intent(inout) :: a(:,:,:)
+    real(8), allocatable :: old(:,:,:){more}
+    integer :: i, j, k
+    allocate(old(0:n+1, n, n))
+    do k = 1, n
+    do j = 1, n
+    do i = 0, n+1
+    old(i,j,k) = a(i+1,j,k)
+    enddo
+    enddo
+    enddo
+    do k = 1, n
+    do j = 1, n
+    do i = 1, n
+    a(i+1,j,k) = 0.5d0 * (old(i-1,j,k) + old(i+1,j,k))
+    enddo
+    enddo
+    enddo
+    {use}
+    deallocate(old)
+    end subroutine
+    end module
+    """)
 
 
 def prepare_source(tmp_path, *, use="", more=""):
@@ -231,22 +232,25 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
     # a shares its ALLOCATE with b, b its DEALLOCATE with c, and c is written
     # out whole: none is lent.
     source = tmp_path / "chain.f90"
-    source.write_text("""module chain
-integer :: n
-contains
-subroutine work()
-real(8), allocatable :: a(:,:,:), b(:,:,:), c(:,:,:)
-allocate(a(n, n, n), b(n, n, n))
-allocate(c(n, n, n))
-a(1, 1, 1) = 0
-b(1, 1, 1) = 0
-c = 0
-print *, c
-deallocate(a)
-deallocate(b, c)
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module chain
+            integer :: n
+            contains
+            subroutine work()
+            real(8), allocatable :: a(:,:,:), b(:,:,:), c(:,:,:)
+            allocate(a(n, n, n), b(n, n, n))
+            allocate(c(n, n, n))
+            a(1, 1, 1) = 0
+            b(1, 1, 1) = 0
+            c = 0
+            print *, c
+            deallocate(a)
+            deallocate(b, c)
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     assert (
         _list_temporaries(
