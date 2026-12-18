@@ -1263,37 +1263,39 @@ def test_host_writes_to_gathered_table_without_bound_field_emit_access(
     )
 
 
+DUMMY_TABLE = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine interpolate(points)
+      type(point), allocatable, intent(in) :: points(:)
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, points(i)%n
+          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+        end do
+        w(i) = s
+      end do
+    end subroutine
+    end module
+    """)
+
+
 def test_guard_list_gathers_handles_dummy_and_skips_local_table():
     from compiler.resident.list_gathers import guard_list_gathers
 
-    dummy_source = dedent("""\
-        module walls
-        implicit none
-        type stencil_point
-          integer :: xi
-          real(8) :: coef
-        end type
-        type point
-          integer :: n
-          type(stencil_point), allocatable :: ip(:)
-        end type
-        real(8), allocatable :: u(:), w(:)
-        contains
-        subroutine interpolate(points)
-          type(point), allocatable, intent(in) :: points(:)
-          integer :: i, j
-          real(8) :: s
-          do i = 1, size(points)
-            s = 0
-            do j = 1, points(i)%n
-              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-            end do
-            w(i) = s
-          end do
-        end subroutine
-        end module
-        """)
-    changed, records = gather_lists(dummy_source, ["walls::interpolate"])
+    changed, records = gather_lists(DUMMY_TABLE, ["walls::interpolate"])
     guarded = guard_list_gathers(changed, records)
     assert "fort_gath1_key" in guarded
     assert "fort_gath1_cacheable" in guarded
@@ -1302,7 +1304,7 @@ def test_guard_list_gathers_handles_dummy_and_skips_local_table():
     assert "if (is_contiguous(points)) then" in guarded
     assert "allocated(points) .and. size(points)" not in guarded
 
-    local_source = dummy_source.replace(
+    local_source = DUMMY_TABLE.replace(
         "subroutine interpolate(points)\n"
         "  type(point), allocatable, intent(in) :: points(:)",
         "subroutine interpolate()\n  type(point), allocatable :: points(:)",

@@ -19,6 +19,7 @@ from compiler.resident.project import (
 )
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_list_gathers import (
+    DUMMY_TABLE,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
     WALLS,
@@ -44,7 +45,9 @@ class _Run(NamedTuple):
     trace: list[str]
 
 
-def _run_interpolating(tmp_path, walls, program_text=INTERPOLATING):
+def _run_interpolating(
+    tmp_path, walls, program_text=INTERPOLATING, *, also_select=()
+):
     """
     Prepare, build and run the program that interpolates with the module
     ``walls``, beside its native build.
@@ -54,7 +57,9 @@ def _run_interpolating(tmp_path, walls, program_text=INTERPOLATING):
     module.write_text(walls)
     program.write_text(program_text)
     prepared = prepare(
-        ResidentProject((module, program), Selection(("walls::interpolate",))),
+        ResidentProject(
+            (module, program), Selection(("walls::interpolate", *also_select))
+        ),
         tmp_path / "prepared",
         fortran=fortran,
     )
@@ -322,84 +327,14 @@ def test_host_mutations_in_one_stay_without_bound_element_field(tmp_path):
         call run_stay()
         end program
         """)
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, main = tmp_path / "walls.f90", tmp_path / "mutate.f90"
-    module.write_text(walls)
-    main.write_text(program)
-    prepared = prepare(
-        ResidentProject(
-            (module, main), Selection(("walls::interpolate", "walls::run_stay"))
-        ),
-        tmp_path / "prepared",
-        fortran=fortran,
+    run = _run_interpolating(
+        tmp_path, walls, program, also_select=("walls::run_stay",)
     )
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="mutate",
-        programs={"mutate": main},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    env.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", FORT_RUNTIME_TRACE="1")
-    res = subprocess.run(
-        [str(binaries["mutate"])],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=True,
-    )
-    nat = subprocess.run(
-        [str(binaries["mutate-native"])],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=True,
-    )
-    assert res.stdout == nat.stdout
-    assert _count_launches(res.stderr.splitlines()) == 4
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 4
 
 
 def test_dummy_table_refreshes_when_different_tables_passed(tmp_path):
-    walls = dedent("""\
-        module walls
-        implicit none
-        type stencil_point
-          integer :: xi
-          real(8) :: coef
-        end type
-        type point
-          integer :: n
-          type(stencil_point), allocatable :: ip(:)
-        end type
-        real(8), allocatable :: u(:), w(:)
-        contains
-        subroutine interpolate(points)
-          type(point), allocatable, intent(in) :: points(:)
-          integer :: i, j
-          real(8) :: s
-          do i = 1, size(points)
-            s = 0
-            do j = 1, points(i)%n
-              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-            end do
-            w(i) = s
-          end do
-        end subroutine
-        end module
-        """)
     program = dedent("""\
         program two_tables
         use walls
@@ -425,7 +360,7 @@ def test_dummy_table_refreshes_when_different_tables_passed(tmp_path):
         !$fort close
         end program
         """)
-    run = _run_interpolating(tmp_path, walls, program)
+    run = _run_interpolating(tmp_path, DUMMY_TABLE, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 2
 
@@ -467,52 +402,8 @@ def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
         !$fort close
         end program
         """)
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, main = tmp_path / "walls.f90", tmp_path / "writer.f90"
-    module.write_text(walls)
-    main.write_text(program)
-    prepared = prepare(
-        ResidentProject(
-            (module, main),
-            Selection(("walls::interpolate", "walls::update_coefs")),
-        ),
-        tmp_path / "prepared",
-        fortran=fortran,
+    run = _run_interpolating(
+        tmp_path, walls, program, also_select=("walls::update_coefs",)
     )
-    assert [r["compiled"] for r in prepared["gathered_lists"]] == [False]
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="writer",
-        programs={"writer": main},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    env.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    res = subprocess.run(
-        [str(binaries["writer"])],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=True,
-    )
-    nat = subprocess.run(
-        [str(binaries["writer-native"])],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=True,
-    )
-    assert res.stdout == nat.stdout
+    assert [r["compiled"] for r in run.prepared["gathered_lists"]] == [False]
+    assert run.values == run.native_values
