@@ -86,7 +86,13 @@ from compiler.ir.intrinsics import (
     evaluate_model_inquiry,
     infer_intrinsic_type,
 )
-from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES, promote
+from compiler.ir.kinds import (
+    DEFAULT_KIND,
+    KIND_OF,
+    REAL_TYPES,
+    TYPE_SPEC_OF,
+    promote,
+)
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -1880,10 +1886,17 @@ class _Lowerer:
                 "PARAMETER vector requires immutable constant expressions",
                 location,
             )
+
+        logical_conversion_error_message = "constant initialization requires compatible logical or numeric types"
         return replace(
             constant,
             elements=tuple(
-                self.convert(expression, declaration.dtype, location)
+                self.convert(
+                    expression,
+                    declaration.dtype,
+                    logical_conversion_error_message,
+                    location,
+                )
                 for expression in values
             ),
         )
@@ -3387,16 +3400,24 @@ class _Lowerer:
         return False
 
     def convert(
-        self, expression: Expr, dtype: ScalarType, location: SourceLocation
+        self,
+        expression: Expr,
+        dtype: ScalarType,
+        logical_conversion_error_message: str,
+        location: SourceLocation,
     ) -> Expr:
+        """
+        Convert `expression` to `dtype`.
+
+        For `1` and REAL32: `real(1, 4)`.
+        `logical_conversion_error_message` is for a conversion between LOGICAL
+        and a number, which Fortran does not have.
+        """
         source = self.infer_dtype(expression)
         if source is dtype:
             return expression
         if ScalarType.LOGICAL in {source, dtype}:
-            raise CompilationError(
-                "constant initialization requires compatible logical or numeric types",
-                location,
-            )
+            raise CompilationError(logical_conversion_error_message, location)
 
         if dtype is ScalarType.INTEGER:
             return IntrinsicCall("int", (expression,), dtype)
@@ -3824,8 +3845,14 @@ class _Lowerer:
                     location,
                 )
 
+            logical_conversion_error_message = (
+                f"typed array constructor of type {TYPE_SPEC_OF[dtype]} cannot "
+                f"convert an element of type {TYPE_SPEC_OF[self.infer_dtype(value)]}"
+            )
             elements.extend(
-                self.convert(element, dtype, location)
+                self.convert(
+                    element, dtype, logical_conversion_error_message, location
+                )
                 for element in (
                     value.elements
                     if isinstance(value, _FixedVector)

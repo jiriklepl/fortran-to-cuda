@@ -61,6 +61,10 @@ NOT_A_REAL_KIND = Rejected(
     "unsupported REAL kind 16; supported kinds are 4 and 8"
 )
 
+NOT_A_LOGICAL_ELEMENT = Rejected(
+    "typed array constructor of type LOGICAL cannot convert an element of type INTEGER"
+)
+
 
 class Row(NamedTuple):
     """
@@ -92,17 +96,13 @@ TYPES = [
         "logical",
         LOGICAL,
         LOGICAL,
-        Rejected(
-            "constant initialization requires compatible logical or numeric types"
-        ),
+        NOT_A_LOGICAL_ELEMENT,
     ),
     Row(
         "logical(4)",
         LOGICAL,
         LOGICAL,
-        Rejected(
-            "constant initialization requires compatible logical or numeric types"
-        ),
+        NOT_A_LOGICAL_ELEMENT,
     ),
     Row("real", REAL32, REAL32, REAL32),
     Row("real(4)", REAL32, REAL32, REAL32),
