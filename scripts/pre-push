@@ -90,6 +90,12 @@ if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
     echo "pre-push: $available MB available hold $workers test workers of $worker_memory MB." >&2
 fi
 
+# The tests' own session, where the system has setsid.
+session=
+if command -v setsid >/dev/null 2>&1; then
+    session=setsid
+fi
+
 exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
 trap 'rm -rf "$exports"' EXIT
 
@@ -111,7 +117,16 @@ for commit in $commits; do
     echo "pre-push: testing $commit." >&2
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-    if ! (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE); then
+    # The tests run in the background, in a session of their own where setsid
+    # exists, so that a signal to the hook stops them and their workers: the
+    # shell runs a trap only once `wait` returns.
+    (cd "$folder" && exec $session "$python" -m pytest -n auto $limit -q -rfE) &
+    tests=$!
+    trap 'kill -TERM "-$tests" 2>/dev/null || kill -TERM "$tests"; exit 1' HUP INT TERM
+    status=0
+    wait "$tests" || status=$?
+    trap 'exit 1' HUP INT TERM
+    if [ "$status" -ne 0 ]; then
         echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
         exit 1
     fi

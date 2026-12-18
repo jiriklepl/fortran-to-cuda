@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -368,3 +369,63 @@ def test_auto_workers_variable_sets_workers(repository):
     assert not any(
         argument.startswith("--maxprocesses") for argument in run.arguments
     )
+
+
+# Starts a worker of its own, as pytest-xdist does, writes the worker's process
+# id, and waits.
+WAITING_STAND_IN = """\
+#!{python}
+import subprocess
+import time
+from pathlib import Path
+
+worker = subprocess.Popen(["sleep", "60"])
+Path({pids!r}).write_text(str(worker.pid))
+time.sleep(60)
+"""
+
+
+def is_running(pid: int) -> bool:
+    """Tell whether the process `pid` runs, a finished one not reaped aside."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1]
+    except FileNotFoundError:
+        return False
+    return state.split()[0] != "Z"
+
+
+@pytest.mark.skipif(
+    not Path("/proc").is_dir(), reason="reads processes from /proc"
+)
+def test_stopped_hook_stops_test_workers(repository, tmp_path):
+    pids = tmp_path / "worker.pid"
+    python = repository.folder / ".venv/bin/python"
+    python.write_text(
+        WAITING_STAND_IN.format(python=sys.executable, pids=str(pids))
+    )
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    hook = subprocess.Popen(
+        [str(HOOK), "origin", "https://example.invalid/origin.git"],
+        cwd=repository.folder,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        env=read_environment(),
+    )
+    assert hook.stdin is not None
+    hook.stdin.write(f"refs/heads/main {pushed} refs/heads/main {ABSENT}\n")
+    hook.stdin.close()
+    deadline = time.monotonic() + 30
+    while not pids.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    worker = int(pids.read_text())
+
+    hook.terminate()
+    assert hook.wait(timeout=30) != 0
+
+    deadline = time.monotonic() + 10
+    while is_running(worker) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not is_running(worker)
