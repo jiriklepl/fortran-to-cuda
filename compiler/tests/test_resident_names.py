@@ -6,8 +6,9 @@ writes a routine of that name or brings it by a USE statement says.
 from collections.abc import Sequence
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.names import Modules, Names, Reach
+from compiler.resident.names import Located, Modules, Names, Reach
 from compiler.resident.procedures import list_procedures
+from compiler.tests.ir_support import narrow
 
 
 def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
@@ -65,8 +66,9 @@ def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
     assert names.locate("level") is None
 
     # What no scope nearer holds is the host's, and the routine's own is its.
-    assert names.locate("scale") is not None
-    assert names.locate("scale").module is None
+    scale = names.locate("scale")
+    assert scale is not None
+    assert scale.module is None
     assert names.locate("x") is not None
 
 
@@ -163,9 +165,9 @@ def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
         assert "target" in located.declaration.attributes
 
     # What the modules make public is the module's that declares it.
-    assert names.locate("shown").module == "hidden"
-    assert names.locate("opened").module == "closed"
-    assert names.locate("passed").module == "source"
+    assert narrow(names.locate("shown"), Located).module == "hidden"
+    assert narrow(names.locate("opened"), Located).module == "closed"
+    assert narrow(names.locate("passed"), Located).module == "source"
 
 
 # A module that declares a namelist group, an enumerator and a function with
@@ -222,7 +224,7 @@ def test_a_group_an_enumerator_and_an_entry_hide_the_hosts_variables():
     names = _read_names(LISTED, "host::declares", [LISTS])
     for name in ("options", "blue"):
         assert names.locate(name) is None
-    assert names.locate("settings").declaration.bounds == "10"
+    assert narrow(names.locate("settings"), Located).declaration.bounds == "10"
 
 
 # A module whose object is of a type that it keeps private, and one whose
@@ -268,10 +270,10 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert names.locate("inner") is None
     assert names.locate("box") is None
 
-    assert names.locate_component(["thing", "v"]).module == "objects"
-    assert names.locate_component(["thing", "v"]).declaration.bounds == "4"
-    assert names.locate_component(["crate", "w"]).module == "shapes"
-    assert names.locate_component(["crate", "w"]).declaration.bounds == "3"
+    v = narrow(names.locate_component(["thing", "v"]), Located)
+    assert (v.module, v.declaration.bounds) == ("objects", "4")
+    w = narrow(names.locate_component(["crate", "w"]), Located)
+    assert (w.module, w.declaration.bounds) == ("shapes", "3")
 
 
 RENAMED = """module sizes
@@ -296,9 +298,10 @@ def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
     names = _read_names(RENAMED, "host::s", [])
 
     # The statement without a list brings no dx either: dx is the host's.
-    assert names.locate("h").module == "sizes"
-    assert names.locate("dx").module is None
-    assert "target" in names.locate("dx").declaration.attributes
+    assert narrow(names.locate("h"), Located).module == "sizes"
+    dx = narrow(names.locate("dx"), Located)
+    assert dx.module is None
+    assert "target" in dx.declaration.attributes
 
 
 SHARED = """module host
@@ -324,8 +327,9 @@ def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
     assert names.locate("x") is not None
 
     # A block's name names no variable: nx is the host's array.
-    assert names.locate("nx") is not None
-    assert names.locate("nx").declaration.bounds == "10"
+    nx = names.locate("nx")
+    assert nx is not None
+    assert nx.declaration.bounds == "10"
 
 
 SHAPED = """module host
@@ -349,9 +353,9 @@ def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
 
     # The DIMENSION statement gives w the bounds that its type declaration
     # leaves out.
-    assert names.locate("w").declaration.bounds == "8"
+    assert narrow(names.locate("w"), Located).declaration.bounds == "8"
     assert names.is_array("w")
-    assert names.locate("u").declaration.bounds is None
+    assert narrow(names.locate("u"), Located).declaration.bounds is None
 
     # A saved k lives beyond one call.
     assert not names.is_private("k")
@@ -393,7 +397,7 @@ def test_a_variable_that_a_statement_stores_is_none_of_one_call():
     assert names.is_own_scalar("u")
 
     # A DIMENSION statement alone only shapes w, which stays the routine's own.
-    assert names.locate("w").declaration.bounds == "0:n"
+    assert narrow(names.locate("w"), Located).declaration.bounds == "0:n"
     assert names.is_private("w")
     assert not names.is_own_scalar("w")
     assert names.find_reach("w") is Reach.NOTHING

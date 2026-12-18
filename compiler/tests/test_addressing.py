@@ -28,6 +28,7 @@ from compiler.ir import (
     Loop,
     ParallelRegion,
     Reference,
+    RegionAddressing,
     RegionReport,
     RegionSchedule,
     ScalarType,
@@ -364,21 +365,21 @@ def test_planner_mixes_source_and_wide_subscripts_without_changing_ir():
     )
     original = make_region(body=body)
     result = plan_region(original)
+    addressing = narrow(result.addressing, RegionAddressing)
     decisions = {
-        decision.expression: decision
-        for decision in result.addressing.decisions
+        decision.expression: decision for decision in addressing.decisions
     }
     assert decisions[POINT].mode == decisions[minus].mode == "wide"
     assert decisions[plus].mode == "source"
     assert "addition" in decisions[plus].reason
-    assert result.addressing.wide_iterators == (ITERATOR,)
+    assert addressing.wide_iterators == (ITERATOR,)
     assert result.body is original.body
     assert result.loops is original.loops
     assert result.schedule is original.schedule
     assert original.addressing is None
     with pytest.raises(FrozenInstanceError):
         # The assignment to a read-only field is what the test makes fail.
-        result.addressing.wide_iterators = ()  # pyright: ignore[reportAttributeAccessIssue]
+        addressing.wide_iterators = ()  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_reports_count_repeated_occurrences_with_source_symbol_names():
@@ -392,7 +393,8 @@ def test_reports_count_repeated_occurrences_with_source_symbol_names():
     result = plan_addressing(
         ExecutionPlan((make_region(body=body),)), options=CompilerOptions()
     )
-    assert result.regions[0].addressing.decisions[0].occurrences == 2
+    addressing = narrow(result.regions[0].addressing, RegionAddressing)
+    assert addressing.decisions[0].occurrences == 2
     assert "region 0: auto indexing, 2/2 subscripts widened" in result.reports
     assert any(
         "i: wide" in line and "2 occurrence(s)" in line
@@ -403,18 +405,19 @@ def test_reports_count_repeated_occurrences_with_source_symbol_names():
 
 @pytest.mark.parametrize("options", [{"indexing": "source"}, {"opt_level": 0}])
 def test_source_mode_keeps_decisions_native(options):
-    result = plan_region(make_region(), **options)
-    assert not result.addressing.wide_iterators
-    assert all(
-        decision.mode == "source" for decision in result.addressing.decisions
+    addressing = narrow(
+        plan_region(make_region(), **options).addressing, RegionAddressing
     )
+    assert not addressing.wide_iterators
+    assert all(decision.mode == "source" for decision in addressing.decisions)
     assert all(
         decision.reason == "source indexing requested"
-        for decision in result.addressing.decisions
+        for decision in addressing.decisions
     )
-    assert plan_region(
-        make_region(), opt_level=0, indexing="auto"
-    ).addressing.wide_iterators == (ITERATOR,)
+    auto = plan_region(make_region(), opt_level=0, indexing="auto")
+    assert narrow(auto.addressing, RegionAddressing).wide_iterators == (
+        ITERATOR,
+    )
 
 
 def test_nested_subscripts_are_decided_separately_from_integer_loads():
@@ -423,14 +426,14 @@ def test_nested_subscripts_are_decided_separately_from_integer_loads():
         (Assignment(ArrayAccess(A, (outer,)), make_integer(1), LOCATION),)
     )
     result = plan_region(make_region(body=body))
+    addressing = narrow(result.addressing, RegionAddressing)
     decisions = {
-        decision.expression: decision
-        for decision in result.addressing.decisions
+        decision.expression: decision for decision in addressing.decisions
     }
     assert decisions[outer].mode == "source"
     assert decisions[outer].interval == FULL_INTEGER_RANGE
     assert decisions[POINT].mode == "wide"
-    assert result.addressing.wide_iterators == (ITERATOR,)
+    assert addressing.wide_iterators == (ITERATOR,)
 
 
 def test_bounds_and_sequential_headers_are_excluded_even_for_equal_subscripts():
@@ -453,9 +456,10 @@ def test_bounds_and_sequential_headers_are_excluded_even_for_equal_subscripts():
         upper=make_integer(4),
     )
     result = plan_region(item)
-    assert len(result.addressing.decisions) == 1
-    assert result.addressing.decisions[0].expression == POINT
-    assert result.addressing.decisions[0].occurrences == 1
+    addressing = narrow(result.addressing, RegionAddressing)
+    assert len(addressing.decisions) == 1
+    assert addressing.decisions[0].expression == POINT
+    assert addressing.decisions[0].occurrences == 1
     assert item.body is result.body
 
 
@@ -486,9 +490,10 @@ def test_body_predicates_count_accesses_without_refining_branch_ranges_or_assign
             ),
         )
     )
+    result = plan_region(make_region(body=body))
     decisions = {
         decision.expression: decision
-        for decision in plan_region(make_region(body=body)).addressing.decisions
+        for decision in narrow(result.addressing, RegionAddressing).decisions
     }
     assert decisions[POINT].mode == "wide"
     assert decisions[plus].mode == "source"
@@ -513,7 +518,8 @@ def test_host_steps_remain_unchanged_while_branch_regions_are_planned():
     step = narrow(result.steps[0], ConditionalRegion)
     assert step.then_plan.steps[0] is host
     assert all(
-        item.addressing.wide_iterators == (ITERATOR,) for item in result.regions
+        narrow(item.addressing, RegionAddressing).wide_iterators == (ITERATOR,)
+        for item in result.regions
     )
 
 
@@ -533,7 +539,6 @@ def test_empty_outer_domain_does_not_evaluate_or_rewrite_inner_header_accesses()
     item = replace(outer, loops=(*outer.loops, inner))
     result = plan_region(item)
     assert result.loops is item.loops
-    assert (
-        dict(result.addressing.iterator_ranges)[ITERATOR] == FULL_INTEGER_RANGE
-    )
-    assert result.addressing.decisions[0].expression == POINT
+    addressing = narrow(result.addressing, RegionAddressing)
+    assert dict(addressing.iterator_ranges)[ITERATOR] == FULL_INTEGER_RANGE
+    assert addressing.decisions[0].expression == POINT

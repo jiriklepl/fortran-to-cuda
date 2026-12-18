@@ -18,6 +18,7 @@ from compiler.driver.options import CompilerOptions
 from compiler.emission.common.resources import read_scoped_runtime
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
+from compiler.tests.ir_support import narrow
 
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
 # can: the region runs `j` in parallel and `i` as a sequential loop inside it.
@@ -210,7 +211,7 @@ def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
         runtime=False,
     )
     (directory / "driver.f90").write_text(
-        DRIVER.format(module=report["scoped"]["fortran_module"])
+        DRIVER.format(module=narrow(report["scoped"], dict)["fortran_module"])
     )
 
     _compile_cuda(nvcc, "shared_entry.cu", "entry.o", directory, runtime)

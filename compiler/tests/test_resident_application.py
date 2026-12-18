@@ -274,7 +274,7 @@ def test_the_prepared_fortran_compiles_against_the_runtime_modules(
     box, tmp_path
 ):
     _directory, prepared = box
-    fortran = find_fortran_compiler()
+    fortran = require_fortran()
     units = [
         RUNTIME / "scoped_memory.f90",
         RUNTIME / "resident_domain.f90",

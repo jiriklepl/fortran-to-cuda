@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
     "polybench_describe", ROOT / "benchmarks/polybench/describe.py"
 )
+assert _SPEC is not None
+assert _SPEC.loader is not None
 describe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(describe)
 

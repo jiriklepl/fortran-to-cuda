@@ -22,6 +22,7 @@ from compiler.resident.application import (
     Edit,
     GpuBuild,
     NativeBuild,
+    PreparedApplication,
     _list_sources,
     _write_mains,
     apply_edit,
@@ -792,21 +793,33 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
             """)
     )
     program = str(tmp_path / "main.f90")
-    mains = _write_mains(
-        load(tmp_path / "app.toml"),
-        {
-            "program": program,
-            "sources": [
-                {
-                    "original": program,
-                    "resident": program,
-                    "changed": False,
-                    "sha256": "",
-                }
-            ],
+    # Writing the mains reads only the program and its source.
+    prepared: PreparedApplication = {
+        "version": 1,
+        "application": "",
+        "variant": "",
+        "inputs": {},
+        "sources": [
+            {
+                "original": program,
+                "resident": program,
+                "changed": False,
+                "sha256": "",
+            }
+        ],
+        "program": program,
+        "entry_directories": [],
+        "packages": "",
+        "yields": {
+            "compiled": {},
+            "host": {},
+            "sequential": {},
+            "accesses": {},
+            "leaves": [],
+            "publishes": [],
         },
-        tmp_path,
-    )
+    }
+    mains = _write_mains(load(tmp_path / "app.toml"), prepared, tmp_path)
 
     # The native executable keeps the comment; the resident one starts its stay
     # on the device there.

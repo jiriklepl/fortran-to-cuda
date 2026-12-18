@@ -57,7 +57,7 @@ end subroutine
     assert records["advance"].lowerable
     assert not any(item.annotated for item in records.values())
     assert not records["log_state"].lowerable
-    assert "Print_Stmt" in records["log_state"].reason
+    assert "Print_Stmt" in narrow(records["log_state"].reason, str)
 
 
 def test_discovery_reports_module_subroutines_as_entry_candidates(tmp_path):

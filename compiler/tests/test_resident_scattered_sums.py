@@ -620,7 +620,7 @@ implicit none
     text, records = lower_scattered_sums(
         with_face, ["forcing::sources"], unordered=["*"], sources=[WALLS]
     )
-    assert records[0]["split"] == 2
+    assert records[0].get("split") == 2
 
     # The assignments of the scalars, which every nest repeats, may call a
     # function that only computes its result too.
@@ -629,7 +629,7 @@ implicit none
     assert (
         lower_scattered_sums(
             first, ["forcing::sources"], unordered=["*"], sources=[WALLS]
-        )[1][0]["split"]
+        )[1][0].get("split")
         == 2
     )
 
@@ -680,7 +680,8 @@ def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest
     assert lower_scattered_sums(SOURCES, ["forcing::sources"]) == (SOURCES, [])
     licensed = SOURCES.replace("do i = 1", "!$fort reduction(+: q)\ndo i = 1")
     assert (
-        lower_scattered_sums(licensed, ["forcing::sources"])[1][0]["split"] == 2
+        lower_scattered_sums(licensed, ["forcing::sources"])[1][0].get("split")
+        == 2
     )
 
 

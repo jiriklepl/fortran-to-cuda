@@ -314,6 +314,7 @@ def test_loop_setting_result_cannot_become_entry(
     # So the loop must be rejected, or `f`'s caller would get a wrong value.
     analysis = analyze_loop_setting_result(tmp_path, suffix)
     function = analysis.numerical_helpers["example::f"]
+    assert function.execution is not None
     loop = require_part(function.execution, "Block_Nonlabel_Do_Construct")
 
     with pytest.raises(
@@ -352,6 +353,7 @@ def test_embedded_helper_assigns_to_own_result(
     )
     analysis = SourceEffects([path])
     routine = analysis.routines["example::fill"]
+    assert routine.execution is not None
     loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
     source = extract_region(analysis, routine, (loop,)).source
 
@@ -403,6 +405,7 @@ def test_sum_into_result_is_rewritten_as_without_bind(
     )
 
     # Loop was rewritten: otherwise the record would hold a reason.
+    assert "variables" in expected_record
     assert expected_record["variables"] == ["f"]
 
     text, (record,) = lower_reductions(
@@ -442,6 +445,7 @@ def test_pruned_copy_assigns_to_own_result(
         end module
         """)
     text, (record,) = prepare_helpers(source, ["example::fill"])
+    assert "version" in record
     assert record["version"] == "f_fort_1"
 
     result_name = suffix.get_result_name_in("f_fort_1")

@@ -204,6 +204,7 @@ end subroutine entry""",
         return
     with pytest.raises(CompilationError, match="RAW|WAR") as failure:
         build_execution_plan(function)
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
     assert "helper" in str(failure.value)
     assert "inlined through entry at" in str(failure.value)
@@ -510,6 +511,7 @@ end subroutine
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
 
 
@@ -553,6 +555,7 @@ def test_recursive_inline_cycle(tmp_path: Path) -> None:
         CompilationError, match="recursive kernel call"
     ) as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
 
 
@@ -596,6 +599,7 @@ def test_unsupported_called_declaration_has_inlined_through_chain(
     )
     with pytest.raises(CompilationError, match="writable scalar") as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
     assert "entry at" in str(failure.value)
 
@@ -777,6 +781,7 @@ def test_invalid_loop_strides_have_source_locations(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.file_line.path == str(path)
     assert failure.value.location.file_line.line > 1
 
@@ -934,6 +939,7 @@ def test_size_without_dimension_requires_an_array(tmp_path: Path) -> None:
         CompilationError, match="SIZE requires an array"
     ) as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.file_line.line > 1
 
 
@@ -993,6 +999,7 @@ def test_helper_without_intent_cannot_write_through_readonly_actual(
     ) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
 
 
@@ -1020,6 +1027,7 @@ def test_assignment_to_a_function_reference_is_rejected(
         lower_file(path, "entry")
 
     lines = [line.strip() for line in path.read_text().splitlines()]
+    assert failure.value.location is not None
     assert failure.value.location.file_line.line == lines.index(statement) + 1
 
 
@@ -1120,6 +1128,7 @@ def test_single_line_action_errors_retain_enclosing_source_line(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.file_line.path == str(path)
     assert (
         failure.value.location.file_line.line
@@ -1161,6 +1170,7 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
         entry_if = narrow(function.body.statements[0], If)
         helper_if = narrow(entry_if.then_body.statements[0], If)
         location = helper_if.then_body.statements[0].location
+    assert location is not None
     source = path.read_text().splitlines()
     assert location.file_line.path == str(path)
     assert location.file_line.line == source.index(statement) + 1

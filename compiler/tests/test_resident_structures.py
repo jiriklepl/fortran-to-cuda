@@ -323,7 +323,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
         plain["input_path"],
         plain["entry"],
         tmp_path / "checked",
-        injective=["a"],
+        injective=("a",),
     )
     assert all(
         region["gpu_available"]
@@ -333,23 +333,23 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     # It covers a tuple that the array is only read through where the caller
     # checks the reads too: none names an element another iteration writes.
     shifted = by_procedure["shifted"]
-    for name, arguments in (
-        ("shifted-unchecked", {}),
-        ("shifted-writes", {"injective": ["a"]}),
+    for name, injective in (
+        ("shifted-unchecked", ()),
+        ("shifted-writes", ("a",)),
     ):
         with pytest.raises(CompilationError, match="Cannot parallelize"):
             compile_resident_entry(
                 shifted["input_path"],
                 shifted["entry"],
                 tmp_path / name,
-                **arguments,
+                injective=injective,
             )
     report = compile_resident_entry(
         shifted["input_path"],
         shifted["entry"],
         tmp_path / "shifted",
-        injective=["a"],
-        checked_reads=["a"],
+        injective=("a",),
+        checked_reads=("a",),
     )
     assert all(
         region["gpu_available"]
@@ -360,7 +360,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     # they become one region.
     pair = by_procedure["pair"]
     report = compile_resident_entry(
-        pair["input_path"], pair["entry"], tmp_path / "pair", injective=["a"]
+        pair["input_path"], pair["entry"], tmp_path / "pair", injective=("a",)
     )
     assert len(report["scoped"]["region_execution"]) == 1
 
@@ -371,7 +371,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
             mixed["input_path"],
             mixed["entry"],
             tmp_path / "mixed",
-            injective=["a"],
+            injective=("a",),
         )
 
     # Compiling a whole export passes the assumption exactly where a requirement
@@ -924,7 +924,7 @@ def run_masked(
 
     def set_limit():
         if limit is not None:
-            resource.setrlimit(resource.RLIMIT_AS, (limit * 1024,) * 2)
+            resource.setrlimit(resource.RLIMIT_AS, (limit * 1024, limit * 1024))
 
     result = subprocess.run(
         [str(program), *arguments],

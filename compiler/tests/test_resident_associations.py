@@ -76,7 +76,9 @@ def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
 """)
     assert "          points(j)%x(m) = points(j)%x(m) + 1\n" in text
     assert "associate" not in text.split("integer :: j, m\n", 1)[1]
-    assert [(record["line"], record["names"]) for record in records] == [
+    assert [
+        (record.get("line"), record.get("names")) for record in records
+    ] == [
         (15, ["p"]),
         (16, ["c"]),
     ]
@@ -228,7 +230,7 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
 """
         + TAIL
     )
-    assert [record["names"] for record in records] == [["k"], ["m"]]
+    assert [record.get("names") for record in records] == [["k"], ["m"]]
 
 
 # In each, a scope inside the construct gives anew the associate name, or a
@@ -382,7 +384,7 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
 def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [reason]
+    assert [record.get("reason") for record in records] == [reason]
 
 
 COUNTERS = """module counters
@@ -417,7 +419,7 @@ def test_a_construct_whose_names_an_inner_use_statement_may_hide_stays(
         HEAD + body + TAIL, ["lists::step"], [COUNTERS]
     )
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [reason]
+    assert [record.get("reason") for record in records] == [reason]
 
 
 # In each, a statement of a construct's body shares a line with the construct's
@@ -599,7 +601,7 @@ def test_a_construct_whose_specifier_or_allocation_changes_a_subscript_stays(
         HEAD.replace("    integer :: j, m\n", "") + body + TAIL,
         ["lists::step"],
     )
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the construct changes m, which a selector's subscripts read"
     ]
 
@@ -633,7 +635,7 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
 """
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         f"the construct changes {changed}, which a selector's subscripts read"
     ]
 
@@ -682,7 +684,7 @@ def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript
     end function
 """)
     assert "        flux(j) = take(j) + a(j)\n" in text
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
@@ -705,7 +707,7 @@ def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
 """
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the construct changes m, which a selector's subscripts read",
         "the selector of take may call a function: take(m)",
     ]
@@ -732,7 +734,7 @@ def test_a_construct_stays_where_an_inner_selector_changes_the_name_it_hides():
 """
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the construct changes m, which a selector's subscripts read",
         "the selector of m may call a function: bump(m)",
     ]
@@ -834,7 +836,7 @@ def test_a_construct_whose_subscript_something_else_may_change_stays(
         SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
     )
     assert text == SHARED_HEAD + body + SHARED_TAIL
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         f"a call or another name may change {reached}, which a selector's subscripts read"
     ]
 
@@ -856,7 +858,7 @@ def test_an_element_that_no_call_may_move_is_written_out(subscript):
         SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
     )
     assert f"        b(i) = v({subscript})\n" in text
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 def test_a_subscript_that_a_dimension_statement_shapes_is_the_routine_s_own():
@@ -880,7 +882,7 @@ end module
 """
     written, records = expand_associations(text, ["m::step"])
     assert "        a(idx(i)) = a(idx(i)) + 10\n" in written
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
@@ -895,7 +897,7 @@ def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
         SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
     )
     assert "        b(i) = v(k) + 1\n" in text
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 POINTERS = """module pointers
@@ -956,7 +958,7 @@ def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
     )
     written, records = expand_associations(text, ["m::step"], [POINTERS])
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p goes through a pointer, which a call may point elsewhere"
     ]
 
@@ -994,7 +996,7 @@ end module
 """
     written, records = expand_associations(text, ["m::step"], [POINTERS])
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p goes through a pointer, which the construct may point elsewhere"
     ]
 
@@ -1020,7 +1022,7 @@ def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
     )
     written, records = expand_associations(text, ["m::step"], [POINTERS])
     assert f"        {written_out}\n" in written
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 def test_the_parent_component_of_an_object_is_no_pointer():
@@ -1056,7 +1058,7 @@ end module
         text, ["m::step"], [POINTERS, extended]
     )
     assert "        a(i) = size(e%holder%q)\n" in written
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 ASSIGNED = """module assigned
@@ -1097,7 +1099,7 @@ def test_a_construct_whose_assignment_may_call_a_routine_stays():
         text, ["m::step"], [SHARED, ASSIGNED]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "a call or another name may change k, which a selector's subscripts read"
     ]
 
@@ -1339,7 +1341,7 @@ def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
 def test_an_element_of_an_array_that_a_statement_shapes_is_written_out(body):
     text, records = write_out_associations(body)
     assert "        w(j) = 0\n" in text
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 def test_an_element_of_a_target_array_of_another_source_is_written_out():
@@ -1550,7 +1552,7 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
         text, ["m::step"], [ARRAY_V, FUNCTION_V, PRIVATE_V]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"
     ]
 
@@ -1579,7 +1581,7 @@ end module
         text, ["m::step"], [ARRAY_V, FUNCTION_V]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"
     ]
 
@@ -1627,7 +1629,7 @@ end module
         text, ["m::step"], [ARRAY_V, INCLUDING, INCLUDING_ROUTINES]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"
     ]
 
@@ -1653,7 +1655,7 @@ end module
 """
     written, records = expand_associations(text, ["m::step"], [ARRAY_V])
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"
     ]
 
@@ -1668,7 +1670,7 @@ def test_a_construct_whose_body_includes_a_file_stays():
 """
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the construct includes a file"
     ]
 
@@ -1721,7 +1723,7 @@ def test_a_selector_stays_where_a_module_outside_the_sources_may_hide_its_names(
         text, ["m::step"], [ARRAY_V, HOLDERS]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         f"the selector of p may call a function: {reason}"
     ]
 
@@ -1737,7 +1739,7 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
         text, ["m::step"], [ARRAY_V, HOLDERS]
     )
     assert "        a(i) = v(i) + v(i)\n" in written
-    assert [record["names"] for record in records] == [["p"]]
+    assert [record.get("names") for record in records] == [["p"]]
 
 
 # A USE statement that says INTRINSIC means no module of the sources: ``v`` is
@@ -1782,7 +1784,7 @@ end module
         text, ["m::step"], [ARRAY_V, FUNCTION_V, environment]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"
     ]
 
@@ -1851,7 +1853,7 @@ end module
         text, ["m::step"], [HOLDERS, BOUND_X]
     )
     assert written == text
-    assert [record["reason"] for record in records] == [
+    assert [record.get("reason") for record in records] == [
         f"the selector of p may call a function: {selector}"
     ]
 
