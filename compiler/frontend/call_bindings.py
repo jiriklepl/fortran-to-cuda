@@ -37,11 +37,11 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     get_header_binding,
-    get_header_prefix,
     get_intrinsic_type_spec,
     get_keyword,
     kind_of,
     list_children,
+    list_prefix_specs,
     require_part,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -209,10 +209,9 @@ def _find_external_interface_reason(routine: Routine) -> str | None:
     """
     statement = require_part(routine.scope.node, "Subroutine_Stmt")
     reason: str | None = None
-    if get_header_binding(statement) is not None or any(
-        str(item).lower() == "elemental"
-        for item in list_children(get_header_prefix(statement))
-    ):
+    if get_header_binding(
+        statement
+    ) is not None or "elemental" in list_prefix_specs(statement):
         reason = (
             "external calling convention requires a proven explicit interface"
         )

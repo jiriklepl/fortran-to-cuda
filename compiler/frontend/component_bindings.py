@@ -31,9 +31,9 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_part,
+    get_extended_type,
     get_intrinsic_type_spec,
     kind_of,
-    list_attributes,
     list_children,
     list_declared_names,
     list_type_parameters,
@@ -165,20 +165,11 @@ def register_types(scope: Scope, spec: Base | None) -> None:
             continue
 
         (name,) = list_declared_names(header)
-        flags = tuple(item.lower() for item in list_attributes(header))
 
         reason = (
             "parameterized derived types require a complete field-layout proof"
             if list_type_parameters(header)
             else None
-        )
-        extended = next(
-            (
-                re.fullmatch(r"extends\s*\(\s*(\w+)\s*\)", flag)
-                for flag in flags
-                if flag.startswith("extends")
-            ),
-            None,
         )
 
         members: dict[str, Component]
@@ -212,7 +203,7 @@ def register_types(scope: Scope, spec: Base | None) -> None:
             members,
             private,
             reason,
-            extended.group(1) if extended else None,
+            get_extended_type(header),
         )
     scope.component_types = schemas
 

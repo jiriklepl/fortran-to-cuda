@@ -20,9 +20,9 @@ from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
-    get_header_prefix,
     kind_of,
     list_children,
+    list_prefix_specs,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
@@ -454,7 +454,4 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         for item in list_children(routine.scope.node)
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
-    return not any(
-        str(item).lower() in {"pure", "elemental"}
-        for item in list_children(get_header_prefix(heading))
-    )
+    return not list_prefix_specs(heading) & {"pure", "elemental"}
