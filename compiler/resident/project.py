@@ -43,7 +43,6 @@ from compiler.resident.named_constants import (
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
-    collect_integer_variables,
     collect_unit_names,
 )
 from compiler.resident.reductions import (
@@ -1163,7 +1162,6 @@ def rewrite_sources(
     """
     selected = selection.selected
     constants = collect_integer_constants(sources.texts.values())
-    integers = collect_integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
     # calls brought in.
@@ -1174,7 +1172,7 @@ def rewrite_sources(
             selected.patterns,
             selection.inline,
             constants,
-            integers,
+            sources.list_others(original),
         )
         sources.update(original, text)
         inlined += records
