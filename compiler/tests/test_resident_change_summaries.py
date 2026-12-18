@@ -3,10 +3,35 @@ Each **Routine** of the sources gets a summary of what it may change,
 following its calls.
 """
 
+import os
+import tomllib
+from pathlib import Path
 from textwrap import dedent
+
+import pytest
 
 from compiler.resident.change_summaries import summarize_changes
 from compiler.resident.names import Variable
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# A directory of ELMM's configured sources at the pin of
+# benchmarks/elmm/master.toml, as a preparation writes them under
+# ``resident/configured``.
+# Reading them all takes minutes, so the test that does runs only where this
+# names them.
+ELMM_CONFIGURED = os.environ.get("ELMM_CONFIGURED")
+
+# What the reasons of a summary say of a call that resolves to no routine of
+# the sources by its name (#156 resolves these).
+UNRESOLVED_CALLS = (
+    "calls the generic interface ",
+    ", which no source defines",
+    ", whose meaning the sources do not show",
+    "calls through a binding of a type or a pointer: ",
+    "runs a defined operation: ",
+    "may run a defined assignment, a defined operator or a FINAL binding",
+)
 
 SETTINGS = dedent("""\
     module settings
@@ -328,3 +353,40 @@ def test_callees_are_listed():
     summaries = summarize_changes([MUTUAL])
 
     assert summaries.list_callees("ping::even") == {"ping::odd"}
+
+
+@pytest.mark.skipif(
+    ELMM_CONFIGURED is None, reason="ELMM_CONFIGURED names no sources"
+)
+def test_elmm_assumed_routines_are_unknown_only_by_unresolved_calls():
+    description = tomllib.loads(
+        (ROOT / "benchmarks/elmm/master.toml").read_text()
+    )
+    summaries = summarize_changes(
+        path.read_text()
+        for path in sorted(Path(ELMM_CONFIGURED or "").glob("*.f90"))
+    )
+
+    assumed = [
+        key
+        for assumption in description["assume"]
+        for name in assumption["procedures"]
+        for key in summaries
+        if key.endswith("::" + name.lower())
+    ]
+    assert len(assumed) == 6
+
+    reached: set[str] = set()
+    calling = list(assumed)
+    while calling:
+        key = calling.pop()
+        if key not in reached:
+            reached.add(key)
+            calling += summaries.list_callees(key)
+    assert reached <= summaries.keys()
+
+    reasons = {reason for key in assumed for reason in summaries[key].reasons}
+    assert all(
+        any(phrase in reason for phrase in UNRESOLVED_CALLS)
+        for reason in reasons
+    ), reasons

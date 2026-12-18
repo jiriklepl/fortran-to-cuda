@@ -282,6 +282,9 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def __init__(self, texts: Iterable[str]):
         texts = list(texts)
+
+        # What the modules of the sources declare: what ``Names`` of their
+        # routines read.
         self.modules = Modules(Resolver.read(texts))
         procedures = [
             procedure
@@ -337,6 +340,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
         The variables are all that it may change, those of the routine's own
         among them; its calls are followed already.
+        A statement that holds another, as ``if (k > 0) call set()`` does,
+        counts only its own parts: ask about each statement of a body.
         """
         changes = _read_statement(statement, procedure, names, self._dummies)
         return _apply_calls(changes, self._summaries)
@@ -420,7 +425,7 @@ def _collect_direct(
     if names.modules.may_redefine(procedure):
         direct.reasons.add(
             f"{procedure.qualified} may run a defined assignment, a defined"
-            " operator or a FINAL procedure"
+            " operator or a FINAL binding"
         )
 
     execution = find_part(procedure.node, "Execution_Part")
@@ -570,7 +575,7 @@ def resolve_call(
     if kind_of(designator) not in {"Name", "Type_Name", "Intrinsic_Name"}:
         return Callees(
             (),
-            "calls a procedure bound to a type or through a pointer: "
+            "calls through a binding of a type or a pointer: "
             + collapse_blanks(call),
         )
 
