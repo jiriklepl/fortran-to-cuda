@@ -109,7 +109,7 @@ from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
 
 # A name in the bounds of an array or in the selector of a type spec: a
-# variable, an inquiry or a named constant.
+# variable, an inquiry, a named constant or a derived type.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
@@ -929,8 +929,9 @@ def _check_names_keep_meaning(
     callee: _Callee, call: Base, caller: Procedure, resolver: Resolver
 ) -> None:
     """
-    Check that each name that the callee takes from where it stands means the
-    same where the call stands (see ``_Callee.free``).
+    Refuse a call where a name that the callee takes from where it stands
+    (see ``_Callee.free``) means something else where the call stands, or
+    something that the sources do not show.
 
     The scopes around the call that the callee does not stand in, BLOCK
     constructs, the caller and a host routine of it, may name the name:
@@ -953,7 +954,6 @@ def _check_names_keep_meaning(
 
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
-    Raises ``Unchanged`` where a name means something else at the call.
     """
     blocks = [
         node
@@ -967,6 +967,7 @@ def _check_names_keep_meaning(
         for node in (*blocks, *caller.chain)
         if all(node is not host for host in callee.scope.hosts)
     ]
+
     for name in sorted(callee.free):
         found = resolver.find_meaning(around, name)
         if found is None:

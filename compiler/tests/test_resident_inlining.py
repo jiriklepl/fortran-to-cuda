@@ -528,7 +528,7 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
         ),
     ],
 )
-def test_helper_name_that_caller_gives_another_meaning_keeps_call(
+def test_helper_name_caller_gives_another_meaning_keeps_call(
     tmp_path, source, main, reason, values
 ):
     text, records = inline_calls(
@@ -545,7 +545,7 @@ def test_helper_name_that_caller_gives_another_meaning_keeps_call(
 
 
 def write_named_by_caller(
-    dummy="j", host_local="h", block_local="b", written="other"
+    dummy="j", host_local="h", block_local="b", internal_routine="other"
 ):
     """
     Write a module whose routine `caller` calls `callee`, which reads the
@@ -579,7 +579,7 @@ def write_named_by_caller(
           call callee(y)
         end block
         contains
-        subroutine {written}()
+        subroutine {internal_routine}()
         end subroutine
         end subroutine
         end subroutine
@@ -591,12 +591,12 @@ def write_named_by_caller(
     ("names", "reason"),
     [
         ({"dummy": "n"}, "the caller names n itself"),
-        ({"written": "n"}, "the caller names n itself"),
+        ({"internal_routine": "n"}, "the caller names n itself"),
         ({"host_local": "n"}, "the caller's host names n itself"),
         ({"block_local": "n"}, "a BLOCK construct around the call names n"),
     ],
 )
-def test_helper_name_that_caller_scopes_name_keeps_call(names, reason):
+def test_helper_name_caller_scopes_name_keeps_call(names, reason):
     _text, records = inline_calls(
         write_named_by_caller(), ["m::host::caller"], ["m::callee"]
     )
@@ -615,6 +615,7 @@ def test_helper_name_that_caller_scopes_name_keeps_call(names, reason):
         # A module that no source holds may bring any name, but a type spec
         # without a selector takes none from the callee's scopes.
         ("use omp_lib", "real"),
+        # KIND= and LEN= in a selector are keywords, no names.
         ("integer :: kind, len", "real(kind=rk)"),
     ],
 )
@@ -671,7 +672,7 @@ end module
 
 
 @pytest.mark.parametrize("use", ["use consts, only: flag", "use consts"])
-def test_helper_name_that_caller_brings_from_same_module_is_inlined(use):
+def test_helper_name_caller_brings_from_same_module_is_inlined(use):
     source = SHARED_USE.replace("use consts, only: flag", use)
     constants = collect_integer_constants([CONSTS_MODULE, source])
     text, records = inline_calls(
