@@ -750,7 +750,7 @@ def _read_target_name(target_node: Base) -> str:
 
 
 @dataclass(frozen=True)
-class ProcedureCandidate:
+class EntryCandidate:
     """A module procedure and its frontend result, before dependence checks."""
 
     # The names of the module and of the procedure, as the source writes them.
@@ -4831,7 +4831,7 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
 
 
-def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
+def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
     """
     Inspect every module subroutine, reporting frontend rejections separately.
 
@@ -4844,7 +4844,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
     tree = _parse_file(path)
     index = _Lowerer(path)
     index.discover(tree)
-    candidates: list[ProcedureCandidate] = []
+    candidates: list[EntryCandidate] = []
     for key, (module, node) in index.routine_nodes.items():
         if (
             index.parents[key] is not None
@@ -4864,7 +4864,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
             reason = str(error)
 
         candidates.append(
-            ProcedureCandidate(
+            EntryCandidate(
                 module,
                 str(statement.items[1]),
                 index.read_location(statement),
