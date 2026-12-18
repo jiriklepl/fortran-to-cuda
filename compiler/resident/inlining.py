@@ -66,6 +66,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
+    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -162,7 +163,7 @@ class _Callee:
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
-    # module's, or its host's.
+    # module's, its host's, or the intrinsic procedures'.
     free: set[str]
 
     execution: Base | None
@@ -299,8 +300,15 @@ class _Callee:
                 for name in _list_selector_names(type_spec)
             ),
         }
+        # The parser tells an intrinsic function by its name alone, which a
+        # scope of the caller may give another meaning.
+        intrinsics = {
+            read_reference_name(item)
+            for item in walk(self.execution)
+            if kind_of(item) == "Intrinsic_Function_Reference"
+        }
         self.free = (
-            {*list_names_in(self.execution), *declaration_names}
+            {*list_names_in(self.execution), *intrinsics, *declaration_names}
             - set(self.dummies)
             - set(self.locals)
         )

@@ -368,6 +368,28 @@ end program
 """
 
 
+# `size` in `run` is the function of `unrelated`, not the intrinsic one.
+FUNCTION_USE = """module unrelated
+contains
+  integer function size(x)
+    integer, intent(in) :: x(:)
+    size = 100
+  end function
+end module
+module config
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = size(v)
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: size
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
 # The declaration of `t` stands in `run` for the local that `t` becomes.
 KIND_USE = """module unrelated
   integer, parameter :: rk = 4
@@ -436,6 +458,12 @@ def run_before_and_after(tmp_path, source, main, inlined_text):
             BOUND_USE_MAIN,
             "the caller brings lo from unrelated",
             ["5.0", "0.0", "5.0", "0.0"],
+        ),
+        (
+            FUNCTION_USE,
+            CALLER_USE_MAIN,
+            "the caller brings size from unrelated",
+            ["1"],
         ),
         (
             KIND_USE,
