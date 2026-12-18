@@ -3,6 +3,7 @@ Calls to a small procedure are replaced by its statements, so that its nests
 join the caller's.
 """
 
+import subprocess
 from textwrap import dedent
 
 import pytest
@@ -10,7 +11,10 @@ import pytest
 from compiler.resident.inlining import inline_calls
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    require_fortran,
+)
 
 SOURCE = """module halos
   implicit none
@@ -262,6 +266,132 @@ def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_ca
     text, records = inline_calls(shadowed, ["m::caller"], ["m::callee"])
     assert records[0]["reason"] == "the caller declares n itself"
     assert "call callee(y, 1)" in text
+
+
+CALLER_USE = """module unrelated
+  integer, parameter :: flag = 1
+end module
+module config
+  integer, parameter :: flag = 2
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == flag) then
+      v(1) = flag
+    else
+      v(1) = 20
+    end if
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: flag
+    integer, intent(inout) :: v(:)
+    call step(2, v)
+  end subroutine
+end module
+"""
+
+CALLER_USE_MAIN = """program main
+  use config, only: run
+  integer :: v(1)
+  v = 0
+  call run(v)
+  print '(i0)', v(1)
+end program
+"""
+
+
+# Inlined into `run`, `error_unit` would be the intrinsic module's.
+INTRINSIC_USE = """module config
+  integer, parameter :: error_unit = 99
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == error_unit) then
+      v(1) = 1
+    else
+      v(1) = 2
+    end if
+  end subroutine
+  subroutine run(m, v)
+    use iso_fortran_env
+    integer, intent(in) :: m
+    integer, intent(inout) :: v(:)
+    call step(m, v)
+  end subroutine
+end module
+"""
+
+INTRINSIC_USE_MAIN = """program main
+  use config, only: run
+  integer :: v(1), u(1)
+  v = 0
+  u = 0
+  call run(0, v)
+  call run(99, u)
+  print '(i0, 1x, i0)', v(1), u(1)
+end program
+"""
+
+
+def run_before_and_after(tmp_path, source, main, inlined_text):
+    """
+    Build `source` and `inlined_text`, each with the program `main`, by GNU
+    Fortran, and return what each prints.
+    """
+    fortran = require_fortran()
+    printed = []
+    for name, text in (("before", source), ("after", inlined_text)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(text + main)
+        subprocess.run(
+            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+        )
+        printed.append(
+            subprocess.run(
+                ["./run"],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+        )
+    return printed
+
+
+@pytest.mark.parametrize(
+    ("source", "main", "reason", "values"),
+    [
+        (
+            CALLER_USE,
+            CALLER_USE_MAIN,
+            "the caller brings flag from unrelated",
+            ["2"],
+        ),
+        (
+            INTRINSIC_USE,
+            INTRINSIC_USE_MAIN,
+            "the sources do not show what error_unit means in the caller",
+            ["2", "1"],
+        ),
+    ],
+)
+def test_helper_name_that_caller_gives_another_meaning_keeps_call(
+    tmp_path, source, main, reason, values
+):
+    text, records = inline_calls(
+        source,
+        ["config::run"],
+        ["config::step"],
+        collect_integer_constants([source]),
+    )
+    assert records[0].get("reason") == reason
+    assert run_before_and_after(tmp_path, source, main, text) == [
+        values,
+        values,
+    ]
 
 
 def test_a_call_that_an_if_statement_guards_stays_a_call():

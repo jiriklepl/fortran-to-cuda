@@ -58,6 +58,7 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -101,7 +102,7 @@ from compiler.resident.procedures import (
 from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
-from .names import Unchanged, list_subscripts
+from .names import Modules, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
 
 _NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
@@ -892,12 +893,63 @@ def _keeps_nest_on_host(
     return False
 
 
+def _find_capture(
+    callee: _Callee, caller: Procedure, resolver: Resolver
+) -> str | None:
+    """
+    Find why a name that the callee's statements take from where the callee
+    stands would mean something else in the caller.
+
+    The scopes of the caller that the callee does not stand in, the caller and
+    a host routine of it, may name the name: declare it, have it in their
+    **Header**, write a routine of it, or bring it by a USE statement (see
+    ``resolver.Resolver.find_meaning``).
+    Only a USE statement that brings the entity that the callee means leaves
+    the name as it is.
+    In::
+
+        module config
+          integer, parameter :: flag = 2
+        contains
+          subroutine step(v)
+            ...
+            v(1) = flag
+          end subroutine
+          subroutine run(v)
+            use unrelated, only: flag
+            ...
+
+    ``flag`` in ``run`` is the constant of ``unrelated``, not that of
+    ``config`` that ``step`` means.
+    Returns None where each such name means in the caller what it means in the
+    callee.
+    """
+    # The callee's hosts are its module, or a host routine and its module.
+    own = [
+        node
+        for node in caller.chain
+        if all(node is not host for host in callee.scope.hosts)
+    ]
+    for name in sorted(callee.free):
+        found = resolver.find_meaning(own, name)
+        if found is None:
+            continue
+        if found is UNKNOWN:
+            return f"the sources do not show what {name} means in the caller"
+        if found.module is None:
+            return f"the caller declares {name} itself"
+        if found != resolver.find_meaning(callee.scope.chain, name):
+            return f"the caller brings {name} from {found.module}"
+    return None
+
+
 def inline_calls(
     text: str,
     callers: Iterable[str],
     callees: Iterable[str],
     constants: IntegerConstants = NO_CONSTANTS,
     integers: Mapping[str, str] = _NO_INTEGERS,
+    others: Sequence[str] = (),
 ) -> tuple[str, list[InlineRecord]]:
     """
     Replace calls to ``callees`` in the procedures matching ``callers`` by the
@@ -920,6 +972,7 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
+    modules = Modules(text, others)
     procedures = {
         scope.qualified: scope for scope in list_procedures(rewrite.tree)
     }
@@ -984,17 +1037,9 @@ def inline_calls(
 
                 given = _bind_arguments(arguments, callee, declared)
 
-                # A name of the callee's module that the caller declares for
-                # itself would mean the caller's.
-                captured = (
-                    []
-                    if any(host is scope.node for host in callee.scope.hosts)
-                    else sorted(
-                        callee.free & set(read_declarations(scope.node))
-                    )
-                )
-                if captured:
-                    raise Unchanged(f"the caller declares {captured[0]} itself")
+                captured = _find_capture(callee, scope, modules.resolver)
+                if captured is not None:
+                    raise Unchanged(captured)
 
                 taken = _write_statements(
                     callee,
