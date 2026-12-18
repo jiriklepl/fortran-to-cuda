@@ -563,6 +563,11 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             do mode = 1, 2
                     u(mode) = 0
                   end do"""),
+        "forall (mode = 1:2) u(mode) = 0",
+        dedent("""\
+            associate (mode => n)
+                    u(mode) = 0
+                  end associate"""),
     ],
 )
 def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
