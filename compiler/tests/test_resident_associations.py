@@ -1921,7 +1921,7 @@ end module
 # The objects of a namelist group are what a READ statement of the group
 # reads into: ``k`` changes, and the selector designates another element.
 @pytest.mark.parametrize("read", ["read (buf, nml=grp)", "read (buf, grp)"])
-def test_a_construct_whose_namelist_read_changes_a_subscript_stays(
+def test_construct_whose_namelist_read_changes_subscript_stays(
     read, tmp_path: Path
 ):
     module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
@@ -1937,7 +1937,7 @@ def test_a_construct_whose_namelist_read_changes_a_subscript_stays(
     ]
 
 
-def test_a_construct_whose_namelist_read_changes_no_subscript_is_written_out(
+def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
     tmp_path: Path,
 ):
     module = NAMELIST_STEP.format(
@@ -1990,6 +1990,46 @@ end module
     ]
 
 
+# The group of a host holds the host's ``k``, which the internal routine reads.
+def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: k
+    character(len=20) :: buf
+    namelist /grp/ k
+    k = 1
+    buf = '&grp k=3 /'
+    call inner()
+  contains
+    subroutine inner()
+      integer :: i
+      do i = 1, 2
+        associate (p => a(k))
+          read (buf, nml=grp)
+          b(i) = p
+        end associate
+      end do
+    end subroutine
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
+    assert records == [
+        {
+            "procedure": "m::step",
+            "line": 16,
+            "reason": "the construct changes k, which a selector's subscripts read",
+        }
+    ]
+
+
 SETTINGS = """module settings
   implicit none
   integer :: k = 1
@@ -2037,7 +2077,7 @@ end module
         ),
     ],
 )
-def test_a_construct_whose_namelist_read_of_a_module_may_change_a_subscript_stays(
+def test_construct_whose_namelist_read_of_module_may_change_subscript_stays(
     use, declared, subscript, reason
 ):
     text = USING_STEP.format(use=use, declared=declared, subscript=subscript)
@@ -2066,7 +2106,7 @@ end module
 
 # An array as a subscript makes the selector a section: ``p(i)`` written out
 # would be ``a(idx)(i)``, which is no Fortran.
-def test_a_construct_whose_selector_has_a_vector_subscript_stays(
+def test_construct_whose_selector_has_vector_subscript_stays(
     tmp_path: Path,
 ):
     module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
@@ -2087,9 +2127,16 @@ def test_a_construct_whose_selector_has_a_vector_subscript_stays(
     [
         ("idx(1)", "a(idx(1))", "  30  30\n"),
         ("max(idx(2), i) - 1 + 1", "a(MAX(idx(2), i) - 1 + 1)", "  10  20\n"),
+        (
+            "lbound(a, 1) + size(idx)",
+            "a(LBOUND(a, 1) + SIZE(idx))",
+            "  30  30\n",
+        ),
+        ("sum(idx) - 3", "a(SUM(idx) - 3)", "  10  10\n"),
+        ("len_trim('ab')", "a(LEN_TRIM('ab'))", "  20  20\n"),
     ],
 )
-def test_a_construct_whose_selector_has_scalar_subscripts_is_written_out(
+def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
     subscript, written, printed, tmp_path: Path
 ):
     module = SUBSCRIPTED_STEP.format(subscript=subscript, use="p")
@@ -2098,6 +2145,58 @@ def test_a_construct_whose_selector_has_scalar_subscripts_is_written_out(
     assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
     assert build_and_run(module, STEPPING, tmp_path) == printed
     assert build_and_run(text, STEPPING, tmp_path) == printed
+
+
+# The parser takes ``size(idx)`` for the intrinsic function, where the module
+# ``arrays`` makes ``size`` an array.
+def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
+    tmp_path: Path,
+):
+    module = """module arrays
+  implicit none
+  integer :: size(3) = [1, 2, 3]
+end module
+""" + SUBSCRIPTED_STEP.format(subscript="size(idx)", use="p(i)").replace(
+        "module m\n", "module m\n  use arrays\n"
+    )
+    written, records = expand_associations(module, ["m::step"])
+    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
+    assert [record.get("reason") for record in records] == [
+        "the selector of p is no variable with scalar subscripts: a(SIZE(idx))"
+    ]
+
+
+# ``pts%i`` is an array: ``p(i)`` written out would be ``pts%i(i)``, the
+# element of a scalar component.
+def test_construct_whose_selector_goes_through_whole_array_stays(
+    tmp_path: Path,
+):
+    module = """module m
+  implicit none
+  type point
+    integer :: i
+  end type
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    type(point) :: pts(2)
+    integer :: i
+    pts%i = [3, 1]
+    do i = 1, 2
+      associate (p => pts%i)
+        b(i) = a(p(i))
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(module, ["m::step"])
+    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
+    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
+    assert [record.get("reason") for record in records] == [
+        "the selector of p is no variable with scalar subscripts: pts % i"
+    ]
 
 
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
