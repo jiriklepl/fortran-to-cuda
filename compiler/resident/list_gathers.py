@@ -102,8 +102,12 @@ from textwrap import dedent, indent
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import Intrinsic_Type_Spec
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.arguments import (
+    MisplacedArgument,
+    match_actuals_to_dummies,
+)
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
@@ -111,6 +115,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_assignment_target,
     get_construct_name,
+    get_header_binding,
     get_header_prefix,
     get_intrinsic_type_spec,
     get_keyword_argument,
@@ -119,10 +124,13 @@ from compiler.frontend.syntax import (
     get_module_name,
     get_reference_name,
     get_result_name,
+    get_routine_name,
+    has_result_clause,
     is_declared_pure,
     is_inside,
     kind_of,
     list_children,
+    parse_fortran_once,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -155,6 +163,7 @@ from compiler.resident.procedures import (
     find_declarations_end,
     find_do_variable,
     is_derived_array_of_rank_one,
+    list_dummy_names,
     list_names_in,
     list_procedures,
     normalize,
@@ -165,6 +174,10 @@ from compiler.resident.procedures import (
 )
 from compiler.resident.storage import write_allocation_lines
 from compiler.resident.switches import write_switch, write_switch_construct
+from compiler.resident.versions import (
+    find_reason_against_version,
+    rename_in_copy,
+)
 
 
 class GatherRecord(TypedDict):
@@ -250,13 +263,27 @@ class _Copies(NamedTuple):
     # The copy of each field, by the field's name.
     fields: dict[str, _FieldCopy]
 
-    def write_read(self, field: str, reference: _Reference) -> str:
+    def write_read(
+        self, field: str, reference: _Reference, *, shifted: bool = False
+    ) -> str:
         """
         Write the read of a field's copy that stands for a read of the field:
         ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))`` for
         ``points(i)%ip(j)%coef``.
+
+        With ``shifted``, subtract each axis lower-bound dummy so an
+        assumed-shape ``start`` dummy in a helper version is indexed from 1.
         """
-        start = f"{self.start}({reference.element_subscript})"
+        if shifted:
+            parts = find_top_level_parts(reference.element_subscript, ",")
+            subscripts = ", ".join(
+                f"({reference.element_subscript[begin:end].strip()}) "
+                f"- {self.start}_lb{axis} + 1"
+                for axis, (begin, end) in enumerate(parts, 1)
+            )
+        else:
+            subscripts = reference.element_subscript
+        start = f"{self.start}({subscripts})"
         return (
             f"{self.fields[field].copy}({start} + ({reference.list_subscript}))"
         )
@@ -332,6 +359,36 @@ class _Reference(NamedTuple):
     # The text of the subscripts: ``i`` and ``j`` of ``points(i)%ip(j)%coef``.
     element_subscript: str
     list_subscript: str
+
+
+class _HelperPlan(NamedTuple):
+    """
+    A pure **Helper** that needs a **Version** taking gathered copies of the
+    lists its body or callees read.
+    """
+
+    callee: Procedure
+
+    # Direct list reads inside the helper, keyed by normalized reference text.
+    reads: dict[str, _Read]
+
+    # Callee spelling -> callee qualified key for calls to versioned helpers.
+    called_versions: dict[str, str]
+
+    # Direct and transitive (lists, field) copies passed to this helper.
+    needed: dict[_Lists, list[str]]
+
+    # Varying dummy names across every call site in the nest.
+    varying_dummies: frozenset[str]
+
+
+# A top-level keyword argument in a call: ``name = expr`` (not ``==`` or ``=>``).
+_KEYWORD_ARG = re.compile(r"\s*[a-z_]\w*\s*=(?![=>])", re.IGNORECASE)
+
+# The header text of a subroutine or function up to its closing parenthesis.
+_HEADER_PARTS = re.compile(
+    r"(?is)^(.*?\bfunction\s+)([a-z_]\w*)(\s*\()(.*?)(\))"
+)
 
 
 # The statements that may change what a table or its lists hold, besides an
@@ -412,21 +469,88 @@ def gather_lists(
         names = Names(scope, modules)
         gatherings: list[_Gathering] = []
         for nest in _list_outer_loops(execution):
-            reads = _find_list_reads(nest, names)
-            if not reads:
-                continue
-
+            varying = _collect_varying(nest)
+            direct_reads = _find_list_reads(nest, names, varying)
             first, last = read_line_span(nest)
             record: GatherRecord = {"procedure": scope.qualified, "line": first}
             try:
+                helpers = _plan_helpers(
+                    nest, scope, scopes, names, varying, direct_reads
+                )
+                all_reads = _merge_reads(direct_reads, helpers.values())
+                if not all_reads:
+                    continue
+
                 _check_place(scope, nest)
-                _check_only_reads(nest, reads, scope, scopes, names)
+                versioned = frozenset(helpers)
+                _check_only_reads(
+                    nest,
+                    direct_reads,
+                    scope,
+                    scopes,
+                    names,
+                    versioned_helpers=versioned,
+                )
+                for helper in helpers.values():
+                    helper_exec = find_part(
+                        helper.callee.node, "Execution_Part"
+                    )
+                    assert helper_exec is not None
+                    _check_only_reads(
+                        helper_exec,
+                        helper.reads,
+                        helper.callee,
+                        scopes,
+                        Names(helper.callee, modules),
+                        versioned_helpers=versioned,
+                    )
+                    _check_helper_field_kinds(
+                        helper.reads, scope, names, helper.callee, modules
+                    )
+
                 gathering = _name_copies(
-                    f"{Prefix.GATHER}{numbers.next}", reads.values()
+                    f"{Prefix.GATHER}{numbers.next}", all_reads.values()
                 )
-                rewritten = _write_reads(
-                    lines[first - 1 : last], nest, reads, gathering.copies
+                version_names = {
+                    qualified: (
+                        f"{get_routine_name(read_heading(helper.callee.node))}"
+                        f"_{gathering.routine}"
+                    )
+                    for qualified, helper in helpers.items()
+                }
+                rewritten = (
+                    _write_reads(
+                        lines[first - 1 : last],
+                        nest,
+                        direct_reads,
+                        gathering.copies,
+                    )
+                    if direct_reads
+                    else list(lines[first - 1 : last])
                 )
+                if helpers:
+                    caller_map = _find_called_version_map(
+                        nest, scope, scopes, names, helpers
+                    )
+                    rewritten = _write_helper_calls(
+                        rewritten,
+                        caller_map,
+                        helpers,
+                        version_names,
+                        gathering.copies,
+                        caller_is_helper=False,
+                    )
+                helper_edits = [
+                    _write_helper_version(
+                        helper,
+                        version_names[qualified],
+                        helpers,
+                        version_names,
+                        gathering.copies,
+                        lines,
+                    )
+                    for qualified, helper in helpers.items()
+                ]
             except Unchanged as error:
                 records.append({**record, "reason": str(error)})
                 continue
@@ -435,6 +559,7 @@ def gather_lists(
             rewrite.edits.append(
                 _write_switch(gathering, lines, first, last, rewritten)
             )
+            rewrite.edits.extend(helper_edits)
             gatherings.append(gathering)
             records.append(
                 {
@@ -457,25 +582,35 @@ def _list_outer_loops(execution: Base) -> Iterator[Base]:
             yield item
 
 
-def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
+def _collect_varying(node: Base) -> set[str]:
+    """
+    Collect variables that change inside ``node``: loop variables and assigned
+    scalar names.
+    """
+    return {
+        variable
+        for item in walk(node)
+        if kind_of(item) == "Nonlabel_Do_Stmt"
+        and (variable := find_do_variable(item)) is not None
+    } | {
+        str(get_assignment_target(item)).lower()
+        for item in walk(node)
+        if kind_of(item) == "Assignment_Stmt"
+        and kind_of(get_assignment_target(item)) == "Name"
+    }
+
+
+def _find_list_reads(
+    nest: Base, names: Names, varying: Collection[str] | None = None
+) -> dict[str, _Read]:
     """
     Find the fields of elements of lists that a nest reads where it chooses the
     element, by the text that names them: ``points(i)%ip(j)%coef``.
 
     The element is chosen where its subscript names a variable of the nest's
-    loops or one that the nest assigns.
+    loops or one that the nest assigns, or a name in ``varying``.
     """
-    varying = {
-        variable
-        for item in walk(nest)
-        if kind_of(item) == "Nonlabel_Do_Stmt"
-        and (variable := find_do_variable(item)) is not None
-    } | {
-        str(get_assignment_target(item)).lower()
-        for item in walk(nest)
-        if kind_of(item) == "Assignment_Stmt"
-        and kind_of(get_assignment_target(item)) == "Name"
-    }
+    varying_set = _collect_varying(nest) if varying is None else set(varying)
 
     reads: dict[str, _Read] = {}
     for item in walk(nest):
@@ -499,7 +634,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
                 for item in element_subscripts
             )
             or not any(
-                set(list_names_in(item)) & varying
+                set(list_names_in(item)) & varying_set
                 for item in element_subscripts
             )
         ):
@@ -580,6 +715,8 @@ def _check_only_reads(
     scope: Procedure,
     scopes: Mapping[str, Procedure],
     names: Names,
+    *,
+    versioned_helpers: Collection[str] = frozenset(),
 ) -> None:
     """
     Check that a nest only reads the lists while it runs, and reads them only
@@ -608,7 +745,7 @@ def _check_only_reads(
             )
 
         if kind == "Assignment_Stmt":
-            _check_assigned(get_assignment_target(item), reads, names)
+            _check_assigned(get_assignment_target(item), reads, names, scope)
 
         if kind in DEFINED_OPERATIONS:
             raise Unchanged(
@@ -619,7 +756,7 @@ def _check_only_reads(
             _check_object(item, reads, names)
 
         if _is_call(item, scope, names):
-            _check_called(item, scope, scopes, names)
+            _check_called(item, scope, scopes, names, versioned_helpers)
 
     for read in reads.values():
         type_spec = read.declaration.dtype
@@ -661,7 +798,11 @@ def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
 
 
 def _check_called(
-    item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
+    item: Base,
+    scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    names: Names,
+    versioned_helpers: Collection[str] = frozenset(),
 ) -> None:
     """
     Raise ``Unchanged`` if a function may change data or read a list.
@@ -678,6 +819,9 @@ def _check_called(
         raise Unchanged(
             f"the nest calls a function whose result is of derived type: {name}"
         )
+
+    if called.qualified in versioned_helpers:
+        return
 
     if _may_read_lists(called, scopes, names.modules):
         raise Unchanged(
@@ -909,7 +1053,10 @@ def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
 
 
 def _check_assigned(
-    target: Base, reads: Mapping[str, _Read], names: Names
+    target: Base,
+    reads: Mapping[str, _Read],
+    names: Names,
+    scope: Procedure | None = None,
 ) -> None:
     """
     Check that an assignment to ``target`` writes nothing of the lists that a
@@ -918,8 +1065,17 @@ def _check_assigned(
     It may write them where it assigns the table of the lists, what the
     sources do not declare, or an element of a list under another name, such
     as ``last(1)%coef`` after ``last => points(4)%ip``.
+    A function's own scalar result variable is allowed.
     Raises ``Unchanged`` there.
     """
+    if (
+        scope is not None
+        and kind_of(scope.node) == "Function_Subprogram"
+        and kind_of(target) == "Name"
+        and str(target).lower() == get_result_name(read_heading(scope.node))
+    ):
+        return
+
     path = read_path(target)
     if path is None or names.find_component(path) is None:
         raise Unchanged(
@@ -1068,6 +1224,8 @@ def _write_reads(
     nest: Base,
     reads: Mapping[str, _Read],
     copies: Mapping[_Lists, _Copies],
+    *,
+    shifted: bool = False,
 ) -> list[str]:
     """
     Write the lines of a nest with each read of a field of an element of a
@@ -1111,7 +1269,9 @@ def _write_reads(
                 + collapse_blanks(written)
             )
 
-        replacement = copies[read.lists].write_read(read.field, reference)
+        replacement = copies[read.lists].write_read(
+            read.field, reference, shifted=shifted
+        )
         newlines = written.count("\n")
         if newlines:
             head, tail = replacement.split("(", 1)
@@ -1532,3 +1692,535 @@ def _write_element_loop(gathering: _Gathering, lists: _Lists, body: str) -> str:
             nested=indent(nested, "  "),
         )
     return nested
+
+
+def _merge_reads(
+    direct_reads: Mapping[str, _Read], helpers: Iterable[_HelperPlan]
+) -> dict[str, _Read]:
+    """Merge direct nest reads and mapped helper reads into one dict."""
+    merged = dict(direct_reads)
+    for helper in helpers:
+        for key, read in helper.reads.items():
+            merged.setdefault(f"{helper.callee.qualified}::{key}", read)
+    return merged
+
+
+def _plan_helpers(
+    nest: Base,
+    scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    caller_names: Names,
+    caller_varying: Collection[str],
+    direct_reads: Mapping[str, _Read],
+) -> dict[str, _HelperPlan]:
+    """
+    Find pure **Helpers** called from ``nest`` whose list reads can be
+    gathered into copies and passed as extra dummy arguments.
+    """
+    plans: dict[str, _HelperPlan] = {}
+    varying_by_callee: dict[str, set[str]] = {}
+    calls = _collect_helper_calls(nest, scope, scopes, caller_names)
+    for _callee_name, call_node, called in calls:
+        if (
+            not is_declared_pure(called.node)
+            or _returns_derived(called.node)
+            or not _may_read_lists(called, scopes, caller_names.modules)
+        ):
+            continue
+
+        varying_dummies = _find_varying_dummies(
+            called, call_node, caller_varying
+        )
+        if varying_dummies is None:
+            continue
+
+        qualified = called.qualified
+        if qualified in varying_by_callee:
+            varying_by_callee[qualified] &= varying_dummies
+        else:
+            varying_by_callee[qualified] = set(varying_dummies)
+
+    seen_callees: dict[str, Procedure] = {
+        called.qualified: called
+        for _name, _node, called in calls
+        if called.qualified in varying_by_callee
+    }
+    for qualified, called in seen_callees.items():
+        plan = _collect_helper_plan(
+            called,
+            frozenset(varying_by_callee[qualified]),
+            scope,
+            scopes,
+            caller_names,
+            plans,
+            ancestors=frozenset({scope.qualified}),
+        )
+        if plan is not None:
+            plans[qualified] = plan
+    return plans
+
+
+def _collect_helper_calls(
+    node: Base,
+    scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    names: Names,
+) -> list[tuple[str, Base, Procedure]]:
+    """List ``(spelling, call_node, called_procedure)`` for calls in ``node``."""
+    found: list[tuple[str, Base, Procedure]] = []
+    for item in walk(node):
+        if not _is_call(item, scope, names):
+            continue
+
+        spelling = get_reference_name(item)
+        called = find_called(scope, item, spelling, scopes, names.resolver)
+        if called is not None:
+            found.append((spelling, item, called))
+    return found
+
+
+def _find_varying_dummies(
+    callee: Procedure, call_node: Base, caller_varying: Collection[str]
+) -> set[str] | None:
+    """
+    Find the lower-case dummy names of ``callee`` whose actual argument at
+    ``call_node`` names a variable in ``caller_varying``.
+
+    Returns None when the actual arguments do not match the header.
+    """
+    dummies = list_dummy_names(callee.node)
+    actuals = (
+        list_children(call_node.items[1])
+        if kind_of(call_node) in {"Part_Ref", "Function_Reference"}
+        and len(call_node.items) > 1
+        and call_node.items[1] is not None
+        else []
+    )
+    try:
+        matched = match_actuals_to_dummies(dummies, actuals)
+    except MisplacedArgument:
+        return None
+
+    varying: set[str] = set()
+    for dummy, actual in matched.items():
+        if set(list_names_in(actual)) & set(caller_varying):
+            varying.add(dummy.lower())
+    return varying
+
+
+def _collect_helper_plan(
+    callee: Procedure,
+    varying_dummies: frozenset[str],
+    root_scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    root_names: Names,
+    plans: dict[str, _HelperPlan],
+    ancestors: frozenset[str],
+) -> _HelperPlan | None:
+    """
+    Collect list reads inside ``callee`` and its pure callees.
+
+    Returns None when ``callee`` has no gatherable list read (for example a
+    pointer list or unknown call). Raises ``Unchanged`` when a table is
+    shadowed or invisible in ``root_scope``, or when ``callee`` is recursive
+    or cannot be versioned.
+    """
+    if callee.qualified in ancestors:
+        raise Unchanged(f"recursive helper reads a list: {callee.qualified}")
+
+    if kind_of(callee.node) != "Function_Subprogram":
+        return None
+
+    execution = find_part(callee.node, "Execution_Part")
+    if execution is None:
+        return None
+
+    callee_names = Names(callee, root_names.modules)
+    callee_varying = set(varying_dummies) | _collect_varying(execution)
+    raw_reads = _find_list_reads(execution, callee_names, callee_varying)
+    reads: dict[str, _Read] = {}
+    for key, read in raw_reads.items():
+        table = read.lists.table
+        mod_var = callee_names.find_module_variable(table)
+        if mod_var is not None:
+            caller_table = (
+                table
+                if root_names.find_module_variable(table) == mod_var
+                else root_names.find_name_of(mod_var)
+            )
+            if caller_table is None:
+                raise Unchanged(
+                    f"the table {table} read in {callee.qualified} is not "
+                    f"visible in {root_scope.qualified}"
+                )
+        elif (
+            callee.is_internal()
+            and callee.hosts[-1] is root_scope.node
+            and table not in read_declarations(callee.node)
+            and root_names.find(table) is not None
+        ):
+            caller_table = table
+        else:
+            raise Unchanged(
+                f"the table {table} read in {callee.qualified} is not visible "
+                f"in {root_scope.qualified}"
+            )
+        reads[key] = (
+            read
+            if caller_table == table
+            else _Read(
+                read.lists._replace(table=caller_table),
+                read.field,
+                read.declaration,
+                read.module,
+            )
+        )
+
+    called_versions: dict[str, str] = {}
+    nested_varying: dict[str, set[str]] = {}
+    subcalls = _collect_helper_calls(execution, callee, scopes, callee_names)
+    for _spelling, call_node, subcallee in subcalls:
+        if (
+            not is_declared_pure(subcallee.node)
+            or _returns_derived(subcallee.node)
+            or not _may_read_lists(subcallee, scopes, root_names.modules)
+        ):
+            continue
+
+        sub_varying = _find_varying_dummies(
+            subcallee, call_node, callee_varying
+        )
+        if sub_varying is None:
+            continue
+
+        if subcallee.qualified in nested_varying:
+            nested_varying[subcallee.qualified] &= sub_varying
+        else:
+            nested_varying[subcallee.qualified] = set(sub_varying)
+
+    for spelling, _call_node, subcallee in subcalls:
+        if subcallee.qualified not in nested_varying:
+            continue
+
+        existing = plans.get(subcallee.qualified)
+        if existing is None:
+            subplan = _collect_helper_plan(
+                subcallee,
+                frozenset(nested_varying[subcallee.qualified]),
+                root_scope,
+                scopes,
+                root_names,
+                plans,
+                ancestors=ancestors | {callee.qualified},
+            )
+            if subplan is None:
+                continue
+            plans[subcallee.qualified] = subplan
+        called_versions[spelling.lower()] = subcallee.qualified
+
+    if not reads and not called_versions:
+        return None
+
+    _check_helper_versionable(callee)
+    needed: dict[_Lists, list[str]] = {}
+    for read in reads.values():
+        fields = needed.setdefault(read.lists, [])
+        if read.field not in fields:
+            fields.append(read.field)
+    for sub_qualified in called_versions.values():
+        for lists, fields in plans[sub_qualified].needed.items():
+            target = needed.setdefault(lists, [])
+            for field in fields:
+                if field not in target:
+                    target.append(field)
+
+    return _HelperPlan(
+        callee=callee,
+        reads=reads,
+        called_versions=called_versions,
+        needed=needed,
+        varying_dummies=varying_dummies,
+    )
+
+
+def _check_helper_versionable(callee: Procedure) -> None:
+    """
+    Raise ``Unchanged`` if a helper cannot receive a version with extra
+    dummy arguments.
+    """
+    reason = find_reason_against_version(callee)
+    if reason is not None:
+        raise Unchanged(reason)
+
+    if find_part(callee.node, "Internal_Subprogram_Part") is not None:
+        raise Unchanged(
+            f"{callee.qualified} holds internal routines and cannot be "
+            "versioned"
+        )
+
+    binding = get_header_binding(read_heading(callee.node))
+    if binding is not None and binding.name is not None:
+        raise Unchanged(
+            f"{callee.qualified} has a BIND(C, NAME=...) clause and cannot be "
+            "versioned"
+        )
+
+
+def _check_helper_field_kinds(
+    reads: Mapping[str, _Read],
+    scope: Procedure,
+    names: Names,
+    callee: Procedure,
+    modules: Modules,
+) -> None:
+    """
+    Verify that each gathered field's kind names mean the same constant in the
+    caller ``scope`` as in the type's defining module.
+    """
+    del callee, modules
+    for read in reads.values():
+        spec = Intrinsic_Type_Spec(read.declaration.dtype)
+        kinds = _read_kinds(spec, scope, names)
+        _check_kind_names(read, spec, scope, names, kinds)
+        if not _is_entry_kind(spec, scope, kinds):
+            raise Unchanged(
+                f"the field {read.field} of {read.lists} is "
+                f"{read.declaration.dtype}, of a kind that an entry does not "
+                "bind"
+            )
+
+
+def _list_extra_args(
+    needed: Mapping[_Lists, Sequence[str]],
+    copies: Mapping[_Lists, _Copies],
+    *,
+    caller_is_helper: bool,
+) -> tuple[list[str], list[str]]:
+    """
+    Return ``(dummy_names, actual_expressions)`` for the extra arguments a
+    helper version takes.
+    """
+    dummies: list[str] = []
+    actuals: list[str] = []
+    for lists, fields in needed.items():
+        list_copies = copies[lists]
+        dummies.append(list_copies.start)
+        actuals.append(list_copies.start)
+        for axis in range(1, lists.rank + 1):
+            lb_name = f"{list_copies.start}_lb{axis}"
+            dummies.append(lb_name)
+            actuals.append(
+                lb_name
+                if caller_is_helper
+                else f"lbound({list_copies.start}, {axis})"
+            )
+        for field in fields:
+            copy_name = list_copies.fields[field].copy
+            dummies.append(copy_name)
+            actuals.append(copy_name)
+    return dummies, actuals
+
+
+def _find_called_version_map(
+    node: Base,
+    scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    names: Names,
+    helpers: Mapping[str, _HelperPlan],
+) -> dict[str, str]:
+    """Map lower-case callee spellings in ``node`` to qualified helper keys."""
+    return {
+        spelling.lower(): called.qualified
+        for spelling, _call_node, called in _collect_helper_calls(
+            node, scope, scopes, names
+        )
+        if called.qualified in helpers
+    }
+
+
+def _write_helper_calls(
+    lines: Sequence[str],
+    called_versions: Mapping[str, str],
+    helpers: Mapping[str, _HelperPlan],
+    version_names: Mapping[str, str],
+    copies: Mapping[_Lists, _Copies],
+    *,
+    caller_is_helper: bool,
+) -> list[str]:
+    """
+    Rewrite calls to versioned helpers in ``lines`` so they call the version
+    and pass the extra gathered-copy arguments.
+    """
+    if not called_versions:
+        return list(lines)
+
+    code = Code(lines)
+    plain = code.read_plain()
+    pattern = compile_name_pattern(sorted(called_versions), r"\s*\(")
+    for match in pattern.finditer(plain):
+        if plain[: match.start()].rstrip().endswith("%"):
+            continue
+
+        spelling = match.group(0).split("(", 1)[0].strip().lower()
+        qualified = called_versions.get(spelling)
+        if qualified is None:
+            continue
+
+        opening = match.end() - 1
+        closing = find_closing_parenthesis(plain, opening)
+        if closing is None:
+            raise Unchanged(f"a call of {spelling} is not closed in its nest")
+
+        helper = helpers[qualified]
+        dummies, actuals = _list_extra_args(
+            helper.needed, copies, caller_is_helper=caller_is_helper
+        )
+        inside = plain[opening + 1 : closing]
+        parts = find_top_level_parts(inside, ",")
+        has_keyword = any(
+            _KEYWORD_ARG.match(inside, begin, end) for begin, end in parts
+        )
+        extra = ", ".join(
+            f"{dummy}={actual}" if has_keyword else actual
+            for dummy, actual in zip(dummies, actuals, strict=True)
+        )
+        separator = ", " if inside.strip() else ""
+        code.change(
+            match.start(),
+            match.start() + len(spelling),
+            version_names[qualified],
+        )
+        code.change(closing, closing, f"{separator}{extra}", order=1)
+
+    return code.write_lines()
+
+
+def _write_helper_version(
+    helper: _HelperPlan,
+    version_name: str,
+    helpers: Mapping[str, _HelperPlan],
+    version_names: Mapping[str, str],
+    copies: Mapping[_Lists, _Copies],
+    lines: Sequence[str],
+) -> Edit:
+    """
+    Build a copy of ``helper.callee`` named ``version_name`` that takes
+    gathered copies as extra ``intent(in)`` dummy arguments.
+    """
+    callee = helper.callee
+    first, last = read_line_span(callee.node)
+    heading = read_heading(callee.node)
+    head_first, head_last = read_line_span(heading)
+    spec_end = find_declarations_end(callee.node)
+    execution = find_part(callee.node, "Execution_Part")
+    assert execution is not None
+
+    head_code = Code(lines[head_first - 1 : head_last])
+    if ";" in head_code.masked:
+        raise Unchanged(
+            f"{callee.qualified} has a header sharing a line with another "
+            "statement"
+        )
+
+    header_text = "".join(lines[head_first - 1 : head_last])
+    header_match = _HEADER_PARTS.match(header_text)
+    if header_match is None:
+        raise Unchanged(f"cannot rewrite header of {callee.qualified}")
+
+    extra_dummies, _extra_actuals = _list_extra_args(
+        helper.needed, copies, caller_is_helper=True
+    )
+    existing = header_match.group(4).strip()
+    joined = (
+        f"{existing}, {', '.join(extra_dummies)}"
+        if existing
+        else ", ".join(extra_dummies)
+    )
+    suffix = header_text[header_match.end() :]
+    if get_header_binding(heading) is not None:
+        suffix = (
+            f" result({get_result_name(heading)})\n"
+            if has_result_clause(heading)
+            else "\n"
+        )
+    new_header = (
+        header_match.group(1)
+        + version_name
+        + header_match.group(3)
+        + joined
+        + header_match.group(5)
+        + suffix
+    )
+    if not new_header.endswith("\n"):
+        new_header += "\n"
+
+    margin = read_heading_margin(callee.node, lines)
+    extra_declarations = _write_helper_declarations(
+        helper.needed, copies, margin
+    )
+
+    spec_lines = list(lines[head_last:spec_end])
+    if ";" in Code([*spec_lines, lines[last - 1]]).masked:
+        raise Unchanged(
+            f"{callee.qualified} has a declaration or END statement sharing a "
+            "line with another statement"
+        )
+
+    exec_first, exec_last = read_line_span(execution)
+    body = list(lines[exec_first - 1 : exec_last])
+    if helper.reads:
+        body = _write_reads(body, execution, helper.reads, copies, shifted=True)
+    if helper.called_versions:
+        body = _write_helper_calls(
+            body,
+            helper.called_versions,
+            helpers,
+            version_names,
+            copies,
+            caller_is_helper=True,
+        )
+
+    version = [
+        new_header,
+        *spec_lines,
+        *(line + "\n" for line in extra_declarations),
+        *lines[spec_end : exec_first - 1],
+        *body,
+        *lines[exec_last:last],
+    ]
+    version = rename_in_copy(version, callee, version_name)
+    try:
+        parse_fortran_once("".join(version))
+    except FortranSyntaxError:
+        raise Unchanged(
+            f"a version of {callee.qualified} would not parse"
+        ) from None
+
+    return Edit.insert_after(last, version)
+
+
+def _write_helper_declarations(
+    needed: Mapping[_Lists, Sequence[str]],
+    copies: Mapping[_Lists, _Copies],
+    margin: str,
+) -> list[str]:
+    """Write ``intent(in)`` declarations for a helper version's extra dummies."""
+    inner = margin + "  "
+    declarations: list[str] = []
+    for lists, fields in needed.items():
+        list_copies = copies[lists]
+        colons = ", ".join(":" * lists.rank)
+        declarations.append(
+            f"{inner}integer, intent(in) :: {list_copies.start}({colons})"
+        )
+        for axis in range(1, lists.rank + 1):
+            declarations.append(
+                f"{inner}integer, intent(in) :: {list_copies.start}_lb{axis}"
+            )
+        for field in fields:
+            field_copy = list_copies.fields[field]
+            declarations.append(
+                f"{inner}{field_copy.type_spec}, intent(in) :: "
+                f"{field_copy.copy}(:)"
+            )
+    return declarations

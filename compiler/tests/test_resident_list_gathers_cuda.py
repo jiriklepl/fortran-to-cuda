@@ -22,6 +22,8 @@ from compiler.tests.test_resident_list_gathers import (
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
     WALLS,
+    WALLS_HELPER,
+    WALLS_NESTED_HELPER,
     WALLS_RANK_TWO,
 )
 
@@ -181,6 +183,28 @@ def test_multiline_list_reference_interpolations_are_the_native_ones(tmp_path):
         """),
     )
     run = _run_interpolating(tmp_path, multiline)
+    assert not run.prepared["selection"]["rejected"]
+    assert [
+        (record["lists"], record["compiled"])
+        for record in run.prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+
+
+def test_helper_list_read_interpolations_are_the_native_ones(tmp_path):
+    run = _run_interpolating(tmp_path, WALLS_HELPER)
+    assert not run.prepared["selection"]["rejected"]
+    assert [
+        (record["lists"], record["compiled"])
+        for record in run.prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+
+
+def test_nested_element_version_helper_lists_are_the_native_ones(tmp_path):
+    run = _run_interpolating(tmp_path, WALLS_NESTED_HELPER)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])

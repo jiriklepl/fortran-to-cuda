@@ -360,15 +360,25 @@ VECTORS = {
             {**VECTORS, "w(i) = s": "w(i) = make(s) + s"},
             "the nest calls a function whose result is of derived type: make",
         ),
-        # A function may read a list too, itself or through another, which an
-        # entry would read as one list for all the calls.
+        # A helper that reads a list that cannot be gathered is still refused.
         (
-            {"w(i) = s": "w(i) = s + first_coef(i)"},
-            "the nest calls a function that may read a list: first_coef",
-        ),
-        (
-            {"w(i) = s": "w(i) = s + twice_first_coef(i)"},
-            "the nest calls a function that may read a list: twice_first_coef",
+            {
+                "type(point), allocatable :: points(:)\n": dedent("""\
+                    type point_ptr
+                      type(stencil_point), pointer :: ip(:) => null()
+                    end type
+                    type(point), allocatable :: points(:)
+                    type(point_ptr), allocatable :: ptr_points(:)
+                    """),
+                "w(i) = s": "w(i) = s + ptr_first_coef(i)",
+                "end module": dedent("""\
+                    pure real(8) function ptr_first_coef(k)
+                      integer, intent(in) :: k
+                      ptr_first_coef = ptr_points(k)%ip(1)%coef
+                    end function
+                    end module"""),
+            },
+            "the nest calls a function that may read a list: ptr_first_coef",
         ),
         # The list is named for its size.
         (
@@ -912,3 +922,149 @@ def test_gathers_list_reference_split_across_two_lines_matches_original(
         check=True,
     )
     assert orig.stdout == gath.stdout
+
+
+WALLS_HELPER = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+contains
+pure real(8) function interp(p) result(s)
+  integer, intent(in) :: p
+  integer :: j
+  s = 0
+  do j = 1, points(p)%n
+    s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+  end do
+end function
+subroutine interpolate()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = interp(i)
+  end do
+end subroutine
+end module
+"""
+
+WALLS_NESTED_HELPER = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+contains
+pure real(8) function interp_point(p, f) result(s)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:)
+  integer :: j
+  s = 0
+  do j = 1, p%n
+    s = s + p%ip(j)%coef * f(p%ip(j)%xi)
+  end do
+end function
+pure real(8) function eval_point(p, f) result(s)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:)
+  s = 2.0d0 * interp_point(p, f)
+end function
+subroutine interpolate()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = eval_point(points(i), u)
+  end do
+end subroutine
+end module
+"""
+
+
+def test_gathers_lists_read_inside_helper():
+    changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "interp_fort_gath1(" in changed
+    assert "fort_gath1_start1" in changed
+    assert "lbound(fort_gath1_start1, 1)" in changed
+    assert "fort_gath1_1_coef" in changed
+    assert "fort_gath1_1_xi" in changed
+    assert (
+        "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
+        " + (j))"
+    ) in changed
+
+
+def test_gathers_lists_read_in_direct_and_nested_helpers():
+    for call in ("first_coef(i)", "twice_first_coef(i)"):
+        source = WALLS.replace("w(i) = s", f"w(i) = s + {call}").replace(
+            "subroutine interpolate()",
+            CALLED + "subroutine interpolate()",
+        )
+        changed, records = gather_lists(source, ["walls::interpolate"])
+        assert [record.get("lists") for record in records] == [["points%ip"]]
+        assert "first_coef_fort_gath1(" in changed
+        if "twice_" in call:
+            assert "twice_first_coef_fort_gath1(" in changed
+
+
+def test_refuses_helper_whose_table_is_shadowed_in_caller():
+    shadowed = WALLS_HELPER.replace(
+        "  integer :: i\n",
+        "  integer :: i\n  type(point), allocatable :: points(:)\n",
+    )
+    changed, records = gather_lists(shadowed, ["walls::interpolate"])
+    assert changed == shadowed
+    assert "not visible in walls::interpolate" in records[0].get("reason", "")
+
+
+def test_gathers_rank_two_table_read_inside_helper():
+    source = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:, :)
+real(8), allocatable :: u(:), w(:, :)
+contains
+pure real(8) function interp(p, q) result(s)
+  integer, intent(in) :: p, q
+  integer :: j
+  s = 0
+  do j = 1, points(p, q)%n
+    s = s + points(p, q)%ip(j)%coef * u(points(p, q)%ip(j)%xi)
+  end do
+end function
+subroutine interpolate()
+  integer :: i, k
+  do k = 1, size(points, 2)
+    do i = 1, size(points, 1)
+      w(i, k) = interp(i, k)
+    end do
+  end do
+end subroutine
+end module
+"""
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "lbound(fort_gath1_start1, 1)" in changed
+    assert "lbound(fort_gath1_start1, 2)" in changed
+    assert (
+        "fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1, "
+        "(q) - fort_gath1_start1_lb2 + 1)"
+    ) in changed
