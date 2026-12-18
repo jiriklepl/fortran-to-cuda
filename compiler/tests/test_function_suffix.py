@@ -94,9 +94,11 @@ def test_header_gives_result_name(
 
 
 class BindingCase(NamedTuple):
-    """A routine source, and what `get_header_binding` returns for its header."""
+    """Routine suffix, and what `get_header_binding` returns for its header."""
 
-    source: str
+    # Empty for no suffix.
+    suffix: str
+
     has_binding: bool
 
     # Expected text of `HeaderBinding.name`, or None without a C name.
@@ -105,60 +107,30 @@ class BindingCase(NamedTuple):
     # Expected syntax class of `HeaderBinding.name`, or None without a C name.
     name_kind: str | None = None
 
+    kind: str = "function"
+
 
 BINDING_CASES = (
-    BindingCase("function f(i)\nend function\n", False),
-    BindingCase("function f(i) result(r)\nend function\n", False),
-    BindingCase("subroutine s(i)\nend subroutine\n", False),
-    BindingCase("function f(i) bind(c)\nend function\n", True),
-    BindingCase("subroutine s(i) bind(c)\nend subroutine\n", True),
+    BindingCase("", False),
+    BindingCase("result(r)", False),
+    BindingCase("", False, kind="subroutine"),
+    BindingCase("bind(c)", True),
+    BindingCase("bind(c)", True, kind="subroutine"),
+    BindingCase("bind(c, name='x')", True, "'x'", "Char_Literal_Constant"),
+    BindingCase('BIND(C,NAME="x")', True, '"x"', "Char_Literal_Constant"),
+    BindingCase("bind(c, name=label)", True, "label", "Name"),
     BindingCase(
-        "function f(i) bind(c, name='x')\nend function\n",
+        "result(r) bind(c, name='x')", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x') result(r)", True, "'x'", "Char_Literal_Constant"
+    ),
+    BindingCase(
+        "bind(c, name='x')",
         True,
         "'x'",
         "Char_Literal_Constant",
-    ),
-    BindingCase(
-        'function f(i) BIND(C,NAME="x")\nend function\n',
-        True,
-        '"x"',
-        "Char_Literal_Constant",
-    ),
-    BindingCase(
-        "function f(i) bind(c, name=label)\nend function\n",
-        True,
-        "label",
-        "Name",
-    ),
-    BindingCase(
-        "function f(i) result(r) bind(c, name='x')\nend function\n",
-        True,
-        "'x'",
-        "Char_Literal_Constant",
-    ),
-    BindingCase(
-        "function f(i) bind(c, name='x') result(r)\nend function\n",
-        True,
-        "'x'",
-        "Char_Literal_Constant",
-    ),
-    BindingCase(
-        "subroutine s(i) bind(c, name='x')\nend subroutine\n",
-        True,
-        "'x'",
-        "Char_Literal_Constant",
-    ),
-    BindingCase(
-        dedent("""\
-            function f(i) &
-                & result(r) &
-                & bind(c, &
-                & name='x')
-            end function
-            """),
-        True,
-        "'x'",
-        "Char_Literal_Constant",
+        kind="subroutine",
     ),
 )
 
@@ -166,10 +138,15 @@ BINDING_CASES = (
 @pytest.mark.parametrize(
     "case",
     BINDING_CASES,
-    ids=[case.source.splitlines()[0] for case in BINDING_CASES],
+    ids=[f"{case.kind} {case.suffix or 'no suffix'}" for case in BINDING_CASES],
 )
 def test_header_gives_binding(case: BindingCase) -> None:
-    tree = parse_fortran(case.source)
+    tree = parse_fortran(
+        dedent(f"""\
+            {case.kind} f(i) {case.suffix}
+            end {case.kind}
+            """)
+    )
     (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
     binding = get_header_binding(statement)
     if not case.has_binding:
@@ -183,6 +160,24 @@ def test_header_gives_binding(case: BindingCase) -> None:
         assert binding.name is not None
         assert str(binding.name) == case.name_text
         assert kind_of(binding.name) == case.name_kind
+
+
+def test_header_gives_binding_across_continuation_lines() -> None:
+    tree = parse_fortran(
+        dedent("""\
+            function f(i) &
+                & result(r) &
+                & bind(c, &
+                & name='x')
+            end function
+            """)
+    )
+    (statement,) = walk(tree, Function_Stmt)
+    binding = get_header_binding(statement)
+    assert isinstance(binding, HeaderBinding)
+    assert binding.name is not None
+    assert str(binding.name) == "'x'"
+    assert kind_of(binding.name) == "Char_Literal_Constant"
 
 
 def test_name_getters_keep_written_case_when_asked() -> None:

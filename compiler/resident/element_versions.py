@@ -1104,6 +1104,7 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
+
     binding = get_header_binding(header)
     if binding is not None and binding.name is not None:
         raise Unchanged(
