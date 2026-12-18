@@ -697,11 +697,15 @@ end module
 
 # Choices of the flag that the program makes 1, then 2, and that no check keys.
 UNKEYED_FLAGS = {
-    "a real scalar in a condition": Varied(
-        declaration="real(8) :: pick",
-        value="nint(pick)",
-        before="pick = 1",
-        between="pick = 2",
+    "a component of a structure in a condition": Varied(
+        declaration=dedent("""\
+            type choice
+              integer :: pick
+            end type
+            type(choice) :: chosen"""),
+        value="chosen%pick",
+        before="chosen%pick = 1",
+        between="chosen%pick = 2",
     ),
 }
 
@@ -724,6 +728,12 @@ KEYED_FLAGS = {
         value="which(1)",
         before="which = 1",
         between="which = 2",
+    ),
+    "a real scalar in a condition": Varied(
+        declaration="real(8) :: pick",
+        value="nint(pick)",
+        before="pick = 1",
+        between="pick = 2",
     ),
 }
 
@@ -798,6 +808,10 @@ KEYS_OF_FLAGS = {
         ["which(1)"],
         ["walls::points%flags", "walls::points%left", "walls::which"],
     ),
+    "a real scalar in a condition": (
+        ["transfer(pick, 0_c_int64_t)"],
+        ["walls::points%flags", "walls::points%left"],
+    ),
 }
 
 
@@ -849,6 +863,10 @@ KEYS_BESIDE = {
     "an element passed as a value in a condition": (
         ["which(1)"],
         ["walls::points%flags", "walls::points%wi", "walls::which"],
+    ),
+    "a real scalar in a condition": (
+        ["transfer(pick, 0_c_int64_t)"],
+        ["walls::points%flags", "walls::points%wi"],
     ),
 }
 
@@ -1286,7 +1304,7 @@ def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
 @pytest.mark.parametrize(
     "moved", READ_BY_DUMMY.values(), ids=list(READ_BY_DUMMY)
 )
-def test_a_read_through_a_dummy_argument_stays_on_the_host(tmp_path, moved):
+def test_read_through_dummy_argument_stays_on_host(tmp_path, moved):
     # The actual argument may be what a pointer is associated with.
     prepared = prepare_source(
         tmp_path,

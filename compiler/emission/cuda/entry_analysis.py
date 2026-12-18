@@ -235,7 +235,7 @@ class EntryCondition(NamedTuple):
     # first, each as it holds there: that of an ELSE branch under `.not.`.
     # Planning refuses a region with a condition behind an IF that the entry
     # cannot evaluate at its start.
-    reach: tuple[Expr, ...]
+    enclosing: tuple[Expr, ...]
 
     condition: Expr
 
@@ -331,24 +331,24 @@ class EntryAnalysis:
 
 
 def _list_conditions(
-    plan: ExecutionPlan, reach: tuple[Expr, ...] = ()
+    plan: ExecutionPlan, enclosing: tuple[Expr, ...] = ()
 ) -> Iterator[EntryCondition]:
     """
     List the conditions of the plan's regions, each with the conditions of the
     IF statements around its region.
 
-    ``reach`` holds those of the IF statements around the plan.
+    ``enclosing`` holds those of the IF statements around the plan.
     """
     for step in plan.steps:
         if isinstance(step, ParallelRegion):
             for condition in step.assumptions:
-                yield EntryCondition(reach, condition)
+                yield EntryCondition(enclosing, condition)
         elif isinstance(step, ConditionalRegion):
             yield from _list_conditions(
-                step.then_plan, (*reach, step.condition)
+                step.then_plan, (*enclosing, step.condition)
             )
             yield from _list_conditions(
-                step.else_plan, (*reach, Unary(".not.", step.condition))
+                step.else_plan, (*enclosing, Unary(".not.", step.condition))
             )
 
 

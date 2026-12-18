@@ -228,13 +228,14 @@ int fort_scope_discard_v1(fort_scope_t context, fort_buffer_t buffer);
  * Otherwise like discard. */
 int fort_scope_recycle_v1(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_retire_v1(fort_scope_t context, fort_buffer_t buffer);
-/* The latest write version of the buffers. One clock of the context advances
- * at every write it accepts, and the buffer written takes its value: at
- * registration, at the begin of a host, device or external access that may
- * write it, where queued work that may write it is accepted (before it runs),
- * and where its values are forgotten or discarded. So the answer is the same
- * twice only where no write to these buffers was accepted between. Reads,
- * observation, eviction and completion move nothing. */
+/* The latest write version of the buffers.
+ * One clock of the context advances at every write it accepts, and the buffer
+ * written takes its value: at registration, at the begin of a host, device or
+ * external access that may write it, where queued work that may write it is
+ * accepted (before it runs), and where its values are forgotten or discarded.
+ * So the answer is the same twice only where no write to these buffers was
+ * accepted between.
+ * Reads, observation, eviction and completion move nothing. */
 int fort_scope_write_version_v1(fort_scope_t context, const fort_buffer_t *buffers, size_t count,
                                 uint64_t *version);
 int fort_scope_host_begin(fort_scope_t context, fort_buffer_t buffer, const fort_scope_access *access);

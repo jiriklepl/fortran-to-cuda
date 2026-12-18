@@ -76,9 +76,10 @@ module fort_resident_domain
   type :: resident_domain
     integer(c_int64_t) :: domain=0, context=0, generation=0
     ! Advances whenever host code may have changed bound values: at every
-    ! publication and host access. A caller that checked something about index
-    ! values can keep its answer while generation and stamp are unchanged, or
-    ! while generation and what written says of the arrays it read are.
+    ! publication and host access.
+    ! A caller that checked something about index values can keep its answer
+    ! while generation and stamp are unchanged, or while generation and the
+    ! write version that written gives for the arrays it read are.
     integer(c_int64_t) :: stamp=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
@@ -913,9 +914,10 @@ contains
     handle=item%handle
   end function
 
-  ! The latest write version of the arrays of these handles, which name storage the domain keeps: it is the
-  ! same twice only where the runtime accepted no write to them between, by host code, by queued or launched
-  ! work, or through its device access. A publication unregisters them, and their next binding has new handles.
+  ! The latest write version of the arrays of these handles, which name storage the domain keeps.
+  ! It is the same twice only where the runtime accepted no write to them between, by host code, by queued
+  ! or launched work, or through its device access.
+  ! A publication unregisters them, and their next binding has new handles.
   function written(self, handles) result(latest)
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: handles(:)

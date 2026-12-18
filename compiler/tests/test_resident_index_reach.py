@@ -14,9 +14,12 @@ from compiler.tests.test_resident_index_reads import (
     prepare_source,
     read_entries,
 )
+from compiler.tests.test_resident_index_writes import (
+    assert_nest_stays_on_host,
+)
 
 # Only the first two iterations add, through index values of which there are
-# two: the example of the issue.
+# two: the last two would read past the index array.
 FIRST_TWO = """module m
 implicit none
 contains
@@ -38,7 +41,7 @@ def read_check(prepared):
     return Path(source["resident"]).read_text()
 
 
-def test_tuple_is_checked_under_the_condition_that_reaches_it(tmp_path):
+def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
     prepared = prepare_source(tmp_path, FIRST_TWO, "m::step")
     (entry,) = read_entries(tmp_path)
     assert [
@@ -59,6 +62,7 @@ def test_tuple_is_checked_under_the_condition_that_reaches_it(tmp_path):
 STEP = """module m
 implicit none
 real(8) :: level
+real :: coarse
 logical :: enabled
 contains
 pure subroutine halve(k)
@@ -69,6 +73,7 @@ subroutine step(a, idx, jdx)
   real(8), intent(inout) :: a(:)
   integer, intent(inout) :: idx(:), jdx(:)
   integer :: i, j, k
+  logical :: reached
 {body}end subroutine
 end module
 """
@@ -228,7 +233,7 @@ def test_tuple_reached_on_several_ways_is_checked_once_per_iteration(
 
 
 # Each point adds to its cell from the cell on its left, in the first two
-# iterations of four: the example of the issue for a tuple only read.
+# iterations of four, of which the last two would read past the points.
 FIRST_TWO_READ = """module m
 implicit none
 type point
@@ -247,7 +252,7 @@ end module
 """
 
 
-def test_tuple_only_read_is_checked_under_the_condition_that_reaches_it(
+def test_tuple_only_read_is_checked_under_condition_that_reaches_it(
     tmp_path,
 ):
     prepared = prepare_source(tmp_path, FIRST_TWO_READ, "m::fill")
@@ -304,14 +309,10 @@ UNREACHABLE = {
     jdx(i) = 0
   end do
 """),
-    "a real scalar": write_step("""\
+    "a logical scalar that the nest computes": write_step("""\
   do i = 1, 4
-    if (level > 0.5d0) a(idx(i)) = a(idx(i)) + 1
-  end do
-"""),
-    "a logical scalar": write_step("""\
-  do i = 1, 4
-    if (enabled) a(idx(i)) = a(idx(i)) + 1
+    reached = jdx(i) > 0
+    if (reached) a(idx(i)) = a(idx(i)) + 1
   end do
 """),
 }
@@ -321,15 +322,61 @@ UNREACHABLE = {
 def test_nest_whose_check_cannot_test_its_conditions_stays_on_host(
     tmp_path, source
 ):
-    prepared = prepare_source(tmp_path, source, "m::step")
-    selection = prepared["selection"]
-    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
-    assert "possible loop-carried conflict" in refused["reason"]
-
-    # A loop inside the nest may be an entry of its own.
-    assert all(
-        "alternative_of" in entry["region"] for entry in read_entries(tmp_path)
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, source, "m::step"), tmp_path
     )
+
+
+class Keyed(NamedTuple):
+    """A nest under a condition on a scalar, and what the check keys."""
+
+    source: str
+    guards: list[list[str]]
+
+    # The integers that the key holds the scalar as.
+    values: list[str]
+
+
+# Conditions on LOGICAL and REAL scalars that the nest does not set.
+KEYED = {
+    "a logical scalar": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (.not. enabled) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [[".NOT. enabled"]],
+        ["merge(1_c_int64_t, 0_c_int64_t, enabled)"],
+    ),
+    "a real scalar of 8 bytes": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (level > 0.5d0) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [["level > 0.5D0"]],
+        ["transfer(level, 0_c_int64_t)"],
+    ),
+    "a default real scalar": Keyed(
+        write_step("""\
+  do i = 1, 4
+    if (coarse > 0.5) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+        [["coarse > 0.5"]],
+        ["transfer(coarse, 0_c_int32_t)"],
+    ),
+}
+
+
+@pytest.mark.parametrize("keyed", KEYED.values(), ids=list(KEYED))
+def test_check_keys_logical_and_real_scalars_of_its_conditions(tmp_path, keyed):
+    prepare_source(tmp_path, keyed.source, "m::step")
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (requirement["guards"], requirement["values"])
+        for requirement in entry["region"]["injective"]
+    ] == [(keyed.guards, keyed.values)]
 
 
 # Each point writes its cell, and reads the cell on its left where a condition

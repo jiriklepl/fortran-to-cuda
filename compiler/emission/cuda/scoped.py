@@ -288,11 +288,13 @@ def _render_condition(condition: EntryCondition) -> str:
     The IF statements are rendered as the entry's body renders them.
     """
     tested = render_wide_condition(condition.condition)
-    if not condition.reach:
+    if not condition.enclosing:
         return tested
 
-    reach = " && ".join(render_expression(item) for item in condition.reach)
-    return f"(!({reach}) || {tested})"
+    enclosing = " && ".join(
+        render_expression(item) for item in condition.enclosing
+    )
+    return f"(!({enclosing}) || {tested})"
 
 
 # How the entry ends: an error after work has started cannot be answered by

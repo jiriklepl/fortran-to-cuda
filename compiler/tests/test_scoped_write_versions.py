@@ -50,7 +50,7 @@ def read_version(scope, *handles):
 
 
 def ask_version(scope, *handles):
-    """Ask for the latest write version of ``handles``; return the status too."""
+    """Ask for the latest write version of ``handles``, with the status."""
     packed = (TOKEN * len(handles))(*handles)
     version = TOKEN()
     status = scope.lib.fort_scope_write_version_v1(
@@ -132,6 +132,8 @@ def test_forgotten_values_move_version(versions):
 def test_version_of_unknown_buffer_is_refused(versions):
     scope = Scope(versions)
     _, a = reserve(scope, 1, initialized=True)
-    assert ask_version(scope, a.value + 1000)[0] == Status.STALE
-    assert ask_version(scope)[0] == Status.ARGUMENT
+    unknown, _ = ask_version(scope, a.value + 1000)
+    assert unknown == Status.STALE
+    empty, _ = ask_version(scope)
+    assert empty == Status.ARGUMENT
     scope.close()

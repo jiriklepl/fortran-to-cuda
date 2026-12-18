@@ -658,7 +658,7 @@ type point
   real(8) :: force
 end type
 type(point), allocatable :: points(:)
-integer :: limit
+real(8) :: limit
 contains
 subroutine add(u, v)
 real(8), contiguous, intent(inout) :: u(:), v(:)
@@ -713,7 +713,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
                 "stresses::points%force",
                 "stresses::points%i",
             ],
-            ["limit"],
+            ["transfer(limit, 0_c_int64_t)"],
         ),
         (
             "v",

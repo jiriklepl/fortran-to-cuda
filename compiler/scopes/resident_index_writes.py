@@ -25,6 +25,9 @@ from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
     list_children,
+    read_assignment_target,
+    read_assignment_value,
+    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -88,7 +91,7 @@ class _IndexedTuple(NamedTuple):
     indexed: set[str]
 
 
-class _Reach(NamedTuple):
+class _TupleConditions(NamedTuple):
     """
     The conditions under which a nest reaches the references with one subscript
     tuple, as the check of the tuple tests them.
@@ -123,13 +126,13 @@ def list_indirect_writes(
     analysis: SourceEffects,
     routine: Routine,
     loops: Sequence[Base],
-    region: RegionRecord,
+    entry: RegionRecord,
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
     index values.
 
-    ``region`` is the record of the entry of the nests: what it binds and what
+    ``entry`` is the record of the entry of the nests: what it binds and what
     the nests write.
 
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
@@ -175,17 +178,16 @@ def list_indirect_writes(
       they write or read it through reads: an index array, or an array or a
       field that the condition or a DO statement of the check reads. The check
       runs before the nests, so it would certify the index values from before
-      them (see ``_may_change``). A write by another entry, by host code or
-      through the runtime's device access the check notices: its answer is
-      kept on the write versions of the arrays it reads;
+      them (see ``_may_change``). Writes elsewhere move the **Write version**
+      of what the check reads, and the check is made again;
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
     - its check cannot test a tuple under the conditions under which the nest
-      reaches it (see ``_find_reach``);
+      reaches it (see ``_find_tuple_conditions``);
     - the nests read it through index values, and the check reads an array
-      or a field that a pointer may be associated with: host code that
-      changes it through the pointer makes no host access.
+      or a field that the entry binds and that a pointer may be associated
+      with.
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
@@ -220,7 +222,7 @@ def list_indirect_writes(
     read_by_checks: dict[str, set[str]] = {}
 
     # The arrays and fields that the entry binds.
-    bound = {record["resource"] for record in region["resources"]}
+    bound = {record["resource"] for record in entry["resources"]}
 
     # Whether the nests stand in a loop, which the host runs around them.
     in_loop = any(
@@ -341,10 +343,10 @@ def list_indirect_writes(
 
             for text, references, indexed in by_tuple:
                 read_only = text not in item["written"]
-                reach = _find_reach(
+                tuple_conditions = _find_tuple_conditions(
                     analysis, routine, references, loop, unchanged
                 )
-                if reach is None:
+                if tuple_conditions is None:
                     refused.add(root)
                     continue
 
@@ -376,14 +378,14 @@ def list_indirect_writes(
                 # they read otherwise.
                 conditions: list[Base] = []
                 condition_scalars: set[str] = set()
-                for condition in reach.conditions:
+                for condition in tuple_conditions.conditions:
                     before = _list_forwarded_before(
                         analysis, routine, unchanged, condition
                     )
                     evaluated_condition = (
                         condition,
                         *(
-                            assignment.items[2]
+                            read_assignment_value(assignment)
                             for assignment in before.values()
                         ),
                     )
@@ -396,6 +398,11 @@ def list_indirect_writes(
                         if name.lower() not in before
                     )
 
+                # The LOGICAL and REAL scalars that the conditions read.
+                condition_keys = _write_scalar_keys(
+                    analysis, routine, conditions
+                )
+
                 # The nest may set the scalars only by the assignment of a
                 # forwarded scalar, which the check writes out in the
                 # subscripts and in the conditions after it, but not in the DO
@@ -404,10 +411,16 @@ def list_indirect_writes(
                     analysis, routine, enclosing, enclosing
                 )
                 set_scalars = {
-                    name.lower() for name in (*scalars, *condition_scalars)
+                    name.lower()
+                    for name in (*scalars, *condition_scalars, *condition_keys)
                 } & set_otherwise
                 set_as_written = {
-                    name.lower() for name in (*as_written, *condition_scalars)
+                    name.lower()
+                    for name in (
+                        *as_written,
+                        *condition_scalars,
+                        *condition_keys,
+                    )
                 } & computed
                 if set_scalars or set_as_written:
                     stale.add(root)
@@ -419,7 +432,7 @@ def list_indirect_writes(
                 if (
                     passed is None
                     or not _reads_only_keyed_values(
-                        analysis, routine, evaluated
+                        analysis, routine, evaluated, condition_keys
                     )
                     or any(
                         _is_declared_by_construct(analysis, routine, name)
@@ -463,11 +476,20 @@ def list_indirect_writes(
                                 if name.lower() not in forwarded
                             ),
                             *condition_scalars,
+                            *condition_keys.values(),
                             *(passed or ()),
                         }
                     ),
-                    **({"guards": reach.guards} if any(reach.guards) else {}),
-                    **({"ways": reach.ways} if reach.ways else {}),
+                    **(
+                        {"guards": tuple_conditions.guards}
+                        if any(tuple_conditions.guards)
+                        else {}
+                    ),
+                    **(
+                        {"ways": tuple_conditions.ways}
+                        if tuple_conditions.ways
+                        else {}
+                    ),
                     **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
@@ -484,11 +506,11 @@ def list_indirect_writes(
             for root in roots
         }
 
-    refused |= _find_changed_checks(read_by_checks, region)
+    refused |= _find_changed_checks(read_by_checks, entry)
 
     # Where the check of an array fails the rules, the array loses its
-    # requirements, and so do the arrays that its nest also reads. That takes
-    # their keys from the others: those are looked at again.
+    # requirements, and so do the arrays that its nest also reads.
+    # That takes their keys from the others: those are looked at again.
     refused |= with_reads & unchecked
     while True:
         checked = set(found) - refused
@@ -513,11 +535,16 @@ def list_indirect_writes(
 
         refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
-    # The entry has one check, whose answer it keeps for all its arrays. Host
-    # code that changes index values through a pointer makes no host access,
-    # so no write version moves: the arrays with reads keep requirements only
-    # where no array or field that the check reads, and that the entry binds,
-    # may be what a pointer is associated with (see ``_Storage.pointed``).
+    # Host code that changes an index array through a pointer makes no host
+    # access, so no write version moves and the entry keeps the answer of its
+    # one check.
+    # A read that the kept answer lets the device make may then race a write
+    # of another iteration, and give other values than the native program.
+    # So the arrays with reads keep requirements only where no array or field
+    # that any check of the entry reads, and that the entry binds, may be what
+    # a pointer is associated with (see ``_Storage.pointed``).
+    # The checks of written tuples are not refused for it: a host write through
+    # a pointer to what they read leaves their answer kept too.
     kept = [
         requirement
         for root in sorted(found)
@@ -526,7 +553,7 @@ def list_indirect_writes(
     ]
     if any(
         resource in bound
-        and _read_storage(resource, region["resources"]).pointed
+        and _read_storage(resource, entry["resources"]).pointed
         for requirement in kept
         for resource in requirement["index_resources"]
     ):
@@ -667,24 +694,24 @@ def _may_change(written: _Storage, read: _Storage) -> bool:
 
 
 def _find_changed_checks(
-    read: Mapping[str, Collection[str]], region: RegionRecord
+    inputs: Mapping[str, Collection[str]], entry: RegionRecord
 ) -> set[str]:
     """
     Find the arrays whose check reads what the nests of an entry may write.
 
-    ``read`` has the arrays and fields that the check of each array reads, by
-    the array, and ``region`` is the record of the entry.
+    ``inputs`` has the arrays and fields that the check of each array reads, by
+    the array, and ``entry`` is the record of the entry.
 
     An array that the entry does not bind, such as ``counts`` where the entry
     is passed ``counts(1)`` as a value, the nests do not name: they may write
     it only through a part of it that the entry binds, or through a name that
     a pointer may be associated with.
     """
-    records = region["resources"]
+    records = entry["resources"]
     bound = {record["resource"] for record in records}
     written = [
         _read_storage(resource, records)
-        for resource in region["written_resources"]
+        for resource in entry["written_resources"]
     ]
 
     def may_be_written(resource: str) -> bool:
@@ -701,7 +728,7 @@ def _find_changed_checks(
 
     return {
         root
-        for root, resources in read.items()
+        for root, resources in inputs.items()
         if any(map(may_be_written, resources))
     }
 
@@ -780,19 +807,18 @@ def _list_reach_conditions(
     return [item for conditions in reversed(found) for item in conditions]
 
 
-def _find_reach(
+def _find_tuple_conditions(
     analysis: SourceEffects,
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
     forwarded: Mapping[str, Base],
-) -> _Reach | None:
+) -> _TupleConditions | None:
     """
-    Find the conditions under which a nest reaches any of the references with
-    one subscript tuple, for the check of the tuple in the loops around the
-    first of them.
+    Find the conditions under which a nest reaches a subscript tuple.
 
-    For ``a(idx(j))`` in
+    They are those of any of the references with the tuple, for the check of
+    the tuple in the loops around the first of them. For ``a(idx(j))`` in
 
         do i = 1, n
             if (i <= m) then
@@ -841,7 +867,7 @@ def _find_reach(
             )
 
         if not way:
-            return _Reach([[] for _ in loops], [], [])
+            return _TupleConditions([[] for _ in loops], [], [])
         ways.append(way)
 
     def list_tested(way: Sequence[_Guard]) -> list[tuple[int, str]]:
@@ -884,7 +910,7 @@ def _find_reach(
         ):
             return None
 
-    return _Reach(
+    return _TupleConditions(
         guards,
         [[guard.text for guard in way] for way in rest],
         [
@@ -932,9 +958,10 @@ def _write_condition(
     condition: Base,
 ) -> str:
     """
-    Write a condition of a nest as the check tests it: with the value of each
-    forwarded integer scalar that the nest set before it (see
-    ``_list_forwarded_before``).
+    Write a condition of a nest as the check tests it.
+
+    The text has the value of each forwarded integer scalar that the nest set
+    before the condition (see ``_list_forwarded_before``).
     """
     return _substitute_forwarded(
         condition,
@@ -1028,20 +1055,25 @@ def _stands_before_field(reference: Base) -> bool:
 
 
 def _reads_only_keyed_values(
-    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+    analysis: SourceEffects,
+    routine: Routine,
+    nodes: Iterable[Base],
+    keyed: Collection[str],
 ) -> bool:
     """
     Tell whether a check reads nothing but what its answer is keyed on.
 
     ``nodes`` are what the check evaluates: its DO statements, the subscripts,
     the values of forwarded scalars and the conditions. They may read integer
-    scalars, constants, index values (elements of numeric arrays and fields of
-    elements) and, through ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of
-    arrays. Nothing else is keyed: no REAL scalar, no component of a scalar
+    scalars, the scalars named in lower case in ``keyed``, constants, index
+    values (elements of numeric arrays and fields of elements) and, through
+    ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of arrays. Nothing else is
+    keyed: no other REAL or LOGICAL scalar, no component of a scalar
     structure, no array named whole, no function that is no intrinsic one.
 
     ``points(i)%left + k`` passes with ``k`` an integer scalar, and
-    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar.
+    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar
+    that ``keyed`` does not name.
     """
     for node in nodes:
         others = collect_other_names(node)
@@ -1067,11 +1099,57 @@ def _reads_only_keyed_values(
             if id(name) in inquired_names and binding.rank:
                 continue
 
+            if binding.name.lower() in keyed:
+                continue
+
             if "parameter" not in binding.attributes and (
                 binding.rank or binding.dtype != "integer"
             ):
                 return False
     return True
+
+
+# The integer kinds of the same size as each REAL kind that the key holds by
+# its bits.
+_BITS_OF_REAL = {4: "c_int32_t", 8: "c_int64_t"}
+
+
+def _write_scalar_keys(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> dict[str, str]:
+    """
+    Write the integers that a key holds the LOGICAL and REAL scalars that
+    ``nodes`` read as, by the name of each scalar in lower case.
+
+    For ``logical :: on`` it is ``merge(1_c_int64_t, 0_c_int64_t, on)``, and
+    for ``real(8) :: level`` it is ``transfer(level, 0_c_int64_t)``: equal
+    bits give equal answers. A REAL of a kind of another size gets none, and
+    neither does a named constant, which needs no key.
+    """
+    found: dict[str, str] = {}
+    for node in nodes:
+        others = collect_other_names(node)
+        for name in walk(node, Name):
+            if id(name) in others:
+                continue
+
+            binding = analysis._find_binding(routine.scope, name)
+            if (
+                binding is None
+                or binding.rank
+                or "parameter" in binding.attributes
+            ):
+                continue
+
+            if binding.dtype == "logical":
+                found[binding.name.lower()] = (
+                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})"
+                )
+            elif binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
+                found[binding.name.lower()] = (
+                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})"
+                )
+    return found
 
 
 def _list_passed_elements(
@@ -1080,21 +1158,21 @@ def _list_passed_elements(
     nodes: Iterable[Base],
     loops: Sequence[Base],
     bound: Collection[str],
-    changed: Collection[str],
+    arrays_set: Collection[str],
 ) -> list[str] | None:
     """
-    List the elements, in source text, that a check reads of arrays that its
-    entry does not bind: the entry is passed each as a value, so no handle of
-    the entry keys it, and the key holds its value.
+    List the elements that a check reads of arrays that its entry does not bind.
 
-    For ``do j = 1, counts(1)``, where the entry binds no part of ``counts``,
-    it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
-    resources of what the entry binds, and ``loops`` are the DO statements of
-    the check. Returns None where no value keys such an element: it is no
-    integer, its subscripts read a variable of ``loops``, it is a field, such
-    as ``origin(1) % many``, or its array is one of ``changed``, the names of
-    the arrays that the nest may set, such as a private array whose element
-    the iteration sets before it reads it.
+    The entry is passed each as a value, so no handle of the entry keys it, and
+    the key holds its value, in source text. For ``do j = 1, counts(1)``,
+    where the entry binds no part of ``counts``, it is ``counts(1)``. A named
+    constant needs no key. ``bound`` holds the resources of what the entry
+    binds, and ``loops`` are the DO statements of the check. Returns None
+    where no value keys such an element: it is no integer, its subscripts read
+    a variable of ``loops``, it is a field, such as ``origin(1) % many``, or
+    its array is one of ``arrays_set``, the names of the arrays that the nest
+    may set, such as a private array whose element the iteration sets before
+    it reads it.
     """
     variables = _list_loop_variables(loops)
     found: list[str] = []
@@ -1116,7 +1194,7 @@ def _list_passed_elements(
 
             if (
                 binding.dtype != "integer"
-                or str(reference.items[0]).lower() in changed
+                or read_reference_name(reference) in arrays_set
                 or any(
                     str(name).lower() in variables
                     for name in walk(list_subscripts_of(reference), Name)
@@ -1261,24 +1339,23 @@ def _list_names_set_otherwise(loop: Base) -> set[str]:
 
 def _list_arrays_set(loop: Base) -> set[str]:
     """
-    List the names, in lower case, of the arrays whose elements a nest may set:
-    those that it assigns an element of, and those that its CALL statements
-    pass an element or a section of.
+    List the names, in lower case, of the arrays whose elements a nest may set.
 
-    For ``idx(1) = k`` and ``call shift(jdx(i))``, they are ``idx`` and
-    ``jdx``.
+    They are those that it assigns an element of, and those that its CALL
+    statements pass an element or a section of. For ``idx(1) = k`` and
+    ``call shift(jdx(i))``, they are ``idx`` and ``jdx``.
     """
     found = {
-        str(statement.items[0].items[0]).lower()
+        read_reference_name(read_assignment_target(statement))
         for statement in walk(loop, Assignment_Stmt)
-        if kind_of(statement.items[0]) == "Part_Ref"
+        if kind_of(read_assignment_target(statement)) == "Part_Ref"
     }
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
             keyword = read_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Part_Ref":
-                found.add(str(value.items[0]).lower())
+                found.add(read_reference_name(value))
     return found
 
 

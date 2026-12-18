@@ -692,7 +692,9 @@ def lower_square_through_r(tmp_path, dtype, r_value, k_value):
     """
     return lower_step(
         tmp_path,
-        f"integer :: i, k\n{dtype} :: r",
+        dedent("""\
+            integer :: i, k
+            {dtype} :: r""").format(dtype=dtype),
         dedent(f"""\
             do i = 0, 1
             r = {r_value}
@@ -709,9 +711,10 @@ def plan_at(function, level):
     """
     if level is None:
         return build_execution_plan(function)
-    return prepare_function(function, options=CompilerOptions(opt_level=level))[
-        1
-    ]
+    _, plan = prepare_function(
+        function, options=CompilerOptions(opt_level=level)
+    )
+    return plan
 
 
 @pytest.mark.parametrize("level", [None, 0, 1])
@@ -743,8 +746,15 @@ def lower_read_through_k(tmp_path, declarations, conversions):
     """
     return lower_step(
         tmp_path,
-        f"integer, intent(in) :: n, m\ninteger :: i, k\n{declarations}",
-        f"do i = 1, m\n{conversions}\na(i) = a(k) + 1\nend do",
+        dedent("""\
+            integer, intent(in) :: n, m
+            integer :: i, k
+            {declarations}""").format(declarations=declarations),
+        dedent("""\
+            do i = 1, m
+            {conversions}
+            a(i) = a(k) + 1
+            end do""").format(conversions=conversions),
         "a, n, m",
     )
 
@@ -752,11 +762,27 @@ def lower_read_through_k(tmp_path, declarations, conversions):
 @pytest.mark.parametrize(
     ("declarations", "by_assignment", "by_intrinsics"),
     [
-        ("real(4) :: r", "r = n\nk = r", "r = real(n, 4)\nk = int(r)"),
         (
-            "real(4) :: r\nreal(8) :: d",
-            "d = n\nr = d\nk = r",
-            "d = real(n, 8)\nr = real(d, 4)\nk = int(r)",
+            "real(4) :: r",
+            dedent("""\
+                r = n
+                k = r"""),
+            dedent("""\
+                r = real(n, 4)
+                k = int(r)"""),
+        ),
+        (
+            dedent("""\
+                real(4) :: r
+                real(8) :: d"""),
+            dedent("""\
+                d = n
+                r = d
+                k = r"""),
+            dedent("""\
+                d = real(n, 8)
+                r = real(d, 4)
+                k = int(r)"""),
         ),
     ],
     ids=["REAL(4)", "REAL(8) then REAL(4)"],
@@ -786,7 +812,9 @@ def lower_scalar_after_inner_loop(
     """
     return lower_step(
         tmp_path,
-        "integer, intent(in) :: n\ninteger :: i, j, t",
+        dedent("""\
+            integer, intent(in) :: n
+            integer :: i, j, t"""),
         dedent(f"""\
             {before}
             do i = 1, 4

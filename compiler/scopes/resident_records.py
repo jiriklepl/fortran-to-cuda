@@ -75,8 +75,10 @@ class IndexRequirement(TypedDict):
     index_resources: list[str]
 
     # The integer scalars that the loops' bounds, the subscripts and the
-    # conditions read, and the elements that the entry is passed as values,
-    # such as ``counts(1)``: the answer holds while they do.
+    # conditions read, the LOGICAL and REAL scalars that the conditions read,
+    # as integers such as ``merge(1_c_int64_t, 0_c_int64_t, on)``, and the
+    # elements that the entry is passed as values, such as ``counts(1)``: the
+    # answer holds while they do.
     values: list[str]
 
     # The conditions of the IF statements and constructs that the nest tests
