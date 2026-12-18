@@ -45,11 +45,9 @@ the one the call names:
 - the routine names it in its statements only, in no other declaration and
   for no other entity of its own, never as a keyword, nor as an argument of a
   statement function;
-- a function whose result goes by the function's name names itself as no
-  keyword: a version names itself wherever its routine does;
-- the routine has no routines written inside it, no ENTRY statement, no
-  FORMAT statement, no directive and no line that no check reads (see
-  ``_find_unread_line``), and it keeps no values between calls;
+- a copy of the routine computes what it computes (see ``versions``);
+- the routine has no routines written inside it, no FORMAT statement, no
+  directive and no line that no check reads (see ``_find_unread_line``);
 - neither the dummy's name nor the routine's stands right before a quote, as
   ``b`` does in ``b'0101'``, and the version parses: the dummy's name may be
   a word that a statement has as no name, as ``then`` is;
@@ -69,8 +67,8 @@ the one the call names:
   array, by any name it has there, or makes variables private by default;
 - neither that routine nor a routine that holds it has a line that no check
   reads;
-- the name of the call means ``weighted`` where the call stands, and is no
-  generic name (see ``versions.find_reason_in_caller``);
+- the name of the call means ``weighted`` where the call stands (see
+  ``versions``);
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a

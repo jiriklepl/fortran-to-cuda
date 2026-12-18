@@ -180,11 +180,11 @@ from .versions import (
 )
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
+_INTEGER = re.compile(r"-?\d+")
 
 # The BIND clause of a **Header**, up to its opening parenthesis: `` bind(``
 # of ``function f(x) bind(c, name='f_c')``.
 _BINDING = re.compile(r"(?i)\s*\bbind\s*\(")
-_INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a procedure has few of them.
 _ROUNDS = 64
@@ -459,15 +459,14 @@ def _drop_binding(suffix: str) -> str:
     """
     masked = mask_literals(suffix)
     binding = _BINDING.search(masked)
-    closing = (
-        find_closing_parenthesis(masked, binding.end() - 1)
-        if binding is not None
-        else None
-    )
-    if binding is None or closing is None:
+    if binding is None:
         return suffix
 
-    # A line that the clause went on to goes on where the clause ends.
+    closing = find_closing_parenthesis(masked, binding.end() - 1)
+    if closing is None:
+        return suffix
+
+    # The ``&`` of a line that goes on to the clause goes with it.
     return suffix[: binding.start()].rstrip(" \t\n&") + suffix[closing + 1 :]
 
 
