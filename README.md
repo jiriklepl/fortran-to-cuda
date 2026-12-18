@@ -42,6 +42,7 @@ To find the pyright errors that your change adds to the compiler, compare the wo
 ```bash
 python scripts/check_pyright.py main
 ```
+It compares with the commit where your branch left the base, so commits added to the base since then do not count.
 It checks the modules under `compiler/` that differ from the base, and the modules that import them.
 It reports each error that the base does not have in the same module; errors the base already has pass, wherever they moved.
 It exits with 1 when it finds a new error, and with 2 when it cannot compare, such as when the base is not fetched or pyright is missing.
