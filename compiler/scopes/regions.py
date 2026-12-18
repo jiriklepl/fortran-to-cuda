@@ -1870,7 +1870,8 @@ def _read_helper_lower(helper: Routine, node: Base | None) -> int | str:
         if (
             bound is not None
             and bound.intent == "in"
-            and bound.make_signature() == (*DEFAULT_INTEGER, 0)
+            and bound.rank == 0
+            and (bound.dtype, bound.kind) == DEFAULT_INTEGER
             and "pointer" not in bound.attributes
         ):
             return name

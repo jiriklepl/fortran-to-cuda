@@ -1499,8 +1499,8 @@ def _find_reached(
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
-# arguments it is without or, for one that takes the indices of elements,
-# ``dummy->array`` for each element.
+# arguments it is without or ``dummy->array`` or ``dummy->%fields`` for each
+# element.
 VersionKey = tuple[str, frozenset[str]]
 
 
@@ -1508,12 +1508,15 @@ def _make_element_version_key(
     callee: Procedure, handed: Sequence[HandedElement]
 ) -> VersionKey:
     """
-    Make the key of the version of ``callee`` that takes the indices of the
-    elements ``handed``: ``("walls::weighted", frozenset({"p->points"}))``.
+    Key a version by the array it reads or the fields the caller supplies.
+
+    A field version can serve calls with different arrays.
     """
     return (
         callee.qualified,
-        frozenset(f"{item.dummy}->{item.array}" for item in handed),
+        frozenset(
+            f"{item.dummy}->{item.array or '%fields'}" for item in handed
+        ),
     )
 
 
@@ -1566,8 +1569,7 @@ class _Versioning:
         self, callee: Procedure, handed: Sequence[HandedElement]
     ) -> str:
         """
-        Find the name of the version of ``callee`` that takes the indices of
-        the elements ``handed``, and make the version if it is not there yet.
+        Find or make the version of ``callee`` for the elements ``handed``.
 
         Raises ``Unchanged`` where such a version would not read what
         ``callee`` reads (see ``element_versions``).
@@ -2746,7 +2748,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
 ) -> _ElementsElsewhere[Source]:
     """
     Make the calls of a routine that hand elements to routines of other
-    modules call versions that take their indices (see ``element_versions``).
+    modules pass indices or fields to versions (see ``element_versions``).
 
     ``scope`` is the routine, of ``source``.
     A version goes in the routine's source, which declares it PUBLIC, and
@@ -2783,46 +2785,42 @@ def _make_element_versions_elsewhere[Source: Hashable](
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
         definition = defined[callee.qualified]
-        local_fields = definition.source == source and handed[0].fields
-        if not local_fields or callee.qualified in selected:
-            reason = _find_reason_for_no_version(definition, source, selected)
-            if reason is not None:
-                raise Unchanged(reason)
+        reason = _find_reason_for_no_version(
+            definition, source, selected, fields=bool(handed[0].fields)
+        )
+        if reason is not None:
+            raise Unchanged(reason)
         if _names_outside_use_statements(scope, definition.module):
             raise Unchanged(
                 f"{scope.qualified} names {definition.module} otherwise, and "
                 "could not use the module of a version"
             )
 
-        if local_fields:
-            versioning = _make_versioning_of(texts, versions, source)
-            version = versioning.ensure_element_version(callee, handed)
-            if versioning.edits:
+        other = definition.source
+        if other != source:
+            # Earlier versions may have moved the callee in its source.
+            callee = {
+                item.qualified: item
+                for item in list_procedures(parse_fortran(texts[other]))
+            }[callee.qualified]
+
+        versioning = _make_versioning_of(texts, versions, other)
+        version = versioning.ensure_element_version(callee, handed)
+        if other == source:
+            # Apply both edits together against the original line numbers.
+            changed = bool(versioning.edits)
+            if changed:
                 result.edits.extend(versioning.edits)
                 result.edits.append(_declare_public(lines, callee, version))
-                result.changed.append(
-                    _VersionElsewhere(source, f"{definition.module}::{version}")
-                )
-            _add_use(result.used, scope, definition.module, version)
-            return version
-
-        # The routine as its source stands now: versions made in this round
-        # may have moved its lines.
-        other = definition.source
-        fresh = {
-            item.qualified: item
-            for item in list_procedures(parse_fortran(texts[other]))
-        }[callee.qualified]
-        versioning = _make_versioning_of(texts, versions, other)
-        version = versioning.ensure_element_version(fresh, handed)
-
-        published = versioning.write_published(fresh, version)
-        if published != texts[other]:
+        else:
+            published = versioning.write_published(callee, version)
+            changed = published != texts[other]
             texts[other] = published
+
+        if changed:
             result.changed.append(
                 _VersionElsewhere(other, f"{definition.module}::{version}")
             )
-
         _add_use(result.used, scope, definition.module, version)
         return version
 
@@ -2873,7 +2871,11 @@ def _list_other_texts[Source: Hashable](
 
 
 def _find_reason_for_no_version[Source: Hashable](
-    definition: _Definition[Source], source: Source, selected: Selected
+    definition: _Definition[Source],
+    source: Source,
+    selected: Selected,
+    *,
+    fields: bool = False,
 ) -> str | None:
     """
     Find why a routine of another module gets no version for a caller of
@@ -2881,7 +2883,7 @@ def _find_reason_for_no_version[Source: Hashable](
 
     Returns None where it may get one.
     """
-    if definition.source == source:
+    if definition.source == source and not fields:
         return "the routine is of another module of the same source"
     if definition.procedure.qualified in selected:
         return (
@@ -3016,8 +3018,7 @@ def prepare_helpers_across[Source: Hashable](
                     if written is None:
                         continue
 
-                    # A statement that hands elements calls the version that
-                    # takes their indices.
+                    # A statement that hands elements calls a version.
                     # Its optional arguments wait for the next round.
                     if id(find_statement_of(call)) in handing.statements:
                         continue
