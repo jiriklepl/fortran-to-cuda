@@ -15,7 +15,6 @@ from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Assignment_Stmt,
-    Association,
     Call_Stmt,
     Data_Ref,
     Deallocate_Stmt,
@@ -25,12 +24,14 @@ from fparser.two.Fortran2003 import (
     Part_Ref,
     Read_Stmt,
     Structure_Constructor,
+    Type_Declaration_Stmt,
 )
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
+    Member,
     find_declaring_type,
     find_member,
     list_array_components,
@@ -42,17 +43,28 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_part,
     kind_of,
     list_children,
+    list_names_given_values,
+    list_reference_parts,
+    read_assignment_target,
+    read_designator,
     read_keyword_argument,
-    walk_ancestors,
+    read_reference_name,
 )
 from compiler.ir import CompilationError
+from compiler.scopes.associate_names import (
+    find_leading_name,
+    find_stand_in,
+)
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
     find_bound_targets,
+    find_first_dummy,
     find_object_type,
     find_procedure,
+    list_assigning_routines,
     list_given_procedures,
     may_be_ours,
 )
@@ -74,6 +86,7 @@ from compiler.scopes.resident_syntax import (
     collect_allocation_shapes,
     collect_inquired_arguments,
     collect_other_names,
+    collect_pointer_objects,
     list_subscripts_of,
     write_text_of,
 )
@@ -292,6 +305,21 @@ class ArrayUses(NamedTuple):
     # part (a followed one asks for its dummy, which is no array it keeps).
     sections: set[str]
 
+    # The arrays that the statements name by an associate name of the whole
+    # array, by resource: the name of the array the associate name stands for,
+    # as its selector writes it.
+    # Whether the array exists is asked of that name (``ArrayItem.object``):
+    # an associate name is no ALLOCATABLE or POINTER array.
+    objects: dict[str, str]
+
+    # The pointers that the statements write through, by resource: assignment
+    # targets and input items (see ``may_point_at_kept``).
+    through: set[str]
+
+    # The pointers that can be asked where they point, by resource (see
+    # ``is_askable_pointer``).
+    pointers: set[str]
+
 
 class _ArrayUses:
     """
@@ -317,6 +345,10 @@ class _ArrayUses:
         # The resources of the arrays handed as sections.
         self.sections: set[str] = set()
 
+        # See ``ArrayUses``.
+        self.objects: dict[str, str] = {}
+        self.through: set[str] = set()
+
         # The names of the statement at hand that are components or keywords: a
         # component or a keyword may be written like an array of the scope; it
         # is not that array.
@@ -327,24 +359,78 @@ class _ArrayUses:
 
     def find_binding(self, name: Base) -> Binding | None:
         """
-        Find what a name of the procedure stands for.
+        Find what a name of the routine stands for.
 
-        An associate name stands for the array it is associated with. None for a
-        name that the procedure does not know.
+        An associate name stands for what its selector names, under the name
+        the selector gives it (see ``associate_names.find_stand_in``): the array
+        of an element or a section, an array component, or an element field.
+        It does so also where a variable of the routine has its name. None for
+        a name that the routine does not know.
         """
-        binding = self.analysis._find_binding(self.routine.scope, name)
-        if (
-            binding is None
-            and kind_of(name) == "Name"
-            and (
-                array := find_associated_array(
-                    self.analysis, self.routine, name
-                )
-            )
-            is not None
-        ):
-            return rename_binding_as_written(array, name)
-        return binding
+        stand_in = (
+            find_stand_in(self.analysis, self.routine, name)
+            if kind_of(name) == "Name"
+            else None
+        )
+        if stand_in is None:
+            return self.analysis._find_binding(self.routine.scope, name)
+
+        reference = stand_in.reference
+        if kind_of(reference) == "Data_Ref":
+            access = self.find_access(reference)
+            return access.binding if access is not None else None
+
+        binding = self.analysis._find_binding(self.routine.scope, reference)
+        return (
+            rename_binding_as_written(binding, reference)
+            if binding is not None
+            else None
+        )
+
+    def note_hidden_names(self, node: Base) -> None:
+        """
+        Note the references of ``node`` through associate names whose stand-in
+        another associate name hides (see ``StandIn.hidden``).
+
+        The access cannot name what they reach.
+        """
+        for reference in walk(node, (Name, Data_Ref)):
+            if id(reference) in self.others:
+                continue
+
+            stand_in = find_stand_in(self.analysis, self.routine, reference)
+            if stand_in is not None and stand_in.hidden:
+                self.calls.add(OPAQUE)
+
+    def find_access(self, reference: Base) -> ComponentAccess | None:
+        """
+        Find what a component reference accesses.
+
+        One that begins with an associate name accesses what its stand-in does
+        (see ``associate_names.find_stand_in``). An element field named whole,
+        as in
+        ``points%left``, counts, under the name its array has where it is
+        named. None for any other reference.
+        """
+        if kind_of(reference) != "Data_Ref":
+            return None
+
+        stand_in = find_stand_in(self.analysis, self.routine, reference)
+        if stand_in is not None:
+            reference = stand_in.reference
+
+        access = find_known_access(
+            self.analysis, self.routine.scope, reference
+        ) or _find_whole_field(self.analysis, self.routine, reference)
+        if access is None or "element_field" not in access.binding.attributes:
+            return access
+
+        return replace(
+            access,
+            binding=rename_field_as_written(
+                access.binding, find_leading_name(reference)
+            ),
+        )
 
     def list_held_arrays(self, name: Base) -> list[Binding]:
         """
@@ -376,7 +462,7 @@ class _ArrayUses:
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
         Collect the resources of the arrays that the names in ``node`` name or
-        hold.
+        hold, and of the pointers it names.
         """
         found = (
             self.find_binding(name)
@@ -386,7 +472,7 @@ class _ArrayUses:
         return {
             binding.root
             for binding in found
-            if binding is not None and binding.rank
+            if binding is not None and _is_array_or_pointer(binding)
         } | {
             binding.root
             for name in walk(node, Name)
@@ -397,9 +483,10 @@ class _ArrayUses:
         """
         Find the component array that a reference such as ``flow%u(i)`` names.
 
+        An element field named whole, as in ``points%left``, counts as one.
         Returns its resource, as a set of at most one.
         """
-        access = find_known_access(self.analysis, self.routine.scope, reference)
+        access = self.find_access(reference)
         return (
             {access.binding.root}
             if access is not None and access.binding.rank
@@ -443,7 +530,11 @@ class _ArrayUses:
             find_procedure(analysis, procedure), arguments
         ):
             if kind_of(value) == "Name":
-                self.passed.add(id(value))
+                # An associate name hands over all of an array only where it
+                # stands for all of it.
+                stand_in = find_stand_in(self.analysis, self.routine, value)
+                if stand_in is None or stand_in.names_whole_variable:
+                    self.passed.add(id(value))
                 continue
 
             # The node that names the array, and the part of it the argument is,
@@ -493,7 +584,7 @@ class _ArrayUses:
         ``profiles%flux(2:n)`` names ``flux``. None where the reference names no
         array, or a component of an array of objects.
         """
-        access = find_known_access(self.analysis, self.routine.scope, reference)
+        access = self.find_access(reference)
         if (
             access is None
             or not access.binding.rank
@@ -617,12 +708,7 @@ class _ArrayUses:
         for procedure, object_first in targets or ():
             self.calls.add(procedure)
             self.note_written_arguments(procedure, arguments, int(object_first))
-            callee = find_procedure(analysis, procedure)
-            first = (
-                callee.scope.bindings.get(callee.arguments[0])
-                if callee is not None and callee.arguments
-                else None
-            )
+            first = find_first_dummy(analysis, procedure)
             if object_first and (first is None or first.intent != "in"):
                 self.written.update(held)
 
@@ -653,7 +739,8 @@ class _ArrayUses:
 
     def note_calls_in(self, node: Base) -> None:
         """
-        Note what the CALL statements and function references of ``node`` reach.
+        Note what the CALL statements, function references and defined
+        assignments of ``node`` reach.
         """
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
@@ -683,20 +770,117 @@ class _ArrayUses:
                 self.calls.add(candidates[0])
                 self.note_whole_arguments(reference.items[1], candidates[0])
                 self.note_written_arguments(candidates[0], reference.items[1])
+            elif (
+                not candidates
+                and read_reference_name(reference)
+                in self.facts.routine_pointers
+                and analysis._find_binding(scope, read_designator(reference))
+                is None
+            ):
+                # A function that a pointer at a routine points at, which
+                # cannot be told.
+                self.calls.update((UNRESOLVED, OPAQUE))
+
+        for statement in walk(node, Assignment_Stmt):
+            assigning = list_assigning_routines(
+                self.facts,
+                self.routine,
+                self.find_target_binding(read_assignment_target(statement)),
+            )
+            self.calls.update(
+                assigning if assigning is not None else (UNRESOLVED, OPAQUE)
+            )
+
+    def find_target_binding(self, target: Base) -> Binding | None:
+        """
+        Find the variable that an assignment target is, or is part of.
+
+        For ``p%left``, where ``p`` is an associate name of ``points(5)``, it is
+        the element field ``points%left``. None where it is not known.
+        """
+        access = self.find_access(target)
+        if access is not None:
+            return access.binding
+
+        name = find_leading_name(target)
+        return self.find_binding(name) if kind_of(name) == "Name" else None
+
+    def is_through_pointer_component(self, reference: Base) -> bool:
+        """
+        Tell whether a component reference goes through a pointer component
+        that may point at values entries keep, as ``holder%a(5)`` does where
+        ``a`` is ``integer, pointer :: a(:)``.
+
+        Host code cannot ask where such a component points.
+        """
+        if kind_of(reference) != "Data_Ref":
+            return False
+
+        first, *rest = list_reference_parts(reference)
+        binding = self.find_binding(find_leading_name(first))
+        dtype = binding.dtype if binding is not None else None
+        scope = binding.declaring_scope if binding is not None else None
+        for part in rest:
+            member = (
+                find_member(
+                    self.analysis,
+                    scope or self.routine.scope,
+                    dtype,
+                    str(find_leading_name(part)).lower(),
+                )
+                if dtype is not None
+                else None
+            )
+            if member is None:
+                return False
+
+            name = str(find_leading_name(part))
+            if may_point_at_kept(member, name, self.facts.assigned_pointers):
+                return True
+
+            dtype, scope = member.dtype, member.scope
+        return False
+
+    def note_pointer_written_through(self, name: Base) -> None:
+        """
+        Note a pointer that a statement writes through where it names it.
+
+        Handing a pointer to a routine, which may associate it anew, is no
+        write through it.
+        """
+        binding = (
+            self.find_binding(name)
+            if kind_of(name) == "Name" and id(name) not in self.others
+            else None
+        )
+        if binding is not None and may_point_at_kept(
+            binding, binding.name, self.facts.assigned_pointers
+        ):
+            self.through.add(binding.root)
 
     def note_writes_in(self, node: Base) -> None:
-        """Note the arrays that ``node`` assigns, reads into and deallocates."""
+        """
+        Note the arrays that ``node`` assigns, reads into and deallocates.
+
+        What an assignment through a pointer component changes is not known.
+        """
         for statement in walk(node, Assignment_Stmt):
             target = statement.items[0]
+            if self.is_through_pointer_component(target):
+                self.calls.update((UNRESOLVED, OPAQUE))
+
             self.written.update(self.find_component_array(target))
             while kind_of(target) in {"Part_Ref", "Data_Ref"}:
                 target = target.items[0]
             self.written.update(self.collect_named_arrays(target))
+            self.note_pointer_written_through(target)
 
         for statement in walk(node, Read_Stmt):
             self.written.update(self.collect_named_arrays(statement))
             for reference in walk(statement, Data_Ref):
                 self.written.update(self.find_component_array(reference))
+            for name in walk(statement, Name):
+                self.note_pointer_written_through(name)
 
         for statement in walk(node, Deallocate_Stmt):
             self.released.update(self.collect_named_arrays(statement))
@@ -713,13 +897,19 @@ class _ArrayUses:
             if id(ref) in inquired or id(ref) in self.moved:
                 continue
 
-            access = find_known_access(self.analysis, self.routine.scope, ref)
+            # A reference through an associate name, as the selector writes it.
+            stand_in = find_stand_in(self.analysis, self.routine, ref)
+            target = stand_in.reference if stand_in is not None else ref
+
+            access = find_known_access(
+                self.analysis, self.routine.scope, target
+            )
             if access is None:
                 # ``objects%field``: the field of every element, which is the
                 # same array as that of one.
-                access = _find_whole_field(self.analysis, self.routine, ref)
+                access = _find_whole_field(self.analysis, self.routine, target)
                 if access is not None:
-                    self.moved.add(id(ref.items[0]))
+                    self.moved.add(id(find_leading_name(ref)))
 
             if (
                 access is not None
@@ -745,33 +935,50 @@ class _ArrayUses:
             ):
                 # One field of the elements of an array of derived type: that
                 # field, not the whole array.
-                first = ref.items[0]
-                owner = (
-                    first.items[0] if kind_of(first) == "Part_Ref" else first
-                )
                 self.arrays[access.binding.root] = rename_field_as_written(
-                    access.binding, owner
+                    access.binding, find_leading_name(target)
                 )
                 self.elsewhere.add(access.binding.root)
-                self.moved.add(id(owner))
+                self.moved.add(id(find_leading_name(ref)))
+
+    def note_name_as_written(self, binding: Binding, name: Base) -> Binding:
+        """
+        Return the binding of an array that ``name`` names, under the name the
+        access to the array writes it with.
+
+        That is the name the source gives the array here, also an associate
+        name of the whole array (see ``ArrayUses.objects``). An associate name
+        of a part of an array, or of a field, is no array of its own: the
+        access names the array or the field as the selector does.
+        """
+        stand_in = find_stand_in(self.analysis, self.routine, name)
+        if stand_in is None:
+            return rename_binding_as_written(binding, name)
+
+        if stand_in.names_whole_variable:
+            self.objects[binding.root] = str(stand_in.reference)
+            return rename_binding_as_written(binding, name)
+
+        return binding
 
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
-        Note the arrays that ``node`` names, and those of the objects it names
-        or assigns whole.
+        Note the arrays and the pointers that ``node`` names, and the arrays of
+        the objects it names or assigns whole.
 
         ``inquired`` is as in ``note_components_in``.
         """
         skipped = {*inquired, *self.moved}
         for name in walk(node, Name):
-            binding = self.find_binding(name)
+            binding = (
+                self.find_binding(name) if id(name) not in self.others else None
+            )
             if (
                 binding is not None
-                and binding.rank
+                and _is_array_or_pointer(binding)
                 and id(name) not in skipped
-                and id(name) not in self.others
             ):
-                self.arrays[binding.root] = rename_binding_as_written(
+                self.arrays[binding.root] = self.note_name_as_written(
                     binding, name
                 )
                 if id(name) not in self.passed:
@@ -800,24 +1007,127 @@ class _ArrayUses:
         arrays.
         """
         self.others = collect_other_names(node)
+        self.note_hidden_names(node)
         self.note_calls_in(node)
         self.note_writes_in(node)
-        inquired = collect_inquired_arguments(node) | collect_allocation_shapes(
-            node
+        inquired = (
+            collect_inquired_arguments(node)
+            | collect_allocation_shapes(node)
+            | collect_pointer_objects(node)
         )
         self.note_components_in(node, inquired)
         self.note_names_in(node, inquired)
 
     def build_uses(self) -> ArrayUses:
         named = set(self.arrays)
-        return ArrayUses(
-            self.arrays,
-            self.calls,
-            self.elsewhere,
-            self.written & named,
-            self.released & named,
-            self.sections & named,
+
+        # What a write through a pointer that cannot be asked where it points
+        # changes is not known.
+        unknown = any(
+            not is_askable_pointer(
+                self.arrays[root], self.facts.assigned_pointers
+            )
+            for root in self.through & named
         )
+        return ArrayUses(
+            arrays=self.arrays,
+            calls=self.calls | ({OPAQUE} if unknown else set()),
+            elsewhere=self.elsewhere,
+            written=self.written & named,
+            released=self.released & named,
+            sections=self.sections & named,
+            objects={
+                root: name
+                for root, name in self.objects.items()
+                if root in named
+            },
+            through=self.through & named,
+            pointers={
+                root
+                for root, binding in self.arrays.items()
+                if is_askable_pointer(
+                    _find_owner(binding), self.facts.assigned_pointers
+                )
+            },
+        )
+
+
+def _find_owner(binding: Binding) -> Binding:
+    """
+    Find the variable whose attributes say whether an array is there: of an
+    element field, the array of derived type that has it.
+    """
+    return (
+        binding.component_object
+        if "element_field" in binding.attributes
+        else binding
+    )
+
+
+def _is_array_or_pointer(binding: Binding) -> bool:
+    """
+    Tell whether a variable is an array or a pointer.
+
+    A scalar pointer may point at an element of an array, or at one value of
+    an element field.
+    """
+    return bool(binding.rank) or "pointer" in binding.attributes
+
+
+def may_point_at_kept(
+    binding: Binding | Member, name: str, assigned: Collection[str]
+) -> bool:
+    """
+    Tell whether a variable or a component ``name`` is a pointer that may point
+    at values that entries keep.
+
+    It is one of any type but CHARACTER that a pointer assignment of the
+    sources associates (``ExportFacts.assigned_pointers``), or a dummy
+    argument, which the caller associates.
+    """
+    flags = (
+        binding.attributes if isinstance(binding, Binding) else binding.flags
+    )
+    return (
+        "pointer" in flags
+        and not binding.dtype.replace(" ", "").lower().startswith("character")
+        and (
+            name.rsplit("%", 1)[-1].lower() in assigned
+            or isinstance(binding, Binding)
+            and (
+                binding.root.startswith("argument::")
+                or binding.root.rsplit("::", 1)[-1].rsplit("%", 1)[-1]
+                in assigned
+            )
+        )
+    )
+
+
+def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
+    """
+    Tell whether a pointer may point at values that entries keep, and can be
+    asked where it points wherever host code names it.
+
+    It can where it is a dummy argument that is not INTENT(OUT), or where its
+    declaration associates it, as ``p => null()`` does. Any other may be
+    undefined: ``associated`` cannot be asked of it.
+    """
+    scope = binding.declaring_scope
+    return may_point_at_kept(binding, binding.name, assigned) and (
+        (binding.root.startswith("argument::") and binding.intent != "out")
+        or (
+            scope is not None
+            and binding.root.rsplit("::", 1)[-1]
+            in {
+                name
+                for statement in walk(
+                    find_part(scope.node, "Specification_Part"),
+                    Type_Declaration_Stmt,
+                )
+                for name in list_names_given_values(statement)
+            }
+        )
+    )
 
 
 def _associate_arguments(
@@ -851,48 +1161,6 @@ def _associate_arguments(
             if callee is not None and dummy_name is not None
             else None,
         )
-
-
-def find_associated_array(
-    analysis: SourceEffects, routine: Routine, name: Base
-) -> Binding | None:
-    """
-    Find the array that an associate name stands for where it stands.
-
-    None for a name that is no associate name there, and for one whose selector
-    is not an array named whole.
-
-    An associate name whose selector is an array, named whole, stands for that
-    array in the construct: what the statements there do through the name, they
-    do to the array. The innermost construct that associates the name is the one
-    it means; its selector may be an associate name itself.
-
-    For example, ``v`` stands for the array ``velocity`` in:
-
-        associate (v => velocity)
-            v(i) = 0
-        end associate
-    """
-    wanted = str(name).lower()
-    inner = name
-    for construct in walk_ancestors(name):
-        if (
-            kind_of(construct) == "Associate_Construct"
-            and inner is not construct.content[0]
-        ):
-            for association in walk(construct.content[0], Association):
-                local, _arrow, selector = association.items
-                if str(local).lower() != wanted:
-                    continue
-                if kind_of(selector) != "Name":
-                    return None
-
-                binding = analysis._find_binding(
-                    routine.scope, selector
-                ) or find_associated_array(analysis, routine, selector)
-                return binding if binding is not None and binding.rank else None
-        inner = construct
-    return None
 
 
 def collect_array_uses(
@@ -1196,9 +1464,9 @@ def _find_whole_field(
     ``objects`` is a rank-one array of derived type and ``field`` a field of its
     elements. None for any other reference.
     """
-    if len(reference.items) != 2 or any(
-        kind_of(item) != "Name" for item in reference.items
-    ):
+    if kind_of(reference) != "Data_Ref" or [
+        kind_of(part) for part in list_reference_parts(reference)
+    ] != ["Name", "Name"]:
         return None
 
     binding = analysis._find_binding(routine.scope, reference.items[0])
@@ -1249,18 +1517,11 @@ def rename_field_as_written(binding: Binding, owner: Base) -> Binding:
     return renamed
 
 
-def list_touched_arrays(
-    arrays: Mapping[str, Binding],
-    written: Collection[str],
-    released: Collection[str],
-    elsewhere: Collection[str],
-    sections: Collection[str] = (),
-) -> list[ArrayItem]:
+def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
     """
     List the records of the arrays that host code touches, sorted by resource.
 
-    The arguments are as the fields of ``ArrayUses``. For a dummy argument
-    ``real(8) :: a(n)`` that the statements assign:
+    For a dummy argument ``real(8) :: a(n)`` that the statements assign:
 
         {
             "name": "a",
@@ -1287,35 +1548,34 @@ def list_touched_arrays(
             "rank": binding.rank,
             "field": "element_field" in binding.attributes,
             # All the code does with the array is pass it whole to procedures.
-            "handed": root not in elsewhere,
+            "handed": root not in uses.elsewhere,
             # Handed as a section: only a procedure with entries sees to it.
             **(
                 {"section": True}
-                if root in sections and root not in elsewhere
+                if root in uses.sections and root not in uses.elsewhere
                 else {}
             ),
             # What must hold for the array to exist when the statements start:
             # for a field of the elements of an array of derived type, of that
-            # array.
+            # array, and through an associate name, of the array it stands for.
             **(
                 {"object": binding.component_object.name}
                 if "element_field" in binding.attributes
+                else {"object": uses.objects[root]}
+                if root in uses.objects
                 else {}
             ),
             "exists": sorted(
                 EXISTS[name]
-                for name in (
-                    binding.component_object
-                    if "element_field" in binding.attributes
-                    else binding
-                ).attributes
+                for name in _find_owner(binding).attributes
                 if name in EXISTS
             ),
+            **({"pointer": True} if root in uses.pointers else {}),
             "access": "release"
-            if root in released
+            if root in uses.released
             else "write"
-            if root in written
+            if root in uses.written
             else "read",
         }
-        for root, binding in sorted(arrays.items())
+        for root, binding in sorted(uses.arrays.items())
     ]

@@ -126,6 +126,10 @@ in `points(i)%ip(j)%coef`. Each element holds a list of its own. The lists of th
 its elements.
 _Avoid_: sublist
 
+**Stand-in**:
+What a reference through an ASSOCIATE name stands for, written with the variables of the **Routine**, such as
+`points%left` for `p%left` in `associate (p => points(5))`. An element or a section stands for all of its array.
+
 **Table**:
 An array of derived type whose elements hold **Lists**, such as `points` in `points(i)%ip(j)%coef`, or `faces` in
 `faces(i, j)%points(k)%flux`.
