@@ -21,7 +21,7 @@ KIND_OF = {
 }
 REAL_TYPES = frozenset({ScalarType.REAL32, ScalarType.REAL})
 
-# A type spec of each scalar type, for error messages.
+# A type spec of each scalar type.
 TYPE_SPEC_OF = {
     ScalarType.INTEGER: "INTEGER",
     ScalarType.REAL32: "REAL(4)",

@@ -61,7 +61,6 @@ NOT_A_REAL_KIND = Rejected(
     "unsupported REAL kind 16; supported kinds are 4 and 8"
 )
 
-# Raised by `lower_array_constructor` for the `1` of `[logical :: 1, 2]`.
 NOT_A_LOGICAL_ELEMENT = Rejected(
     "typed array constructor of type LOGICAL cannot convert an element of type INTEGER"
 )
