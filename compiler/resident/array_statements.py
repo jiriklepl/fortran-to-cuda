@@ -1455,9 +1455,13 @@ def _write_reduction(
     # element into it, and its declaration.
     again: list[str] = []
     if function in {"sum", "maxval", "minval"}:
-        dtype = _read_element_type(parts[:1], names)
+        # The array is given: the check above raised where it is not.
+        array, element = parts[0], elements[0]
+        assert array is not None
+        assert element is not None
+        dtype = _read_element_type([array], names)
         integer = normalize(dtype).startswith("integer")
-        first, adds = _write_accumulation(function, value, elements[0], integer)
+        first, adds = _write_accumulation(function, value, element, integer)
         taken = elements[1]
         if function != "sum" and not integer:
             if not alone:
@@ -1483,7 +1487,13 @@ def _write_reduction(
             "0",
             f"{value} = {value} + ({elements[0]}) * ({elements[1]})",
         )
-        declaration = f"{_read_element_type(parts, names)} :: {value}"
+        # Both vectors are given: the check above raised where one is not.
+        vector_a, vector_b = parts
+        assert vector_a is not None
+        assert vector_b is not None
+        declaration = (
+            f"{_read_element_type([vector_a, vector_b], names)} :: {value}"
+        )
     elif function == "count":
         first, adds, declaration = (
             "0",
