@@ -78,8 +78,9 @@ module fort_resident_domain
     ! Advances whenever host code may have changed bound values: at every
     ! publication and host access.
     ! A caller that checked something about index values can keep its answer
-    ! while generation and stamp are unchanged, or while generation and the
-    ! write version that written gives for the arrays it read are.
+    ! while generation and stamp are unchanged.
+    ! It can also keep it while generation is unchanged and so is the write
+    ! version of the arrays it read, which the function ``written`` gives.
     integer(c_int64_t) :: stamp=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.

@@ -279,9 +279,9 @@ def _write_prologue(
 
 def _render_condition(condition: EntryCondition) -> str:
     """
-    Render a condition as the entry tests it: the entry declines where the
-    rendering is false.
+    Render a condition as the entry tests it.
 
+    The entry declines where the rendering is false.
     It reads a scalar only where the source does on its way to the region: for
     `n >= 3` behind `if (run > 0)`,
     `(!((fort_v1_run > 0)) || (static_cast<long long>(fort_v2_n) >= 3LL))`.

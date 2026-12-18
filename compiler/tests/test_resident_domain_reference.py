@@ -718,9 +718,10 @@ end program
 """
 
 
-def test_writes_that_runtime_accepts_move_version_of_arrays(
+def test_writes_that_runtime_accepts_move_write_version_of_arrays(
     reference_domain, tmp_path
 ):
-    # Reads and observations leave the version; a host access and a device
-    # access that write the first array move it, the second's stays.
+    # Reads and observations leave the write version.
+    # A host access and a device access that write the first array move it,
+    # and the second's stays.
     assert run(reference_domain, tmp_path, WRITTEN) == ["T", "F", "F", "F", "T"]

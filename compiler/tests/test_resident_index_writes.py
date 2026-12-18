@@ -16,7 +16,7 @@ from compiler.tests.test_resident_index_reads import (
 
 def assert_nest_stays_on_host(prepared, tmp_path):
     """
-    Assert that the nest prepared in ``tmp_path`` stays on the host, for a
+    Require the nest prepared in ``tmp_path`` to stay on the host, for a
     possible conflict between its iterations.
 
     A loop inside the nest may be an entry of its own.
@@ -216,10 +216,9 @@ end module
 def test_write_through_element_that_nest_sets_stays_on_host(tmp_path):
     # The entry is not passed the element, and the check would key the host's
     # value from before the nest.
-    prepared = prepare_source(tmp_path, PRIVATE_OFFSET, "walls::fill")
-    assert prepared["selection"]["entries"] == 0
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "possible loop-carried conflict" in rejected["reason"]
+    assert_nest_stays_on_host(
+        prepare_source(tmp_path, PRIVATE_OFFSET, "walls::fill"), tmp_path
+    )
 
 
 class Kept(NamedTuple):

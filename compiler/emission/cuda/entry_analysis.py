@@ -233,8 +233,6 @@ class EntryCondition(NamedTuple):
 
     # The conditions of the IF statements around the region, the outermost
     # first, each as it holds there: that of an ELSE branch under `.not.`.
-    # Planning refuses a region with a condition behind an IF that the entry
-    # cannot evaluate at its start.
     enclosing: tuple[Expr, ...]
 
     condition: Expr

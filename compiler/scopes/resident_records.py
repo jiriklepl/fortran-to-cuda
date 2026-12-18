@@ -75,10 +75,10 @@ class IndexRequirement(TypedDict):
     index_resources: list[str]
 
     # The integer scalars that the loops' bounds, the subscripts and the
-    # conditions read, the LOGICAL and REAL scalars that the conditions read,
-    # as integers such as ``merge(1_c_int64_t, 0_c_int64_t, on)``, and the
-    # elements that the entry is passed as values, such as ``counts(1)``: the
-    # answer holds while they do.
+    # conditions read, what else the conditions read, such as
+    # ``merge(1_c_int64_t, 0_c_int64_t, on)`` for a LOGICAL scalar,
+    # ``cfg % limit`` or ``SIZE(jdx)``, and the elements that the entry is
+    # passed as values, such as ``counts(1)``: the answer holds while they do.
     values: list[str]
 
     # The conditions of the IF statements and constructs that the nest tests
@@ -97,6 +97,11 @@ class IndexRequirement(TypedDict):
     # Whether the nest only reads the array through the tuple: it may name no
     # element that another iteration writes.
     read_only: NotRequired[bool]
+
+    # The inquiries whether the arrays are there whose bounds ``values`` ask
+    # for, such as ``allocated(jdx)``, in the order in which they are asked.
+    # Where one is not, the nest runs on the host.
+    there: NotRequired[list[str]]
 
 
 class StatementForm(TypedDict):

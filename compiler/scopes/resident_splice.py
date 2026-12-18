@@ -342,8 +342,10 @@ def _read_guards(requirement: Mapping[str, Any]) -> list[list[str]]:
 
 def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
     """
-    List what decides which iterations of the innermost loop of a tuple's check
-    run: its loops, with the conditions of its ``guards`` between them.
+    List what decides which iterations of the innermost loop of a check run.
+
+    They are the check's loops, with the conditions of its ``guards`` between
+    them.
     """
     loops = requirement["loops"]
     guards = _read_guards(requirement)
@@ -403,8 +405,8 @@ class _SplitRequirements(NamedTuple):
     """The requirements of one array, split into those of writes and reads."""
 
     # Those of the tuples that write the array, by the loops around them and
-    # the conditions between those (see ``_list_loops_and_guards``), in the order of the
-    # requirements.
+    # the conditions between those (see ``_list_loops_and_guards``), in the
+    # order of the requirements.
     writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
 
     # Those of the tuples that only read it.
@@ -440,8 +442,8 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     A read of the element that its own iteration writes keeps to the order of
     the iteration's statements; a read of one that another iteration writes
     clears ``answer``.
-    Loops with other conditions between them (see ``_list_loops_and_guards``) run other
-    iterations, which are counted apart.
+    Loops with other conditions between them (see ``_list_loops_and_guards``)
+    run other iterations, which are counted apart.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
 
@@ -478,8 +480,8 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     lines = [f"{seen} = 0", f"{_COUNT} = 0"]
 
     places: dict[tuple[str, ...], int] = {}
-    for place, (frame, writes) in enumerate(split.writes.items(), 1):
-        places[frame] = place
+    for place, (loops_and_guards, writes) in enumerate(split.writes.items(), 1):
+        places[loops_and_guards] = place
         lines.append(f"{starts}({place}) = {_COUNT}")
         for requirement in writes:
             element = _write_mask_element(seen, requirement)
@@ -1070,7 +1072,17 @@ def _write_distinct_block(
             *(f"int({value}, c_int64_t)" for value in values),
         ]
     )
+
+    # An array whose bounds the key holds may not be there: then the original
+    # statements run.
+    there = dict.fromkeys(
+        inquiry for check in checks for inquiry in check.get("there", ())
+    )
     code = [
+        *(
+            f"      if ({_RESIDENT}) {_RESIDENT} = {inquiry}"
+            for inquiry in there
+        ),
         f"      if ({_RESIDENT}) then",
         f"        if (any({_CHECKED} /= [{check_key}])) then",
     ]
