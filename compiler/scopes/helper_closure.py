@@ -26,6 +26,7 @@ from compiler.frontend.syntax import (
     is_declared_pure,
     kind_of,
     list_children,
+    read_keyword_argument,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
@@ -290,7 +291,9 @@ def resolve_helper_actuals(
     else:
         return None, ()
 
-    if kind_of(name) != "Name":
+    # fparser reads `f(n=3)` as a structure constructor, whose name is a
+    # `Type_Name`, where it does not know `f`.
+    if kind_of(name) not in {"Name", "Type_Name"}:
         return None, ()
 
     helper = find_helper_of(analysis, routine, name)
@@ -305,9 +308,9 @@ def resolve_helper_actuals(
 
     positional = 0
     for value in list_children(arguments):
-        keyword = kind_of(value) == "Actual_Arg_Spec"
-        if keyword:
-            dummy, value = str(value.items[0]).lower(), value.items[1]
+        keyword = read_keyword_argument(value)
+        if keyword is not None:
+            dummy, value = keyword.name, keyword.value
         else:
             if seen or positional >= len(helper.arguments):
                 raise CompilationError(
@@ -323,7 +326,7 @@ def resolve_helper_actuals(
             )
 
         actuals[dummy] = value
-        if keyword:
+        if keyword is not None:
             seen.add(dummy)
 
     missing = set(helper.arguments) - set(actuals)

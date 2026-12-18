@@ -1425,6 +1425,33 @@ def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
     assert "= n * x" in read_entry_source(result["entries"][0])
 
 
+# A function of two arguments, whose order matters.
+SUBTRACT = """pure real(8) function subtract(x, y)
+real(8), intent(in) :: x, y
+subtract = x - y
+end function
+"""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("a(i) = subtract(y=1d0, x=a(i))", id="keywords"),
+        pytest.param("a(i) = subtract(a(i), y=1d0)", id="mixed"),
+    ],
+)
+def test_function_referenced_with_keywords_is_inlined(statement, tmp_path):
+    text = _write_scaling_module(statement, "", SUBTRACT)
+    result = _prepare_scaling_module(text, tmp_path)
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+    # The entry has the function's statement.
+    assert "= x - y" in read_entry_source(result["entries"][0])
+
+
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
