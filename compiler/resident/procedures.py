@@ -948,7 +948,7 @@ def read_called_name(node: Base) -> str | None:
 
     ``Step`` for ``call Step(x)`` and for ``Step(x)``; None for
     ``call o%step(x)`` and for a node that calls nothing.
-    A reference with arguments may name an array too: ``find_called`` tells.
+    A reference with arguments may name an array too: the caller must check.
     """
     if kind_of(node) not in _CALLING:
         return None
@@ -986,17 +986,15 @@ def map_actual_arguments(
     return actuals if set(actuals) <= set(dummies) else None
 
 
-def find_called[Known](
+def find_local_candidate[Known](
     scope: Procedure, name: str, procedures: Mapping[str, Known]
 ) -> Known | None:
     """
-    Find what ``procedures`` holds for the procedure that ``scope`` calls by
-    ``name``.
+    Find the innermost routine of this name that a pass could handle.
 
-    ``procedures`` is keyed by qualified name; None is returned where it
-    holds nothing for the procedure. A name is that of the innermost
-    procedure that declares it: an internal procedure of the caller, one of a
-    host of the caller, or a procedure of the module.
+    The table holds routines by qualified name. A match is a candidate for
+    a rewrite or a refusal record. Before rewriting, check that the call
+    means it with ``calls.find_reason_in_caller``.
     """
     qualified = scope.qualified
     while qualified:

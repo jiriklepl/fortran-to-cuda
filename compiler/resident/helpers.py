@@ -144,8 +144,8 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     collect_escaping_names,
     declare,
-    find_called,
     find_line_span,
+    find_local_candidate,
     has_entry_statement,
     list_procedures,
     list_type_declarations,
@@ -159,6 +159,7 @@ from compiler.resident.procedures import (
 )
 
 from .associations import write_out_association
+from .calls import find_called, find_reason_in_caller
 from .element_versions import (
     ElementVersionRecord,
     HandedElement,
@@ -175,7 +176,6 @@ from .names import (
 from .specialize import Decider, Folder
 from .versions import (
     find_reason_against_version,
-    find_reason_in_caller,
     rename_in_copy,
 )
 
@@ -1509,7 +1509,10 @@ def _write_left_loop(
 
 
 def _find_reached(
-    text: str, selected: Selected, also: Collection[str] = ()
+    text: str,
+    selected: Selected,
+    resolver: Resolver,
+    also: Collection[str] = (),
 ) -> tuple[dict[str, Procedure], set[str]]:
     """
     Find the procedures of a text that its selected procedures reach by calls.
@@ -1538,7 +1541,7 @@ def _find_reached(
             # Calls, and references to functions of the source.
             name = read_called_name(call)
             callee = (
-                find_called(scope, name.lower(), scopes)
+                find_called(scope, call, name.lower(), scopes, resolver)
                 if name is not None
                 else None
             )
@@ -1710,9 +1713,9 @@ def _make_optional_versions(
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
-    scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions, others)
     resolver = Resolver.read((text, *others))
+    scopes, reached = _find_reached(text, selected, resolver, also)
+    versioning = _Versioning(lines, versions, others)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1730,7 +1733,9 @@ def _make_optional_versions(
                 "Function_Reference",
                 "Structure_Constructor",
             } and kind_of(call.items[0]) in {"Name", "Type_Name"}:
-                callee = find_called(scope, str(call.items[0]).lower(), scopes)
+                callee = find_local_candidate(
+                    scope, str(call.items[0]).lower(), scopes
+                )
                 if (
                     callee is None
                     or kind_of(read_heading(callee.node)) != "Function_Stmt"
@@ -1753,7 +1758,9 @@ def _make_optional_versions(
             if kind_of(call) != "Call_Stmt" or kind_of(call.items[0]) != "Name":
                 continue
 
-            callee = find_called(scope, str(call.items[0]).lower(), scopes)
+            callee = find_local_candidate(
+                scope, str(call.items[0]).lower(), scopes
+            )
             if callee is None:
                 continue
 
@@ -1891,9 +1898,9 @@ def _make_element_versions(
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
-    scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions, others)
     modules = Modules(text, others)
+    scopes, reached = _find_reached(text, selected, modules.resolver, also)
+    versioning = _Versioning(lines, versions, others)
     known: dict[int, Names] = {}
 
     def read_names(scope: Procedure) -> Names:
@@ -1908,7 +1915,7 @@ def _make_element_versions(
         edits += version_element_calls(
             scope,
             lines,
-            lambda name, scope=scope: find_called(scope, name, scopes),
+            lambda name, scope=scope: find_local_candidate(scope, name, scopes),
             read_names,
             versioning.ensure_element_version,
             records,
@@ -2629,8 +2636,8 @@ def prepare_helpers(
     # what it calls: one procedure is rewritten after the other, and parsed
     # alone again after each rewrite.
     # Its hosts and the modules keep the declarations they had.
-    scopes, reached = _find_reached(text, selected, also)
     modules = Modules(text, others)
+    scopes, reached = _find_reached(text, selected, modules.resolver, also)
     moves: list[_Move] = []
     for qualified in sorted(reached):
         first, last = (
@@ -3076,7 +3083,9 @@ def prepare_helpers_across[Source: Hashable](
                 continue
 
             lines = text.splitlines(keepends=True)
-            scopes, reached = _find_reached(text, selected, also[source])
+            scopes, reached = _find_reached(
+                text, selected, elsewhere.read_resolver(), also[source]
+            )
             edits: list[Edit] = []
             for qualified in sorted(reached):
                 scope = scopes[qualified]
@@ -3104,7 +3113,12 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     name = written.lower()
-                    if find_called(scope, name, scopes) is not None:
+                    if (
+                        find_called(
+                            scope, call, name, scopes, elsewhere.read_resolver()
+                        )
+                        is not None
+                    ):
                         continue
 
                     definition = elsewhere.find_definition(scope, name)

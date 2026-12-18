@@ -131,6 +131,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
+from compiler.resident.calls import find_reason_in_caller
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -163,7 +164,6 @@ from compiler.resident.procedures import (
 )
 from compiler.resident.versions import (
     find_reason_against_version,
-    find_reason_in_caller,
     rename_in_copy,
 )
 

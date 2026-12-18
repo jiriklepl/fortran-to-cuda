@@ -92,8 +92,8 @@ from compiler.resident.procedures import (
     Rewrite,
     Selected,
     collapse_blanks,
-    find_called,
     find_do_variable,
+    find_local_candidate,
     list_dummy_names,
     list_names_in,
     list_procedures,
@@ -104,10 +104,10 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.segments import read_private_names
 
+from .calls import find_reason_in_caller
 from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
-from .versions import find_reason_in_caller
 
 # A name in the bounds of an array or in the selector of a type spec: a
 # variable, an inquiry, a named constant or a derived type.
@@ -1064,7 +1064,7 @@ def inline_calls(
                 continue
 
             name = written.lower()
-            target = find_called(scope, name, procedures)
+            target = find_local_candidate(scope, name, procedures)
             if target is None:
                 continue
 
