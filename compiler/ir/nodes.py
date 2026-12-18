@@ -79,7 +79,8 @@ class SourceLocation:
         if not self.inlined_through_chain:
             return self.file_line
 
-        return self.inlined_through_chain[0].call_file_line
+        outermost_call = self.inlined_through_chain[0]
+        return outermost_call.call_file_line
 
 
 class CompilationError(Exception):
