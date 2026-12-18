@@ -20,6 +20,7 @@ from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    get_designator,
     kind_of,
     list_children,
     list_prefix_specs,
@@ -397,7 +398,7 @@ def _resolve_callees(
 ) -> list[str]:
     """Work out what ``list_callees`` answers for a call."""
     analysis = facts.analysis
-    designator = call.items[0]
+    designator = get_designator(call)
     if kind_of(designator) == "Procedure_Designator":
         return sorted(
             name
