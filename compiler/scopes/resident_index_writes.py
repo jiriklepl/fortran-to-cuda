@@ -27,6 +27,7 @@ from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
     list_children,
+    list_reference_parts,
     read_assignment_target,
     read_assignment_value,
     read_reference_name,
@@ -1204,7 +1205,11 @@ def _write_condition_keys(
         for reference in walk(condition, Data_Ref):
             component = _find_integer_component(analysis, routine, reference)
             if component is not None:
-                add(write_text_of(reference), component, reference.items[0])
+                add(
+                    write_text_of(reference),
+                    component,
+                    list_reference_parts(reference)[0],
+                )
 
         for reference in walk(condition, Intrinsic_Function_Reference):
             array = _find_inquired_array(analysis, routine, reference)
@@ -1231,10 +1236,11 @@ def _find_integer_component(
 
     Returns None for a component of an array or of what may not be there.
     """
-    if any(kind_of(part) != "Name" for part in reference.items):
+    parts = list_reference_parts(reference)
+    if any(kind_of(part) != "Name" for part in parts):
         return None
 
-    structure = analysis._find_binding(routine.scope, reference.items[0])
+    structure = analysis._find_binding(routine.scope, parts[0])
     access = find_known_access(analysis, routine.scope, reference)
     if (
         structure is None
