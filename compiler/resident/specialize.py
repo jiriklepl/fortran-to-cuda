@@ -620,7 +620,7 @@ def specialize(
     A routine tests the conditions once at entry and runs the original body
     when they do not hold, so nothing it calls may change what they test: that
     is not checked where a callee reaches a tested variable as a module
-    variable or through COMMON.
+    variable, through COMMON, or by host association.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
