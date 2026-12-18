@@ -170,6 +170,7 @@ class PreparedProject(TypedDict):
     directives: int
     audit: list[AuditFinding]
     inlined: list[InlineRecord]
+    associations: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
