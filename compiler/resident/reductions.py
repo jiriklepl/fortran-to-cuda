@@ -1746,9 +1746,9 @@ def _sum_in_parts(
 
 def lower_element_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
@@ -2648,9 +2648,9 @@ def _split_scattered_additions(
 
 def lower_scattered_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
@@ -3175,7 +3175,7 @@ def _find_accumulated_elements(
 
 
 def lower_element_accumulators(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ElementAccumulators]]:
     """
     Let the nests of the selected routines that accumulate into elements
@@ -3566,9 +3566,9 @@ def _sum_by_iteration(
 
 def lower_iteration_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[IterationSums]]:
     """
@@ -4816,9 +4816,9 @@ def _split_accumulations(
 
 def lower_reductions(
     text: str,
-    procedures: Iterable[str],
+    procedures: Selected | Iterable[str],
     *,
-    unordered: Iterable[str] = (),
+    unordered: Selected | Iterable[str] = (),
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ReductionRecord]]:
     """

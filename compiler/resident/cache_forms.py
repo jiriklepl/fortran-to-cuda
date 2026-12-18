@@ -77,6 +77,7 @@ from compiler.resident.procedures import (
     Place,
     Procedure,
     Rewrite,
+    Selected,
     list_names_in,
     normalize,
     read_line_span,
@@ -928,7 +929,7 @@ def _forward(
 
 
 def forward_scratch_arrays(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
     """
     Read the scratch arrays of the selected routines as what defines them.
@@ -1294,7 +1295,7 @@ def _join(
 
 
 def join_strips(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[StripRecord]]:
     """
     Join each loop over strips with the loop over the points of a strip.

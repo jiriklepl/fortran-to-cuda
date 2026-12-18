@@ -1566,7 +1566,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 
 def expand_private_arrays(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
     Expand the private arrays of run-time size in one source.

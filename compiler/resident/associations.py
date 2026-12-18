@@ -263,7 +263,7 @@ class AssociationRecord(TypedDict, total=False):
 
 
 def expand_associations(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[AssociationRecord]]:
     """
     Write out the ASSOCIATE constructs in the loops of the selected routines of
