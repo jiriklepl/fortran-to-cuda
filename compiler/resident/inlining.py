@@ -38,7 +38,10 @@ the whole story of the call:
   lines, such as ``u(:,j,k)``: each subscript is then written as the element
   of the array it stands for;
 * each scalar dummy is INTENT(IN), is not assigned, and gets a name, a
-  constant or an expression that the callee's statements do not change.
+  constant or an expression that the callee's statements do not change;
+* each other name of the callee means in the caller what it means in the
+  callee: no scope of the caller that the callee does not stand in gives it
+  another meaning.
 
 The callee's OpenMP directives are dropped as those of the caller are, with
 their reduction clauses kept as ``!$fort reduction`` lines. A constant actual
