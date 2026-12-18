@@ -708,6 +708,53 @@ def test_body_only_reading_tested_variable_is_specialized(tmp_path, statement):
     assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
 
 
+def write_namelist_step(statement, buffer):
+    """
+    Write `step` of `STEP_AFTER_STATEMENT` where the group `settings` holds
+    `mode` and the group `others` holds `k`.
+    """
+    return STEP_AFTER_STATEMENT.format(
+        buffer=buffer, statement=statement
+    ).replace(
+        "    integer :: k, w(2)\n",
+        "    integer :: k, w(2)\n"
+        "    namelist /settings/ mode\n"
+        "    namelist /others/ k\n",
+    )
+
+
+# A NAMELIST read changes the objects of its group, which it does not name.
+@pytest.mark.parametrize(
+    "statement", ["read (buf, nml=settings)", "read (buf, settings)"]
+)
+def test_namelist_read_changing_tested_variable_is_refused(tmp_path, statement):
+    source = write_namelist_step(statement, "&settings mode=2 /")
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["2"]
+
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
+
+def test_namelist_read_of_other_variables_is_specialized(tmp_path):
+    source = write_namelist_step("read (buf, nml=others)", "&others k=2 /")
+    text = specialize_step(source)
+    assert run_program(tmp_path / "original", source, CALL_STEP) == ["1"]
+    assert run_program(tmp_path / "specialized", text, CALL_STEP) == ["1"]
+
+
+def test_namelist_read_of_group_sources_do_not_show_is_refused():
+    source = STEP_AFTER_STATEMENT.format(
+        buffer="", statement="read (buf, nml=settings)"
+    ).replace("  implicit none\n", "  use outside\n  implicit none\n", 1)
+    with pytest.raises(
+        ValueError,
+        match="reads the namelist group settings, whose objects the sources do not show",
+    ):
+        specialize_step(source)
+
+
 def test_associate_name_of_select_type_changing_tested_variable_is_refused(
     tmp_path,
 ):
