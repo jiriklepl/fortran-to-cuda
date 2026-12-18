@@ -356,12 +356,12 @@ def _list_loops_and_guards(checked_tuple: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _write_distinct_check(
+def _write_writes_index_check(
     checked_tuples: Sequence[Mapping[str, Any]], number: int
 ) -> list[str]:
     """
-    Write the check that the subscript tuples of one array name each element
-    once.
+    Write the **Index check** that the subscript tuples of one array name each
+    element once.
 
     The Fortran clears the ``answer`` flag where two tuples name one element,
     or where a tuple is outside the array. ``checked_tuples`` are all those of
@@ -431,11 +431,13 @@ def _split_checked_tuples(
     return split
 
 
-def _write_numbered_check(split: _SplitCheckedTuples, number: int) -> list[str]:
+def _write_numbered_index_check(
+    split: _SplitCheckedTuples, number: int
+) -> list[str]:
     """
-    Write the check that the tuples an array is written through name each
-    element once, and that those it is only read through name no element that
-    another iteration writes.
+    Write the **Index check** that the tuples an array is written through name
+    each element once, and that those it is only read through name no element
+    that another iteration writes.
 
     The mask holds the number of the iteration that writes each element.
     The iterations of the loops around a tuple are counted from a start of those
@@ -992,29 +994,29 @@ def _list_checked_values(checks: Sequence[Mapping[str, Any]]) -> list[str]:
     return list(values)
 
 
-class _DistinctBlock(NamedTuple):
+class _IndexCheckBlock(NamedTuple):
     """
-    The check that index values name each element once: what the block declares
-    for it, and its statements.
+    The **Index check** of index values: what the block declares for it, and
+    its statements.
     """
 
     declarations: list[str]
     code: list[str]
 
 
-def _write_distinct_block(
+def _write_index_check_block(
     checks: Sequence[Mapping[str, Any]], by_resource: Mapping[str, str]
-) -> _DistinctBlock:
+) -> _IndexCheckBlock:
     """
-    Write the check of the arrays that the entry writes or reads through
-    index values, made again only where what it read may have changed.
+    Write the **Index check** of the arrays that the entry writes or reads
+    through index values, made again only where what it read may have changed.
 
     The answer holds while the **Write version** of the bound index arrays
     stays. With none bound, any host access may have been a write to them.
     ``by_resource`` holds the handles of the bound arrays.
     """
     if not checks:
-        return _DistinctBlock([], [])
+        return _IndexCheckBlock([], [])
 
     # One mask per array written through index values, shared by all its
     # subscript tuples.
@@ -1097,9 +1099,9 @@ def _write_distinct_block(
     ]
     for number, group in enumerate(checked_arrays.values(), 1):
         lines = (
-            _write_numbered_check(numbered[number], number)
+            _write_numbered_index_check(numbered[number], number)
             if number in numbered
-            else _write_distinct_check(group, number)
+            else _write_writes_index_check(group, number)
         )
         code += ["          " + line for line in lines]
 
@@ -1116,7 +1118,7 @@ def _write_distinct_block(
         endif
         if ({_RESIDENT}) {_RESIDENT} = {_DISTINCT}
       endif""")
-    return _DistinctBlock(declarations, code)
+    return _IndexCheckBlock(declarations, code)
 
 
 def write_entry_call_block(
@@ -1219,7 +1221,7 @@ def write_entry_call_block(
 
     conditional = bool(entry.get("conditions"))
     call = _write_call(entry_nests, entry, bound.actual)
-    distinct = _write_distinct_block(
+    index_check = _write_index_check_block(
         entry_nests.get("checked_tuples", ()), bound.by_resource
     )
 
@@ -1257,7 +1259,7 @@ def write_entry_call_block(
         *bound.declared_stand_ins,
         f"      logical :: {_RESIDENT}",
         *([f"      integer(c_int) :: {_STATUS}"] if conditional else []),
-        *distinct.declarations,
+        *index_check.declarations,
         *_write_residency_conditions(entry_nests, active, bound.parts_there),
         # Where the shape of the nests is not what the entry was compiled for,
         # the original statements run.
@@ -1282,7 +1284,7 @@ def write_entry_call_block(
 
     code += [
         "      endif",
-        *distinct.code,
+        *index_check.code,
         f"      if ({_RESIDENT}) then",
         *call,
         # An entry that declines leaves everything as it was, for the original

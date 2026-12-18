@@ -19,7 +19,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.scopes.resident_splice import (
-    _write_distinct_block,
+    _write_index_check_block,
     write_entry_call_block,
 )
 from compiler.tests.resident_application_support import require_fortran
@@ -880,7 +880,7 @@ def masked(request, tmp_path_factory) -> _Masked:
         "values": ["n"],
     }
     numbered = request.param == "numbered"
-    block = _write_distinct_block(
+    block = _write_index_check_block(
         [write, *([{**write, "read_only": True}] if numbered else [])], {}
     )
     mask = f"{'integer' if numbered else 'logical'}, allocatable :: fort_seen_1"
