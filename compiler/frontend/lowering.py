@@ -139,7 +139,7 @@ _COMPARISONS = {
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
 
-# The subprograms a module or a procedure contains.
+# The subprograms a module or a routine contains.
 _SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
 
 # What is wrong with a reference to an intrinsic whose argument is not in its
@@ -518,7 +518,7 @@ class _Frame:
     routine: _Routine
 
     # What its names stand for and their declarations.
-    # For an internal procedure, these include its host's.
+    # For an internal routine, these include its host's.
     bindings: dict[str, _Storage]
     declarations: dict[str, _Declaration]
 
@@ -1128,7 +1128,7 @@ class _Lowerer:
                 f"unsupported subroutine prefix {prefix}", statement
             )
 
-        # An ELEMENTAL procedure is PURE.
+        # An ELEMENTAL routine is PURE.
         # A loop nest calls it with scalars, element by element.
         return _RoutinePrefix(
             pure=bool(words & {"PURE", "ELEMENTAL"}),
@@ -4848,10 +4848,9 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     """
     Lower an entry and its reachable same-module helpers into typed IR.
 
-    Select `module::procedure` to disambiguate a multi-module file.
+    Select `module::routine` to disambiguate a multi-module file.
     Marker comments never restrict entry or helper selection.
-    Unreachable procedures are parsed but their unsupported semantics are
-    ignored.
+    Unreachable routines are parsed but their unsupported semantics are ignored.
     """
     path = Path(path)
     lowerer = _Lowerer(path)

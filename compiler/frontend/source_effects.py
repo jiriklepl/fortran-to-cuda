@@ -174,10 +174,10 @@ def _attach_execution_directives(node: Base) -> None:
     execution.content[:0] = trailing
 
 
-# What stands for the module in the identity of a procedure that no module of
-# the sources has.
-# In this order: a procedure of an intrinsic module, one without a module, a
-# main program, and one that is declared without a body to call.
+# What stands for the module in the identity of a routine that no module of the
+# sources has.
+# In this order: a routine of an intrinsic module, one without a module, a main
+# program, and one that is declared without a body to call.
 _INTRINSIC = "$intrinsic"
 _EXTERNAL = "$external"
 _PROGRAM = "$program"
@@ -186,16 +186,16 @@ _UNRESOLVED = "$unresolved_procedure"
 # What stands for the module in the resource of a dummy argument.
 _ARGUMENT = "argument"
 
-# The subprograms a module or a procedure contains.
+# The subprograms a module or a routine contains.
 _SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
 
-# The intrinsic modules whose USE brings procedures and no variables.
+# The intrinsic modules whose USE brings routines and no variables.
 _IEEE_USED = IEEE_MODULES | {"ieee_features"}
 
-# The IEEE module that both others export the exception procedures of.
+# The IEEE module that both others export the exception routines of.
 _IEEE_EXCEPTIONS_MODULE = "ieee_exceptions"
 
-# The IEEE procedures that two intrinsic modules export as one: a USE of each
+# The IEEE routines that two intrinsic modules export as one: a USE of each
 # under one local name is no ambiguity.
 _IEEE_EXCEPTIONS = {
     "ieee_get_halting_mode",
@@ -212,8 +212,8 @@ _IEEE_EXCEPTIONS = {
 # The intrinsic procedures that read the IEEE exception flags.
 _IEEE_OBSERVERS = frozenset({"ieee_get_flag", "ieee_get_status"})
 
-# The parts of an interface block that declares procedures without implementing
-# or naming any.
+# The parts of an interface block that declares routines without implementing or
+# naming any.
 _INTERFACE_BODIES = frozenset(
     {
         "Interface_Stmt",
@@ -233,7 +233,7 @@ _OPERATIONS = 4096
 
 
 class _Visited(NamedTuple):
-    """A name that a lookup of procedures has already looked up in a scope."""
+    """A name that a lookup of routines has already looked up in a scope."""
 
     module: str
 
@@ -245,7 +245,7 @@ class _Visited(NamedTuple):
 
 def _find_ieee_procedure(identity: str) -> str | None:
     """
-    Find the name of the procedure of an IEEE module that an identity is of.
+    Find the name of the routine of an IEEE module that an identity is of.
 
     For ``$intrinsic::ieee_arithmetic::ieee_is_nan`` it is ``ieee_is_nan``.
     Returns None for any other identity.
@@ -262,8 +262,7 @@ def _find_ieee_procedure(identity: str) -> str | None:
 
 def _find_ieee_export(identity: str) -> str | None:
     """
-    Find the one identity of an IEEE exception procedure exported by both
-    modules.
+    Find the one identity of an IEEE exception routine exported by both modules.
 
     For ``$intrinsic::ieee_arithmetic::ieee_overflow`` it is
     ``$intrinsic::ieee_exceptions::ieee_overflow``. Returns None for any
@@ -281,7 +280,7 @@ def _names_no_variable(scope: Scope, name: str) -> bool:
     """
     Tell whether a scope gives a name a meaning that is no variable.
 
-    Such a meaning is an alias that is not followed, or a procedure of an
+    Such a meaning is an alias that is not followed, or a routine of an
     intrinsic module.
     """
     return (
@@ -309,7 +308,7 @@ def _read_declared_type(spec: Base, scope: Scope) -> tuple[str, int | None]:
 
 def _list_interface_names(node: Base) -> list[str]:
     """
-    List the names of the procedures whose interfaces an interface block gives.
+    List the names of the routines whose interfaces an interface block gives.
     """
     headers = (
         find_part(item, "Subroutine_Stmt")
@@ -376,9 +375,8 @@ def _register_procedure_declaration(
     """
     Register the names of a procedure declaration statement in a scope.
 
-    ``arguments`` are the names of the dummy arguments of the scope's
-    procedure. Returns False where the statement does more than name
-    procedures.
+    ``arguments`` are the names of the dummy arguments of the scope's routine.
+    Returns False where the statement does more than name routines.
     """
     interface, attributes, entities = node.items
     if (
@@ -407,7 +405,7 @@ class SourceEffects:
     _native_metadata = False
 
     # Kept by ``scopes.resident_entries`` once worked out: the last names of all
-    # procedures.
+    # routines.
     # ``hasattr`` tells whether it has been.
     procedure_names: set[str]
 
@@ -428,7 +426,7 @@ class SourceEffects:
 
         ``operations`` bounds the type inspection of one call's actual
         arguments; ``program_roots`` names the main programs
-        (``$program::name``) whose bodies are analysed as procedures.
+        (``$program::name``) whose bodies are analysed as routines.
         """
         if operations < 1:
             raise CompilationError("source effect budgets must be positive")
@@ -464,8 +462,8 @@ class SourceEffects:
         # identity of its node.
         self._source_scopes: dict[int, Scope] = {}
 
-        # The procedure each resolved CALL statement calls, by the identity of
-        # its node.
+        # The routine each resolved CALL statement calls, by the identity of its
+        # node.
         self.resolved_calls: dict[int, Routine] = {}
 
         inputs = SourceInputs(paths)
@@ -564,7 +562,7 @@ class SourceEffects:
 
                 self.modules[module] = Scope(module, filename, node)
 
-        # One bound for the procedures and declarations a lookup may pass: the
+        # One bound for the routines and declarations a lookup may pass: the
         # size of the sources.
         self.procedure_limit = max(1, source_nodes)
         return external_nodes, program_nodes
@@ -588,8 +586,8 @@ class SourceEffects:
         self, parent: Scope, node: Base, *, source_kind: str = "module"
     ) -> None:
         """
-        Register a subroutine or a function of a module, of a procedure or of
-        no module, and what it contains.
+        Register a subroutine or a function of a module, of a routine or of no
+        module, and what it contains.
 
         ``source_kind`` says which of these a subroutine is; a function says it
         for itself.
@@ -617,8 +615,8 @@ class SourceEffects:
             child, arguments, qualified
         )
 
-        # Its internal procedures see what it declares: what is wrong with that
-        # is wrong for them.
+        # Its internal routines see what it declares: what is wrong with that is
+        # wrong for them.
         child.issues = list(issues)
 
         if function:
@@ -731,12 +729,12 @@ class SourceEffects:
     def exception_observers(self) -> tuple[str, ...]:
         """
         Who calls the intrinsic procedures that read the IEEE exception flags,
-        as ``<procedure> calls <name>``.
+        as ``<routine> calls <name>``.
 
         Device arithmetic does not publish the CPU exception flags. Until that
         effect can be represented, even an observer in another configured caller
         conservatively prevents admission of new numerical closures. A user
-        procedure with the same spelling is not an intrinsic observer.
+        routine with the same spelling is not an intrinsic observer.
         """
         observers: list[str] = []
         for qualified, routine in {
@@ -767,9 +765,8 @@ class SourceEffects:
         Read the declarations of a scope's specification part into the scope.
 
         Returns what of it is not understood, as issues. ``arguments`` are the
-        names of the dummy arguments of the scope's procedure, and
-        ``qualified`` is the identity of the procedure or construct, None for
-        a module.
+        names of the dummy arguments of the scope's routine, and ``qualified``
+        is the identity of the routine or construct, None for a module.
         """
         spec = find_part(scope.node, "Specification_Part")
         scope.kinds = KindScope(
@@ -947,7 +944,7 @@ class SourceEffects:
         visited: frozenset[_Visited] = frozenset(),
     ) -> list[str]:
         """
-        List the identities of the procedures that a name may mean in a scope.
+        List the identities of the routines that a name may mean in a scope.
 
         For a module subroutine ``take`` of the module ``m`` it is
         ``["m::take"]``, and for a generic name there is one identity per

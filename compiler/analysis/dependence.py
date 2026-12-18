@@ -75,7 +75,7 @@ _SIZE = "d"
 def name_value(symbol: Symbol) -> str:
     """
     Name the parameter that stands for the value an integer scalar has when the
-    procedure starts.
+    routine starts.
 
     For the symbol with the id 3: ``p3``.
     """
@@ -229,9 +229,9 @@ def find_ordered_conflicts(
     Each relation maps earlier statement instances to later conflicting
     instances.
 
-    Only statements that touch the same array can conflict, so only their
-    order is worked out: a body with many statements (inlined procedures, say)
-    would otherwise order every pair of them.
+    Only statements that touch the same array can conflict, so only their order
+    is worked out: a body with many statements (inlined routines, say) would
+    otherwise order every pair of them.
     """
     schedule = schedule.intersect_domain(reads.domain().union(writes.domain()))
     meeting = {
@@ -404,9 +404,9 @@ class _AffineRegionModel:
         different parallel iterations.
 
         Only the statements that the relation names are paired by their
-        iteration: a body of many scalar statements (inlined procedures,
-        say) would otherwise pair every two of its statements, which takes
-        memory by the square of their number and says nothing.
+        iteration: a body of many scalar statements (inlined routines, say)
+        would otherwise pair every two of its statements, which takes memory by
+        the square of their number and says nothing.
         """
         involved = self.parallel.intersect_domain(
             relation.domain().union(relation.range())
@@ -2069,8 +2069,8 @@ def _build_schedule(space: _Space) -> isl.UnionMap:
 
 def _collect_start_values(environment: Mapping[Symbol, Affine]) -> set[Symbol]:
     """
-    Collect the integer dummy arguments that still have the values the
-    procedure was called with.
+    Collect the integer dummy arguments that still have the values the routine
+    was called with.
     """
     return {
         symbol
@@ -2344,11 +2344,10 @@ def _find_promise(
     Returns None where there is none, or where it does not cover what the
     model holds.
 
-    It covers the statements of the loop, and those of the pure procedures
-    that they call, which the frontend inlines and which hold no OpenMP
-    construct to order the iterations: not those of a nest joined to it. An
-    array that the directive made private is each thread's own, which the
-    region's is not.
+    It covers the statements of the loop, and those of the pure routines that
+    they call, which the frontend inlines and which hold no OpenMP construct to
+    order the iterations: not those of a nest joined to it. An array that the
+    directive made private is each thread's own, which the region's is not.
     """
     promise = promises.get(loop.location.file_line.line)
     if promise is None or loop.location.inlined_through_chain:
