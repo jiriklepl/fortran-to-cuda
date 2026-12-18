@@ -1050,18 +1050,6 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
-    def may_designate_equivalenced(self, reference: Base, at: Base) -> bool:
-        """
-        Tell whether what ``reference`` at ``at`` designates may appear in an
-        EQUIVALENCE statement, following associate names to their selectors.
-        """
-        start = self._follow_reference(reference, at)
-        return (
-            start is None
-            or start.named is None
-            or self.names.may_be_equivalenced(start.named)
-        )
-
     def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
         """
         Follow a designator reference at ``at`` through any associate names.

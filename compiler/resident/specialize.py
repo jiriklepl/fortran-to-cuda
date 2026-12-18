@@ -737,9 +737,9 @@ def _may_alias_tested(
 ) -> bool:
     """
     Tell whether ``statement`` may change a tested variable through pre-existing
-    TARGET, POINTER or EQUIVALENCE aliasing.
+    TARGET or POINTER aliasing.
     """
-    if not (aliasing.target or aliasing.pointer or aliasing.equivalence):
+    if not (aliasing.target or aliasing.pointer):
         return False
 
     references = [
@@ -750,24 +750,13 @@ def _may_alias_tested(
             for ref in list_call_argument_references(call, scopes)
         ),
     ]
-    for ref in references:
-        if (aliasing.target or aliasing.pointer) and (
-            scopes.may_designate_pointer(ref.node, ref.node)
-            or (
-                ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node)
-            )
-        ):
-            return True
-        # A TARGET dummy may share its storage with another TARGET.
-        if (
-            aliasing.target or aliasing.pointer
-        ) and scopes.may_designate_target(ref.node, ref.node):
-            return True
-        if aliasing.equivalence and scopes.may_designate_equivalenced(
-            ref.node, ref.node
-        ):
-            return True
-    return False
+    # A TARGET dummy may share its storage with another TARGET.
+    return any(
+        scopes.may_designate_pointer(ref.node, ref.node)
+        or (ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node))
+        or scopes.may_designate_target(ref.node, ref.node)
+        for ref in references
+    )
 
 
 def _list_targeted_names(statement: Base) -> set[str]:

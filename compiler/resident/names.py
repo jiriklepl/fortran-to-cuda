@@ -228,18 +228,15 @@ class Named(NamedTuple):
 
     is_pointer: bool = False
     is_target: bool = False
-    is_equivalenced: bool = False
 
 
 class Aliasing(NamedTuple):
     """
-    Whether any variable among a set of paths is a TARGET, a POINTER, or in
-    EQUIVALENCE.
+    Whether any variable among a set of paths is a TARGET or a POINTER.
     """
 
     target: bool
     pointer: bool
-    equivalence: bool
 
 
 class Reach(Enum):
@@ -359,10 +356,9 @@ class _Scope(NamedTuple):
     attributed: frozenset[str]
 
     # The names given POINTER or TARGET by a type declaration or attribute
-    # statement, and the names of objects in EQUIVALENCE statements.
+    # statement.
     pointers: frozenset[str]
     targets: frozenset[str]
-    equivalenced: frozenset[str]
 
     # Names that the scope gives a meaning other than a variable (routines,
     # interfaces, EXTERNAL, PROCEDURE).
@@ -581,11 +577,6 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         targets=_collect_attributed(
             declared, elsewhere, "target", "Target_Stmt"
-        ),
-        equivalenced=frozenset(
-            name
-            for name, given in elsewhere.items()
-            if "Equivalence_Stmt" in given
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared, elsewhere),
@@ -1058,7 +1049,6 @@ class Names:
             and found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
-            is_equivalenced=found.name in scope.equivalenced,
         )
 
     def find_variable(self, name: str) -> Variable | Unknown | None:
@@ -1236,24 +1226,16 @@ class Names:
                 return True
         return False
 
-    def may_be_equivalenced(self, found: Named) -> bool:
-        """
-        Tell whether what ``found`` names may appear in an EQUIVALENCE
-        statement.
-        """
-        return not found.attributes_known or found.is_equivalenced
-
     def read_aliasing(self, paths: Iterable[Sequence[str]]) -> Aliasing:
         """
         Tell whether any variable in ``paths`` has the TARGET or POINTER
-        attribute, or appears in an EQUIVALENCE statement.
+        attribute.
 
         Variables with no visible declaration in the resolved scopes are
         ignored rather than treated as aliased.
         """
         has_target = False
         has_pointer = False
-        has_equivalence = False
         for path in paths:
             found = self.find_named(path[0])
             if found is None:
@@ -1261,7 +1243,6 @@ class Names:
 
             has_target = has_target or found.is_target
             has_pointer = has_pointer or found.is_pointer
-            has_equivalence = has_equivalence or found.is_equivalenced
             if len(path) > 1 and (
                 found.located is not None or found.attributes_known
             ):
@@ -1271,7 +1252,7 @@ class Names:
                     has_pointer = has_pointer or self.may_be_pointer(
                         found, components[:end]
                     )
-        return Aliasing(has_target, has_pointer, has_equivalence)
+        return Aliasing(has_target, has_pointer)
 
     def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """
