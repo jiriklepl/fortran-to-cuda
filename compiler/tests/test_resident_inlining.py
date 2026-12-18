@@ -394,6 +394,68 @@ def test_helper_name_that_caller_gives_another_meaning_keeps_call(
     ]
 
 
+# Two modules give `k` two types: the INTEGER of `ints` is not the `k` that
+# `config` uses.
+KINDS = """module ints
+  integer :: k = 7
+end module
+module reals
+  real, parameter :: k = 2.5
+end module
+"""
+
+# `last = k` converts 2.5 to 2.
+CONVERTING = """module config
+  use reals
+contains
+  subroutine step(a)
+    real, intent(inout) :: a(:)
+    integer :: i, last
+    last = k
+    do i = 1, 2
+      a(i) = last * 2
+    end do
+  end subroutine
+  subroutine run(a)
+    real, intent(inout) :: a(:)
+    call step(a)
+  end subroutine
+end module
+"""
+
+CONVERTING_MAIN = """program main
+  use config, only: run
+  real :: a(2)
+  a = 0
+  call run(a)
+  print '(2f4.1)', a
+end program
+"""
+
+
+def test_local_assigned_value_of_another_type_keeps_its_assignment(tmp_path):
+    fortran = require_fortran()
+    paths = []
+    for name, text in (("kinds.f90", KINDS), ("config.f90", CONVERTING)):
+        paths.append(tmp_path / name)
+        paths[-1].write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            sources=tuple(paths),
+            selection=Selection(("config::run",), inline=("config::step",)),
+        ),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    assert [record.get("inlined") for record in prepared["inlined"]] == [True]
+    (rewritten,) = (tmp_path / "prepared/rewritten").glob("*config.f90")
+    text = rewritten.read_text()
+    assert "fort_inl1_last = k\n" in text
+    assert run_before_and_after(
+        tmp_path, KINDS + CONVERTING, CONVERTING_MAIN, KINDS + text
+    ) == [["4.0", "4.0"], ["4.0", "4.0"]]
+
+
 def test_a_call_that_an_if_statement_guards_stays_a_call():
     guarded = SOURCE.replace(
         "    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n"

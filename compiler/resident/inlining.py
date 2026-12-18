@@ -53,7 +53,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -102,10 +101,8 @@ from compiler.resident.procedures import (
 from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
-from .names import Modules, Unchanged, list_subscripts
+from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
-
-_NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
 
 # A name in the bounds of an array: a variable, an inquiry or a named constant.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
@@ -149,10 +146,6 @@ class _Callee:
     # What the procedure itself declares, by name.
     declared: dict[str, Declaration]
 
-    # What its names stand for: its own declarations, then those of its hosts,
-    # the innermost first.
-    visible: dict[str, Declaration]
-
     # The names its statements may change: the variables they assign to as a
     # whole or count a loop with, and all that they pass to a call.
     assigned: set[str]
@@ -177,13 +170,11 @@ class _Callee:
         (
             self.dummies,
             self.declared,
-            self.visible,
             self.assigned,
             self.passed,
             self.locals,
         ) = (
             [],
-            {},
             {},
             set(),
             set(),
@@ -200,7 +191,6 @@ class _Callee:
 
         self.dummies = list(list_dummy_names(node))
         self.declared = read_declarations(node)
-        self.visible = read_visible_declarations(scope)
 
         kinds = {
             kind_of(item)
@@ -525,24 +515,18 @@ def _resubscript(
     return code.write_lines()
 
 
-def _converts_nothing(
-    value: str,
-    callee: _Callee,
-    dtype: str,
-    integers: Mapping[str, str],
-    constants: Mapping[str, int],
-) -> bool:
+def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
     """
     Check whether assigning ``value`` to an integer local of type ``dtype``
     leaves it as it is.
 
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
-    the local's value. A name is the callee's or its hosts', else one of the
-    module variables ``integers`` (see ``collect_integer_variables``), else one
-    of the named constants that the callee sees, ``constants``, for a default
-    integer. A real, a call, an element or another kind would lose the
-    conversion of the assignment.
+    the local's value.
+    A name has the type that its declaration gives it where the callee's
+    ``names`` mean it, a USE statement of the callee's module included.
+    A real, a call, an element or another kind would lose the conversion of
+    the assignment.
     """
     wanted = normalize(dtype)
     if not wanted.startswith("integer"):
@@ -555,15 +539,11 @@ def _converts_nothing(
             if not token.isdigit():
                 return False
         elif token[0].isalpha() or token[0] == "_":
-            declared = callee.visible.get(token)
-            if declared is not None:
-                if (
-                    declared.bounds is not None
-                    or normalize(declared.dtype) != wanted
-                ):
-                    return False
-            elif integers.get(token) != wanted and not (
-                token in constants and wanted == "integer"
+            declared = None if token.endswith("(") else names.find(token)
+            if (
+                declared is None
+                or declared.bounds is not None
+                or normalize(declared.dtype) != wanted
             ):
                 return False
         elif token not in "+-*/()":
@@ -572,11 +552,7 @@ def _converts_nothing(
 
 
 def _substitute_locals(
-    lines: Sequence[str],
-    callee: _Callee,
-    indent: str,
-    integers: Mapping[str, str],
-    constants: Mapping[str, int],
+    lines: Sequence[str], callee: _Callee, indent: str, names: Names
 ) -> tuple[list[str], set[str]]:
     """
     Replace locals that are assigned once, at the top, from values the
@@ -591,8 +567,8 @@ def _substitute_locals(
 
     Returns the lines without those assignments, indented by ``indent`` in
     place of the indentation they share, and the names of the locals
-    replaced. ``integers`` and ``constants`` say which values keep the type
-    of the local (see ``_converts_nothing``).
+    replaced. ``names`` are the callee's, which say which values keep the
+    type of the local (see ``_converts_nothing``).
     """
     code = [read_code(line) for line in lines]
     base = min(
@@ -624,9 +600,7 @@ def _substitute_locals(
             and depth == 0
             and name in callee.locals
             and name not in callee.passed
-            and _converts_nothing(
-                match.group(2), callee, callee.locals[name], integers, constants
-            )
+            and _converts_nothing(match.group(2), names, callee.locals[name])
             and sum(
                 bool(compile_name_pattern(name, r"\s*=(?!=)").search(other))
                 for other in code
@@ -758,7 +732,7 @@ def _write_statements(
     indent: str,
     lines: Sequence[str],
     constants: IntegerConstants,
-    integers: Mapping[str, str],
+    modules: Modules,
 ) -> _Taken:
     """
     Write the statements of a callee for one call, the ``number``-th inlined.
@@ -766,6 +740,7 @@ def _write_statements(
     ``given`` is what the call gives the callee, ``indent`` the indentation
     of the call and ``lines`` the lines of the source. A local ``x`` that the
     statements keep is called ``fort_inl3_x`` for the number 3.
+    ``modules`` are those of the project's sources.
 
     Raises ``Unchanged`` where the statements cannot be written for the call,
     and ValueError where what the call's constants decide cannot be folded
@@ -785,7 +760,7 @@ def _write_statements(
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
-        body_lines, callee, indent, integers, known
+        body_lines, callee, indent, Names(callee.scope, modules)
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
@@ -948,7 +923,6 @@ def inline_calls(
     callers: Iterable[str],
     callees: Iterable[str],
     constants: IntegerConstants = NO_CONSTANTS,
-    integers: Mapping[str, str] = _NO_INTEGERS,
     others: Sequence[str] = (),
 ) -> tuple[str, list[InlineRecord]]:
     """
@@ -960,8 +934,8 @@ def inline_calls(
     description). ``constants`` are the integer named constants of the sources
     (see ``named_constants.collect_integer_constants``), for folding the
     branches a constant argument decides and for telling the arrays of run-time
-    size; ``integers`` gives the types of the integer variables of modules (see
-    ``collect_integer_variables``), for taking a local's value in its place.
+    size. ``others`` are the texts of the project's other sources, which hold
+    the modules that USE statements may bring names from.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.
@@ -1048,7 +1022,7 @@ def inline_calls(
                     read_indent(lines[first - 1]),
                     lines,
                     constants,
-                    integers,
+                    modules,
                 )
             except (Unchanged, ValueError) as reason:
                 records.append({**record, "reason": str(reason)})
