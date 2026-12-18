@@ -1862,3 +1862,37 @@ end program
     ):
         specialize_step(source)
 
+
+# Pointing a pointer elsewhere changes no target's value.
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "q => other",
+        "nullify (q)",
+        dedent("""\
+            allocate (q)
+                deallocate (q)"""),
+    ],
+)
+def test_pointing_pointer_elsewhere_beside_tested_target_is_specialized(
+    tmp_path, statement
+):
+    source = STEP_WITH_TARGETS.replace(
+        "    integer, intent(out) :: v\n",
+        "    integer, intent(out) :: v\n"
+        "    integer, pointer :: q\n"
+        "    integer, target :: other\n",
+    ).format(statement=statement)
+    main = """program check
+  use config
+  implicit none
+  integer, target :: mode, x
+  integer :: v
+  mode = 1
+  call step(mode, x, v)
+  print *, v
+end program
+"""
+    text = specialize_step(source)
+    assert run_program(tmp_path / "original", source, main) == ["1"]
+    assert run_program(tmp_path / "specialized", text, main) == ["1"]

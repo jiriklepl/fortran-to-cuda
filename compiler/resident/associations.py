@@ -1566,15 +1566,20 @@ def list_call_argument_references(
 
 def list_changed_references(statement: Base) -> list[ChangedReference]:
     """
-    List the variable references that ``statement`` may change.
+    List the variable references whose values ``statement`` may change.
 
     For a CALL statement, lists each variable argument (unwrapping keywords)
     and any passed-object receiver.
     For an unstructured statement such as a namelist READ, lists the statement
     itself so callers treat its target as unknown.
+    A statement of ``_REASSOCIATING`` gives its objects other storage and
+    changes no value they share: ``q`` of ``q => other`` is left out.
     """
     found: list[ChangedReference] = []
     for item in walk(statement, _CHANGING):
+        if isinstance(item, _REASSOCIATING):
+            continue
+
         changed = _collect_changed_nodes(item)
         if changed is not None:
             found.extend(ChangedReference(ref, False) for ref in changed)
