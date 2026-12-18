@@ -234,6 +234,7 @@ def library_scope() -> Iterator[SymbolTable]:
     """
     SYMBOL_TABLES.enter_scope("library_unit")
     scope = SYMBOL_TABLES.current_scope
+    assert scope is not None
     scope.add_data_symbol("min", "real")
     yield scope
     SYMBOL_TABLES.clear()

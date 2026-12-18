@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -271,7 +272,7 @@ CASES = [
 
 
 def _run(
-    command: list[str | Path],
+    command: Sequence[str | Path],
     cwd: Path,
     *,
     timeout: int = 120,

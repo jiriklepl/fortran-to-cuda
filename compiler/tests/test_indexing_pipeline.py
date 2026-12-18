@@ -60,7 +60,9 @@ def test_indexing_policy_defaults_and_explicit_overrides(
             enddo"""),
     )
     _, plan = prepare_function(function, options=options)
-    decisions = plan.regions[0].addressing.decisions
+    addressing = plan.regions[0].addressing
+    assert addressing is not None
+    decisions = addressing.decisions
     assert decisions
     assert any(decision.mode == "wide" for decision in decisions) == (
         expected == "auto"

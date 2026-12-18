@@ -86,10 +86,9 @@ def test_independent_regions_of_different_extent_share_one_launch():
     assert [
         name.rsplit(" ", 1)[1].split("_")[1] for name in parameters
     ] == sorted(name.rsplit(" ", 1)[1].split("_")[1] for name in parameters)
-    count = int(
-        re.search(r"fort_graph_kernel\.argument_count = (\d+);", cuda).group(1)
-    )
-    assert count == len(parameters)
+    count = re.search(r"fort_graph_kernel\.argument_count = (\d+);", cuda)
+    assert count is not None
+    assert int(count.group(1)) == len(parameters)
 
     # Every thread walks each member from the same starting point.
     calls = re.findall(
