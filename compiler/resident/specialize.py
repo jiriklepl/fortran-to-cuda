@@ -599,8 +599,8 @@ def specialize(
     Raises ValueError when the conditions decide no branch of a routine, when
     a statement of a routine may change a variable they name (see
     ``associations.list_changes``) or gives its name to an index or to an
-    associate name of another variable, or when its body cannot be written
-    twice.
+    associate name of another variable, when it reads a namelist group whose
+    objects the sources do not show, or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
@@ -670,15 +670,15 @@ def _specialize_procedure(
             if any(above is construct for above in walk_ancestors(node))
         }
         changes = list_changes(node, procedure, names)
-        if changes.unknown_groups:
+        unknown = changes.describe_unknown_groups()
+        if unknown is not None:
             raise ValueError(
-                f"Procedure {name} reads the namelist group {', '.join(changes.unknown_groups)}, whose objects the sources do not show: "
-                + collapse_blanks(node)
+                f"Procedure {name} {unknown}: " + collapse_blanks(node)
             )
 
         given = list_given_names(node)
         hiding = {item.name for item in given if not item.whole}
-        changed = {change.name for change in changes.named}
+        changed = changes.objects | {change.name for change in changes.named}
         if (changed | hiding) & tested:
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
