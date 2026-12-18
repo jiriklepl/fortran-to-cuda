@@ -3,6 +3,7 @@ Calls to a small procedure are replaced by its statements, so that its nests
 join the caller's.
 """
 
+import subprocess
 from textwrap import dedent
 
 import pytest
@@ -10,7 +11,10 @@ import pytest
 from compiler.resident.inlining import inline_calls
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    require_fortran,
+)
 
 SOURCE = """module halos
   implicit none
@@ -260,8 +264,530 @@ def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_ca
     )
     assert shadowed != CAPTURED
     text, records = inline_calls(shadowed, ["m::caller"], ["m::callee"])
-    assert records[0]["reason"] == "the caller declares n itself"
+    assert records[0]["reason"] == "the caller names n itself"
     assert "call callee(y, 1)" in text
+
+
+CALLER_USE = """module unrelated
+  integer, parameter :: flag = 1
+end module
+module config
+  integer, parameter :: flag = 2
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == flag) then
+      v(1) = flag
+    else
+      v(1) = 20
+    end if
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: flag
+    integer, intent(inout) :: v(:)
+    call step(2, v)
+  end subroutine
+end module
+"""
+
+RUN_V_MAIN = """program main
+  use config, only: run
+  integer :: v(1)
+  v = 0
+  call run(v)
+  print '(i0)', v(1)
+end program
+"""
+
+
+# Inlined into `run`, `error_unit` would be the intrinsic module's.
+INTRINSIC_USE = """module config
+  integer, parameter :: error_unit = 99
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == error_unit) then
+      v(1) = 1
+    else
+      v(1) = 2
+    end if
+  end subroutine
+  subroutine run(m, v)
+    use iso_fortran_env
+    integer, intent(in) :: m
+    integer, intent(inout) :: v(:)
+    call step(m, v)
+  end subroutine
+end module
+"""
+
+INTRINSIC_USE_MAIN = """program main
+  use config, only: run
+  integer :: v(1), u(1)
+  v = 0
+  u = 0
+  call run(0, v)
+  call run(99, u)
+  print '(i0, 1x, i0)', v(1), u(1)
+end program
+"""
+
+
+# The lower bound of `a` stands in `run` where `a(1)` is written as an element
+# of `u`.
+BOUND_USE = """module unrelated
+  integer, parameter :: lo = 0
+end module
+module config
+  integer, parameter :: lo = 1
+contains
+  subroutine step(a)
+    real, intent(inout) :: a(lo:)
+    a(1) = 5
+  end subroutine
+  subroutine run(u)
+    use unrelated, only: lo
+    real, intent(inout) :: u(:, :)
+    integer :: j
+    do j = 1, 2
+      call step(u(:, j))
+    end do
+  end subroutine
+end module
+"""
+
+BOUND_USE_MAIN = """program main
+  use config, only: run
+  real :: u(2, 2)
+  u = 0
+  call run(u)
+  print '(4f4.1)', u
+end program
+"""
+
+
+# `size` in `run` is the function of `unrelated`, not the intrinsic one.
+FUNCTION_USE = """module unrelated
+contains
+  integer function size(x)
+    integer, intent(in) :: x(:)
+    size = 100
+  end function
+end module
+module config
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = size(v)
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: size
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+# `f()` in `run` calls the function of `unrelated`.
+CALL_USE = """module unrelated
+contains
+  integer function f()
+    f = 1
+  end function
+end module
+module config
+contains
+  integer function f()
+    f = 2
+  end function
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = f()
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: f
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+# `1.0_rk` in `run` is of the kind of `unrelated`.
+LITERAL_USE = """module unrelated
+  integer, parameter :: rk = 4
+end module
+module config
+  integer, parameter :: rk = 8
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    v(1) = exponent(huge(1.0_rk))
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: rk
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+# Without IMPLICIT NONE, `x` is a local of `step`, typed implicitly; in `run`
+# it would be the local `x` of `run`.
+IMPLICIT_LOCAL = """module config
+contains
+  subroutine step(v)
+    real, intent(inout) :: v(:)
+    x = 5
+    v(1) = x
+  end subroutine
+  subroutine run(v)
+    real, intent(inout) :: v(:)
+    x = 1.5
+    call step(v)
+    v(2) = x
+  end subroutine
+end module
+"""
+
+IMPLICIT_LOCAL_MAIN = """program main
+  use config, only: run
+  real :: v(2)
+  v = 0
+  call run(v)
+  print '(2f4.1)', v
+end program
+"""
+
+# The declaration of `t` stands in `run` for the local that `t` becomes.
+KIND_USE = """module unrelated
+  integer, parameter :: rk = 4
+end module
+module config
+  integer, parameter :: rk = 8
+contains
+  subroutine step(v)
+    integer, intent(inout) :: v(:)
+    real(rk) :: t
+    t = huge(t)
+    v(1) = exponent(t)
+  end subroutine
+  subroutine run(v)
+    use unrelated, only: rk
+    integer, intent(inout) :: v(:)
+    call step(v)
+  end subroutine
+end module
+"""
+
+
+def run_before_and_after(tmp_path, source, main, inlined_text):
+    """
+    Build `source` and `inlined_text`, each with the program `main`, by GNU
+    Fortran, and return what each prints.
+    """
+    fortran = require_fortran()
+    printed = []
+    for name, text in (("before", source), ("after", inlined_text)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(text + main)
+        subprocess.run(
+            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+        )
+        printed.append(
+            subprocess.run(
+                ["./run"],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+        )
+    return printed
+
+
+@pytest.mark.parametrize(
+    ("source", "main", "reason", "values"),
+    [
+        (
+            CALLER_USE,
+            RUN_V_MAIN,
+            "the caller brings flag from unrelated",
+            ["2"],
+        ),
+        (
+            INTRINSIC_USE,
+            INTRINSIC_USE_MAIN,
+            "the sources do not show what error_unit means in the caller",
+            ["2", "1"],
+        ),
+        (
+            BOUND_USE,
+            BOUND_USE_MAIN,
+            "the caller brings lo from unrelated",
+            ["5.0", "0.0", "5.0", "0.0"],
+        ),
+        (
+            FUNCTION_USE,
+            RUN_V_MAIN,
+            "the caller brings size from unrelated",
+            ["1"],
+        ),
+        (
+            CALL_USE,
+            RUN_V_MAIN,
+            "the caller brings f from unrelated",
+            ["2"],
+        ),
+        (
+            LITERAL_USE,
+            RUN_V_MAIN,
+            "the caller brings rk from unrelated",
+            ["1024"],
+        ),
+        (
+            IMPLICIT_LOCAL,
+            IMPLICIT_LOCAL_MAIN,
+            "its local x has no type declaration",
+            ["5.0", "1.5"],
+        ),
+        (
+            KIND_USE,
+            RUN_V_MAIN,
+            "the caller brings rk from unrelated",
+            ["1024"],
+        ),
+    ],
+)
+def test_helper_name_caller_gives_another_meaning_keeps_call(
+    tmp_path, source, main, reason, values
+):
+    text, records = inline_calls(
+        source,
+        ["config::run"],
+        ["config::step"],
+        collect_integer_constants([source]),
+    )
+    assert records[0].get("reason") == reason
+    assert run_before_and_after(tmp_path, source, main, text) == [
+        values,
+        values,
+    ]
+
+
+def write_named_by_caller(
+    dummy="j", host_local="h", block_local="b", internal_routine="other"
+):
+    """
+    Write a module whose routine `caller` calls `callee`, which reads the
+    module's `n`, in a BLOCK construct.
+
+    The names that `caller`, its host and the construct give are the
+    arguments.
+    """
+    return dedent(f"""\
+        module m
+        implicit none
+        integer :: n = 3
+        contains
+        subroutine callee(a)
+        real, intent(inout) :: a(:)
+        integer :: i
+        do i = 1, n
+          a(i) = 0
+        end do
+        end subroutine
+        subroutine host(y)
+        real :: y(10)
+        integer :: {host_local}
+        call caller(y, 2)
+        contains
+        subroutine caller(y, {dummy})
+        real :: y(10)
+        integer :: {dummy}
+        block
+          integer :: {block_local}
+          call callee(y)
+        end block
+        contains
+        subroutine {internal_routine}()
+        end subroutine
+        end subroutine
+        end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize(
+    ("names", "reason"),
+    [
+        ({"dummy": "n"}, "the caller names n itself"),
+        ({"internal_routine": "n"}, "the caller names n itself"),
+        ({"host_local": "n"}, "the caller's host names n itself"),
+        ({"block_local": "n"}, "a BLOCK construct around the call names n"),
+    ],
+)
+def test_helper_name_caller_scopes_name_keeps_call(names, reason):
+    _text, records = inline_calls(
+        write_named_by_caller(), ["m::host::caller"], ["m::callee"]
+    )
+    assert records[0].get("inlined")
+
+    text, records = inline_calls(
+        write_named_by_caller(**names), ["m::host::caller"], ["m::callee"]
+    )
+    assert records[0].get("reason") == reason
+    assert "call callee(y)" in text
+
+
+@pytest.mark.parametrize(
+    ("caller_line", "type_spec"),
+    [
+        # A module that no source holds may bring any name, but a type spec
+        # without a selector takes none from the callee's scopes.
+        ("use omp_lib", "real"),
+        # KIND= and LEN= in a selector are keywords, no names, as are those
+        # of the arguments of a function there.
+        ("integer :: kind, len", "real(kind=rk)"),
+        ("integer :: p", "real(kind=selected_real_kind(p=15))"),
+    ],
+)
+def test_keywords_of_helper_type_specs_keep_call_inlined(
+    caller_line, type_spec
+):
+    source = dedent(f"""\
+        module m
+        implicit none
+        integer, parameter :: rk = 8
+        contains
+        subroutine callee(a)
+        real(rk), intent(inout) :: a(:)
+        integer :: i
+        {type_spec} :: t
+        t = 1
+        do i = 1, 2
+          a(i) = t
+        end do
+        end subroutine
+        subroutine caller(y)
+        {caller_line}
+        real(8) :: y(10)
+        call callee(y)
+        end subroutine
+        end module
+        """)
+    _text, records = inline_calls(source, ["m::caller"], ["m::callee"])
+    assert records[0].get("inlined")
+
+
+CONSTS_MODULE = """module consts
+  integer, parameter :: flag = 2
+end module
+"""
+
+# `run` brings the `flag` that `step` means.
+SHARED_USE = """module config
+  use consts
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == flag) v(1) = flag
+  end subroutine
+  subroutine run(m, v)
+    use consts, only: flag
+    integer, intent(in) :: m
+    integer, intent(inout) :: v(:)
+    call step(m, v)
+  end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize("use", ["use consts, only: flag", "use consts"])
+def test_helper_name_caller_brings_from_same_module_is_inlined(use):
+    source = SHARED_USE.replace("use consts, only: flag", use)
+    constants = collect_integer_constants([CONSTS_MODULE, source])
+    text, records = inline_calls(
+        source, ["config::run"], ["config::step"], constants, [CONSTS_MODULE]
+    )
+    assert records[0].get("inlined")
+    assert "    if (m == flag) v(1) = flag\n" in text
+
+    # Without the source of `consts`, its USE statements may bring any `flag`.
+    _text, records = inline_calls(
+        source, ["config::run"], ["config::step"], constants
+    )
+    assert records[0].get("reason") == (
+        "the sources do not show what flag means in the caller"
+    )
+
+
+# Two modules give `k` two types: the INTEGER of `ints` is not the `k` that
+# `config` uses.
+KINDS = """module ints
+  integer :: k = 7
+end module
+module reals
+  real, parameter :: k = 2.5
+end module
+"""
+
+# `last = k` converts 2.5 to 2.
+CONVERTING = """module config
+  use reals
+contains
+  subroutine step(a)
+    real, intent(inout) :: a(:)
+    integer :: i, last
+    last = k
+    do i = 1, 2
+      a(i) = last * 2
+    end do
+  end subroutine
+  subroutine run(a)
+    real, intent(inout) :: a(:)
+    call step(a)
+  end subroutine
+end module
+"""
+
+CONVERTING_MAIN = """program main
+  use config, only: run
+  real :: a(2)
+  a = 0
+  call run(a)
+  print '(2f4.1)', a
+end program
+"""
+
+
+def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
+    fortran = require_fortran()
+    paths = []
+    for name, text in (("kinds.f90", KINDS), ("config.f90", CONVERTING)):
+        paths.append(tmp_path / name)
+        paths[-1].write_text(text)
+
+    prepared = prepare(
+        ResidentProject(
+            sources=tuple(paths),
+            selection=Selection(("config::run",), inline=("config::step",)),
+        ),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    assert [record.get("inlined") for record in prepared["inlined"]] == [True]
+
+    (rewritten,) = (tmp_path / "prepared/rewritten").glob("*config.f90")
+    text = rewritten.read_text()
+    assert "fort_inl1_last = k\n" in text
+
+    assert run_before_and_after(
+        tmp_path, KINDS + CONVERTING, CONVERTING_MAIN, KINDS + text
+    ) == [["4.0", "4.0"], ["4.0", "4.0"]]
 
 
 def test_a_call_that_an_if_statement_guards_stays_a_call():
