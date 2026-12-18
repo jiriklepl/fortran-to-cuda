@@ -61,6 +61,9 @@ _ELSEWHERE = "fort:elsewhere"
 # The name of the scope that a piece parsed alone stands in.
 _PIECE = "fort:piece"
 
+# A node, or a tuple or list of nodes as fparser holds some parts of a node.
+NodeOrSequence = Base | Sequence[Any]
+
 
 @cache
 def load_parser() -> type[Program]:
@@ -459,7 +462,7 @@ def kind_of(node: object) -> str:
     return type(node).__name__
 
 
-def list_children(node: Base | Sequence[Any] | None) -> Sequence[Any]:
+def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
     """
     List a construct's statements, a statement's items, or the members of a
     tuple or list.
@@ -471,7 +474,7 @@ def list_children(node: Base | Sequence[Any] | None) -> Sequence[Any]:
     return getattr(node, "content", getattr(node, "items", ())) or ()
 
 
-def find_part(node: Base | Sequence[Any] | None, name: str) -> Base | None:
+def find_part(node: NodeOrSequence | None, name: str) -> Base | None:
     """Find the first child of the given kind, or None."""
     return next(
         (child for child in list_children(node) if kind_of(child) == name), None

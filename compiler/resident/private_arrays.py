@@ -116,6 +116,7 @@ from compiler.resident.procedures import (
     Loop,
     Procedure,
     Rewrite,
+    RoutinePatterns,
     Selected,
     collapse_blanks,
     find_do_variable,
@@ -1571,7 +1572,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 
 def expand_private_arrays(
-    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
     Expand the private arrays of run-time size in one source.

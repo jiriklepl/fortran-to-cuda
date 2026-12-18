@@ -362,7 +362,7 @@ class Selected:
     patterns: tuple[str, ...]
 
     @classmethod
-    def make(cls, patterns: Selected | Iterable[str]) -> Selected:
+    def make(cls, patterns: RoutinePatterns) -> Selected:
         """Make the selection of ``patterns``, which may be one already."""
         return (
             patterns
@@ -425,6 +425,11 @@ class Selected:
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
+
+
+# Routines as a selection, or as the patterns that make one (see
+# ``Selected.make``).
+RoutinePatterns = Selected | Iterable[str]
 
 
 def list_procedures(tree: Base) -> Iterator[Procedure]:
@@ -878,7 +883,7 @@ class Rewrite:
     def begin(
         cls,
         text: str,
-        procedures: Selected | Iterable[str],
+        procedures: RoutinePatterns,
         marker: re.Pattern[str] | None = None,
     ) -> Rewrite | None:
         """

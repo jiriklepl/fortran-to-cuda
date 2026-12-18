@@ -62,7 +62,7 @@ a function, and what a call is passed are read here for **Specialization** too
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple, TypedDict
@@ -138,6 +138,7 @@ from compiler.resident.names import (
 from compiler.resident.procedures import (
     LOOP,
     Procedure,
+    RoutinePatterns,
     Selected,
     collapse_blanks,
     list_names_in,
@@ -262,7 +263,7 @@ class AssociationRecord(TypedDict, total=False):
 
 
 def expand_associations(
-    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[AssociationRecord]]:
     """
     Write out the ASSOCIATE constructs in the loops of the selected routines of

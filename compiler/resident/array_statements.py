@@ -77,7 +77,7 @@ from compiler.resident.procedures import (
     Loop,
     Place,
     Rewrite,
-    Selected,
+    RoutinePatterns,
     collapse_blanks,
     normalize,
     read_line_span,
@@ -929,7 +929,7 @@ def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
 
 def lower_array_statements(
     text: str,
-    procedures: Selected | Iterable[str],
+    procedures: RoutinePatterns,
     sources: Sequence[str] = (),
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
@@ -1748,7 +1748,7 @@ def _is_in_nest(node: Base, top: Base) -> bool:
 
 
 def lower_section_operations(
-    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[SectionOperationRecord]]:
     """
     Write the array operations of run-time extent in nests as their loops.

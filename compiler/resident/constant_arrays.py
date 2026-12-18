@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -73,7 +73,7 @@ from compiler.resident.procedures import (
     Loop,
     Procedure,
     Rewrite,
-    Selected,
+    RoutinePatterns,
     list_dummy_names,
     list_names_in,
     list_type_declarations,
@@ -619,7 +619,7 @@ def _fold(
 
 
 def fold_constant_arrays(
-    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ConstantArrayRecord]]:
     """
     Read the arrays of the selected routines of one source that hold one

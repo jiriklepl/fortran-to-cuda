@@ -35,7 +35,7 @@ from compiler.resident.procedures import (
     LOOP,
     Place,
     Rewrite,
-    Selected,
+    RoutinePatterns,
     TypeDeclaration,
     collect_escaping_names,
     find_entity_bounds,
@@ -101,7 +101,7 @@ _NOT_AUTOMATIC = re.compile(
 
 def keep_automatic_arrays(
     text: str,
-    procedures: Selected | Iterable[str],
+    procedures: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """

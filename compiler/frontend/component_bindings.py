@@ -10,10 +10,10 @@ and expression selectors deliberately retain an explicit source boundary.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, NamedTuple, overload
+from typing import TYPE_CHECKING, NamedTuple, overload
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base
@@ -30,6 +30,7 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    NodeOrSequence,
     find_part,
     get_extended_type,
     get_intrinsic_type_spec,
@@ -1023,15 +1024,15 @@ def resolve_binding(
 
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base | Sequence[Any], default: Scope
+    analysis: SourceEffects, node: NodeOrSequence, default: Scope
 ) -> Scope: ...
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base | Sequence[Any], default: None = None
+    analysis: SourceEffects, node: NodeOrSequence, default: None = None
 ) -> Scope | None: ...
 def find_source_scope(
     analysis: SourceEffects,
-    node: Base | Sequence[Any],
+    node: NodeOrSequence,
     default: Scope | None = None,
 ) -> Scope | None:
     """
@@ -1056,7 +1057,7 @@ class _ConstructScopes:
         self.analysis, self.routine = analysis, routine
 
     def visit(
-        self, node: Base | Sequence[Any], scope: Scope, path: tuple[int, ...]
+        self, node: NodeOrSequence, scope: Scope, path: tuple[int, ...]
     ) -> None:
         """
         Index a tree, or a tuple or list of one, that stands in a scope.
@@ -1204,7 +1205,7 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
 
 
 def find_references(
-    analysis: SourceEffects, scope: Scope, node: Base | Sequence[Any] | None
+    analysis: SourceEffects, scope: Scope, node: NodeOrSequence | None
 ) -> Iterator[tuple[Binding, Base]]:
     """
     Yield each variable that a tree, or a tuple or list of one, references,
