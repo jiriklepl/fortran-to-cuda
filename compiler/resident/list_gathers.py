@@ -259,6 +259,10 @@ class _Read(NamedTuple):
     # None for a type of the selected routine or of the module around it.
     module: str | None
 
+    def with_table(self, table: str) -> _Read:
+        """Name the table as the caller or helper knows it."""
+        return self._replace(lists=self.lists._replace(table=table))
+
 
 class _FieldCopy(NamedTuple):
     """The copy of one field of lists, and the field's type spec."""
@@ -423,6 +427,15 @@ class _HelperPlan(NamedTuple):
     # Varying dummy names across every call site in the nest.
     varying_dummies: frozenset[str]
 
+    def find_local_reads(self) -> dict[str, _Read]:
+        """Name the tables of the reads as the helper does."""
+        return {
+            key: read.with_table(self.local_tables[read.lists.table])
+            if read.lists.table in self.local_tables
+            else read
+            for key, read in self.reads.items()
+        }
+
 
 # A keyword argument in a call: ``name = expr`` (not ``==`` or ``=>``).
 _KEYWORD_ARG = re.compile(r"\s*[a-z_]\w*\s*=(?![=>])", re.IGNORECASE)
@@ -532,25 +545,14 @@ def gather_lists(
                     names,
                     versioned_helpers=versioned,
                 )
+                _check_field_kinds(all_reads.values(), scope, names)
                 for helper in helpers.values():
                     helper_exec = find_part(
                         helper.callee.node, "Execution_Part"
                     )
                     assert helper_exec is not None
                     helper_names = Names(helper.callee, modules)
-                    helper_reads = {
-                        key: _Read(
-                            read.lists._replace(
-                                table=helper.local_tables[read.lists.table]
-                            ),
-                            read.field,
-                            read.declaration,
-                            read.module,
-                        )
-                        if read.lists.table in helper.local_tables
-                        else read
-                        for key, read in helper.reads.items()
-                    }
+                    helper_reads = helper.find_local_reads()
                     _check_only_reads(
                         helper_exec,
                         helper_reads,
@@ -559,8 +561,15 @@ def gather_lists(
                         helper_names,
                         versioned_helpers=versioned,
                     )
-                    _check_helper_field_kinds(
-                        helper_reads, scope, names, helper.callee, helper_names
+                    # A wrapper declares its callees' copies too.
+                    _check_field_kinds(
+                        (
+                            read
+                            for read in all_reads.values()
+                            if read.field in helper.needed.get(read.lists, ())
+                        ),
+                        helper.callee,
+                        helper_names,
                     )
 
                 gathering = _name_copies(
@@ -660,7 +669,7 @@ def _collect_varying(node: Base) -> set[str]:
 
 
 def _find_list_reads(
-    nest: Base, names: Names, varying: Collection[str] | None = None
+    nest: Base, names: Names, varying: Collection[str]
 ) -> dict[str, _Read]:
     """
     Find the fields of elements of lists that a nest reads where it chooses the
@@ -669,7 +678,7 @@ def _find_list_reads(
     The element is chosen where its subscript names a variable of the nest's
     loops or one that the nest assigns, or a name in ``varying``.
     """
-    varying_set = _collect_varying(nest) if varying is None else set(varying)
+    varying_set = set(varying)
 
     reads: dict[str, _Read] = {}
     for item in walk(nest):
@@ -775,7 +784,7 @@ def _check_only_reads(
     scopes: Mapping[str, Procedure],
     names: Names,
     *,
-    versioned_helpers: Collection[str] = frozenset(),
+    versioned_helpers: Collection[str],
 ) -> None:
     """
     Check that a nest only reads the lists while it runs, and reads them only
@@ -817,7 +826,12 @@ def _check_only_reads(
         if _is_call(item, scope, names):
             _check_called(item, scope, scopes, names, versioned_helpers)
 
-    for read in reads.values():
+
+def _check_field_kinds(
+    reads: Iterable[_Read], scope: Procedure, names: Names
+) -> None:
+    """Check that the copies' type specs have their fields' kinds here."""
+    for read in reads:
         type_spec = read.declaration.dtype
         scalar = read.declaration.bounds is None
         if not scalar or not _GATHERED_TYPE_SPEC.match(type_spec):
@@ -861,7 +875,7 @@ def _check_called(
     scope: Procedure,
     scopes: Mapping[str, Procedure],
     names: Names,
-    versioned_helpers: Collection[str] = frozenset(),
+    versioned_helpers: Collection[str],
 ) -> None:
     """
     Raise ``Unchanged`` if a function may change data or read a list.
@@ -1115,7 +1129,7 @@ def _check_assigned(
     target: Base,
     reads: Mapping[str, _Read],
     names: Names,
-    scope: Procedure | None = None,
+    scope: Procedure,
 ) -> None:
     """
     Check that an assignment to ``target`` writes nothing of the lists that a
@@ -1128,8 +1142,7 @@ def _check_assigned(
     Raises ``Unchanged`` there.
     """
     if (
-        scope is not None
-        and kind_of(scope.node) == "Function_Subprogram"
+        kind_of(scope.node) == "Function_Subprogram"
         and kind_of(target) == "Name"
         and str(target).lower() == get_result_name(read_heading(scope.node))
     ):
@@ -1285,7 +1298,7 @@ def _write_reads(
     copies: Mapping[_Lists, _Copies],
     *,
     shifted: bool = False,
-    table_map: Mapping[str, str] | None = None,
+    local_reads: Mapping[str, _Read] | None = None,
 ) -> list[str]:
     """
     Write the lines of a nest with each read of a field of an element of a
@@ -1295,25 +1308,13 @@ def _write_reads(
     ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))``.
     A read continued over several lines keeps the same number of lines so
     inline comments stay on their original lines.
-    ``table_map`` maps caller table names to a helper's local name where USE
-    renamed it.
+    ``local_reads`` names a helper's tables as it knows them after USE.
     Raises ``Unchanged`` where such a read cannot be rewritten in place or
     stands in a subscript of another.
     """
     code = Code(lines)
     plain = code.read_plain()
-    by_local = {
-        key: _Read(
-            read.lists._replace(table=table_map[read.lists.table]),
-            read.field,
-            read.declaration,
-            read.module,
-        )
-        if table_map and read.lists.table in table_map
-        else read
-        for key, read in reads.items()
-    }
-    copy_keys = {key: read.lists for key, read in reads.items()}
+    by_local = local_reads if local_reads is not None else reads
     pattern = compile_name_pattern(
         sorted({read.lists.table for read in by_local.values()}), r"\s*\("
     )
@@ -1344,12 +1345,13 @@ def _write_reads(
                 + collapse_blanks(written)
             )
 
-        replacement = copies[copy_keys[key]].write_read(
+        replacement = copies[reads[key].lists].write_read(
             read.field, reference, shifted=shifted
         )
         newlines = written.count("\n")
         if newlines:
             head, tail = replacement.split("(", 1)
+
             # Keep intermediate lines blank for their original comments.
             # An ampersand on its own is not a continuation line.
             replacement = f"{head}( &" + "\n" * newlines + f"  {tail}"
@@ -1952,16 +1954,7 @@ def _collect_helper_plan(
             )
         if caller_table != table:
             local_tables[caller_table] = table
-        reads[key] = (
-            read
-            if caller_table == table
-            else _Read(
-                read.lists._replace(table=caller_table),
-                read.field,
-                read.declaration,
-                read.module,
-            )
-        )
+        reads[key] = read.with_table(caller_table)
 
     called_versions: dict[str, str] = {}
     subcalls = _collect_helper_calls(execution, callee, scopes, callee_names)
@@ -2051,33 +2044,6 @@ def _check_helper_versionable(callee: Procedure) -> None:
         )
 
 
-def _check_helper_field_kinds(
-    reads: Mapping[str, _Read],
-    scope: Procedure,
-    names: Names,
-    callee: Procedure,
-    callee_names: Names,
-) -> None:
-    """
-    Verify that each gathered field's kind names mean the same constant in the
-    caller ``scope`` and in ``callee`` as in the type's defining module.
-    """
-    for read in reads.values():
-        spec = Intrinsic_Type_Spec(read.declaration.dtype)
-        for routine, routine_names in (
-            (scope, names),
-            (callee, callee_names),
-        ):
-            kinds = _read_kinds(spec, routine, routine_names)
-            _check_kind_names(read, spec, routine, routine_names, kinds)
-            if not _is_entry_kind(spec, routine, kinds):
-                raise Unchanged(
-                    f"the field {read.field} of {read.lists} is "
-                    f"{read.declaration.dtype}, of a kind that an entry does "
-                    "not bind"
-                )
-
-
 def _list_extra_args(
     needed: Mapping[_Lists, Sequence[str]],
     copies: Mapping[_Lists, _Copies],
@@ -2162,6 +2128,7 @@ def _write_helper_calls(
         )
         inside = plain[opening + 1 : closing]
         parts = find_top_level_parts(inside, ",")
+
         # Positional arguments would fill any optional dummies left out.
         supplied = len(parts) if inside.strip() else 0
         use_keywords = supplied < len(
@@ -2196,8 +2163,8 @@ def _write_helper_version(
     """
     callee = helper.callee
     first, last = read_line_span(callee.node)
-    heading = read_heading(callee.node)
-    head_first, head_last = read_line_span(heading)
+    header = read_heading(callee.node)
+    head_first, head_last = read_line_span(header)
     spec_end = find_declarations_end(callee.node)
     execution = find_part(callee.node, "Execution_Part")
     assert execution is not None
@@ -2224,10 +2191,10 @@ def _write_helper_version(
         else ", ".join(extra_dummies)
     )
     suffix = header_text[header_match.end() :]
-    if get_header_binding(heading) is not None:
+    if get_header_binding(header) is not None:
         suffix = (
-            f" result({get_result_name(heading)})\n"
-            if has_result_clause(heading)
+            f" result({get_result_name(header)})\n"
+            if has_result_clause(header)
             else "\n"
         )
     new_header = (
@@ -2262,7 +2229,7 @@ def _write_helper_version(
             helper.reads,
             copies,
             shifted=True,
-            table_map=helper.local_tables,
+            local_reads=helper.find_local_reads(),
         )
     if helper.called_versions:
         body = _write_helper_calls(

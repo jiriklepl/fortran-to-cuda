@@ -1253,6 +1253,29 @@ def test_guard_list_gathers_does_not_cache_unallocated_module_table():
     )
 
 
+def test_forwarding_helper_must_see_the_same_field_kind():
+    wrapper = dedent("""\
+        pure real(8) function outer(p) result(s)
+          integer, parameter :: wp = 4
+          integer, intent(in) :: p
+          s = interp(p)
+        end function
+        """)
+    source = (
+        WALLS_HELPER.replace(
+            "implicit none", "implicit none\ninteger, parameter :: wp = 8"
+        )
+        .replace("real(8) :: coef", "real(wp) :: coef")
+        .replace(
+            "subroutine interpolate()", wrapper + "subroutine interpolate()"
+        )
+        .replace("w(i) = interp(i)", "w(i) = outer(i)")
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert "another constant in walls::outer" in records[0].get("reason", "")
+    assert changed == source
+
+
 def test_refuses_helper_whose_field_kind_differs_from_defining_module():
     types = dedent("""\
         module types
