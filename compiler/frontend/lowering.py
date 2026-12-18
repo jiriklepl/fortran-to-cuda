@@ -171,7 +171,7 @@ class _Declaration:
     intent: str | None
 
     # Where the variable is declared.
-    location: SourceLocation
+    file_line: FileLine
 
     # The name as the source writes it, such as "A", used to name its `Symbol`.
     source_name: str
@@ -240,7 +240,7 @@ class _Routine:
     execution: tuple[Base, ...]
 
     # Where the header statement stands.
-    location: SourceLocation
+    file_line: FileLine
 
     # The INTEGER constants that the routine can use, such as `knd` in
     # `real(knd)`.
@@ -760,7 +760,7 @@ class ProcedureCandidate:
     name: str
 
     # Where the header statement of the procedure stands.
-    location: SourceLocation
+    file_line: FileLine
 
     # True when the procedure has a `! kernel` comment.
     annotated: bool
@@ -850,9 +850,7 @@ class _Lowerer:
 
         self.requires_numerical_environment = False
 
-    def read_location(
-        self, node: Base, inlined_through_chain: tuple[str, ...] = ()
-    ) -> SourceLocation:
+    def read_file_line(self, node: Base) -> FileLine:
         """
         Read where a syntax node stands in the source.
 
@@ -860,23 +858,27 @@ class _Lowerer:
         it stands in.
         Embedded actions (for example single-line IF assignments/calls) have no
         source lines of their own and take those of the enclosing parser node.
-
-        `inlined_through_chain` holds the calls through which Inlining reached
-        the node.
         """
         for child in _walk_nodes(node):
             span = getattr(getattr(child, "item", None), "span", None)
             if span:
-                return SourceLocation(
-                    FileLine(self.path, span[0]), inlined_through_chain
-                )
+                return FileLine(self.path, span[0])
         for parent in walk_ancestors(node):
             span = getattr(getattr(parent, "item", None), "span", None)
             if span:
-                return SourceLocation(
-                    FileLine(self.path, span[0]), inlined_through_chain
-                )
-        return SourceLocation(FileLine(self.path), inlined_through_chain)
+                return FileLine(self.path, span[0])
+        return FileLine(self.path)
+
+    def read_location(
+        self, node: Base, inlined_through_chain: tuple[str, ...] = ()
+    ) -> SourceLocation:
+        """
+        Read the location of a syntax node for a diagnostic.
+
+        `inlined_through_chain` holds the calls through which Inlining reached
+        the node.
+        """
+        return SourceLocation(self.read_file_line(node), inlined_through_chain)
 
     def make_error(
         self,
@@ -1046,7 +1048,7 @@ class _Lowerer:
             arguments,
             tuple(declarations),
             execution,
-            self.read_location(statement),
+            self.read_file_line(statement),
             kinds,
             key,
             parent,
@@ -1158,7 +1160,7 @@ class _Lowerer:
             ),
             0,
             None,
-            self.read_location(statement),
+            self.read_file_line(statement),
             result_name,
         )
 
@@ -1419,7 +1421,7 @@ class _Lowerer:
             dtype=attributes.dtype,
             rank=rank,
             intent=intent,
-            location=self.read_location(node),
+            file_line=self.read_file_line(node),
             source_name=str(name_node),
             inferred_intent=name in arguments and attributes.intent is None,
             bounds=bounds,
@@ -1639,9 +1641,12 @@ class _Lowerer:
         assumed shape, such as `a(:)`, and its scalar ones must be read-only,
         such as `integer, intent(in) :: n`.
         """
+        # No call leads to an entry, so its chain is empty.
+        location = SourceLocation(routine.file_line, ())
+
         if routine.result is not None or routine.parent is not None:
             raise CompilationError(
-                "entries must be module subroutines", routine.location
+                "entries must be module subroutines", location
             )
 
         declarations = {
@@ -1651,7 +1656,7 @@ class _Lowerer:
         if any(declarations[name].bounds for name in routine.arguments):
             raise CompilationError(
                 "entry arrays must have assumed shape ':' in every dimension",
-                routine.location,
+                location,
             )
 
         if any(
@@ -1660,7 +1665,7 @@ class _Lowerer:
         ):
             raise CompilationError(
                 "writable scalar entry dummy arguments are unsupported",
-                routine.location,
+                location,
             )
 
     def create_dummy_argument_symbols(
@@ -1718,9 +1723,7 @@ class _Lowerer:
             if host is None:
                 raise CompilationError(
                     "internal helper requires its lexical host activation",
-                    SourceLocation(
-                        routine.location.file_line, inlined_through_chain
-                    ),
+                    SourceLocation(routine.file_line, inlined_through_chain),
                 )
 
             bindings = {**host.bindings, **bindings}
@@ -1793,7 +1796,7 @@ class _Lowerer:
                 continue
 
             location = SourceLocation(
-                declaration.location.file_line, frame.inlined_through_chain
+                declaration.file_line, frame.inlined_through_chain
             )
 
             previous_constant = self.constant_initialization
@@ -2853,9 +2856,7 @@ class _Lowerer:
         ):
             raise CompilationError(
                 "writable scalar helper arguments require a PURE numerical closure",
-                SourceLocation(
-                    dummy.location.file_line, call.inlined_through_chain
-                ),
+                SourceLocation(dummy.file_line, call.inlined_through_chain),
             )
 
         name = (
@@ -3313,7 +3314,7 @@ class _Lowerer:
     ) -> Symbol:
         name = prefix + "_" + str(len(self.symbols))
         return self.create_symbol(
-            _Declaration(name, dtype, 0, None, location, name)
+            _Declaration(name, dtype, 0, None, location.file_line, name)
         )
 
     def make_fixed_vector(
@@ -4887,7 +4888,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
             ProcedureCandidate(
                 module,
                 str(statement.items[1]),
-                index.read_location(statement),
+                index.read_file_line(statement),
                 key in index.annotated,
                 reason is None,
                 reason,
