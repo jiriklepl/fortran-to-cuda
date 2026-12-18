@@ -465,6 +465,7 @@ def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
     )
     assert changed == text
     (record,) = records
+    assert "reason" in record
     assert record["reason"].startswith(reason)
 
 
@@ -725,6 +726,7 @@ def test_use_hides_pure_function_of_host(function):
     ).replace("w(i) = s", f"w(i) = {function}(s)")
     text, records = gather_lists(source, ["walls::interpolate"])
     assert text == source
+    assert "reason" in records[0]
     assert records[0]["reason"].endswith(
         f"may change what the lists hold: {function}"
     )
@@ -749,4 +751,5 @@ def test_imported_index_kind_hides_default_kind_of_host():
     )
     text, records = gather_lists(source, ["walls::interpolate"], [types])
     assert text == source
+    assert "reason" in records[0]
     assert "of a kind that an entry does not bind" in records[0]["reason"]

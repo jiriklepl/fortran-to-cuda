@@ -137,6 +137,7 @@ def test_two_loops_that_stand_directly_in_one_another_both_carry_the_array():
     text, records = expand_private_arrays(
         write_line_source(body), ["lines::smooth"]
     )
+    assert "loops" in records[0]
     assert records[0]["loops"] == 2
     assert "REAL, allocatable :: line(:, :, :)\n" in text
     assert "allocate(line(0:n, 1:m, 1:n - 1))\n" in text
@@ -241,12 +242,13 @@ def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
     if reason is None:
         # Leaving the loop early is no reason: the statements only stay together
         # in it.
-        assert records[0]["expanded"]
+        assert records[0].get("expanded")
         assert text.count("do j = 1, m  !$fort private(i, j)") == 1
         return
     assert text == source
     assert [
-        (record["array"], reason in record["reason"]) for record in records
+        (record["array"], reason in record.get("reason", ""))
+        for record in records
     ] == [("line", True)]
 
 
