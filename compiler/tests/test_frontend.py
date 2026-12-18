@@ -1007,10 +1007,11 @@ def test_assignment_to_a_function_reference_is_rejected(
 
 def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
     """
-    Lower an entry that assigns `reference`, a reference to the **Helper**
-    `twice`, to each element of `a`, and return its loop.
+    Lower an entry that assigns `reference`, a reference to a **Helper**, to
+    each element of `a`, and return its loop.
 
-    `twice(y)` returns `2 * y`.
+    The Helpers are `twice(y)`, which returns `2 * y`, and `subtract(x, y)`,
+    which returns `x - y`.
     """
     path = write_source_file(
         tmp_path,
@@ -1028,6 +1029,10 @@ def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
                 real(knd), intent(in) :: y
                 twice = 2 * y
             end function twice
+            pure real(knd) function subtract(x, y)
+                real(knd), intent(in) :: x, y
+                subtract = x - y
+            end function subtract
             """),
     )
     loop = lower_file(path, "entry").body.statements[0]
@@ -1035,12 +1040,20 @@ def lower_function_reference(tmp_path: Path, reference: str) -> Loop:
     return loop
 
 
+@pytest.mark.parametrize(
+    ("keyword", "positional"),
+    [
+        ("twice(y=a(i))", "twice(a(i))"),
+        ("subtract(y=a(1), x=a(i))", "subtract(a(i), a(1))"),
+        ("subtract(a(i), y=a(1))", "subtract(a(i), a(1))"),
+    ],
+)
 def test_keyword_function_reference_lowers_as_positional(
-    tmp_path: Path,
+    tmp_path: Path, keyword: str, positional: str
 ) -> None:
     assert lower_function_reference(
-        tmp_path, "twice(y=a(i))"
-    ) == lower_function_reference(tmp_path, "twice(a(i))")
+        tmp_path, keyword
+    ) == lower_function_reference(tmp_path, positional)
 
 
 @pytest.mark.parametrize(
