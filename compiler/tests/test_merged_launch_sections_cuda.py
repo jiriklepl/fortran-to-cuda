@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -20,22 +21,23 @@ from compiler.offload.config import OffloadConfig
 
 # Whether [1,3] and [n-1,n] meet depends on n, so the compiler leaves it to the
 # runtime.
-SOURCE = """module faces
-contains
-subroutine entry(u,x,n)
-real(8),intent(inout)::u(:)
-real(8),intent(in)::x(:)
-integer,intent(in)::n
-integer::i
-do i=1,3
-u(i)=x(i)
-enddo
-do i=n-1,n
-u(i)=2*x(i)
-enddo
-end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module faces
+    contains
+    subroutine entry(u,x,n)
+    real(8),intent(inout)::u(:)
+    real(8),intent(in)::x(:)
+    integer,intent(in)::n
+    integer::i
+    do i=1,3
+    u(i)=x(i)
+    enddo
+    do i=n-1,n
+    u(i)=2*x(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 DRIVER = r"""
 #include "scoped_runtime.h"
