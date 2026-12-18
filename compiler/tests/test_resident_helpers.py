@@ -2292,3 +2292,19 @@ def test_record_names_generic_that_caller_brings():
     assert [record.get("reason") for record in records] == [
         "scaled is a generic name of third, which may mean another routine"
     ]
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        pytest.param("  use foreign\n", id="module_of_no_source"),
+        pytest.param("  use omp_lib\n", id="intrinsic_module_of_openmp"),
+    ],
+)
+def test_caller_using_unseen_module_whole_gets_no_pruned_copy(uses):
+    # The module may bring a routine `scaled` of its own.
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", PLAIN_SCALED, uses)
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "the sources do not show what scaled means in example::step"
+    ]
