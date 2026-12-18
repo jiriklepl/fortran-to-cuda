@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
-from typing import Any, NamedTuple, TypeGuard
+from typing import Any, NamedTuple, TypeGuard, cast
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
@@ -80,7 +80,7 @@ from compiler.scopes.region_rewrite import (
     is_logical_field,
     write_type_spec,
 )
-from compiler.scopes.resident_records import EntryNestsRecord
+from compiler.scopes.resident_records import EntryNestsRecord, ResourceRecord
 from compiler.scopes.segments import (
     GROUP_CONSTRUCTS,
     IF_BRANCHES,
@@ -232,7 +232,10 @@ class EntryNestsExtraction:
             "entry": self.entry,
             "first_line": self.span[0],
             "last_line": self.span[1],
-            "resources": [binding.make_record() for binding in self.bindings],
+            "resources": [
+                cast(ResourceRecord, binding.make_record())
+                for binding in self.bindings
+            ],
             "parameters": [
                 {
                     "name": item.name,

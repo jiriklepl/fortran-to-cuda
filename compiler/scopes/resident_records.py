@@ -58,11 +58,10 @@ class Structure(TypedDict):
     apart: NotRequired[bool]
 
 
-class IndexRequirement(TypedDict):
+class CheckedTuple(TypedDict):
     """
-    One subscript tuple of an array written through index values, for the check
-    the caller makes: one that the nest writes the array through, or one that
-    it only reads the array through.
+    A **Subscript tuple** through which a **Nest** writes or reads an array
+    via **Index arrays**, for the caller's **Index check**.
     """
 
     resource: str
@@ -281,7 +280,7 @@ class EntryNests(EntryNestsRecord):
     input_path: str
     source_loop_spans: LineSpans
     structures: list[Structure]
-    injective: list[IndexRequirement]
+    injective: list[CheckedTuple]
 
     # For the case that the entry does not compile and the nests stay host code;
     # empty where it is not known.

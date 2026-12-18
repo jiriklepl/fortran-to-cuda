@@ -196,11 +196,11 @@ def write_observe_field(domain: str, objects: str, member: str) -> str:
 
 
 def _write_mask_allocation(
-    seen: str, requirement: Mapping[str, Any]
+    seen: str, checked_tuple: Mapping[str, Any]
 ) -> list[str]:
     """
-    Write the allocation of a check's mask, with the bounds of the
-    requirement's array, where its bytes stay within ``_MASK_LIMIT``.
+    Write the allocation of a check's mask, with the bounds of the checked
+    tuple's array, where its bytes stay within ``_MASK_LIMIT``.
 
     The bytes are counted in integer(c_size_t), axis by axis, and the count
     stops before it would pass the limit, so it cannot overflow.
@@ -219,7 +219,7 @@ def _write_mask_allocation(
         end do
         if (s == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=s)
     """
-    array, rank = requirement["array"], len(requirement["indices"])
+    array, rank = checked_tuple["array"], len(checked_tuple["indices"])
     bounds = ",".join(
         f"lbound({array},{axis}):ubound({array},{axis})"
         for axis in range(1, rank + 1)
@@ -240,7 +240,7 @@ def _write_mask_allocation(
 
 
 def _write_with_mask(
-    seen: str, requirement: Mapping[str, Any], lines: Sequence[str]
+    seen: str, checked_tuple: Mapping[str, Any], lines: Sequence[str]
 ) -> list[str]:
     """
     Write a check's ``lines`` for where its mask can be had.
@@ -256,7 +256,7 @@ def _write_with_mask(
         endif
     """
     return [
-        *_write_mask_allocation(seen, requirement),
+        *_write_mask_allocation(seen, checked_tuple),
         f"if ({_MASK_STATUS} /= 0) then",
         f"  {_UNCHECKED} = .true.",
         "else",
@@ -265,16 +265,16 @@ def _write_with_mask(
     ]
 
 
-def _write_mask_element(seen: str, requirement: Mapping[str, Any]) -> str:
+def _write_mask_element(seen: str, checked_tuple: Mapping[str, Any]) -> str:
     """
-    Write the element of a check's mask that a requirement's tuple names, such
-    as ``fort_seen_1(cell(i))``.
+    Write the element of a check's mask that a checked tuple names, such as
+    ``fort_seen_1(cell(i))``.
     """
-    return f"{seen}({', '.join(requirement['indices'])})"
+    return f"{seen}({', '.join(checked_tuple['indices'])})"
 
 
 def _write_tuple_check(
-    requirement: Mapping[str, Any],
+    checked_tuple: Mapping[str, Any],
     counting: Sequence[str],
     branches: Sequence[str],
 ) -> list[str]:
@@ -299,10 +299,10 @@ def _write_tuple_check(
         endif
         END DO
     """
-    array, loops = requirement["array"], requirement["loops"]
-    guards = _read_guards(requirement)
-    ways = requirement.get("ways", [])
-    tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
+    array, loops = checked_tuple["array"], checked_tuple["loops"]
+    guards = _read_guards(checked_tuple)
+    ways = checked_tuple.get("ways", [])
+    tuple_text = "[" + ", ".join(checked_tuple["indices"]) + "]"
     test = dedent(f"""\
         if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
           {_ANSWER} = .false.""").split("\n")
@@ -332,23 +332,23 @@ def _write_tuple_check(
     return lines
 
 
-def _read_guards(requirement: Mapping[str, Any]) -> list[list[str]]:
+def _read_guards(checked_tuple: Mapping[str, Any]) -> list[list[str]]:
     """
     Read the ``guards`` of a tuple's check, with no conditions on its loops
     where it has none.
     """
-    return requirement.get("guards", [[] for _ in requirement["loops"]])
+    return checked_tuple.get("guards", [[] for _ in checked_tuple["loops"]])
 
 
-def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
+def _list_loops_and_guards(checked_tuple: Mapping[str, Any]) -> tuple[str, ...]:
     """
     List what decides which iterations of the innermost loop of a check run.
 
     They are the check's loops, with the conditions of its ``guards`` between
     them.
     """
-    loops = requirement["loops"]
-    guards = _read_guards(requirement)
+    loops = checked_tuple["loops"]
+    guards = _read_guards(checked_tuple)
     return tuple(
         line
         for level, loop in enumerate(loops)
@@ -357,14 +357,14 @@ def _list_loops_and_guards(requirement: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _write_distinct_check(
-    requirements: Sequence[Mapping[str, Any]], number: int
+    checked_tuples: Sequence[Mapping[str, Any]], number: int
 ) -> list[str]:
     """
     Write the check that the subscript tuples of one array name each element
     once.
 
     The Fortran clears the ``answer`` flag where two tuples name one element,
-    or where a tuple is outside the array. ``requirements`` are all those of
+    or where a tuple is outside the array. ``checked_tuples`` are all those of
     the array: its tuples are marked in one mask, so an element that two of
     them name, in any nests, is found too. ``number`` tells the mask of this
     array from the masks of the others.
@@ -386,10 +386,10 @@ def _write_distinct_check(
     """
     seen = f"{_SEEN}{number}"
     lines = [f"{seen} = .false."]
-    for requirement in requirements:
-        element = _write_mask_element(seen, requirement)
+    for checked_tuple in checked_tuples:
+        element = _write_mask_element(seen, checked_tuple)
         lines += _write_tuple_check(
-            requirement,
+            checked_tuple,
             (),
             dedent(f"""\
                 else if ({element}) then
@@ -398,39 +398,40 @@ def _write_distinct_check(
                   {element} = .true.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
-    return _write_with_mask(seen, requirements[0], lines)
+    return _write_with_mask(seen, checked_tuples[0], lines)
 
 
-class _SplitRequirements(NamedTuple):
-    """The requirements of one array, split into those of writes and reads."""
+class _SplitCheckedTuples(NamedTuple):
+    """The checked tuples of one array, split into those of writes and reads."""
 
     # Those of the tuples that write the array, by the loops around them and
     # the conditions between those (see ``_list_loops_and_guards``), in the
-    # order of the requirements.
+    # order of the checked tuples.
     writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
 
     # Those of the tuples that only read it.
     reads: list[Mapping[str, Any]]
 
 
-def _split_requirements(
-    requirements: Sequence[Mapping[str, Any]],
-) -> _SplitRequirements:
+def _split_checked_tuples(
+    checked_tuples: Sequence[Mapping[str, Any]],
+) -> _SplitCheckedTuples:
     """
-    Split the requirements of one array into those of its writes and its reads.
+    Split the checked tuples of one array into those of its writes and its
+    reads.
     """
-    split = _SplitRequirements(writes={}, reads=[])
-    for requirement in requirements:
-        if requirement.get("read_only"):
-            split.reads.append(requirement)
+    split = _SplitCheckedTuples(writes={}, reads=[])
+    for checked_tuple in checked_tuples:
+        if checked_tuple.get("read_only"):
+            split.reads.append(checked_tuple)
         else:
             split.writes.setdefault(
-                _list_loops_and_guards(requirement), []
-            ).append(requirement)
+                _list_loops_and_guards(checked_tuple), []
+            ).append(checked_tuple)
     return split
 
 
-def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
+def _write_numbered_check(split: _SplitCheckedTuples, number: int) -> list[str]:
     """
     Write the check that the tuples an array is written through name each
     element once, and that those it is only read through name no element that
@@ -483,11 +484,11 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     for place, (loops_and_guards, writes) in enumerate(split.writes.items(), 1):
         places[loops_and_guards] = place
         lines.append(f"{starts}({place}) = {_COUNT}")
-        for requirement in writes:
-            element = _write_mask_element(seen, requirement)
+        for checked_tuple in writes:
+            element = _write_mask_element(seen, checked_tuple)
             lines.append(f"{_COUNT} = {starts}({place})")
             lines += _write_tuple_check(
-                requirement,
+                checked_tuple,
                 counting,
                 dedent(f"""\
                     else if ({element} /= 0) then
@@ -496,15 +497,15 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
                       {element} = {_COUNT}""").split("\n"),
             )
 
-    for requirement in split.reads:
-        element = _write_mask_element(seen, requirement)
-        place = places.get(_list_loops_and_guards(requirement))
+    for checked_tuple in split.reads:
+        element = _write_mask_element(seen, checked_tuple)
+        place = places.get(_list_loops_and_guards(checked_tuple))
         by_another_iteration = ""
         if place is not None:
             lines.append(f"{_COUNT} = {starts}({place})")
             by_another_iteration = f" .and. {element} /= {_COUNT}"
         lines += _write_tuple_check(
-            requirement,
+            checked_tuple,
             counting,
             dedent(f"""\
                 else if ({element} /= 0{by_another_iteration}) then
@@ -1035,7 +1036,7 @@ def _write_distinct_block(
     numbered = {
         number: split
         for number, group in enumerate(checked_arrays.values(), 1)
-        if (split := _split_requirements(group)).reads
+        if (split := _split_checked_tuples(group)).reads
     }
 
     declarations = [

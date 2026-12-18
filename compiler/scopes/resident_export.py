@@ -20,7 +20,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fparser.two.Fortran2003 import Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
@@ -51,6 +51,7 @@ from compiler.scopes.resident_parts import (
 )
 from compiler.scopes.resident_records import (
     ArrayItem,
+    CheckedTuple,
     EntryNests,
     EntryNestsRecord,
     HostCode,
@@ -1222,18 +1223,16 @@ class _SelectedProcedure(_ProcedureScan):
             section["resource"]: resource
             for resource, section in sections.items()
         }
-        injective = [
-            {
-                **requirement,
-                "resource": standing.get(
-                    requirement["resource"], requirement["resource"]
-                ),
-            }
-            for requirement in list_indirect_writes(
-                self.analysis, self.routine, loops, extract.public
+        injective: list[CheckedTuple] = []
+        for checked_tuple in list_indirect_writes(
+            self.analysis, self.routine, loops, extract.public
+        ):
+            updated = checked_tuple.copy()
+            updated["resource"] = standing.get(
+                updated["resource"], updated["resource"]
             )
-        ]
-        return {
+            injective.append(updated)
+        record: dict[str, Any] = {
             "procedure": self.procedure,
             "source": str(self.routine.scope.path),
             "input_path": str(extract.path.resolve()),
@@ -1268,6 +1267,7 @@ class _SelectedProcedure(_ProcedureScan):
             ),
             **mark_as_alternative(group.outer),
         }
+        return cast(EntryNests, record)
 
     def descend(self, loop: Base, outer: Outer) -> bool:
         """

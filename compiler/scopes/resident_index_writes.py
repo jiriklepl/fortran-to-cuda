@@ -39,8 +39,8 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
+    CheckedTuple,
     EntryNestsRecord,
-    IndexRequirement,
     ResourceRecord,
 )
 from compiler.scopes.resident_syntax import (
@@ -105,11 +105,11 @@ class _TupleConditions(NamedTuple):
     """
 
     # By the loop of the check that they stand in (see
-    # ``IndexRequirement.guards``).
+    # ``CheckedTuple.guards``).
     guards: list[list[str]]
 
     # Those of each way to the references past ``guards``, where there are
-    # several (see ``IndexRequirement.ways``).
+    # several (see ``CheckedTuple.ways``).
     ways: list[list[str]]
 
     # The conditions that the text is written from: what the check evaluates.
@@ -134,7 +134,7 @@ def list_indirect_writes(
     routine: Routine,
     loops: Sequence[Base],
     entry: EntryNestsRecord,
-) -> list[IndexRequirement]:
+) -> list[CheckedTuple]:
     """
     List what a caller must check before it runs nests that write arrays through
     index values.
@@ -145,25 +145,25 @@ def list_indirect_writes(
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
     iterations when its subscript tuple addresses a different element each
     time. That depends on the index values, so it is left to a check the
-    caller makes: each requirement names the array, the DO statements around
+    caller makes: each checked tuple names the array, the DO statements around
     one subscript tuple and its subscripts, all in original source text.
 
-    The caller checks all requirements of an array together: no two tuples that
-    write it, in any iterations of any of the nests, may address the same
+    The caller checks all checked tuples of an array together: no two tuples
+    that write it, in any iterations of any of the nests, may address the same
     element. Then the nests are also independent of each other. An array gets
-    requirements only when every nest that writes it is checkable: each of its
+    checked tuples only when every nest that writes it is checkable: each of its
     subscript tuples goes through index values, with no scalar the nest itself
     computes, and the nest assigns each tuple that it passes to a CALL
     statement, whose **Helper** may change the element by **Copy-back**.
 
-    A tuple that a nest only reads the array through is a requirement too,
+    A tuple that a nest only reads the array through is a checked tuple too,
     marked ``read_only``: it may address no element that another iteration
     writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
 
-    The requirements key all that their check reads, also what its DO
+    The checked tuples key all that their check reads, also what its DO
     statements and its conditions read, and the elements that the entry is
     passed as values (see ``_list_passed_elements``). They write a forwarded
-    scalar as its assignment converts it. An array gets no requirements where
+    scalar as its assignment converts it. An array gets no checked tuples where
     its check:
 
     - reads what it does not key (see ``_reads_only_keyed_values``,
@@ -175,7 +175,7 @@ def list_indirect_writes(
     - reads a scalar variable while the nests stand in a loop: the loop may
       set it, and the check would run again at each of its iterations.
 
-    A nest that reads an array through a tuple of its requirements runs only by
+    A nest that reads an array through one of its checked tuples runs only by
     the check, so the array gets none either where the check of another array
     of the nest does one of these.
 
@@ -198,18 +198,18 @@ def list_indirect_writes(
 
     Only the iterations that reach a tuple have to address different elements,
     and only in those may the check read its subscripts: in the others, its
-    index values may name no element. So each requirement has the conditions
+    index values may name no element. So each checked tuple has the conditions
     of the IF statements and constructs around the references with its tuple
     (``guards`` and ``ways``), as in a loop over points of which each changes
     the array of its own ``component``.
     """
-    found: dict[str, list[IndexRequirement]] = {}
+    found: dict[str, list[CheckedTuple]] = {}
     refused: set[str] = set()
 
-    # The arrays that a nest reads through a tuple of their requirements.
+    # The arrays that a nest reads through one of their checked tuples.
     with_reads: set[str] = set()
 
-    # The arrays with requirements, by the nest.
+    # The arrays with checked tuples, by the nest.
     by_nest: list[set[str]] = []
 
     # The arrays that a nest reads through index values without writing them.
@@ -469,7 +469,7 @@ def list_indirect_writes(
                 if read_only:
                     with_reads.add(root)
 
-                requirement: IndexRequirement = {
+                checked_tuple: CheckedTuple = {
                     "resource": root,
                     "array": item["name"],
                     "loops": loops_text,
@@ -490,25 +490,17 @@ def list_indirect_writes(
                             *(passed or ()),
                         }
                     ),
-                    **(
-                        {"guards": tuple_conditions.guards}
-                        if any(tuple_conditions.guards)
-                        else {}
-                    ),
-                    **(
-                        {"ways": tuple_conditions.ways}
-                        if tuple_conditions.ways
-                        else {}
-                    ),
-                    **({"read_only": True} if read_only else {}),
-                    **(
-                        {"there": list(condition_keys.there)}
-                        if condition_keys.there
-                        else {}
-                    ),
                 }
-                if requirement not in found.setdefault(root, []):
-                    found[root].append(requirement)
+                if any(tuple_conditions.guards):
+                    checked_tuple["guards"] = tuple_conditions.guards
+                if tuple_conditions.ways:
+                    checked_tuple["ways"] = tuple_conditions.ways
+                if read_only:
+                    checked_tuple["read_only"] = True
+                if condition_keys.there:
+                    checked_tuple["there"] = list(condition_keys.there)
+                if checked_tuple not in found.setdefault(root, []):
+                    found[root].append(checked_tuple)
 
                 by_nest[-1].add(root)
 
@@ -523,13 +515,13 @@ def list_indirect_writes(
 
     refused |= _find_changed_checks(read_by_checks, entry)
 
-    # Where the check of an array fails the rules, the array loses its
-    # requirements, and so do the arrays that its nest also reads.
+    # Where the check of an array fails the rules, the array loses its checked
+    # tuples, and so do the arrays that its nest also reads.
     # That takes their keys from the others: those are looked at again.
     refused |= with_reads & unchecked
     while True:
         checked = set(found) - refused
-        key = [requirement for root in checked for requirement in found[root]]
+        key = [item for root in checked for item in found[root]]
         failed = {
             root
             for root in checked
@@ -540,8 +532,8 @@ def list_indirect_writes(
                 in_loop
                 and any(
                     not _is_constant(analysis, routine, name)
-                    for requirement in found[root]
-                    for name in requirement["values"]
+                    for item in found[root]
+                    for name in item["values"]
                 )
             )
         }
@@ -556,28 +548,24 @@ def list_indirect_writes(
     # check.
     # A read that the kept answer lets the device make may then race a write
     # of another iteration, and give other values than the native program.
-    # So the arrays with reads keep requirements only where no array or field
+    # So the arrays with reads keep checked tuples only where no array or field
     # that any check of the entry reads, and that the entry binds, may be what
     # a pointer is associated with (see ``_Storage.pointed``).
     # The checks of written tuples are not refused for it: a host write through
     # a pointer to what they read leaves their answer kept too.
     kept = [
-        requirement
+        item
         for root in sorted(found)
         if root not in refused
-        for requirement in found[root]
+        for item in found[root]
     ]
     if any(
         resource in bound
         and _read_storage(resource, entry["resources"]).pointed
-        for requirement in kept
-        for resource in requirement["index_resources"]
+        for item in kept
+        for resource in item["index_resources"]
     ):
-        return [
-            requirement
-            for requirement in kept
-            if requirement["resource"] not in with_reads
-        ]
+        return [item for item in kept if item["resource"] not in with_reads]
     return kept
 
 
@@ -1411,7 +1399,7 @@ def _is_field_element(
 
 def _is_keyed_by_bounds(
     checked: Iterable[str],
-    requirements: Iterable[IndexRequirement],
+    checked_tuples: Iterable[CheckedTuple],
     arrays: Iterable[str],
 ) -> bool:
     """
@@ -1419,15 +1407,15 @@ def _is_keyed_by_bounds(
     ``arrays``.
 
     It is keyed on those of the arrays ``checked``, and on those of the arrays
-    whose elements, or fields of elements, the ``requirements`` read index
+    whose elements, or fields of elements, the ``checked_tuples`` read index
     values from.
     """
     keyed = {
         *checked,
         *(
             resource
-            for requirement in requirements
-            for resource in requirement["index_resources"]
+            for checked_tuple in checked_tuples
+            for resource in checked_tuple["index_resources"]
         ),
     }
     return all(

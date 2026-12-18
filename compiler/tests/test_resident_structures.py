@@ -293,14 +293,14 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
         (["DO c = 1, 2", "DO l = 1, n"], ["int(cells(l, c), kind(k))"], ["n"])
     ]
 
-    # A tuple that the nest only reads through index values is a requirement
+    # A tuple that the nest only reads through index values is a checked tuple
     # too, marked so; one that does not go through index values cannot be
     # checked.
     # Nor can a subscript the nest computes from what an earlier iteration left
     # (see the rejection below).
     assert [
-        (requirement["indices"], requirement.get("read_only", False))
-        for requirement in list_entries(exported, "shifted")[0]["injective"]
+        (item["indices"], item.get("read_only", False))
+        for item in list_entries(exported, "shifted")[0]["injective"]
     ] == [(["cell(i)"], False), (["cell(i) + 1"], True)]
     assert list_entries(exported, "mixed")[0]["injective"] == []
 
@@ -374,9 +374,9 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
             injective=["a"],
         )
 
-    # Compiling a whole export passes the assumption exactly where a requirement
-    # was recorded, so a nest whose subscripts the caller cannot check stays
-    # rejected.
+    # Compiling a whole export passes the assumption exactly where a checked
+    # tuple was recorded, so a nest whose subscripts the caller cannot check
+    # stays rejected.
     package = compile_resident_entries(export, tmp_path / "entries")
     compiled = {item["entry_nests"]["procedure"] for item in package["entries"]}
     assert {

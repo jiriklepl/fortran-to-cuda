@@ -154,8 +154,8 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     (entry,) = package[0]["entries"]
     assert {
-        requirement.get("read_only", False)
-        for requirement in entry["entry_nests"]["injective"]
+        item.get("read_only", False)
+        for item in entry["entry_nests"]["injective"]
     } == {False, True}
 
 

@@ -9,13 +9,14 @@ import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import islpy as isl
 
 from compiler.ir import CompilationError
 from compiler.scopes.resident_records import (
     CompiledEntry,
+    EntryNests,
     HostCode,
     HostStatement,
     Rejection,
@@ -269,12 +270,10 @@ def _make_job(
     """
     from compiler.driver.options import IndependentLoop
 
-    requirements = entry_nests.get("injective", ())
-    injective = {requirement["resource"] for requirement in requirements}
+    checked_tuples = entry_nests.get("injective", ())
+    injective = {item["resource"] for item in checked_tuples}
     checked_reads = {
-        requirement["resource"]
-        for requirement in requirements
-        if requirement.get("read_only")
+        item["resource"] for item in checked_tuples if item.get("read_only")
     }
 
     def name_dummies(resources: Collection[str]) -> tuple[str, ...]:
@@ -375,9 +374,10 @@ def _compile_pending(
         report, reason = attempts.wait_for_result(job)
         failure = _judge(report, reason)
         if failure is None:
+            assert report is not None
             compiled.entries.append(
                 {
-                    "entry_nests": entry_nests,
+                    "entry_nests": cast(EntryNests, entry_nests),
                     "directory": str(job.directory),
                     "entry": report["scoped"],
                 }

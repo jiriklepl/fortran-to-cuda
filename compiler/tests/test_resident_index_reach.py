@@ -45,8 +45,8 @@ def test_tuple_is_checked_under_condition_that_reaches_it(tmp_path):
     prepared = prepare_source(tmp_path, FIRST_TWO, "m::step")
     (entry,) = read_entries(tmp_path)
     assert [
-        (requirement["loops"], requirement["guards"], requirement["indices"])
-        for requirement in entry["entry_nests"]["injective"]
+        (item["loops"], item["guards"], item["indices"])
+        for item in entry["entry_nests"]["injective"]
     ] == [(["DO i = 1, 4"], [["i <= 2"]], ["idx(i)"])]
 
     # The bounds test reads idx(i) only where the condition holds.
@@ -96,7 +96,7 @@ class Reach(NamedTuple):
     loops: list[str]
     indices: list[str]
 
-    # As the requirement has them, None where it has none.
+    # As the checked tuple has them, None where it has none.
     guards: list[list[str]] | None
     ways: list[list[str]] | None
 
@@ -204,12 +204,12 @@ def test_check_tests_what_nest_tests_on_its_way_to_tuple(tmp_path, reach):
     (entry,) = read_entries(tmp_path)
     assert [
         (
-            requirement["loops"],
-            requirement["indices"],
-            requirement.get("guards"),
-            requirement.get("ways"),
+            item["loops"],
+            item["indices"],
+            item.get("guards"),
+            item.get("ways"),
         )
-        for requirement in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["injective"]
     ] == [(reach.loops, reach.indices, reach.guards, reach.ways)]
 
 
@@ -264,11 +264,11 @@ def test_tuple_only_read_is_checked_under_condition_that_reaches_it(
     (entry,) = read_entries(tmp_path)
     assert [
         (
-            requirement["indices"],
-            requirement["guards"],
-            requirement.get("read_only", False),
+            item["indices"],
+            item["guards"],
+            item.get("read_only", False),
         )
-        for requirement in entry["entry_nests"]["injective"]
+        for item in entry["entry_nests"]["injective"]
     ] == [
         (["points(i) % xi"], [["i <= 2"]], False),
         (["points(i) % left"], [["i <= 2"]], True),
@@ -412,8 +412,8 @@ def test_check_keys_what_its_conditions_read_by_value(tmp_path, keyed):
     prepare_source(tmp_path, keyed.source, "m::step")
     (entry,) = read_entries(tmp_path)
     assert [
-        (requirement["guards"], requirement["values"])
-        for requirement in entry["entry_nests"]["injective"]
+        (item["guards"], item["values"])
+        for item in entry["entry_nests"]["injective"]
     ] == [(keyed.guards, keyed.values)]
 
 
@@ -429,8 +429,8 @@ def test_check_asks_whether_array_whose_size_it_keys_is_there(tmp_path):
     )
     (entry,) = read_entries(tmp_path)
     assert [
-        (requirement["values"], requirement["there"])
-        for requirement in entry["entry_nests"]["injective"]
+        (item["values"], item["there"])
+        for item in entry["entry_nests"]["injective"]
     ] == [(["SIZE(spare)"], ["allocated(spare)"])]
 
     # The key asks for the size only where the array is allocated.
@@ -538,7 +538,7 @@ def export_step(tmp_path, source):
 
 
 @pytest.mark.parametrize("source", UNPLACED.values(), ids=list(UNPLACED))
-def test_tuple_whose_conditions_check_cannot_place_gets_no_requirement(
+def test_tuple_whose_conditions_check_cannot_place_gets_no_checked_tuple(
     tmp_path, source
 ):
     assert export_step(tmp_path, source)["injective"] == []
@@ -553,8 +553,8 @@ def test_ways_that_part_before_loop_whose_bound_reads_no_index_values_are_checke
         "ways that part before a loop whose bound reads index values"
     ].replace("do j = 1, jdx(i)", "do j = 1, 2")
     assert [
-        (requirement["loops"], requirement.get("guards"), requirement["ways"])
-        for requirement in export_step(tmp_path, source)["injective"]
+        (item["loops"], item.get("guards"), item["ways"])
+        for item in export_step(tmp_path, source)["injective"]
     ] == [
         (
             ["DO i = 1, 4", "DO j = 1, 2"],
