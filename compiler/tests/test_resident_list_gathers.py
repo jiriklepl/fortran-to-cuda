@@ -870,24 +870,25 @@ def test_gathers_list_reference_split_over_lines_with_comments():
     assert (
         "fort_gath1_1_coef( &! first comment\n"
         "  fort_gath1_start1(i) + (j)) * u(fort_gath1_1_xi( &! second comment\n"
-        "  &! third comment\n"
+        "! third comment\n"
         "  fort_gath1_start1(i + 0) + (j)))"
     ) in changed
 
 
-def test_gathers_list_reference_split_across_two_lines_matches_original(
+def test_gathered_reads_across_several_lines_match_the_original(
     tmp_path,
 ):
     source = WALLS.replace(
         "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
         dedent("""\
-            s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)% &
+            s = s + points(i)%ip(j)%coef * u(points(i)% &
+              ip(j)% & ! the index
               xi)
         """),
     )
     changed, records = gather_lists(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
-    assert ("fort_gath1_1_xi( &\n  fort_gath1_start1(i) + (j))") in changed
+    assert "! the index" in changed
     fortran = require_fortran()
     for name, text in (("original", source), ("gathered", changed)):
         (tmp_path / name).mkdir()

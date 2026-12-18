@@ -1349,9 +1349,9 @@ def _write_reads(
         newlines = written.count("\n")
         if newlines:
             head, tail = replacement.split("(", 1)
-            replacement = (
-                f"{head}( &\n" + "  &\n" * (newlines - 1) + f"  {tail}"
-            )
+            # Keep intermediate lines blank for their original comments.
+            # An ampersand on its own is not a continuation line.
+            replacement = f"{head}( &" + "\n" * newlines + f"  {tail}"
 
         code.change(match.start(), reference.end, replacement)
         cursor = reference.end
