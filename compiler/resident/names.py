@@ -449,9 +449,8 @@ class Modules:
     what it means.
     """
 
-    def __init__(self, own: str, others: Sequence[str]):
-        # The source at hand and the others: each holds modules of its own.
-        self.resolver = Resolver.read((own, *others))
+    def __init__(self, resolver: Resolver):
+        self.resolver = resolver
 
         # What each scope declares and brings.
         self._scopes = NodeCache(
@@ -463,6 +462,14 @@ class Modules:
         # operator, assignment or finalization a routine.
         self._redefining: dict[int, bool] = {}
         self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
+
+    @classmethod
+    def read(cls, own: str, others: Sequence[str]) -> Modules:
+        """
+        Make the reader of the modules that the source at hand, ``own``, and
+        the project's others hold.
+        """
+        return cls(Resolver.read((own, *others)))
 
     def find_module(self, module: str) -> Base | None:
         """

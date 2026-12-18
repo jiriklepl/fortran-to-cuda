@@ -280,7 +280,7 @@ def expand_associations(
 
     # Writing a construct out changes no declaration: the modules are read from
     # the text as given.
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
 
     # The line of the text as given that each line of the text stands for.
     given = list(range(1, len(text.splitlines()) + 1))

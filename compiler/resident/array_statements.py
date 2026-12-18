@@ -960,7 +960,7 @@ def lower_array_statements(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ArrayStatementRecord] = []
     numbers = Numbered(Prefix.ARRAY_NEST)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
         own = {
@@ -1793,7 +1793,7 @@ def lower_section_operations(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[SectionOperationRecord] = []
     numbers = Numbered(Prefix.SECTION_LOOP)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
 

@@ -2704,7 +2704,7 @@ def lower_scattered_sums(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementSums] = []
     numbers = Numbered(Prefix.SCATTERED_SUMS)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
         free = scope.qualified in unordered
@@ -3201,7 +3201,7 @@ def lower_element_accumulators(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementAccumulators] = []
     numbers = Numbered(Prefix.ELEMENT_VALUE)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
 
@@ -4743,7 +4743,7 @@ def _split_accumulations(
         return text, []
 
     lines, records = rewrite.lines, []
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         result_functions = ResultFunctions(scope, modules)
         for run, _ in _find_runs(execution):

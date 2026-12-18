@@ -88,7 +88,7 @@ def _find_routine(text: str, qualified: str) -> Procedure:
 def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Answers:
     """Ask the three users what `x` means in `host::s` of ``host``."""
     routine = _find_routine(host, "host::s")
-    located = Names(routine, Modules(host, [sources])).locate("x")
+    located = Names(routine, Modules.read(host, [sources])).locate("x")
     value = collect_integer_constants([sources, host]).find_values(routine)
 
     paths = [tmp_path / "modules.f90", tmp_path / "host.f90"]
@@ -232,7 +232,7 @@ def test_generic_name_is_no_function_that_only_computes_its_result():
         for node in walk(routine.node)
         if kind_of(node) == "Assignment_Stmt"
     )
-    functions = ResultFunctions(routine, Modules(GENERIC_USER, [GENERIC]))
+    functions = ResultFunctions(routine, Modules.read(GENERIC_USER, [GENERIC]))
     assert not functions.calls_only_results(statement, (), ())
 
 
@@ -317,7 +317,7 @@ def test_name_that_namelist_lists_means_nothing_known(tmp_path):
         statements="use used\nnamelist /settings/ x"
     )
     routine = _find_routine(host, "host::s")
-    names = Names(routine, Modules(host, [MODULES]))
+    names = Names(routine, Modules.read(host, [MODULES]))
     assert names.find_entity("x") is None
     assert _ask(tmp_path, host) == NOTHING_KNOWN
 
@@ -356,7 +356,9 @@ NAMELISTS = dedent("""\
     ],
 )
 def test_namelist_group_lists_objects_by_names_routine_sees(group, objects):
-    names = Names(_find_routine(NAMELISTS, "host::s"), Modules(NAMELISTS, []))
+    names = Names(
+        _find_routine(NAMELISTS, "host::s"), Modules.read(NAMELISTS, [])
+    )
     assert names.list_namelist_objects(group) == objects
 
 
@@ -488,7 +490,7 @@ CONSTRUCTED = dedent("""\
 
 def test_generic_constructor_leaves_type_to_its_name(tmp_path):
     routine = _find_routine(CONSTRUCTED, "boxes::fill")
-    names = Names(routine, Modules(CONSTRUCTED, []))
+    names = Names(routine, Modules.read(CONSTRUCTED, []))
     assert names.locate_component(["b", "w"]).module == "shapes"
 
     path = tmp_path / "boxes.f90"

@@ -17,7 +17,7 @@ def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
         for routine in list_procedures(parse_fortran(text))
         if routine.qualified == qualified
     )
-    return Names(scope, Modules(text, sources))
+    return Names(scope, Modules.read(text, sources))
 
 
 # A module of a function and of an array that another name may reach.
