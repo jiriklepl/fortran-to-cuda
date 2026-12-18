@@ -708,7 +708,10 @@ def _may_alias_tested(
             )
         ):
             return True
-        if aliasing.pointer and scopes.may_designate_target(ref.node, ref.node):
+        # A TARGET dummy may share its storage with another TARGET.
+        if (
+            aliasing.target or aliasing.pointer
+        ) and scopes.may_designate_target(ref.node, ref.node):
             return True
         if aliasing.equivalence and scopes.may_designate_equivalenced(
             ref.node, ref.node

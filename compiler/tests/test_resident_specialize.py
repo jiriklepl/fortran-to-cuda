@@ -1815,3 +1815,50 @@ end module
         )
     ).read_text()
     assert "if ((bc(west) == PERIODIC)) then" in text
+
+
+# A TARGET dummy may share its storage with another TARGET: with
+# `call step(mode, mode, v)`, `x = 2` changes `mode`.
+STEP_WITH_TARGETS = """module config
+  implicit none
+  integer, target :: shared = 1
+contains
+  subroutine step(mode, x, v)
+    integer, intent(inout), target :: mode, x
+    integer, intent(out) :: v
+    {statement}
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "call"),
+    [
+        ("x = 2", "call step(mode, mode, v)"),
+        ("shared = 2", "call step(shared, mode, v)"),
+    ],
+)
+def test_target_changing_tested_target_is_refused(tmp_path, statement, call):
+    source = STEP_WITH_TARGETS.format(statement=statement)
+    main = f"""program check
+  use config
+  implicit none
+  integer, target :: mode
+  integer :: v
+  mode = 1
+  {call}
+  print *, v
+end program
+"""
+    assert run_program(tmp_path / "original", source, main) == ["2"]
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize_step(source)
+
