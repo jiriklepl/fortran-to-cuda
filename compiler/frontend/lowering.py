@@ -55,7 +55,7 @@ from compiler.ir import (
     FileLine,
     FunctionIR,
     If,
-    InlinedCall,
+    InlinedThroughCall,
     IntrinsicCall,
     Literal,
     Loop,
@@ -526,7 +526,7 @@ class _Frame:
     # For example `entry`'s call of `outer`, then `outer`'s call of `inner`.
     # Empty for the entry.
     # Error messages name these calls.
-    inlined_through_chain: tuple[InlinedCall, ...]
+    inlined_through_chain: tuple[InlinedThroughCall, ...]
 
     # The iterators of the loops around the place.
     active_iterators: frozenset[Symbol]
@@ -598,7 +598,7 @@ class _Call:
     location: SourceLocation
 
     # The calls that lead into the callee, this call last.
-    inlined_through_chain: tuple[InlinedCall, ...]
+    inlined_through_chain: tuple[InlinedThroughCall, ...]
 
     # The declarations of the callee's names, its dummy arguments among them.
     dummy_declarations: dict[str, _Declaration]
@@ -866,7 +866,9 @@ class _Lowerer:
         return FileLine(self.path)
 
     def read_location(
-        self, node: Base, inlined_through_chain: tuple[InlinedCall, ...] = ()
+        self,
+        node: Base,
+        inlined_through_chain: tuple[InlinedThroughCall, ...] = (),
     ) -> SourceLocation:
         """
         Read where a syntax node stands, and add the inlined-through chain.
@@ -880,7 +882,7 @@ class _Lowerer:
         self,
         message: str,
         node: Base,
-        inlined_through_chain: tuple[InlinedCall, ...] = (),
+        inlined_through_chain: tuple[InlinedThroughCall, ...] = (),
     ) -> CompilationError:
         return CompilationError(
             message, self.read_location(node, inlined_through_chain)
@@ -936,7 +938,7 @@ class _Lowerer:
     def get_routine(
         self,
         key: tuple[str, str],
-        inlined_through_chain: tuple[InlinedCall, ...] = (),
+        inlined_through_chain: tuple[InlinedThroughCall, ...] = (),
     ) -> _Routine:
         """
         Get the routine with a routine key, such as `(flow, scale)`.
@@ -1689,7 +1691,7 @@ class _Lowerer:
         routine: _Routine,
         dummy_argument_bindings: Mapping[str, _Storage],
         ancestors: tuple[str, ...],
-        inlined_through_chain: tuple[InlinedCall, ...],
+        inlined_through_chain: tuple[InlinedThroughCall, ...],
         active_iterators: frozenset[Symbol],
     ) -> Block:
         """
@@ -2627,7 +2629,7 @@ class _Lowerer:
         """
         inlined_through_chain = (
             *location.inlined_through_chain,
-            InlinedCall(routine.name, location.file_line, name),
+            InlinedThroughCall(routine.name, location.file_line, name),
         )
         key = self.find_callee_key(name, routine)
         if key is None:
@@ -2667,7 +2669,9 @@ class _Lowerer:
 
         inlined_through_chain = (
             *frame.inlined_through_chain,
-            InlinedCall(frame.routine.name, location.file_line, callee.name),
+            InlinedThroughCall(
+                frame.routine.name, location.file_line, callee.name
+            ),
         )
         if len(inlined_through_chain) > _HELPER_DEPTH:
             raise CompilationError(

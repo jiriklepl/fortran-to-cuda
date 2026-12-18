@@ -16,7 +16,7 @@ from compiler.ir import (
     CompilationError,
     FileLine,
     If,
-    InlinedCall,
+    InlinedThroughCall,
     Literal,
     Loop,
     Reference,
@@ -1153,7 +1153,7 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
     assert location.file_line.path == str(path)
     assert location.file_line.line == source.index(statement) + 1
     assert location.inlined_through_chain == (
-        InlinedCall(
+        InlinedThroughCall(
             "entry", FileLine(str(path), source.index(call) + 1), "helper"
         ),
     )

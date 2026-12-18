@@ -9,7 +9,7 @@ from compiler.frontend import lower_file
 from compiler.ir import (
     CompilationError,
     FileLine,
-    InlinedCall,
+    InlinedThroughCall,
     SourceLocation,
 )
 
@@ -95,7 +95,7 @@ def test_calls_nested_9_deep_are_rejected_at_the_last_call(
     assert failure.value.location == SourceLocation(
         FileLine(str(path), find_line(path, "call helper_9(a)")),
         tuple(
-            InlinedCall(
+            InlinedThroughCall(
                 caller,
                 FileLine(str(path), find_line(path, f"call {callee}(a)")),
                 callee,

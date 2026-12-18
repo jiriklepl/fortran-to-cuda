@@ -33,7 +33,7 @@ class FileLine:
 
 
 @dataclass(frozen=True)
-class InlinedCall:
+class InlinedThroughCall:
     """
     One call of an inlined-through chain.
 
@@ -56,7 +56,7 @@ class SourceLocation:
 
     # The inlined-through chain of the line, the outermost call first.
     # Empty for a line of the entry itself.
-    inlined_through_chain: tuple[InlinedCall, ...]
+    inlined_through_chain: tuple[InlinedThroughCall, ...]
 
     def __str__(self) -> str:
         origin = f"{self.file_line.path}:{self.file_line.line}"
