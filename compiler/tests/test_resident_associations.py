@@ -16,6 +16,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
+    run_fortran_program,
 )
 
 HEAD = """module lists
@@ -1867,26 +1868,6 @@ end module
     ]
 
 
-def build_and_run(module: str, program: str, directory: Path) -> str:
-    """
-    Build a module and a program that uses it with GNU Fortran, run the
-    program, and return what it prints.
-    """
-    (directory / "m.f90").write_text(module)
-    (directory / "main.f90").write_text(program)
-    built = subprocess.run(
-        [require_fortran(), "m.f90", "main.f90", "-o", "main"],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./main"], cwd=directory, capture_output=True, text=True, check=True
-    ).stdout
-
-
 # Prints what ``m::step`` makes of ``a = [10, 20, 30]``.
 STEPPING = """program main
   use m
@@ -1926,8 +1907,14 @@ def test_construct_whose_namelist_read_changes_subscript_stays(
 ):
     module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
     assert records == [
         {
             "procedure": "m::step",
@@ -1946,8 +1933,14 @@ def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
     assert records == [{"procedure": "m::step", "line": 13, "names": ["p"]}]
-    assert build_and_run(module, STEPPING, tmp_path) == "  10  10\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  10  10\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  10\n"
+    )
 
 
 # A routine that the construct calls may read the group: ``rd`` names ``grp``
@@ -1979,8 +1972,14 @@ contains
 end module
 """
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
     assert records == [
         {
             "procedure": "m::step",
@@ -2023,8 +2022,14 @@ end module
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
     assert records == [{"procedure": "m::step", "line": 10, "names": ["p"]}]
-    assert build_and_run(module, STEPPING, tmp_path) == "  10  10\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  10  10\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  10\n"
+    )
 
 
 # The group of a host holds the host's ``k``, which the internal routine reads.
@@ -2056,8 +2061,14 @@ contains
 end module
 """
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  10  30\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  10  30\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  10  30\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  10  30\n"
+    )
     assert records == [
         {
             "procedure": "m::step",
@@ -2148,8 +2159,14 @@ def test_construct_whose_selector_has_vector_subscript_stays(
 ):
     module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
     assert records == [
         {
             "procedure": "m::step",
@@ -2187,8 +2204,13 @@ def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
     text, records = expand_associations(module, ["m::step"])
     assert f"        b(i) = {written}\n" in text
     assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
-    assert build_and_run(module, STEPPING, tmp_path) == printed
-    assert build_and_run(text, STEPPING, tmp_path) == printed
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == printed
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [text, STEPPING]) == printed
+    )
 
 
 # The parser takes ``size(idx)`` for the intrinsic function, where the module
@@ -2200,12 +2222,31 @@ def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
   implicit none
   integer :: size(3) = [1, 2, 3]
 end module
-""" + SUBSCRIPTED_STEP.format(subscript="size(idx)", use="p(i)").replace(
-        "module m\n", "module m\n  use arrays\n"
-    )
+module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a, b)
+    integer, intent(inout) :: a(3), b(2)
+    integer :: i, idx(2)
+    idx = [3, 1]
+    do i = 1, 2
+      associate (p => a(size(idx)))
+        b(i) = p(i)
+      end associate
+    end do
+  end subroutine
+end module
+"""
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
     assert [record.get("reason") for record in records] == [
         "the selector of p is no variable with scalar subscripts: a(SIZE(idx))"
     ]
@@ -2236,8 +2277,14 @@ contains
 end module
 """
     written, records = expand_associations(module, ["m::step"])
-    assert build_and_run(module, STEPPING, tmp_path) == "  30  10\n"
-    assert build_and_run(written, STEPPING, tmp_path) == "  30  10\n"
+    assert (
+        run_fortran_program(tmp_path / "original", [module, STEPPING])
+        == "  30  10\n"
+    )
+    assert (
+        run_fortran_program(tmp_path / "written", [written, STEPPING])
+        == "  30  10\n"
+    )
     assert [record.get("reason") for record in records] == [
         "the selector of p is no variable with scalar subscripts: pts % i"
     ]
