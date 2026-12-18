@@ -122,8 +122,8 @@ class Costs(c.Structure):
 
 def make_costs():
     result = Costs(2, 1, 1 << 26)
-    for field in Costs._fields_[3:]:
-        setattr(result, field[0], 1e-9)
+    for name, *_ in Costs._fields_[3:]:
+        setattr(result, name, 1e-9)
     result.h2d_fit_relative_error = result.d2h_fit_relative_error = 0
     result.cpu_flops = result.cpu_bandwidth = 1e8
     result.gpu_flops = result.gpu_bandwidth = result.h2d_bandwidth = (
