@@ -2169,3 +2169,61 @@ def test_pruned_copy_leaves_c_name_to_original(
             _run_with_main(tmp_path / directory, [built], SCALED_MAIN)
             == printed
         )
+
+
+# A generic name of a module, which is one of its routine's too.
+STRETCHING = """\
+module stretching
+implicit none
+interface stretch
+  module procedure stretch, stretch_whole
+end interface
+contains
+subroutine stretch(x, factor)
+  real(8), intent(inout) :: x
+  real(8), intent(in), optional :: factor
+  x = 2 * x
+  if (present(factor)) x = x * factor
+end subroutine
+subroutine stretch_whole(k, factor)
+  integer, intent(inout) :: k
+  real(8), intent(in), optional :: factor
+  k = -k
+  if (present(factor)) k = int(k * factor)
+end subroutine
+end module
+"""
+
+# `step` in another source, whose call of the generic name chooses the routine
+# for an INTEGER.
+STRETCHED = """\
+module example
+use stretching, only: stretch
+implicit none
+contains
+subroutine step(a, n)
+  real(8), intent(inout) :: a(:)
+  integer, intent(in) :: n
+  integer :: i, k
+  do i = 1, n
+    k = i
+    call stretch(k)
+    a(i) = k
+  end do
+end subroutine
+end module
+"""
+
+
+def test_call_of_generic_name_in_another_source_stays(tmp_path):
+    texts = {"stretching": STRETCHING, "example": STRETCHED}
+    prepared, records = prepare_helpers_across(texts, ["example::step"])
+    assert [record.get("reason") for _source, record in records] == [
+        "stretch is a generic name of stretching, which may mean another "
+        "routine"
+    ]
+
+    for directory, built in (("before", texts), ("after", prepared)):
+        assert _run_with_main(
+            tmp_path / directory, list(built.values()), SCALED_MAIN
+        ) == ["-1.0", "-2.0", "-3.0"]

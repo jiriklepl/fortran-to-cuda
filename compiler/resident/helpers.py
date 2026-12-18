@@ -2694,7 +2694,7 @@ class _Elsewhere[Source: Hashable]:
         self._declared: dict[tuple[str, str], bool] = {}
         self._resolved: _Resolved | None = None
 
-    def _read_resolver(self) -> Resolver:
+    def read_resolver(self) -> Resolver:
         """
         Read the resolver of the texts as they are: anew where a text changed.
         """
@@ -2752,7 +2752,7 @@ class _Elsewhere[Source: Hashable]:
         names it, or their USE statements bring something else, or what the
         sources do not show.
         """
-        found = self._read_resolver().find_declared(scope.chain, name)
+        found = self.read_resolver().find_declared(scope.chain, name)
         if found is None or found.module is None:
             return None
 
@@ -3121,7 +3121,9 @@ def prepare_helpers_across[Source: Hashable](
                         )
                         continue
 
-                    reason = _find_reason_for_no_version(
+                    reason = find_reason_in_caller(
+                        scope, name, callee, elsewhere.read_resolver()
+                    ) or _find_reason_for_no_version(
                         definition, source, selected
                     )
                     if reason is not None:
