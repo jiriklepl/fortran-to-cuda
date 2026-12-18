@@ -626,20 +626,19 @@ def specialize(
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
-    tested variable is one that the routine's statements cannot speak for:
-    the sources show no declaration of it, or it is VOLATILE, ASYNCHRONOUS,
-    BIND(C), a coarray, or in COMMON or EQUIVALENCE (see
-    ``names.Names.find_exposure``).
-    Raises it too when a statement of a routine may change a variable they
-    test by any of its names (see ``associations.list_changes`` and
-    ``associations.Scopes.find_variable``), passes it or an associate name of
-    it to a function reference or defined operation (see
-    ``associations.calls_function``), targets it with a pointer assignment,
-    changes a variable that may alias it through TARGET or POINTER, or gives
-    its name to an index or to an associate name of another variable, when
-    it changes a name whose meaning the sources do not show, which may be
-    another name of a tested variable, when it reads a namelist group whose
-    objects the sources do not show, or when its body cannot be written
+    tested variable is one that the routine's statements cannot speak for
+    (see ``_find_tested_variables``).
+    Raises it too when a statement of a routine may change a tested variable
+    by any of its names, or a name whose meaning the sources do not show
+    (see ``associations.list_changes`` and
+    ``associations.Scopes.find_variable``).
+    It may change one where it passes it to a function reference or defined
+    operation (see ``associations.calls_function``), targets it with a
+    pointer assignment, or changes a variable that may alias it through
+    TARGET or POINTER.
+    Raises it as well when a statement gives a tested name to an index or to
+    an associate name of another variable, reads a namelist group whose
+    objects the sources do not show, or when the body cannot be written
     twice.
     """
     scopes = {
@@ -663,19 +662,15 @@ def specialize(
     return "".join(apply_edits(lines, edits, ties_by_text=True))
 
 
-def _find_tested_variables(
-    conditions: Iterable[str], known: Conditions, scopes: Scopes, name: str
-) -> frozenset[Variable]:
+def _refuse_calling_conditions(
+    conditions: Iterable[str], scopes: Scopes, name: str
+) -> None:
     """
-    Find the variables that ``conditions`` test in the routine ``name``, of
-    which ``known`` is what they decide.
+    Refuse conditions of the routine ``name`` that call a function that is
+    not intrinsic, as ``get_mode() == 1`` does: it may read what no tested
+    variable shows.
 
-    Named constants are left out.
-    Raises ValueError where a condition calls a function that is not
-    intrinsic, as ``get_mode() == 1`` does, and where a tested variable is
-    one that the routine's statements cannot speak for: no source shows its
-    declaration, or code may reach it without naming it (see
-    ``Names.find_exposure``).
+    ``abs(mode) == 1`` is kept.
     """
     for text in conditions:
         condition = parse_alone(Fortran2003.Expr, text)
@@ -684,17 +679,34 @@ def _find_tested_variables(
                 f"An assumed condition of {name} calls a function: {text}"
             )
 
+
+def _find_tested_variables(
+    known: Conditions, names: Names, name: str
+) -> frozenset[Variable]:
+    """
+    Find the variables that the conditions ``known`` test in the routine
+    ``name``, whose names are ``names``, without named constants.
+
+    Raises ValueError where a tested variable is one that the routine's
+    statements cannot speak for: the sources do not show what its name means
+    or where it is declared, or code may reach it without naming it, as it
+    may a VOLATILE variable (see ``Names.find_exposure``).
+    """
     tested: set[Variable] = set()
     for base in sorted(
         {path[0] for path in known.paths} - known.constants.keys()
     ):
-        variable = scopes.names.find_variable(base)
-        if not isinstance(variable, Variable):
+        variable = names.find_variable(base)
+        if variable is UNKNOWN:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, whose meaning the sources do not show"
+            )
+        if variable is None:
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, whose declaration no source shows"
             )
 
-        exposure = scopes.names.find_exposure(base)
+        exposure = names.find_exposure(base)
         if exposure is not None:
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
@@ -750,7 +762,8 @@ def _may_alias_tested(
             for ref in list_call_argument_references(call, scopes)
         ),
     ]
-    # A TARGET dummy may share its storage with another TARGET.
+    # A store through a pointer, or into a TARGET dummy, which may share its
+    # storage with another TARGET.
     return any(
         scopes.may_designate_pointer(ref.node, ref.node)
         or (ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node))
@@ -796,7 +809,8 @@ def _specialize_procedure(
 
     scopes = Scopes(procedure, names)
     aliasing = names.read_aliasing(known.paths)
-    tested = _find_tested_variables(conditions, known, scopes, name)
+    _refuse_calling_conditions(conditions, scopes, name)
+    tested = _find_tested_variables(known, names, name)
     for node in walk(execution):
         item = getattr(node, "item", None)
         if item is not None and (
@@ -834,9 +848,9 @@ def _specialize_procedure(
                 for called in list_names_in(expr)
             ),
         ]
-        variables = {
+        changed_variables = {
             scopes.find_variable(change.name, change.at) for change in changed
-        } | {names.find_variable(item) for item in changes.objects}
+        } | changes.object_variables
 
         # Where the body gives a tested name to another variable, an IF on
         # that name could be decided as if it tested the variable.
@@ -846,10 +860,12 @@ def _specialize_procedure(
 
         # A name whose meaning the sources do not show may be another name of
         # a tested variable.
+        changes_tested = UNKNOWN in changed_variables or bool(
+            changed_variables & tested
+        )
         if (
             hiding & known.names
-            or variables & tested
-            or UNKNOWN in variables
+            or changes_tested
             or _may_alias_tested(node, calls, aliasing, scopes)
         ):
             raise ValueError(

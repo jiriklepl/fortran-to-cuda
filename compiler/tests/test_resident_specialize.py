@@ -1988,6 +1988,23 @@ NAMELIST_READS = [
         main=CALL_STEP_OF_SETTINGS,
         conditions=("chosen == 1",),
     ),
+    list_program(
+        "NAMELIST read of an object renamed in another module",
+        NAMELIST_OF_MODULE.replace(
+            "module config\n  use settings, only: inputs, chosen => mode\n",
+            dedent("""\
+                module mid
+                  use settings, only: chosen => mode
+                end module
+                module config
+                  use settings, only: inputs
+                  use mid
+                """),
+        ),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        conditions=("chosen == 1",),
+    ),
 ]
 
 
@@ -2609,14 +2626,40 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
     ],
 )
-def test_tested_variable_that_code_may_reach_unnamed_is_refused(
-    declarations, use
-):
+def test_tested_variable_reached_unnamed_is_refused(declarations, use):
     settings = SETTINGS.replace("integer :: mode = 1", declarations)
     config = write_settings_step(
-        "k = 0", "mode == 1", f"use settings\n  {use}", "", ""
+        statement="k = 0",
+        condition="mode == 1",
+        use=f"use settings\n  {use}",
+        internal="",
+        routines="",
     )
     with pytest.raises(ValueError, match="tests mode"):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([settings, config]),
+        )
+
+
+# A pointer assignment changes nothing that a program prints, but a store
+# through the pointer later in the call would.
+def test_pointer_assignment_targeting_renamed_tested_variable_is_refused():
+    settings = SETTINGS.replace("integer :: mode", "integer, target :: mode")
+    config = write_settings_step(
+        statement=dedent("""\
+            block
+                  integer, pointer :: p
+                  p => m2
+                end block"""),
+        condition="mode == 1",
+        use="use settings, only: mode, m2 => mode",
+        internal="",
+        routines="",
+    )
+    with pytest.raises(ValueError, match="may change what"):
         specialize(
             config,
             ["config::step"],

@@ -1124,11 +1124,11 @@ class Scopes:
         ``associate (p => mode)``.
         A name that a BLOCK construct brings by a USE statement stands for
         the module's variable.
-        One that the construct declares stands for none of the scopes that a
-        ``Variable`` names: None, as for a name that no scope names.
         Any other name stands for what the routine makes it (see
         ``Names.find_variable``).
-        Returns UNKNOWN where the sources do not show what the name means.
+        Returns None for a name that a BLOCK construct declares itself, as for
+        one that no scope names, and UNKNOWN where the sources do not show
+        what the name means.
         """
         found = self._find_construct_naming(name, at)
         while isinstance(found, _Associated):
@@ -1182,6 +1182,19 @@ class Scopes:
         if isinstance(around, _Associated):
             return frozenset()
         return self.names.list_namelist_objects(group, around)
+
+    def list_namelist_variables(
+        self, group: str, at: Base
+    ) -> frozenset[Variable | Unknown | None]:
+        """
+        List the variables that a READ statement at ``at`` of the namelist
+        group ``group`` changes, as ``list_namelist_objects`` finds the group
+        (see ``Names.list_namelist_variables``).
+        """
+        around = self._find_construct_naming(group, at)
+        if isinstance(around, _Associated):
+            return frozenset()
+        return self.names.list_namelist_variables(group, around)
 
     def may_call(self, construct: Base) -> bool:
         """
@@ -1634,6 +1647,10 @@ class Changes(NamedTuple):
     # do not show, sorted.
     unknown_groups: list[str]
 
+    # The variables of ``objects``, also of those that the routine sees by no
+    # name (see ``Names.list_namelist_variables``).
+    object_variables: frozenset[Variable | Unknown | None] = frozenset()
+
     def describe_unknown_groups(self) -> str | None:
         """
         Describe the namelist groups whose objects the sources do not show:
@@ -1675,6 +1692,7 @@ def _list_changes(statement: Base, scopes: Scopes) -> Changes:
     # The READ statements of namelist groups.
     objects: set[str] = set()
     unknown: set[str] = set()
+    variables: set[Variable | Unknown | None] = set()
     for read in walk(statement, Read_Stmt):
         group = _read_namelist_group(read)
         if group is None:
@@ -1685,7 +1703,10 @@ def _list_changes(statement: Base, scopes: Scopes) -> Changes:
             unknown.add(group)
         else:
             objects |= found
-    return Changes(named, frozenset(objects), sorted(unknown))
+            variables |= scopes.list_namelist_variables(group, read)
+    return Changes(
+        named, frozenset(objects), sorted(unknown), frozenset(variables)
+    )
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
