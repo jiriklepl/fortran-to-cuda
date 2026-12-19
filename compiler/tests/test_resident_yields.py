@@ -205,7 +205,7 @@ def test_gather_accesses_filed_under_owner_and_helper_versions_stay_regular():
         "fort_gath1_helper1": 1,
         "interp_fort_gath1": 1,
     }
-    assert found["gather_accesses"] == {"scalar_ib": 2}
+    assert found.get("gather_accesses") == {"scalar_ib": 2}
     assert found["leaves"] == ["scalar_ib::fort_gath2: CALL bad_gather(a)"]
     assert found["publishes"] == [
         "scalar_ib::fort_gath2_count: CALL flush_gather"
