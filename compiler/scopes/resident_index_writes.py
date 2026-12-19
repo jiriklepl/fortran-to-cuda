@@ -1512,7 +1512,7 @@ def _is_passed_to_call(reference: Base) -> bool:
     return (
         argument is not None
         and kind_of(argument) == "Actual_Arg_Spec_List"
-        and kind_of(argument.parent) == "Call_Stmt"
+        and find_parent_of_kind(argument, "Call_Stmt") is not None
     )
 
 
@@ -2140,9 +2140,7 @@ def _collect_actual_array_roots(
 
         if (
             kind_of(item) == "Name"
-            and item.parent is not None
-            and kind_of(item.parent) == "Part_Ref"
-            and item.parent.items[0] is item
+            and find_parent_begun_by(item, "Part_Ref") is not None
         ):
             continue
 
@@ -2944,12 +2942,8 @@ def _record_helper_reference(
         return
 
     # Skip array accesses inside assignment targets (handled as writes).
-    parent = reference.parent
-    if (
-        parent is not None
-        and kind_of(parent) == "Assignment_Stmt"
-        and get_assignment_target(parent) is reference
-    ):
+    parent = find_parent_of_kind(reference, "Assignment_Stmt")
+    if parent is not None and get_assignment_target(parent) is reference:
         return
 
     if has_return or _has_unsupported_enclosure(reference, body):
@@ -3149,9 +3143,7 @@ def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
 
 def _is_inside_call_designator(reference: Base) -> bool:
     """Tell whether ``reference`` is the callee designator itself."""
-    parent = reference.parent
+    parent = get_parent(reference)
     return (
-        parent is not None
-        and kind_of(parent) in _HELPER_CALLS
-        and get_designator(parent) is reference
+        kind_of(parent) in _HELPER_CALLS and get_designator(parent) is reference
     )

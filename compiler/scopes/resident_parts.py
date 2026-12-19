@@ -134,7 +134,7 @@ def is_handed(
         return True
 
     if above is not None and kind_of(above) == "Section_Subscript_List":
-        above = above.parent
+        above = find_parent_of_kind(above, "Part_Ref")
 
     # A function of the sources is written like an element of an array.
     return (
