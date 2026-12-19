@@ -29,7 +29,13 @@ It reads the committed modules from Git without modifying the working folder or 
 The pre-push hook tests the commit of each pushed ref, not the working folder.
 It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
 Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
-`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets its number of test workers.
+Before each run the hook reports the worker count and what set it.
+It subtracts the higher of the 1- and 5-minute load averages (rounded up) from the CPU count to allow for both spikes and sustained work.
+The CPU limit stays at or above a quarter of the CPUs (rounded down) so a busy host still makes progress.
+To protect against running out of memory, the hook also limits workers to one per 1,500 MB available, with at least one worker overall.
+It reports unavailable readings, using the CPU count when load is missing and dropping the memory limit when available memory is unknown.
+`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets your own budget of four workers, overriding both limits.
+For each tested commit, pytest lists the 20 slowest test phases (`--durations=20`) and the hook reports elapsed wall time in seconds, even on failure.
 The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
 
 ## Coding standards

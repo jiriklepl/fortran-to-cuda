@@ -230,20 +230,55 @@ fi
 
 require_python
 
-# `-n auto` starts one test worker per CPU,
-# or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.
-# Without that variable, the hook starts no more workers
-# than the available memory holds, and at least one.
-limit=
-if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
-    available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
-    workers=$((available / worker_memory))
-    if [ "$workers" -lt 1 ]; then
-        workers=1
+# An explicit budget wins even on a busy machine. The caller may already
+# have divided its resources among several jobs.
+set_worker_limit() {
+    limit=
+    if [ -n "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
+        say "pre-push: $PYTEST_XDIST_AUTO_NUM_WORKERS test workers, set by PYTEST_XDIST_AUTO_NUM_WORKERS=$PYTEST_XDIST_AUTO_NUM_WORKERS."
+        return
     fi
+
+    # The overlapping runs in #128 took nearly three times as long.
+    # Take the higher average to catch a recent surge or a brief lull.
+    # Keep a quarter of the CPUs busy even under sustained contention:
+    # the load includes jobs waiting on I/O and can outlast the jobs.
+    proc=${PRE_PUSH_PROC:-/proc}
+    cpus=$(nproc)
+    floor=$((cpus / 4))
+    [ "$floor" -ge 1 ] || floor=1
+    workers=$cpus
+    reason="CPU count"
+    cpu_info="$cpus CPUs, load unavailable"
+    load=$(LC_ALL=C awk '
+        $1 ~ /^[0-9]+([.][0-9]+)?$/ && $2 ~ /^[0-9]+([.][0-9]+)?$/ {
+            print ($1 > $2 ? $1 : $2)
+            exit
+        }' "$proc/loadavg" 2>/dev/null)
+    if [ -n "$load" ]; then
+        busy=$(LC_ALL=C awk -v n="$load" 'BEGIN { print int(n) + (n > int(n)) }')
+        workers=$((cpus - busy))
+        [ "$workers" -ge "$floor" ] || workers=$floor
+        [ "$workers" -eq "$cpus" ] || reason=load
+        cpu_info="$cpus CPUs at load $load leave $workers (at least $floor)"
+    fi
+
+    # Memory pressure can kill a run, so this cap may go below the CPU floor.
+    memory_info="memory unavailable"
+    available=$(awk '/^MemAvailable:/ && $2 ~ /^[0-9]+$/ { print int($2 / 1024); exit }' "$proc/meminfo" 2>/dev/null)
+    if [ -n "$available" ]; then
+        capacity=$((available / worker_memory))
+        memory_info="$available MB hold $capacity workers of $worker_memory MB"
+        if [ "$capacity" -lt "$workers" ]; then
+            workers=$capacity
+            [ "$workers" -ge 1 ] || workers=1
+            reason=memory
+        fi
+    fi
+
     limit="--maxprocesses=$workers"
-    say "pre-push: $available MB available hold $workers test workers of $worker_memory MB."
-fi
+    say "pre-push: $workers test workers, set by $reason: $cpu_info; $memory_info."
+}
 
 # The tests' own session, where the system has setsid.
 session=
@@ -308,6 +343,8 @@ for commit in $commits; do
 
     say "pre-push: testing $commit${tests:+ with $tests only}."
 
+    set_worker_limit
+
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
     # The tests run in the background, in a session of their own where setsid
     # exists, whose process group `$folder.pid` names: a signal to the hook
@@ -317,11 +354,12 @@ for commit in $commits; do
     # A missing file counts as failed tests.
     # `tee -i` stays for pytest's summary after Ctrl-C.
     # A background command ignores SIGINT, so Ctrl-C stops the tests by SIGTERM.
+    started=$(date +%s)
     interrupted=
     trap 'stop_tests TERM "$folder.pid"; interrupted=1' HUP INT TERM
     {
         (cd "$folder" && exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
-            sh "$folder.pid" "$python" -m pytest -n auto $limit -q -rfE $tests)
+            sh "$folder.pid" "$python" -m pytest -n auto $limit --durations=20 -q -rfE $tests)
         echo $? >"$folder.status"
     } 2>&1 | tee -i -a "$log" &
     pipeline=$!
@@ -331,6 +369,8 @@ for commit in $commits; do
         wait "$pipeline"
     done
     trap 'exit 1' HUP INT TERM
+    elapsed=$(($(date +%s) - started))
+    say "pre-push: $commit elapsed ${elapsed}s."
     if [ -n "$interrupted" ]; then
         exit 1
     fi

@@ -26,10 +26,7 @@ LONG_COMMENT = "# " + "x" * 79 + "\n"
 # The object of a ref that the remote does not have, in git's push lines.
 ABSENT = "0" * 40
 
-# The hook's line on the test workers that the available memory holds.
-WORKERS_LINE = re.compile(
-    r"pre-push: (\d+) MB available hold (\d+) test workers of (\d+) MB\."
-)
+WORKERS_LINE = re.compile(r"pre-push: (\d+) test workers?, set by (.*)")
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
 # Passes `check_rebase.py`, `check_standards.py`, and
@@ -210,6 +207,24 @@ def test_tests_pushed_commit_not_working_folder(repository):
     assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert run.code == "pushed"
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_reports_slowest_phases_and_elapsed_time(repository, status):
+    repository.write_stand_in(status)
+    pushed = repository.run_git("rev-parse", "HEAD")
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == status
+    (run,) = repository.read_runs()
+    assert "--durations=20" in run.arguments
+    assert "-rfE" in run.arguments
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert re.search(rf"pre-push: {pushed} elapsed [0-9]+s\.", output)
+    assert hook_log.index("The stand-in ran") < hook_log.index(" elapsed ")
 
 
 def test_writes_output_to_log(repository):
@@ -564,26 +579,51 @@ def test_tests_new_branch_when_remote_main_is_unknown(repository):
     assert "scripts/tests" not in run.arguments
 
 
-def test_available_memory_limits_workers(repository):
-    pushed = repository.run_git("rev-parse", "HEAD")
+@pytest.mark.parametrize(
+    ("cpus", "loads", "memory", "workers", "reason"),
+    [
+        (12, "0.00 0.00", 4499, 2, "memory"),
+        (4, "0.00 0.00", 14753, 4, "CPU count"),
+        (15, "28.70 2.00", 10341, 3, "load"),
+        (12, "1.00 4.01", 18000, 7, "load"),
+        (12, "4.00 1.00", 18000, 8, "load"),
+        (12, None, 4500, 3, "memory"),
+        (12, "3.50 1.00", None, 8, "load"),
+        (4, None, None, 4, "CPU count"),
+        (12, "1.00 1.00", 500, 1, "memory"),
+        (2, "3.10 1.00", None, 1, "load"),
+    ],
+)
+def test_limits_workers(
+    repository, tmp_path, monkeypatch, cpus, loads, memory, workers, reason
+):
+    nproc = tmp_path / "nproc"
+    nproc.write_text(f"#!/bin/sh\necho {cpus}\n")
+    nproc.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("PRE_PUSH_PROC", str(tmp_path))
+    if loads is not None:
+        (tmp_path / "loadavg").write_text(f"{loads} 0.00 1/100 1\n")
+    if memory is not None:
+        (tmp_path / "meminfo").write_text(f"MemAvailable: {memory * 1024} kB\n")
 
+    pushed = repository.run_git("rev-parse", "HEAD")
     result = repository.push(
-        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}", remote=None
     )
 
     assert result.returncode == 0, result.stderr
-    match = WORKERS_LINE.search(result.stderr)
-    assert match, result.stderr
-    available, workers, worker_memory = map(int, match.groups())
-
-    # As many workers as fit, and one when none does.
-    assert workers == 1 or workers * worker_memory <= available
-    assert (workers + 1) * worker_memory > available
-
-    # pytest-xdist starts one per CPU, but no more than the hook allows.
     (run,) = repository.read_runs()
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
     assert f"--maxprocesses={workers}" in run.arguments
+
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        ((count, details),) = WORKERS_LINE.findall(output)
+        assert count == str(workers)
+        assert details.startswith(f"{reason}: {cpus} CPUs")
+        assert ("load unavailable" in details) == (loads is None)
+        assert ("memory unavailable" in details) == (memory is None)
 
 
 def test_auto_workers_variable_sets_workers(repository):
@@ -594,7 +634,13 @@ def test_auto_workers_variable_sets_workers(repository):
     )
 
     assert result.returncode == 0, result.stderr
-    assert not WORKERS_LINE.search(result.stderr)
+    for output in (
+        result.stderr,
+        (repository.folder / ".git/pre-push.log").read_text(),
+    ):
+        assert WORKERS_LINE.findall(output) == [
+            ("3", "PYTEST_XDIST_AUTO_NUM_WORKERS=3.")
+        ]
     (run,) = repository.read_runs()
     assert run.auto_workers == "3"
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
