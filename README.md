@@ -17,7 +17,7 @@ python -m pip install --group dev
 Two git hooks check the code.
 The pre-commit hook runs `ruff` (the formatter and linter) and checks `GLOSSARY.md`.
 It also checks staged Python files under `compiler/` for new violations of [coding standards](CODING_STANDARDS.md).
-The pre-push hook runs the tests.
+The pre-push hook checks compiler coding standards against the remote's `main` and runs the tests.
 Activate both
 ```bash
 git config core.hooksPath scripts
@@ -29,7 +29,7 @@ If you wish to skip a hook for the current commit or push (not recommended), use
 git commit --no-verify
 git push --no-verify
 ```
-The pre-push hook tests the commit of each ref you push, not your working folder, which you can keep editing while it runs.
+The pre-push hook checks each pushed commit's compiler coding standards against the remote's `main`, then tests the commit of each ref you push, not your working folder, which you can keep editing while it runs.
 It skips the tests when a push changes no file they check, and runs only the tests of `scripts/` when a push changes nothing else they check.
 It writes what it prints to `pre-push.log` in the git folder too; follow a running push with
 ```bash
