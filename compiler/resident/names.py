@@ -41,6 +41,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_declared_names,
+    list_entity_names,
     list_equivalence_objects,
     require_part,
 )
@@ -146,6 +147,28 @@ _LASTING = re.compile(r"\b(allocatable|pointer|target)\b")
 # What lets a pointer reach a variable.
 _POINTED = re.compile(r"\b(pointer|target)\b")
 
+# The attributes by which code may reach a variable without naming it, as a
+# type declaration writes them, and what each makes the variable.
+_EXPOSING_ATTRIBUTES = {
+    "volatile": "VOLATILE",
+    "asynchronous": "ASYNCHRONOUS",
+    "bind": "BIND(C)",
+    "codimension": "a coarray",
+}
+
+# One of those attributes in the attributes of a type declaration.
+_EXPOSING_ATTRIBUTE = re.compile(rf"\b({'|'.join(_EXPOSING_ATTRIBUTES)})\b")
+
+# The statements that give those attributes, or that give the storage of the
+# variables they name other names, and what each makes the variables.
+_EXPOSING_STATEMENTS = {
+    "Volatile_Stmt": "VOLATILE",
+    "Asynchronous_Stmt": "ASYNCHRONOUS",
+    "Bind_Stmt": "BIND(C)",
+    "Common_Stmt": "in COMMON",
+    "Equivalence_Stmt": "in EQUIVALENCE",
+}
+
 # The type of an object of a derived type, as a normalized declaration writes
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
@@ -214,18 +237,15 @@ class Named(NamedTuple):
 
     is_pointer: bool = False
     is_target: bool = False
-    is_equivalenced: bool = False
 
 
 class Aliasing(NamedTuple):
     """
-    Whether any variable among a set of paths is a TARGET, a POINTER, or in
-    EQUIVALENCE.
+    Whether any variable among a set of paths is a TARGET or a POINTER.
     """
 
     target: bool
     pointer: bool
-    equivalence: bool
 
 
 class Reach(Enum):
@@ -345,14 +365,17 @@ class _Scope(NamedTuple):
     attributed: frozenset[str]
 
     # The names given POINTER or TARGET by a type declaration or attribute
-    # statement, and the names of objects in EQUIVALENCE statements.
+    # statement.
     pointers: frozenset[str]
     targets: frozenset[str]
-    equivalenced: frozenset[str]
 
     # Names that the scope gives a meaning other than a variable (routines,
     # interfaces, EXTERNAL, PROCEDURE).
     not_variables: frozenset[str]
+
+    # The variables that code may reach without naming them, with what lets
+    # it (see ``_read_exposures``).
+    exposures: Mapping[str, str]
 
     # Whether the scope includes a file, which may add attributes.
     includes: bool
@@ -391,6 +414,16 @@ def list_subscripts(reference: Base) -> list[Base]:
     )
 
 
+def _read_object_name(item: Base) -> str:
+    """
+    Read the lower-case name of the variable that an object of an EQUIVALENCE
+    statement starts from: ``t`` for ``t(1)``.
+    """
+    return str(
+        next(name for name in walk(item) if kind_of(name) == "Name")
+    ).lower()
+
+
 def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
     """
     Read what the statements of ``ELSEWHERE`` in a scope give each name.
@@ -413,10 +446,7 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
             given = get_array_specs(statement)
         elif kind in ELSEWHERE:
             given = dict.fromkeys(
-                str(
-                    next(name for name in walk(item) if kind_of(name) == "Name")
-                ).lower()
-                for item in list_equivalence_objects(statement)
+                map(_read_object_name, list_equivalence_objects(statement))
             )
         else:
             continue
@@ -491,6 +521,44 @@ def _collect_attributed(
     )
 
 
+def _read_exposures(
+    node: Base, declared: Mapping[str, Declaration]
+) -> dict[str, str]:
+    """
+    Read the variables of a scope that code may reach without naming them,
+    with what lets it.
+
+    Code that no statement of the sources shows may read or change a variable
+    that is VOLATILE, ASYNCHRONOUS, BIND(C) or a coarray; other routines may
+    name its storage otherwise where it is in COMMON or in EQUIVALENCE.
+    ``{"mode": "VOLATILE", "k": "in COMMON"}`` for
+    ``integer, volatile :: mode`` and ``common /work/ k``.
+    ``declared`` are the scope's type declarations.
+    """
+    found = {
+        name: _EXPOSING_ATTRIBUTES[match[1]]
+        for name, declaration in declared.items()
+        if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
+    }
+
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Common_Stmt":
+            names = list(get_array_specs(statement))
+        elif kind == "Equivalence_Stmt":
+            names = [
+                _read_object_name(item)
+                for item in list_equivalence_objects(statement)
+            ]
+        elif kind in _EXPOSING_STATEMENTS:
+            names = list_entity_names(statement)
+        else:
+            continue
+
+        found.update(dict.fromkeys(names, _EXPOSING_STATEMENTS[kind]))
+    return found
+
+
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
     Read what a module, a routine or a BLOCK construct declares and brings, of
@@ -533,12 +601,8 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         targets=_collect_attributed(
             declared, elsewhere, "target", "Target_Stmt"
         ),
-        equivalenced=frozenset(
-            name
-            for name, given in elsewhere.items()
-            if "Equivalence_Stmt" in given
-        ),
         not_variables=names.not_variables,
+        exposures=_read_exposures(node, declared),
         includes=names.includes,
     )
 
@@ -1053,6 +1117,74 @@ class Names:
             names.update(self.list_names_of(variable))
         return frozenset(names)
 
+    def list_namelist_variables(
+        self, group: str, block: Base | None = None
+    ) -> frozenset[Variable | Unknown | None]:
+        """
+        List the variables of the objects of the namelist group ``group``,
+        found as ``list_namelist_objects`` finds the group.
+
+        Unlike the names that the routine sees them by, they include an object
+        that the routine sees by no name, such as one that a USE statement of
+        another module renames.
+        An object is UNKNOWN where the sources do not show what its name means
+        in the group's scope, and where the routine sees another variable by
+        that name.
+        """
+        found = (
+            self.resolver.find_meaning(self.chain, group)
+            if block is None
+            else self.resolver.find_in_scope(block, group)
+        )
+        if not isinstance(found, Declared):
+            return frozenset({UNKNOWN})
+
+        objects = self.resolver.list_namelist_objects(found) or frozenset()
+        if found.module is None:
+            return frozenset(
+                self._find_variable_named_in(found.node, name)
+                for name in objects
+            )
+
+        # The module that declares the group names its objects.
+        variables: set[Variable | Unknown] = set()
+        for name in objects:
+            meant = self.resolver.find_within(found.module, name)
+            variables.add(
+                Variable(meant.module, meant.name)
+                if isinstance(meant, Declared) and meant.module is not None
+                else UNKNOWN
+            )
+        return frozenset(variables)
+
+    def _find_variable_named_in(
+        self, node: Base | None, name: str
+    ) -> Variable | Unknown | None:
+        """
+        Find the variable that ``name`` means in ``node``, a scope of the
+        routine's chain (see ``find_variable``).
+
+        Returns UNKNOWN where the routine sees another variable by that name,
+        and where ``node`` is no scope of the chain.
+        """
+        place = next(
+            (place for place, scope in enumerate(self.chain) if scope is node),
+            None,
+        )
+        if place is None:
+            return UNKNOWN
+
+        there = self.resolver.find_meaning(self.chain[place:], name)
+        here = self.resolver.find_meaning(self.chain, name)
+        if not (
+            isinstance(there, Declared)
+            and isinstance(here, Declared)
+            and (there.module, there.name) == (here.module, here.name)
+            and there.node is here.node
+        ):
+            return UNKNOWN
+        return self.find_variable(name)
+
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
         name: str,
@@ -1122,7 +1254,6 @@ class Names:
             and found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
-            is_equivalenced=found.name in scope.equivalenced,
         )
 
     def find_variable(self, name: str) -> Variable | Unknown | None:
@@ -1144,6 +1275,20 @@ class Names:
         ``read_scope_name``).
         """
         return read_scope_name(found, self.resolver, self.chain, self.qualified)
+
+    def find_exposure(self, name: str) -> str | None:
+        """
+        Find what lets code reach the variable that the lower-case ``name``
+        stands for without naming it, as its declaring scope tells it (see
+        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
+
+        Returns None where nothing does, and where the sources do not show
+        where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).exposures.get(found.name)
 
     def find_entity(self, name: str) -> Entity | None:
         """
@@ -1268,24 +1413,16 @@ class Names:
                 return True
         return False
 
-    def may_be_equivalenced(self, found: Named) -> bool:
-        """
-        Tell whether what ``found`` names may appear in an EQUIVALENCE
-        statement.
-        """
-        return not found.attributes_known or found.is_equivalenced
-
     def read_aliasing(self, paths: Iterable[Sequence[str]]) -> Aliasing:
         """
         Tell whether any variable in ``paths`` has the TARGET or POINTER
-        attribute, or appears in an EQUIVALENCE statement.
+        attribute.
 
         Variables with no visible declaration in the resolved scopes are
         ignored rather than treated as aliased.
         """
         has_target = False
         has_pointer = False
-        has_equivalence = False
         for path in paths:
             found = self.find_named(path[0])
             if found is None:
@@ -1293,7 +1430,6 @@ class Names:
 
             has_target = has_target or found.is_target
             has_pointer = has_pointer or found.is_pointer
-            has_equivalence = has_equivalence or found.is_equivalenced
             if len(path) > 1 and (
                 found.located is not None or found.attributes_known
             ):
@@ -1303,7 +1439,7 @@ class Names:
                     has_pointer = has_pointer or self.may_be_pointer(
                         found, components[:end]
                     )
-        return Aliasing(has_target, has_pointer, has_equivalence)
+        return Aliasing(has_target, has_pointer)
 
     def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """
