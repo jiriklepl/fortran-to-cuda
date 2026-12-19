@@ -1345,14 +1345,14 @@ def rewrite_sources(
         )
         sources.update(original, text)
         inlined += records
-    if selection.assumptions:
-        # A specialization changes nothing that a summary counts: the
-        # summaries of the sources hold for each assumption.
-        summaries = summarize_changes(
-            sources.texts.values(), selection.outside_code
-        )
-        for assumption in selection.assumptions:
-            _specialize_procedures(sources, assumption, constants, summaries)
+
+    # Specialization changes nothing that a summary counts. The summaries
+    # hold for each assumption and for calls in private array loops.
+    summaries = summarize_changes(
+        sources.texts.values(), selection.outside_code
+    )
+    for assumption in selection.assumptions:
+        _specialize_procedures(sources, assumption, constants, summaries)
 
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.
@@ -1371,8 +1371,8 @@ def rewrite_sources(
     # A private array of run-time size gets elements for each iteration of the
     # loops it is private to.
     private_arrays = sources.rewrite_each(
-        lambda original, text: expand_private_arrays(
-            text, selected, sources.list_others(original)
+        lambda _original, text: expand_private_arrays(
+            text, selected, summaries=summaries
         )
     )
 

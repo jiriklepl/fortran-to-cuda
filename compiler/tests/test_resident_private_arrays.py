@@ -1007,3 +1007,56 @@ def test_bound_function_requires_stable_arguments_module_and_common(
     else:
         assert text == source
         assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    ("effect", "expanded"), [("call log_step()", True), ("k = k + 1", False)]
+)
+def test_prepare_follows_calls_across_sources_without_assumptions(
+    tmp_path, effect, expanded
+):
+    sizes = tmp_path / "sizes.f90"
+    sizes.write_text(
+        dedent(f"""\
+        module sizes
+          integer :: k = 4
+        contains
+          subroutine report()
+            {effect}
+          end subroutine
+        end module
+        """)
+    )
+    lines = tmp_path / "lines.f90"
+    lines.write_text(
+        dedent("""\
+        module lines
+          use sizes, only: width => k, report
+          implicit none
+        contains
+          subroutine smooth(u, n, m)
+            integer, intent(in) :: n, m
+            real, intent(inout) :: u(0:n, m)
+            real :: line(0:n)
+            integer :: i, j
+            !$omp parallel do private(i, j, line)
+            do j = 1, m
+              do i = 1, width
+                line(i) = u(i, j)
+                call report()
+              end do
+            end do
+            !$omp end parallel do
+          end subroutine
+        end module
+        """)
+    )
+    selection = Selection(("lines::smooth",), outside_code=("log_step",))
+    result = prepare(
+        ResidentProject((sizes, lines), selection),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = result["private_arrays"]
+    assert record["array"] == "line"
+    assert record.get("expanded", False) == expanded

@@ -1710,7 +1710,11 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 
 def expand_private_arrays(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str,
+    procedures: RoutinePatterns,
+    sources: Sequence[str] = (),
+    *,
+    summaries: ChangeSummaries | None = None,
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
     Expand the private arrays of run-time size in one source.
@@ -1719,6 +1723,8 @@ def expand_private_arrays(
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, where names that
     reach a routine through USE statements are declared.
+    Pass ``summaries`` instead when the change summaries of all the sources
+    are already available.
 
     Returns the new text and the records of its arrays: ``procedure`` and
     ``array``, and either, for each nest, the nest's ``line`` with
@@ -1731,7 +1737,8 @@ def expand_private_arrays(
 
     # An array that a later step refuses is left out, and the source is
     # rewritten from the start without it.
-    summaries = summarize_changes([text, *sources])
+    if summaries is None:
+        summaries = summarize_changes([text, *sources])
     modules = summaries.modules
     refused: dict[str, dict[str, str]] = {}
     while True:
