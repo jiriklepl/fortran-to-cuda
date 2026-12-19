@@ -99,6 +99,7 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     list_procedures,
+    normalize,
 )
 
 # The statements that the summary recognizes: those whose changes
@@ -1174,11 +1175,23 @@ def _find_variable_at(
 def _may_be_host_implicit(name: str, scopes: Scopes) -> bool:
     """
     Tell whether a name that no scope of a routine declares may be an
-    implicit variable of a host routine: one whose own statements name it.
+    implicit variable of a host routine: one whose own statements name it,
+    where no IMPLICIT NONE of it or around it rules implicit variables out.
     """
+    hosts = scopes.routine.hosts
+    for host in hosts:
+        implicit = [
+            normalize(statement)
+            for statement in walk(find_part(host, "Specification_Part"))
+            if kind_of(statement) == "Implicit_Stmt"
+        ]
+        if implicit:
+            if implicit[0] == "implicitnone":
+                return False
+            break
     return any(
         name in list_names_in(find_part(host, part))
-        for host in scopes.routine.hosts
+        for host in hosts
         if kind_of(host) != "Module"
         for part in ("Specification_Part", "Execution_Part")
     )
