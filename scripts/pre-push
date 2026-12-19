@@ -345,6 +345,14 @@ for commit in $commits; do
 
     set_worker_limit
 
+    # Use this checkout's reporter even when testing older commits.
+    # Expose just that plugin to pytest and its workers, keeping checkout
+    # packages off the exported commit's import path.
+    plugin=
+    if cp "$scripts_dir/ftc_pre_push_report.py" "$exports/"; then
+        plugin="-p ftc_pre_push_report"
+    fi
+
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
     # The tests run in the background, in a session of their own where setsid
     # exists, whose process group `$folder.pid` names: a signal to the hook
@@ -358,8 +366,10 @@ for commit in $commits; do
     interrupted=
     trap 'stop_tests TERM "$folder.pid"; interrupted=1' HUP INT TERM
     {
-        (cd "$folder" && exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
-            sh "$folder.pid" "$python" -m pytest -n auto $limit --durations=20 -q -rfE $tests)
+        (cd "$folder" &&
+            export PYTHONPATH="$exports${PYTHONPATH:+:$PYTHONPATH}" FTC_PRE_PUSH_REPORT="$folder.report" &&
+            exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
+            sh "$folder.pid" "$python" -m pytest -n auto $limit $plugin --durations=20 -q -rfE $tests)
         echo $? >"$folder.status"
     } 2>&1 | tee -i -a "$log" &
     pipeline=$!
@@ -370,11 +380,18 @@ for commit in $commits; do
     done
     trap 'exit 1' HUP INT TERM
     elapsed=$(($(date +%s) - started))
+    status=$(cat "$folder.status" 2>/dev/null)
+    if [ -z "$interrupted" ] && [ -s "$folder.report" ] &&
+        { [ "$status" = 0 ] || [ "$status" = 1 ] || [ "$status" = 5 ]; }; then
+        say "$(cat "$folder.report")"
+    else
+        say "pre-push: test counts unavailable."
+    fi
     say "pre-push: $commit elapsed ${elapsed}s."
     if [ -n "$interrupted" ]; then
         exit 1
     fi
-    if [ "$(cat "$folder.status" 2>/dev/null)" != 0 ]; then
+    if [ "$status" != 0 ]; then
         say "pre-push: the tests of $commit failed, nothing was pushed."
         exit 1
     fi
