@@ -5,9 +5,17 @@ What the extraction of a region refuses, and why: the same reason in every run.
 from textwrap import dedent
 
 import pytest
+from fparser.two.Fortran2003 import Assignment_Stmt, Name
+from fparser.two.utils import walk
 
-from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
+from compiler.frontend.source_effects import Binding, SourceEffects
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    parse_alone,
+    walk_ancestors,
+)
+from compiler.scopes.region_rewrite import is_element_count
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_uses import collect_array_uses
@@ -76,6 +84,29 @@ def test_reason_names_first_uncertain_private_array_in_alphabetical_order(
         read_reason(tmp_path, "", local, body)
         == "inline private array association is uncertain: m::step::d"
     )
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("size(cells)", True),
+        ("size(cells, 2)", True),
+        ("lbound(cells, 1)", True),
+        ("ubound(cells, 2)", True),
+        ("lbound(cells)", False),
+        ("ubound(cells, 3)", False),
+        ("size(cells, dim)", False),
+        ("shape(cells)", False),
+        ("cells", False),
+    ],
+)
+def test_element_count_recognizes_only_supported_inquiries(
+    expression, expected
+):
+    statement = parse_alone(Assignment_Stmt, f"result = {expression}")
+    cells = next(name for name in walk(statement, Name) if str(name) == "cells")
+    binding = Binding("cells", "m::cells", "type(cell)", None, 2)
+    assert is_element_count(binding, cells) is expected
 
 
 def test_element_under_condition_counts_as_such_beside_equal_nest(
