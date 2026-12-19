@@ -218,7 +218,7 @@ _INTRINSIC_REDUCTIONS = frozenset(
 
 # The OpenMP constructs whose directives change nothing by themselves, by the
 # words of their names, and the other directives that change nothing but
-# what their clauses or arguments change (see ``_list_changed_items``).
+# what their clauses or arguments change (see ``_read_changed_items``).
 _OPENMP_CONSTRUCTS = frozenset(
     {
         *("parallel", "do", "simd", "do simd", "parallel do"),
@@ -242,6 +242,18 @@ _OPENMP_DIRECTIVES = frozenset(
         *_DECLARING,
     }
 )
+
+# The constructs that a DO loop makes, which may go without an end
+# directive.
+_LOOP_CONSTRUCTS = frozenset(
+    {
+        *("do", "parallel do", "do simd", "parallel do simd", "simd"),
+        *("taskloop", "taskloop simd", "loop", "parallel loop"),
+    }
+)
+
+# The statements that open a DO loop.
+_OPENING_LOOPS = frozenset({"Nonlabel_Do_Stmt", "Label_Do_Stmt"})
 
 # The directives whose names take an argument: ``critical (update)``.
 # ``depobj(o)`` changes ``o``.
@@ -301,6 +313,10 @@ _CLAUSES = {
     **dict.fromkeys(("private", "copyprivate", "detach"), _Listing.ALL),
 }
 _INERT_DEFAULTS = frozenset({"shared", "none", "firstprivate"})
+
+# The clauses whose list items keep their values in the construct, which
+# ``default(private)`` leaves shared or copies.
+_KEEPING = frozenset({"shared", "firstprivate"})
 
 
 class ReasonKind(Enum):
@@ -1044,8 +1060,10 @@ def _read_comment(
     Read what a comment of the routine of ``scopes`` may change.
 
     An OpenMP directive changes the list items of its clauses with no
-    statement doing it (see ``_list_changed_items``):
+    statement doing it (see ``_read_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
+    With ``default(private)``, it changes each name that the statements of
+    its construct name and that no clause keeps.
     The summary does not recognize a line that only OpenMP compiles, nor a
     directive that may run a routine (see ``_may_run_routine``), whose last
     line goes on, or whose clauses it does not know.
@@ -1083,35 +1101,130 @@ def _read_comment(
             "has an OpenMP directive that may run a routine: " + written
         )
 
-    items = _list_changed_items(directive)
-    if items is None:
+    read = _read_changed_items(directive)
+    if read is None:
         return add_reason(
             "has an OpenMP directive that the summary does not recognize: "
             + written
         )
 
-    for item in items:
-        _add_change(scopes.find_standing_for(item, comment), scopes, changes)
-        reference = Fortran2003.Name(item)
+    named = [(item, comment) for item in read.items]
+    if read.kept is not None:
+        statements = _list_construct_statements(comment, read.name, scopes)
+        if statements is None:
+            return add_reason(
+                "has an OpenMP construct whose end the summary does not"
+                " find: " + written
+            )
+        named += [
+            (name, statement)
+            for statement in statements
+            for name in list_names_in(statement)
+            if name not in read.kept
+        ]
+
+    for name, at in named:
+        _add_change(scopes.find_standing_for(name, at), scopes, changes)
+        reference = Fortran2003.Name(name)
         if scopes.may_designate_pointer(
-            reference, comment
-        ) or scopes.may_designate_target(reference, comment):
+            reference, at
+        ) or scopes.may_designate_target(reference, at):
             changes.stores_aliased = True
     return changes
 
 
-def _list_changed_items(directive: str) -> list[str] | None:
+class _ChangedItems(NamedTuple):
     """
-    List the lower-case names that an OpenMP directive changes, its lines
+    What an OpenMP directive changes by itself (see ``_read_changed_items``).
+    """
+
+    # The words of its name: ``parallel do``.
+    name: str
+
+    # The lower-case names that its clauses change.
+    items: list[str]
+
+    # With ``default(private)``, the lower-case names that its clauses keep
+    # (see ``_KEEPING``); None without it.
+    kept: frozenset[str] | None
+
+
+def _read_changed_items(directive: str) -> _ChangedItems | None:
+    """
+    Read the lower-case names that an OpenMP directive changes, its lines
     joined (see ``openmp_directives.read_directive``).
 
     ``parallel do private(k) reduction(+: s) schedule(static)`` changes ``k``
     and ``s``: in the construct, they name copies that start undefined or at
     the identity of the reduction, and ``s`` gets its result after it.
+    ``default(private)`` makes such a copy of each other name that the
+    construct names, but those that ``shared`` or ``firstprivate`` list.
     A directive of ``_DECLARING`` changes nothing: ``declare target(table)``.
     Returns None where the summary does not know the directive or one of its
     clauses (see ``_OPENMP_DIRECTIVES`` and ``_CLAUSES``), and where a list
     item is no name.
+    """
+    named = _read_name(directive)
+    if named is None:
+        return None
+    if named.name in _DECLARING:
+        return _ChangedItems(named.name, [], None)
+
+    items = (
+        list(named.last.arguments)
+        if named.last.word == "depobj" and named.last.arguments is not None
+        else []
+    )
+    privatizing = False
+    for clause in named.clauses:
+        if clause.word == "default":
+            arguments = [
+                argument.lower() for argument in clause.arguments or ()
+            ]
+            if arguments == ["private"]:
+                privatizing = True
+            elif len(arguments) != 1 or arguments[0] not in _INERT_DEFAULTS:
+                return None
+            continue
+
+        listed = _read_list(clause)
+        if listed is None:
+            return None
+        items += listed
+
+    if not all(NAME.fullmatch(item) for item in items):
+        return None
+    kept = frozenset(
+        item.lower()
+        for clause in named.clauses
+        if clause.word in _KEEPING
+        for item in _split_items(clause.arguments or ()) or ()
+    )
+    return _ChangedItems(
+        named.name,
+        [item.lower() for item in items],
+        kept if privatizing else None,
+    )
+
+
+class _NamedDirective(NamedTuple):
+    """An OpenMP directive split into its name and its clauses."""
+
+    # The words of its name: ``critical``.
+    name: str
+
+    # The last word of its name, with its argument: ``critical (update)``.
+    last: DirectivePart
+
+    clauses: list[DirectivePart]
+
+
+def _read_name(directive: str) -> _NamedDirective | None:
+    """
+    Split an OpenMP directive, its lines joined, into its name and clauses.
+
+    Returns None where the summary knows no directive of its first words
+    (see ``_OPENMP_DIRECTIVES``).
     """
     tokens = list_tokens(directive)
     parts = None if tokens is None else split_directive(tokens)
@@ -1128,33 +1241,70 @@ def _list_changed_items(directive: str) -> list[str] | None:
     )
     if length is None:
         return None
-
-    if " ".join(part.word for part in parts[:length]) in _DECLARING:
-        return []
-
-    named = parts[length - 1]
-    items = (
-        list(named.arguments)
-        if named.word == "depobj" and named.arguments is not None
-        else []
+    return _NamedDirective(
+        " ".join(part.word for part in parts[:length]),
+        parts[length - 1],
+        parts[length:],
     )
-    for clause in parts[length:]:
-        if clause.word == "default":
-            arguments = [
-                argument.lower() for argument in clause.arguments or ()
-            ]
-            if len(arguments) != 1 or arguments[0] not in _INERT_DEFAULTS:
-                return None
+
+
+def _list_construct_statements(
+    opening: Base, name: str, scopes: Scopes
+) -> list[Base] | None:
+    """
+    List the statements of the construct that the OpenMP directive
+    ``opening``, of the name ``name``, opens in the routine of ``scopes``:
+    those up to its end directive, or the DO loop after a loop directive.
+
+    ``!$omp parallel``, ``k = mode`` and ``!$omp end parallel`` give
+    ``k = mode``.
+    Returns None where no end directive follows, or no DO loop follows a
+    directive of ``_LOOP_CONSTRUCTS``.
+    """
+    nodes = [
+        node
+        for part in list_children(scopes.routine.node)
+        if kind_of(part) not in _ROUTINE_PARTS
+        for node in walk(part)
+    ]
+    place = next(
+        (place for place, node in enumerate(nodes) if node is opening), None
+    )
+    if place is None:
+        return None
+
+    after = nodes[place + 1 :]
+    if name in _LOOP_CONSTRUCTS:
+        loop = next(
+            (node for node in after if kind_of(node).endswith("_Stmt")), None
+        )
+        if loop is None or kind_of(loop) not in _OPENING_LOOPS:
+            return None
+        return [
+            node
+            for node in walk(loop.parent)
+            if kind_of(node).endswith("_Stmt")
+        ]
+
+    # A construct of the same name may nest in it.
+    depth = 0
+    statements = []
+    for node in after:
+        if kind_of(node).endswith("_Stmt"):
+            statements.append(node)
+            continue
+        if kind_of(node) != "Comment":
             continue
 
-        listed = _read_list(clause)
-        if listed is None:
-            return None
-        items += listed
-
-    if not all(NAME.fullmatch(item) for item in items):
-        return None
-    return [item.lower() for item in items]
+        directive = read_directive(node)
+        named = _read_name(directive) if directive else None
+        if named is not None and named.name == name:
+            depth += 1
+        elif named is not None and named.name == "end " + name:
+            if depth == 0:
+                return statements
+            depth -= 1
+    return None
 
 
 def _is_directive_name(parts: Sequence[DirectivePart]) -> bool:
@@ -1197,6 +1347,16 @@ def _read_list(clause: DirectivePart) -> list[str] | None:
     else:
         return None
 
+    return _split_items(listed)
+
+
+def _split_items(listed: Sequence[str]) -> list[str] | None:
+    """
+    Split the tokens of a list into its items, one token each: ``["s", "t"]``
+    of ``s, t``.
+
+    Returns None where an item is more than one token.
+    """
     if len(listed) % 2 == 0 or any(token != "," for token in listed[1::2]):
         return None
     return list(listed[::2])

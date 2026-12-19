@@ -915,9 +915,6 @@ def test_openmp_clause_changes_its_list_items(directive):
             "    !$omp declare reduction(join : integer : omp_out = omp_out)",
             id="declared",
         ),
-        pytest.param(
-            "    !$omp parallel default(private)", id="default private"
-        ),
         pytest.param("    !$omp target map(from: mode)", id="target"),
         pytest.param("    !$omp parallel private(/work/)", id="common block"),
         pytest.param("    !$omp parallel copyout(mode)", id="clause"),
@@ -1035,6 +1032,148 @@ def test_declare_variant_gives_reason(in_module, in_routine):
     )
 
     summary = summarize_changes([source])["kernels::reset"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+# ``step`` runs ``{body}``, where ``mode``, ``other`` and ``after`` are
+# module variables.
+STEP_OF_BODY = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1, other = 1, after = 1
+    end module
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        integer :: i, k
+    {body}
+        v = 0
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("body", "changed"),
+    [
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            k = mode
+            !$omp end parallel
+            k = other""",
+            {"mode"},
+            id="named",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private) shared(mode)
+            k = mode
+            !$omp end parallel""",
+            set(),
+            id="shared",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private) shared(mode, other)
+            mode = 2
+            k = other
+            !$omp end parallel""",
+            {"mode"},
+            id="shared but changed",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            do i = 1, 2
+              k = mode
+            end do
+            k = other""",
+            {"mode"},
+            id="do",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            do 10 i = 1, 2
+              k = mode
+            10 continue
+            k = other""",
+            {"mode"},
+            id="labeled do",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            do i = 1, 2
+              k = mode
+            end do
+            !$omp end parallel
+            k = other""",
+            {"mode"},
+            id="around do",
+        ),
+        pytest.param(
+            """\
+            if (k == 0) then
+              !$omp parallel default(private)
+              if (k == 0) k = mode
+              !$omp end parallel
+            end if
+            k = other""",
+            {"mode"},
+            id="in if",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            !$omp parallel
+            k = mode
+            !$omp end parallel
+            k = other
+            !$omp endparallel
+            k = after""",
+            {"mode", "other"},
+            id="nested",
+        ),
+    ],
+)
+def test_default_private_changes_what_construct_names(body, changed):
+    source = STEP_OF_BODY.format(body=indent(dedent(body), "    "))
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", name) for name in changed}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            k = mode""",
+            id="no end",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            k = mode""",
+            id="no loop",
+        ),
+    ],
+)
+def test_default_private_without_extent_gives_reason(body):
+    source = STEP_OF_BODY.format(body=indent(dedent(body), "    "))
+
+    summary = summarize_changes([source])["config::step"]
 
     assert {reason.kind for reason in summary.reasons} == {
         ReasonKind.UNRECOGNIZED_STATEMENT

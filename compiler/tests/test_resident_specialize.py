@@ -3449,6 +3449,37 @@ OPENMP_DEFAULTS_AND_DECLARATIONS = [
         must_specialize=True,
     ),
     list_openmp_program(
+        "default private keeps shared mode",
+        dedent("""\
+            !$omp parallel default(private) shared(mode) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="2",
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "default private of do covers only its loop",
+        dedent("""\
+            !$omp parallel do default(private) reduction(+:s)
+            do i = 1, 2
+              s = s + i
+            end do
+            if (mode == 1) then
+              v = s
+            else
+              v = s + 100
+            end if
+            """),
+        prints="3",
+        must_specialize=True,
+    ),
+    list_openmp_program(
         "declare target of module changes nothing",
         STEP_BY_MODE,
         prints="1",
