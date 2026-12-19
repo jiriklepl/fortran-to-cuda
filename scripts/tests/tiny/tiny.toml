@@ -1,0 +1,14 @@
+# A tiny application that the tests of scripts/check_elmm.py prepare where the
+# nests of a real one do not matter, such as the tests of its cache: a module
+# with one OpenMP nest, and a program that calls it. The tests copy it into
+# their temporary repository; it is test data, not a benchmark.
+name = "Tiny"
+sources = ["src/tiny.f90", "src/main.f90"]
+program = "src/main.f90"
+
+[variants.default]
+defines = []
+
+[selection]
+procedures = ["Tiny::*"]
+minimum_nests = 1

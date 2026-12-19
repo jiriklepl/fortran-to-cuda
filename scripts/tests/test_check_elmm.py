@@ -1,7 +1,10 @@
 """
 `scripts/check_elmm.py`: its comparison on records written here, and the whole
-command on small temporary repositories that hold the compiler and
-`benchmarks/cdu`.
+command on small temporary repositories that hold the compiler,
+`benchmarks/cdu` and a tiny application.
+
+The tests of the cache and of failures prepare the tiny application, which
+takes a fraction of CDU's time; two tests prepare CDU, for a real one.
 """
 
 import json
@@ -30,6 +33,11 @@ ROOT = Path(__file__).resolve().parents[2]
 # The command, relative to a repository.
 CHECK_SCRIPT = Path("scripts/check_elmm.py")
 CDU = "benchmarks/cdu/cdu.toml"
+# The tiny application's description and its source with the nest, in the
+# repositories; the test data is in `TINY_DATA`.
+TINY = "tiny/tiny.toml"
+TINY_SOURCE = "tiny/src/tiny.f90"
+TINY_DATA = Path(__file__).parent / "tiny"
 
 # The tests that prepare run the compiler's preprocessing.
 needs_fortran = pytest.mark.skipif(
@@ -417,7 +425,10 @@ def read_environment() -> dict[str, str]:
 
 
 class Repository:
-    """A repository with the compiler and the descriptions of benchmarks."""
+    """
+    A repository with the compiler, the descriptions of benchmarks and the
+    tiny application.
+    """
 
     def __init__(self, folder: Path):
         self.folder = folder
@@ -473,8 +484,8 @@ def init_repository(folder: Path) -> Repository:
 
 def make_repository(folder: Path) -> Repository:
     """
-    Make a repository whose one commit holds the compiler, the benchmarks and
-    the command.
+    Make a repository whose one commit holds the compiler, the benchmarks, the
+    tiny application and the command.
     """
     repository = init_repository(folder)
     shutil.copytree(
@@ -486,6 +497,7 @@ def make_repository(folder: Path) -> Repository:
         shutil.copytree(
             ROOT / "benchmarks" / benchmark, folder / "benchmarks" / benchmark
         )
+    shutil.copytree(TINY_DATA, folder / Path(TINY).parent)
     (folder / CHECK_SCRIPT).parent.mkdir()
     shutil.copy(ROOT / CHECK_SCRIPT, folder / CHECK_SCRIPT)
     repository.commit("base")
@@ -605,7 +617,7 @@ def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
         "--base",
         base,
         "--description",
-        CDU,
+        TINY,
         "--variant",
         "default",
         "--report",
@@ -682,16 +694,19 @@ def test_unknown_revision_exits_3_before_preparing(repository, option):
     assert "this repository has no commit `no-such-branch`" in result.stderr
 
 
-def check_cdu(
+def check_application(
     repository,
     report,
     *options,
     base="main",
-    description=CDU,
+    description=TINY,
     variant="default",
     status=SAME,
 ):
-    """Run the gate with CDU defaults and check its exit status."""
+    """
+    Run the gate on the application of `description`, by default the tiny
+    one, and check its exit status.
+    """
     result = repository.run_check(
         "--base",
         base,
@@ -712,11 +727,11 @@ def check_cdu(
 @needs_fortran
 def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     base = repository.run_git("rev-parse", "HEAD")
-    source = "benchmarks/cdu/src/cdu.f90"
+    source = TINY_SOURCE
     repository.replace(source, "\n", "\n! Move the nests.\n")
     repository.commit("Move the nests")
     first = tmp_path / "first"
-    check_cdu(repository, first, base=base, status=OTHER_ENTRIES)
+    check_application(repository, first, base=base, status=OTHER_ENTRIES)
     original = (first / "base/preparation").resolve()
     assert (
         Path(json.loads((original / "prepared.json").read_text())["packages"])
@@ -730,7 +745,7 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     repository.replace(source, "\n", "\n! Move again.\n")
     repository.commit("Move again")
     second = tmp_path / "second"
-    out = check_cdu(repository, second, base=base, status=OTHER_ENTRIES)
+    out = check_application(repository, second, base=base, status=OTHER_ENTRIES)
     assert "Reusing base" in out
     assert "Preparing base" not in out
     assert "Preparing HEAD" in out
@@ -739,21 +754,25 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     assert (second / "base/export" / source).is_file()
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty"))
-    fresh = check_cdu(
+    fresh = check_application(
         repository, tmp_path / "fresh", base=base, status=OTHER_ENTRIES
     )
     totals = f"base {base}:"
     assert out[out.index(totals) :] == fresh[fresh.index(totals) :]
 
 
-def add_cdu_input(repository, source):
-    """Point the CDU description at a separate checkout of the module."""
+def add_input(repository, description, source):
+    """
+    Point `description` at a separate checkout, in `source`, of the `src`
+    folder beside it.
+    """
     checkout = Repository(make_other_checkout(source))
-    shutil.copytree(repository.folder / "benchmarks/cdu/src", source / "src")
-    pin = checkout.commit("Add CDU")
+    sources = (repository.folder / description).parent / "src"
+    shutil.copytree(sources, source / "src")
+    pin = checkout.commit("Add the sources")
 
-    repository.replace(CDU, '"src/', '"input:src/')
-    with (repository.folder / CDU).open("a") as file:
+    repository.replace(description, '"src/', '"input:src/')
+    with (repository.folder / description).open("a") as file:
         file.write(f'\n[inputs.input]\nrevision = "{pin}"\ncopy = ["src"]\n')
     return checkout
 
@@ -761,29 +780,35 @@ def add_cdu_input(repository, source):
 @needs_fortran
 def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
     source = tmp_path / "input"
-    checkout = add_cdu_input(repository, source)
+    checkout = add_input(repository, TINY, source)
     pin = checkout.run_git("rev-parse", "HEAD")
-    repository.commit("Take CDU from a checkout")
+    repository.commit("Take the sources from a checkout")
     options = ("--input", f"input={source}")
 
-    check_cdu(repository, tmp_path / "first", *options)
-    again = check_cdu(repository, tmp_path / "again", *options)
+    check_application(repository, tmp_path / "first", *options)
+    again = check_application(repository, tmp_path / "again", *options)
     assert "Reusing base" in again
     assert "Reusing HEAD" in again
 
     checkout.run_git("commit", "--allow-empty", "-m", "Descendant")
-    changed = check_cdu(repository, tmp_path / "descendant", *options)
+    changed = check_application(repository, tmp_path / "descendant", *options)
     assert "Preparing base" in changed
 
-    checkout.replace("src/cdu.f90", "\n", "\n! Local edit.\n")
-    edited = check_cdu(repository, tmp_path / "edited", *options)
+    checkout.replace("src/tiny.f90", "\n", "\n! Local edit.\n")
+    edited = check_application(repository, tmp_path / "edited", *options)
     assert "Preparing base" in edited
     snapshot = tmp_path / "edited/base/preparation/application/input/src"
-    assert "! Local edit." in (snapshot / "cdu.f90").read_text()
+    assert "! Local edit." in (snapshot / "tiny.f90").read_text()
 
     checkout.run_git("checkout", "-f", f"{pin}~1")
     invalid = repository.run_check(
-        "--base", "main", "--description", CDU, "--variant", "default", *options
+        "--base",
+        "main",
+        "--description",
+        TINY,
+        "--variant",
+        "default",
+        *options,
     )
     assert invalid.returncode == CANNOT_COMPARE
     assert "must be based on" in invalid.stderr
@@ -796,10 +821,10 @@ def test_changed_preprocessor_at_same_path_prevents_reuse(repository, tmp_path):
     wrapper.write_text('#!/bin/sh\nexec gfortran "$@"\n')
     wrapper.chmod(0o755)
     options = ("--fortran", str(wrapper))
-    check_cdu(repository, tmp_path / "first", *options)
+    check_application(repository, tmp_path / "first", *options)
 
     wrapper.write_text("#!/bin/sh\nexit 1\n")
-    out = check_cdu(
+    out = check_application(
         repository, tmp_path / "again", *options, status=CANNOT_COMPARE
     )
     assert "Preparing base" in out
@@ -809,19 +834,19 @@ def test_changed_preprocessor_at_same_path_prevents_reuse(repository, tmp_path):
 @needs_fortran
 def test_incomplete_cached_output_is_prepared_again(repository, tmp_path):
     first = tmp_path / "first"
-    check_cdu(repository, first)
+    check_application(repository, first)
     original = (first / "base/preparation").resolve()
 
     # Leave all four comparison records readable.
-    source = next((original / "resident/configured").glob("*_cdu.f90"))
+    source = next((original / "resident/configured").glob("*_tiny.f90"))
     source.unlink()
 
     second = tmp_path / "second"
-    out = check_cdu(repository, second)
+    out = check_application(repository, second)
     assert "Preparing base" in out
     assert (second / "base/preparation").resolve() != original
     assert list(
-        (second / "base/preparation/resident/configured").glob("*_cdu.f90")
+        (second / "base/preparation/resident/configured").glob("*_tiny.f90")
     )
 
 
@@ -829,16 +854,20 @@ def test_incomplete_cached_output_is_prepared_again(repository, tmp_path):
 def test_description_and_variant_each_select_new_preparation(
     repository, tmp_path
 ):
-    with (repository.folder / CDU).open("a") as file:
+    with (repository.folder / TINY).open("a") as file:
         file.write("\n[variants.other]\ndefines = []\n")
-    other = "benchmarks/cdu/other.toml"
-    shutil.copyfile(repository.folder / CDU, repository.folder / other)
+    other = "tiny/other.toml"
+    shutil.copyfile(repository.folder / TINY, repository.folder / other)
     repository.commit("Offer two descriptions and variants")
 
-    check_cdu(repository, tmp_path / "first")
-    changed = check_cdu(repository, tmp_path / "description", description=other)
+    check_application(repository, tmp_path / "first")
+    changed = check_application(
+        repository, tmp_path / "description", description=other
+    )
     assert "Preparing base" in changed
-    variant = check_cdu(repository, tmp_path / "variant", variant="other")
+    variant = check_application(
+        repository, tmp_path / "variant", variant="other"
+    )
     assert "Preparing base" in variant
 
 
@@ -854,7 +883,7 @@ def test_interrupted_preparation_with_records_is_never_reused(
     repository.commit("Interrupt after writing all the records")
     for name in ("first", "retry"):
         report = tmp_path / name
-        out = check_cdu(repository, report, status=CANNOT_COMPARE)
+        out = check_application(repository, report, status=CANNOT_COMPARE)
         assert "Preparing base" in out
         assert (report / "base/preparation/prepared.json").exists()
         assert (
@@ -866,7 +895,7 @@ def test_interrupted_preparation_with_records_is_never_reused(
 def test_unavailable_cache_keeps_output_in_report(repository, tmp_path):
     (tmp_path / "cache").write_text("Not a directory")
     report = tmp_path / "report"
-    out = check_cdu(repository, report)
+    out = check_application(repository, report)
     assert "Reusing" not in out
     assert (report / "base/preparation/prepared.json").is_file()
 
@@ -878,32 +907,30 @@ def test_changed_external_header_prevents_reuse(
     header = tmp_path / "options.h"
     header.touch()
     monkeypatch.setenv("CPATH", str(tmp_path))
-    repository.replace(
-        "benchmarks/cdu/src/cdu.f90", "\n", "\n#include <options.h>\n"
-    )
+    repository.replace(TINY_SOURCE, "\n", "\n#include <options.h>\n")
     repository.commit("Include an external header")
-    check_cdu(repository, tmp_path / "first")
+    check_application(repository, tmp_path / "first")
     header.write_text("#error invalid options\n")
-    check_cdu(repository, tmp_path / "second", status=CANNOT_COMPARE)
+    check_application(repository, tmp_path / "second", status=CANNOT_COMPARE)
 
 
 @needs_fortran
 def test_cached_base_still_requires_clean_input(repository, tmp_path):
     source = tmp_path / "input"
-    checkout = add_cdu_input(repository, source)
-    with (repository.folder / CDU).open("a") as file:
+    checkout = add_input(repository, TINY, source)
+    with (repository.folder / TINY).open("a") as file:
         file.write("clean = true\n")
     base = repository.commit("Require a clean checkout")
-    repository.replace(CDU, "clean = true", "clean = false")
+    repository.replace(TINY, "clean = true", "clean = false")
     repository.commit("Allow local edits")
     options = ("--input", f"input={source}")
-    check_cdu(repository, tmp_path / "first", *options, base=base)
+    check_application(repository, tmp_path / "first", *options, base=base)
 
     # Same commit and working files, but the index is dirty.
-    checkout.replace("src/cdu.f90", "\n", "\n! Staged edit\n")
-    checkout.run_git("add", "src/cdu.f90")
-    checkout.run_git("restore", "--source=HEAD", "src/cdu.f90")
-    check_cdu(
+    checkout.replace("src/tiny.f90", "\n", "\n! Staged edit\n")
+    checkout.run_git("add", "src/tiny.f90")
+    checkout.run_git("restore", "--source=HEAD", "src/tiny.f90")
+    check_application(
         repository,
         tmp_path / "second",
         *options,
@@ -924,7 +951,7 @@ def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
         "--head",
         head,
         "--description",
-        CDU,
+        TINY,
         "--variant",
         "default",
         "--jobs",
