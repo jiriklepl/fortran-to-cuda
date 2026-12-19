@@ -639,6 +639,10 @@ class Origins(NamedTuple):
     # names.
     outside: frozenset[str] = frozenset()
 
+    # Whether one of those modules may bring it in a scope inside the one
+    # where ``declared`` names it, where its name hides that declared one.
+    hidden: bool = False
+
     def is_empty(self) -> bool:
         """Tell whether the name may have no meaning here."""
         return not (self.declared or self.intrinsic or self.outside)
@@ -655,6 +659,7 @@ class Origins(NamedTuple):
             tuple(declared.values()),
             self.intrinsic | other.intrinsic,
             self.outside | other.outside,
+            self.hidden or other.hidden,
         )
 
 
@@ -927,6 +932,8 @@ class Resolver:
         A scope where only modules that no source holds may bring the name
         leaves it to the scopes around: they decide where those modules bring
         no such name.
+        Where they do not, that name hides what a scope around declares (see
+        ``Origins.hidden``).
         Returns None where the sources do not show what it may mean: an INCLUDE
         line, a VOLATILE statement, or a name that a USE statement lists
         where its module offers none.
@@ -942,9 +949,11 @@ class Resolver:
             if found is None:
                 return None
 
-            origins = origins.join(found)
             if found.declared:
-                return origins
+                return origins.join(found)._replace(
+                    hidden=origins.hidden or bool(origins.outside)
+                )
+            origins = origins.join(found)
         return origins
 
     def find_brought_origins(
