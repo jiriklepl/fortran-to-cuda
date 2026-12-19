@@ -55,6 +55,12 @@ With `--all`, `check_standards.py` checks every module in the working folder, an
 python scripts/check_standards.py --all --summary
 ```
 
+To type-check every Python file under `scripts/`, including tests, run
+```bash
+python -m pyright --project pyright-scripts.json
+```
+GitHub runs this check on every pull request and push to `main`.
+
 To find the pyright errors that your change adds to the compiler, compare the working folder with a base revision, such as `main` or a commit id:
 ```bash
 python scripts/check_pyright.py main

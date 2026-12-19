@@ -13,7 +13,7 @@ Run every command from the repository root, in the virtual environment of the [R
 | Compiler code, before a pull request | The pyright errors it adds: `python scripts/check_pyright.py main` | `main` fetched |
 | Compiler code, all of it | The coding standards of the whole tree: `python scripts/check_standards.py --all`, see [Coding standards](#coding-standards) | Nothing |
 | A rebased branch | Dropped merge edits and tip differences: `python scripts/check_rebase.py <old-tip>`; add `--base <rev>` for a stacked branch and `--each` to check every commit | `<old-tip>` and the base present locally |
-| Scripts under `scripts/` | `python -m pytest scripts/tests` | Nothing |
+| Scripts under `scripts/` | `python -m pyright --project pyright-scripts.json` and `python -m pytest scripts/tests` | The repository's `.venv` |
 | The ELMM node runner under `containers/` | `python -m pytest containers/tests` | Nothing |
 | What the compiler does with PolyBench | `python -m pytest compiler/tests/test_polybench.py -n auto` | The PolyBench archive and the CUDA tools, see [Supplying inputs](#supplying-inputs) |
 | What the compiler does with ELMM | `python scripts/check_elmm.py`, which prepares but builds nothing, see [ELMM](#elmm-preparation-versus-builds) | ELMM's pinned inputs |
@@ -165,6 +165,10 @@ GitHub runs both hooks on every pull request and every push to `main` ([`.github
 Its runners have no GPU, so the tests marked `cuda` skip there.
 
 ## Types
+
+`python -m pyright --project pyright-scripts.json` checks every Python module under `scripts/`, including tests, and fails on any type error.
+The [scripts project](../pyright-scripts.json) inherits the repository's settings, resolves packages from `.venv` and includes `scripts/` on the import path for scripts run directly.
+GitHub runs the same command in the pre-commit job on pull requests and pushes to `main`.
 
 `python scripts/check_pyright.py main` reports the pyright errors that the working folder adds to the compiler since it left `main`; the README's [Development setup](../README.md#development-setup) describes it.
 `[tool.pyright]` in [`pyproject.toml`](../pyproject.toml) holds its settings, and [`typings/fparser-stubs`](../typings/fparser-stubs/README.md) the types it uses for fparser.
