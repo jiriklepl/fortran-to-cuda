@@ -4,7 +4,8 @@ command on small temporary repositories that hold the compiler,
 `benchmarks/cdu` and a tiny application.
 
 The tests of the cache and of failures prepare the tiny application, which
-takes a fraction of CDU's time; two tests prepare CDU, for a real one.
+takes a fraction of CDU's time.
+Two tests prepare CDU, to run the command on a real application.
 """
 
 import json
@@ -33,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The command, relative to a repository.
 CHECK_SCRIPT = Path("scripts/check_elmm.py")
 CDU = "benchmarks/cdu/cdu.toml"
+
 # The tiny application's description and its source with the nest, in the
 # repositories; the test data is in `TINY_DATA`.
 TINY = "tiny/tiny.toml"
@@ -727,8 +729,7 @@ def check_application(
 @needs_fortran
 def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     base = repository.run_git("rev-parse", "HEAD")
-    source = TINY_SOURCE
-    repository.replace(source, "\n", "\n! Move the nests.\n")
+    repository.replace(TINY_SOURCE, "\n", "\n! Move the nests.\n")
     repository.commit("Move the nests")
     first = tmp_path / "first"
     check_application(repository, first, base=base, status=OTHER_ENTRIES)
@@ -742,7 +743,7 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
         json.loads((original / "prepared.json").read_text())["program"]
     ).is_file()
 
-    repository.replace(source, "\n", "\n! Move again.\n")
+    repository.replace(TINY_SOURCE, "\n", "\n! Move again.\n")
     repository.commit("Move again")
     second = tmp_path / "second"
     out = check_application(repository, second, base=base, status=OTHER_ENTRIES)
@@ -751,7 +752,7 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     assert "Preparing HEAD" in out
     assert (second / "base/preparation").resolve() == original
     assert (second / "base/preparation.log").is_file()
-    assert (second / "base/export" / source).is_file()
+    assert (second / "base/export" / TINY_SOURCE).is_file()
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty"))
     fresh = check_application(
