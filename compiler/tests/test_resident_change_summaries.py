@@ -1628,3 +1628,185 @@ def test_outside_assignment_keeps_derived_operands_only():
 
     assert summaries.handed.may_keep(Variable("app", "kept"), False)
     assert not summaries.handed.may_keep(Variable("app", "count"), False)
+
+
+def test_override_of_outside_type_is_called_by_outside_code():
+    source = dedent("""\
+        module app
+          use lib, only: base, run
+          implicit none
+          integer :: other = 1
+          type, extends(base) :: worker
+          contains
+            procedure :: work => my_work
+          end type
+        contains
+          subroutine my_work(self)
+            class(worker), intent(inout) :: self
+            other = 5
+          end subroutine
+          subroutine callback(w)
+            type(worker), intent(inout) :: w
+            call run(w)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::callback"]
+
+    assert Variable("app", "other") in summary.variables
+
+
+def test_binding_name_of_source_type_may_be_outside_type_binding():
+    source = dedent("""\
+        module app
+          use lib, only: lib_t
+          implicit none
+          integer :: mode = 1
+          type :: mine
+          contains
+            procedure :: step => my_step
+          end type
+        contains
+          subroutine my_step(self, k)
+            class(mine), intent(in) :: self
+            integer, intent(in) :: k
+          end subroutine
+          subroutine s(x)
+            type(lib_t), intent(inout) :: x
+            call x%step(mode)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert Variable("app", "mode") in summary.variables
+
+
+def test_external_routine_of_intrinsic_name_stays_candidate():
+    source = dedent("""\
+        module state
+          implicit none
+          integer :: mode = 1
+        end module
+        module app
+          implicit none
+        contains
+          subroutine s()
+            integer :: p
+            p = 0
+            call split('a b', ' ', p)
+          end subroutine
+        end module
+        subroutine split(text, set, pos)
+          use state, only: mode
+          character(*), intent(in) :: text, set
+          integer, intent(inout) :: pos
+          mode = 2
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert summary.variables == {Variable("state", "mode")}
+
+
+def test_renamed_c_loc_hands_its_argument():
+    source = dedent("""\
+        module app
+          use iso_c_binding, only: c_ptr, address => c_loc
+          implicit none
+          integer, target :: buffer(4) = 0
+          type(c_ptr) :: kept
+        contains
+          subroutine keep()
+            kept = address(buffer)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("app", "buffer"), False)
+
+
+def test_outside_code_stores_through_pointer_component_of_argument():
+    source = dedent("""\
+        module app
+          use lib, only: poke
+          implicit none
+          type :: box
+            integer, pointer :: p => null()
+          end type
+          type(box) :: b
+        contains
+          subroutine s()
+            call poke(b)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert summary.may_change(Variable("app", "mode"), aliased=True)
+
+
+def test_pointer_of_outside_code_hands_its_target():
+    source = dedent("""\
+        module app
+          use hooks, only: hook
+          implicit none
+          integer, target :: mode = 1
+        contains
+          subroutine attach()
+            hook => mode
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("app", "mode"), True)
+
+
+def test_final_binding_of_component_of_extension_gives_reason():
+    source = dedent("""\
+        module bases
+          implicit none
+          type :: base
+          end type
+        end module
+        module parts
+          implicit none
+          type :: part
+          contains
+            final :: finish
+          end type
+        contains
+          subroutine finish(x)
+            type(part), intent(inout) :: x
+          end subroutine
+        end module
+        module extensions
+          use bases
+          use parts
+          implicit none
+          type, extends(base) :: extension
+            type(part) :: piece
+          end type
+        end module
+        module users
+          use bases
+          implicit none
+        contains
+          subroutine drop(x)
+            class(base), allocatable, intent(inout) :: x
+            deallocate(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["users::drop"]
+
+    assert not summary.is_known()

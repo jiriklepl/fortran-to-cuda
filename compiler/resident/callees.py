@@ -15,7 +15,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Data_Ref
-from fparser.two.utils import Base, BinaryOpBase, UnaryOpBase, walk
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
     Declared,
@@ -34,10 +34,9 @@ from compiler.frontend.syntax import (
     get_extended_type,
     get_generic_name,
     get_header_binding,
+    get_initial_target,
     get_module_name,
     get_operator,
-    get_pointer_initializer,
-    get_reference_name,
     get_result_name,
     get_routine_name,
     kind_of,
@@ -55,6 +54,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
+from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
@@ -87,7 +87,7 @@ OUTSIDE = "$outside"
 # ``$intrinsic::move_alloc``.
 INTRINSIC = "$intrinsic::"
 
-# The routines of a scope's own.
+# The routines that a scope writes.
 _ROUTINES = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
 
 # The **Headers** of routines and of interface bodies.
@@ -102,6 +102,23 @@ _POINTER = re.compile(r"\bpointer\b")
 
 # A line that includes a file: ``include 'grid.inc'``.
 _INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
+
+# The operations of intrinsic operators, which a generic interface may give
+# a routine of its own.
+_INTRINSIC_OPERATIONS = frozenset(
+    {
+        "Add_Operand",
+        "And_Operand",
+        "Equiv_Operand",
+        "Level_2_Expr",
+        "Level_2_Unary_Expr",
+        "Level_3_Expr",
+        "Level_4_Expr",
+        "Level_5_Expr",
+        "Mult_Operand",
+        "Or_Operand",
+    }
+)
 
 # What gives a derived type a routine of defined input or output:
 # ``generic :: write(formatted) => write_point`` or
@@ -143,10 +160,8 @@ _ATOMIC = _declare_intrinsic("atom value stat", "atom stat")
 _FETCHING = _declare_intrinsic("atom value old stat", "atom old stat")
 _COLLECTIVE = _declare_intrinsic("a result_image stat errmsg", "a stat errmsg")
 
-# The intrinsic subroutines of the standard (Fortran 2023, 16.9), those of
-# its intrinsic modules, and the functions of ``iso_c_binding`` that hand
-# **Outside code** what they are given.
-INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
+# The intrinsic subroutines of the standard (Fortran 2023, 16.9).
+_STANDARD_SUBROUTINES = {
     "atomic_add": _ATOMIC,
     "atomic_and": _ATOMIC,
     "atomic_cas": _declare_intrinsic(
@@ -204,13 +219,20 @@ INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
         "string set tokens separator first last",
         "tokens separator first last",
     ),
-    # iso_c_binding
+}
+
+# The routines of ``iso_c_binding`` that change their arguments or hand them
+# to **Outside code**.
+_ISO_C_BINDING_ROUTINES = {
     "c_f_pointer": _declare_intrinsic("cptr fptr shape lower", "fptr"),
     "c_f_procpointer": _declare_intrinsic("cptr fptr", "fptr"),
     "c_f_strpointer": _declare_intrinsic("cstrarray fstrptr nchars", "fstrptr"),
     "c_funloc": _declare_intrinsic("x", "", "x"),
     "c_loc": _declare_intrinsic("x", "", "x"),
-    # ieee_arithmetic and ieee_exceptions
+}
+
+# The subroutines of ``ieee_arithmetic`` and ``ieee_exceptions``.
+_IEEE_SUBROUTINES = {
     "ieee_get_flag": _declare_intrinsic("flag flag_value", "flag_value"),
     "ieee_get_halting_mode": _declare_intrinsic("flag halting", "halting"),
     "ieee_get_modes": _declare_intrinsic("modes", "modes"),
@@ -225,6 +247,14 @@ INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
     "ieee_set_rounding_mode": _declare_intrinsic("round_value radix", ""),
     "ieee_set_status": _declare_intrinsic("status_value", ""),
     "ieee_set_underflow_mode": _declare_intrinsic("gradual", ""),
+}
+
+# The intrinsic routines that change their arguments or hand them to
+# **Outside code**, and the other intrinsic subroutines.
+INTRINSIC_ROUTINES: Mapping[str, IntrinsicRoutine] = {
+    **_STANDARD_SUBROUTINES,
+    **_ISO_C_BINDING_ROUTINES,
+    **_IEEE_SUBROUTINES,
 }
 
 
@@ -288,7 +318,8 @@ class OutsideCode(NamedTuple):
     interface: Base | None = None
 
     # Whether it may change the **Actual arguments** where no interface
-    # tells: the operands of an operation it may run it only keeps.
+    # tells.
+    # It may keep the operands of an operation, but changes none.
     changes_arguments: bool = True
 
 
@@ -363,9 +394,14 @@ class SourceRoutines(NamedTuple):
     # The names of the procedure pointer components of those types.
     pointer_components: frozenset[str] = frozenset()
 
-    # Whether a derived type of the sources extends one that no source
-    # defines, whose bindings are **Outside code**.
-    extends_outside: bool = False
+    # Whether a module that no source holds may define derived types, whose
+    # bindings are **Outside code**.
+    outside_types: bool = False
+
+    # The routines that the bindings of the types of the sources run, where
+    # the type extends one that no source defines: **Outside code** may call
+    # them on such an object.
+    outside_overrides: frozenset[str] = frozenset()
 
     # Whether a source includes a file, which may define derived types.
     includes: bool = False
@@ -411,6 +447,12 @@ def read_source_routines(
             if _binds_to_c(read_heading(scopes.routine.node))
         ),
         labels=_collect_labels(scopes.routine for scopes in routines),
+        outside_types=any(
+            modules.resolver.may_bring_any_name(read_use_statement(statement))
+            for text in texts
+            for statement in walk(parse_fortran(text))
+            if kind_of(statement) == "Use_Stmt"
+        ),
         includes=any(_INCLUDE.search(text) for text in texts),
     )
     return _read_derived_types(
@@ -432,9 +474,8 @@ def _read_derived_types(
     known: SourceRoutines, lookups: Sequence[_Lookup], unlimited: bool
 ) -> SourceRoutines:
     """
-    Read the bindings of the derived types, the interfaces of operators and
-    assignment, and the initial targets of procedure pointers that the
-    specification parts of the scopes of ``lookups`` give.
+    Read what the derived types, the interfaces of operators and assignment,
+    and the procedure pointers that the scopes of ``lookups`` declare run.
 
     ``unlimited`` tells whether a source declares ``class(*)``.
     """
@@ -443,48 +484,59 @@ def _read_derived_types(
     operators: dict[str, list[Callees]] = {}
     pointer_components: set[str] = set()
     pointer_targets: set[str] = set()
-    types: set[str] = set()
-    parents: set[str] = set()
-    finalizing: list[bool] = []
+
+    # Each derived type by its name: the type it extends, and the routines
+    # that its bindings run.
+    parents: dict[str, str | None] = {}
+    overrides: dict[str, set[str]] = {}
+    finalizes = False
+
     for lookup in lookups:
         part = find_part(lookup.read_scope(), "Specification_Part")
         for item in walk(part) if part is not None else ():
             kind = kind_of(item)
             if kind == "Derived_Type_Def":
                 header = require_part(item, "Derived_Type_Stmt")
-                types.update(list_declared_names(header))
-                parent = get_extended_type(header)
-                if parent is not None:
-                    parents.add(parent)
-                if any(kind_of(node) == "Final_Binding" for node in walk(item)):
-                    finalizing.append(parent is not None)
-            elif kind == "Specific_Binding":
-                binding = read_specific_binding(item)
-                if "deferred" not in binding.attributes:
-                    found = _resolve_name(
-                        binding.routine, lookup, known, specific=True
-                    )
-                    bound.setdefault(binding.name, []).append(
-                        _bind(found, binding.attributes, known)
-                    )
-            elif kind == "Generic_Binding":
-                binding = read_generic_binding(item)
-                for spec in read_generic_specs(binding.spec) or {
-                    binding.spec.lower()
-                }:
-                    generic.setdefault(spec, set()).update(binding.bindings)
-            elif kind == "Proc_Component_Def_Stmt":
-                pointer_components.update(list_declared_names(item))
+                (name,) = list_declared_names(header)
+                parents[name] = get_extended_type(header)
+                for binding in walk(item):
+                    if kind_of(binding) == "Final_Binding":
+                        finalizes = True
+                    elif kind_of(binding) == "Specific_Binding":
+                        specific = read_specific_binding(binding)
+                        if "deferred" in specific.attributes:
+                            continue
+
+                        found = _bind(
+                            _resolve_name(
+                                specific.routine, lookup, known, specific=True
+                            ),
+                            specific.attributes,
+                            known,
+                        )
+                        bound.setdefault(specific.name, []).append(found)
+                        overrides.setdefault(name, set()).update(
+                            callee.routine for callee in found.routines
+                        )
+                    elif kind_of(binding) == "Generic_Binding":
+                        listed = read_generic_binding(binding)
+                        for spec in read_generic_specs(listed.spec) or {
+                            listed.spec.lower()
+                        }:
+                            generic.setdefault(spec, set()).update(
+                                listed.bindings
+                            )
+                    elif kind_of(binding) == "Proc_Component_Def_Stmt":
+                        pointer_components.update(list_declared_names(binding))
             elif kind == "Proc_Decl":
-                target = get_pointer_initializer(item)
+                target = get_initial_target(item)
                 if kind_of(target) == "Name":
                     pointer_targets.update(
                         callee.routine
                         for callee in _resolve_name(
                             str(target).lower(), lookup, known
                         ).routines
-                        if callee.routine in known.dummy_names
-                        and not callee.routine.startswith(INTRINSIC)
+                        if not callee.routine.startswith(INTRINSIC)
                     )
             elif kind == "Interface_Block":
                 for spec in read_generic_specs(
@@ -518,12 +570,35 @@ def _read_derived_types(
         pointer_targets=frozenset(pointer_targets),
         bindings=bindings,
         pointer_components=frozenset(pointer_components),
-        extends_outside=bool(parents - types),
+        outside_overrides=frozenset(
+            routine
+            for name, routines in overrides.items()
+            if _extends_outside(name, parents)
+            for routine in routines
+        ),
         operators={
             spec: join_callees(found) for spec, found in operators.items()
         },
-        finalizes_unseen=any(finalizing) or (bool(finalizing) and unlimited),
+        # A polymorphic object of a type without FINAL may be of an
+        # extension with FINAL, or with a component of one.
+        finalizes_unseen=finalizes
+        and (unlimited or any(parent for parent in parents.values())),
     )
+
+
+def _extends_outside(name: str, parents: Mapping[str, str | None]) -> bool:
+    """
+    Tell whether a derived type extends, at some step, one that no source
+    defines.
+    """
+    seen: set[str] = set()
+    parent = parents.get(name)
+    while parent is not None and parent not in seen:
+        if parent not in parents:
+            return True
+        seen.add(parent)
+        parent = parents[parent]
+    return False
 
 
 def _binds_to_c(header: Base) -> bool:
@@ -535,10 +610,10 @@ def _binds_to_c(header: Base) -> bool:
 
 def _has_pointer_result(names: Names) -> bool:
     """Tell whether a routine is a function whose result is a pointer."""
-    heading = read_heading(names.node)
+    header = read_heading(names.node)
     return (
-        kind_of(heading) == "Function_Stmt"
-        and get_result_name(heading) in names.scopes[0].pointers
+        kind_of(header) == "Function_Stmt"
+        and get_result_name(header) in names.scopes[0].pointers
     )
 
 
@@ -880,8 +955,7 @@ def list_hidden_calls(
         node
         for part in parts
         for node in walk(part)
-        if isinstance(node, BinaryOpBase | UnaryOpBase)
-        and kind_of(node) not in DEFINED_OPERATIONS
+        if kind_of(node) in _INTRINSIC_OPERATIONS
     ]
     specs = {
         spec
@@ -925,28 +999,25 @@ def list_hidden_calls(
 
 def _may_have_derived_type(operand: Base, at: Base, scopes: Scopes) -> bool:
     """
-    Tell whether an operand at ``at`` may be of a derived type, whose
-    assignment or operators **Outside code** may define: anything but a
-    literal and a variable that its type declaration gives an intrinsic
-    type.
+    Tell whether an operand at ``at`` may be of a derived type.
+
+    A literal is not, nor a variable or component that its type declaration
+    gives an intrinsic type.
     """
     kind = kind_of(operand)
     if kind.endswith("_Literal_Constant"):
         return False
-    if kind not in {"Name", "Part_Ref"}:
-        return True
 
-    found = scopes.find(
-        get_reference_name(operand)
-        if kind == "Part_Ref"
-        else str(operand).lower(),
-        at,
-    )
-    return not (
-        isinstance(found, Named)
-        and found.type_spec is not None
-        and is_intrinsic_type(found.type_spec)
-    )
+    path = read_path(operand)
+    if path is None:
+        return True
+    if len(path) > 1:
+        declared = scopes.names.find_component(path)
+        type_spec = None if declared is None else declared.dtype
+    else:
+        found = scopes.find(path[0], at)
+        type_spec = found.type_spec if isinstance(found, Named) else None
+    return type_spec is None or not is_intrinsic_type(type_spec)
 
 
 def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
@@ -965,8 +1036,8 @@ def _resolve_binding(name: str, routines: SourceRoutines) -> Callees:
     Resolve a type-bound call to every binding of its name in the sources.
 
     A binding of a type that no source defines is **Outside code**: where
-    no type of the sources has the name, and where a type of the sources
-    extends such a type.
+    no type of the sources has the name, and where a module that no source
+    holds may define such types.
     """
     if name in routines.pointer_components:
         return Callees(reason=f"calls the procedure pointer component {name}")
@@ -976,7 +1047,7 @@ def _resolve_binding(name: str, routines: SourceRoutines) -> Callees:
         return Callees(
             reason=f"calls the binding {name}, which no source shows"
         )
-    if found is None or routines.extends_outside:
+    if found is None or routines.outside_types:
         return join_callees(
             [found or Callees(), Callees(outside=(OutsideCode(),))]
         )
@@ -1015,9 +1086,10 @@ def _resolve_name(
                 _resolve_declared(each, lookup, routines, call, specific)
                 for each in origins.declared
             ),
-            _resolve_intrinsic(name, call, standard=True)
-            if origins.intrinsic
-            else Callees(),
+            *(
+                _resolve_intrinsic(original, call, of_module=True)
+                for original in origins.intrinsic
+            ),
             Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
         ]
     )
@@ -1027,20 +1099,26 @@ def _resolve_undeclared(
     name: str, routines: SourceRoutines, call: Base | None
 ) -> Callees:
     """
-    Resolve a called name that no scope names: an intrinsic routine, else an
-    external routine.
+    Resolve a called name that no scope names: an intrinsic routine, an
+    external routine of the sources, or both.
 
+    A compiler that does not know an intrinsic of the name calls the
+    external routine.
     A CALL statement calls no intrinsic function: ``call scale(x)`` calls an
     external subroutine ``scale``.
     """
+    found: list[Callees] = []
     if name in INTRINSIC_ROUTINES or (
         not _is_subroutine_call(call) and _is_intrinsic_function(name)
     ):
-        return _resolve_intrinsic(name, call)
+        found.append(_resolve_intrinsic(name, call))
 
-    return _resolve_external(name, routines) or Callees(
-        reason=f"calls {name}, which no source defines"
-    )
+    external = _resolve_external(name, routines)
+    if external is not None:
+        found.append(external)
+    if not found:
+        return Callees(reason=f"calls {name}, which no source defines")
+    return join_callees(found)
 
 
 def _resolve_external(name: str, routines: SourceRoutines) -> Callees | None:
@@ -1065,20 +1143,19 @@ def _is_intrinsic_function(name: str) -> bool:
 
 
 def _resolve_intrinsic(
-    name: str, call: Base | None, *, standard: bool = False
+    name: str, call: Base | None, *, of_module: bool = False
 ) -> Callees:
     """
     Resolve the name of an intrinsic routine: one of ``INTRINSIC_ROUTINES``,
     or a function of the standard, which changes nothing.
 
-    A ``standard`` name is one that an intrinsic module brings: a function
-    of it changes nothing too.
+    A function of an intrinsic module, ``of_module``, changes nothing too.
     Any other gives a reason.
     """
     if name in INTRINSIC_ROUTINES:
         return Callees((Callee(INTRINSIC + name),))
     if not _is_subroutine_call(call) and (
-        standard or _is_intrinsic_function(name)
+        of_module or _is_intrinsic_function(name)
     ):
         return Callees()
     return Callees(

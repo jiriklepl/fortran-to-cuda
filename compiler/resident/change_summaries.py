@@ -465,10 +465,14 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
         # The summaries of the routines of the sources, of intrinsic routines
         # and of **Outside code**, which calls may run.
-        # **Outside code** may call a routine with BIND(C) by its label, and
-        # one that a procedure pointer handed to it points to.
+        # **Outside code** may call a routine with BIND(C) by its label, one
+        # that a procedure pointer handed to it points to, and a binding of
+        # an object of a type that extends one of its own.
         self._callees = _follow_calls(
-            routines, self.routines.bound_to_c | self.routines.pointer_targets
+            routines,
+            self.routines.bound_to_c
+            | self.routines.pointer_targets
+            | self.routines.outside_overrides,
         )
         self._summaries = {
             routine.qualified: self._callees[routine.qualified]
@@ -652,15 +656,16 @@ def _read_statement(
     if kind == "Pointer_Assignment_Stmt":
         # A routine that a procedure pointer points to may be handed to
         # **Outside code** with it.
-        target = get_pointer_target(statement)
-        if kind_of(target) == "Name":
-            changes.handed = changes.handed.join(
-                Handed(
-                    routines=_read_actual(
-                        target, statement, scopes, routines
-                    ).routines
-                )
-            )
+        # A pointer of **Outside code** hands it its target.
+        target = _read_actual(
+            get_pointer_target(statement), statement, scopes, routines
+        )
+        changes.handed = changes.handed.join(Handed(routines=target.routines))
+        if any(
+            _is_outside_variable(list_names_in(item)[0], statement, scopes)
+            for item in list_reassociated_objects(statement)
+        ):
+            changes.hand(target)
 
     if routines.defines_io and kind in _TRANSFERRING:
         changes.reasons.add(
@@ -745,9 +750,10 @@ def _add_call(
     changes: _Changes,
 ) -> None:
     """
-    Add a call at the node ``at`` to what a statement changes: the routines
-    that it may run, with what their **Actual arguments** designate, or why
-    it may run another.
+    Add a call at the node ``at`` to what a statement changes.
+
+    It runs its routines, with what their **Actual arguments** designate, or
+    gives the reason why it may run another.
 
     A routine whose **Dummy arguments** the actual arguments cannot match,
     by their number or their keywords, is none that the call runs: a
@@ -861,6 +867,10 @@ def _add_outside_call(
     copied = frozenset() if interface is None else list_value_dummies(interface)
     for dummy, actual in matched.items():
         read = _read_actual(actual, at, scopes, routines)
+
+        # It may store through a pointer component of what it is given.
+        if read.variable is not None and scopes.may_hold_pointer(actual, at):
+            read = read._replace(aliased=True)
         if dummy in changed:
             changes.change(read)
         if dummy not in copied:
@@ -981,6 +991,22 @@ def _find_variable_at(
             return Variable(routine.qualified, name)
         return None
     return Variable(scopes.names.read_scope_name(found), found.name)
+
+
+def _is_outside_variable(name: str, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether ``name`` at the node ``at`` of a routine is a variable of
+    **Outside code**: only modules that no source holds may bring it.
+    """
+    if isinstance(find_meaning_at(name, at, scopes), Declared):
+        return False
+
+    origins = find_origins_at(name, at, scopes)
+    return (
+        origins is not None
+        and not origins.declared
+        and bool(origins.outside or origins.intrinsic)
+    )
 
 
 def _keeps_block_value(found: Declared, names: Names) -> bool:

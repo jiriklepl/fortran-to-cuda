@@ -574,7 +574,8 @@ class Redefinitions(NamedTuple):
 
     finalizes: bool = False
 
-    # Whether a module that the sources do not hold may give one.
+    # Whether a module that the sources do not hold may give an operator,
+    # assignment or finalization a routine.
     outside: bool = False
 
     def may_run(self) -> bool:

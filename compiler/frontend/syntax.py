@@ -570,7 +570,7 @@ def list_operands(operation: Base) -> list[Base]:
     return [items[1]] if len(items) == 2 else [items[0], items[2]]
 
 
-def get_pointer_initializer(declaration: Base) -> Base:
+def get_initial_target(declaration: Base) -> Base:
     """
     Read what a ``Proc_Decl`` makes its procedure pointer point to at first:
     ``f`` for ``pp => f``.

@@ -619,8 +619,10 @@ UNKNOWN = Unknown.UNKNOWN
 
 class Origins(NamedTuple):
     """
-    Each meaning that a name may have where the resolver finds it UNKNOWN only
-    because modules that no source holds may bring it.
+    Each meaning that a name may have.
+
+    The resolver finds UNKNOWN where modules that no source holds may bring
+    the name: these tell what it may be.
 
     After ``use mpi`` and ``use grid``, where ``grid`` declares ``dx``, ``dx``
     may be ``Declared("grid", "dx")`` or a name of ``mpi``.
@@ -629,10 +631,12 @@ class Origins(NamedTuple):
     # What the scopes and the modules of the sources may mean by it.
     declared: tuple[Declared, ...] = ()
 
-    # The modules that no source holds and that may bring it, by their names:
-    # those that the standard defines (see ``uses.INTRINSIC_MODULES``) and the
-    # others.
+    # The names that its intrinsic modules (see ``uses.INTRINSIC_MODULES``)
+    # may give it there: ``c_loc`` for ``use iso_c_binding, only: at => c_loc``.
     intrinsic: frozenset[str] = frozenset()
+
+    # The other modules that no source holds and that may bring it, by their
+    # names.
     outside: frozenset[str] = frozenset()
 
     def is_empty(self) -> bool:
@@ -911,10 +915,10 @@ class Resolver:
     def find_origins(self, chain: Iterable[Base], name: str) -> Origins | None:
         """
         Find each meaning that the lower-case ``name`` may have in the first
-        scope of ``chain``, as ``find_meaning`` looks for it, where modules
-        that no source holds keep the resolver from telling which.
+        scope of ``chain`` (see ``Origins``), looked for as ``find_meaning``
+        does.
 
-        Returns None where something else keeps it from telling: an INCLUDE
+        Returns None where the sources do not show what it may mean: an INCLUDE
         line, a VOLATILE statement, or a name that a USE statement lists
         where its module offers none.
         """
@@ -980,7 +984,7 @@ class Resolver:
             elif not self.means_intrinsic_module(brought):
                 found = Origins(outside=frozenset({module}))
             elif may_bring_intrinsic_name(module, original):
-                found = Origins(intrinsic=frozenset({module}))
+                found = Origins(intrinsic=frozenset({original}))
             else:
                 found = Origins()
 
