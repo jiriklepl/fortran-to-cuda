@@ -527,10 +527,13 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def __init__(self, texts: Iterable[str], outside_code: Iterable[str] = ()):
         texts = list(texts)
+        outside_code = tuple(outside_code)
 
         # What the modules of the sources declare: what ``Names`` of their
         # routines read.
-        self.modules = Modules(Resolver.read(texts))
+        # A module that no source holds brings only names of
+        # ``outside_code``, where it names any.
+        self.modules = Modules(Resolver.read(texts, outside_code))
 
         named = [
             Scopes(routine, Names(routine, self.modules))
@@ -739,6 +742,9 @@ def summarize_changes(
 
     ``outside_code`` names routines that are **Outside code** where the
     sources give them no body, by name or pattern: ``MPI_*``.
+    Where it names any, a module that no source holds brings only names
+    that it matches: no other name of such a module hides one of the
+    sources.
     """
     return ChangeSummaries(texts, outside_code)
 

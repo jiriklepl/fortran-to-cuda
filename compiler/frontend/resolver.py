@@ -31,6 +31,7 @@ import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
+from fnmatch import fnmatchcase
 from typing import NamedTuple, Protocol
 
 from fparser.two.utils import Base, walk
@@ -731,10 +732,22 @@ class Resolver:
     may answer for the whole of a preparation.
     """
 
-    def __init__(self, find_module_node: Callable[[str], Base | None]):
+    def __init__(
+        self,
+        find_module_node: Callable[[str], Base | None],
+        outside_names: Iterable[str] = (),
+    ):
         # The node of the module of a lower-case name, or None where no source
         # holds one.
         self._find_module_node = find_module_node
+
+        # The patterns of the names that a module that no source holds may
+        # bring by a USE statement that lists none, in lower case: ``mpi_*``.
+        # A description gives them as its ``outside_code``.
+        # Where there are none, such a module may bring any name.
+        self._outside_names = tuple(
+            pattern.lower() for pattern in outside_names
+        )
 
         # Whether a source holds each module, by its name.
         self._held: dict[str, bool] = {}
@@ -751,10 +764,15 @@ class Resolver:
         self._unknown: dict[str, bool] = {}
 
     @classmethod
-    def read(cls, texts: Iterable[str]) -> Resolver:
+    def read(
+        cls, texts: Iterable[str], outside_names: Iterable[str] = ()
+    ) -> Resolver:
         """
         Make the resolver of the modules that the sources ``texts`` hold, each
         parsed when a lookup first leads into it.
+
+        ``outside_names`` bound what a module that no source holds may bring
+        to ``find_origins`` (see ``__init__``).
         """
         holding = map_held_modules({text: text for text in texts})
 
@@ -772,7 +790,7 @@ class Resolver:
                     return item
             return None
 
-        return cls(find_module_node)
+        return cls(find_module_node, outside_names)
 
     def find_module(self, module: str) -> Base | None:
         """
@@ -1005,7 +1023,11 @@ class Resolver:
                     )
                 )
             elif not self.means_intrinsic_module(brought):
-                found = Origins(outside=frozenset({module}))
+                found = (
+                    Origins(outside=frozenset({module}))
+                    if brought.listed or self._may_bring_outside(original)
+                    else Origins()
+                )
             elif may_bring_intrinsic_name(module, original):
                 found = Origins(intrinsic=frozenset({original}))
             else:
@@ -1015,6 +1037,15 @@ class Resolver:
                 return None
             origins = origins.join(found)
         return origins
+
+    def _may_bring_outside(self, name: str) -> bool:
+        """
+        Tell whether a USE statement that lists no names may bring ``name``
+        from a module that no source holds (see ``__init__``).
+        """
+        return not self._outside_names or any(
+            fnmatchcase(name, pattern) for pattern in self._outside_names
+        )
 
     def _find_offered_origins(
         self, module: str, name: str, seen: Sequence[str]
