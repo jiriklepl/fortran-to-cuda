@@ -572,6 +572,16 @@ Forms beyond plain array loops that are supported in selected routines:
   private counts for the loops of its loop directives, where the name stands
   in those loops only.
 
+  The change summaries follow calls in the loops. An unknown call may
+  change any variable it can reach, including one passed to it. The
+  allocation evaluates the bounds again. For a non-intrinsic function
+  such as `width(n)`, the preparation requires a known summary with no
+  changes or pointer stores, and no input, output, STOP or ERROR STOP
+  in the function or anything it calls. A function internal to the routine
+  may read its locals, so it rules out expansion. For other functions,
+  the loops must leave every actual argument and every module and COMMON
+  variable unchanged.
+
 - **Automatic arrays.** A local array whose bounds are known only when the
   routine is called, such as `real :: az(0:nz+1)`, lives on the stack for
   one call. An entry binds an array by where it stands and keeps values of it
