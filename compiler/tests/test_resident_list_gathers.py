@@ -1173,6 +1173,20 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
 
+    # The original nest stays with the host because an entry writes a
+    # gathered field on the device, not because its statements choose its
+    # list.
+    assert [
+        (item["procedure"], item["reason"])
+        for item in prepared["selection"]["rejected"]
+    ] == [
+        (
+            "walls::interpolate",
+            "an entry writes a gathered field on the device: "
+            "stencil_point%coef",
+        )
+    ]
+
 
 @pytest.mark.parametrize("renamed", [False, True])
 def test_device_writer_matches_declared_list_type(tmp_path, renamed):
@@ -2145,3 +2159,87 @@ def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
     ):
         assert f"public :: {version}\n" in published
     assert "src = tibpoint_interpolate_fort_" in published
+
+
+def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
+    # ELMM's SubgridStresses writes the viscosity that TIBPoint_Viscosity
+    # reads at the point's interpolation points, in a loop outside OpenMP.
+    writing = (
+        IB_DYNAMICS.replace("  !$omp parallel do\n", "")
+        .replace("  !$omp end parallel do\n", "")
+        .replace(
+            "sv(i) = TIBPoint_Viscosity(Up(i), visc)",
+            "visc(Up(i)%xi, Up(i)%yj, Up(i)%zk) = "
+            "TIBPoint_Viscosity(Up(i), visc)",
+        )
+    )
+    prepared = _prepare_sources(
+        tmp_path,
+        {
+            "kinds": IB_KINDS,
+            "immersedboundary": IB_MODULES,
+            "dynamics": writing,
+        },
+        ("dynamics::viscous",),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+
+    # The original nest stays with the host because its gathered copies do
+    # not compile, not because a helper chooses its list.
+    (rejected,) = prepared["selection"]["rejected"]
+    assert rejected["reason"].startswith(
+        "the nest that reads gathered copies does not compile:"
+    )
+    assert "loop-carried conflict involving" in rejected["reason"]
+    assert "visc" in rejected["reason"]
+    assert "a helper chooses the list it uses" not in rejected["reason"]
+
+
+def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
+    tmp_path,
+):
+    # The outer loop is tried piece by piece; the last piece carries a
+    # dependence of its own, so neither branch compiles.
+    stepped = WALLS.replace("u(:), w(:)\n", "u(:), w(:), v(:)\n").replace(
+        WALLS[
+            WALLS.index("subroutine interpolate()") : WALLS.index("end module")
+        ],
+        dedent("""\
+            subroutine interpolate()
+              integer :: i, j, t
+              real(8) :: s
+              do t = 1, 3
+                do i = 1, size(points)
+                  s = 0
+                  do j = 1, points(i)%n
+                    s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+                  end do
+                  w(i) = s
+                end do
+                do i = 2, size(v)
+                  v(i) = v(i-1) + 1
+                end do
+              end do
+            end subroutine
+            """),
+    )
+    source = tmp_path / "walls.f90"
+    source.write_text(stepped)
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+
+    # The original nest is no rejected nest, so each piece keeps its reason.
+    reasons = sorted(
+        item["reason"] for item in prepared["selection"]["rejected"]
+    )
+    assert len(reasons) == 2
+    assert "RAW loop-carried conflict involving v;" in reasons[0]
+    assert (
+        reasons[1] == "the statements change which list they use: points(i)%ip"
+    )
