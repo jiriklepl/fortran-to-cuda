@@ -18,10 +18,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import IO, TYPE_CHECKING, Any, NamedTuple, cast
 
 from fparser.common.readfortran import (
+    Comment,
     CppDirective,
+    FortranFileReader,
     FortranReaderBase,
     FortranStringReader,
     Line,
@@ -116,10 +118,61 @@ def _parse_source(text: str, cut_from_module: bool = False) -> Program:
 
     ``cut_from_module`` is ``run_parser``'s.
     """
-    return run_parser(
-        lambda: FortranStringReader(text, ignore_comments=False),
-        cut_from_module,
-    )
+    return run_parser(lambda: open_text_reader(text), cut_from_module)
+
+
+class _KeepingIncludeLines(FortranReaderBase):
+    """
+    A reader that keeps INCLUDE lines.
+
+    It gives each INCLUDE line as a line, which the parser reads as an INCLUDE
+    statement, and never reads the file that the line names.
+    fparser's own readers read that file in where they find it: in the
+    process's working directory or next to the source, whatever form they
+    guess for it. What a tree shows would then depend on files that no source
+    holds, and the INCLUDE line that tells an analysis so would be gone.
+    """
+
+    def next(self, ignore_comments: bool | None = None) -> Line | Comment:
+        # ``FortranReaderBase.next`` reads in the file of an INCLUDE line that
+        # ``_next`` gives.
+        # Like it, end the text at an error of the reading.
+        if ignore_comments is None:
+            ignore_comments = self._ignore_comments
+        try:
+            return self._next(ignore_comments)
+        except StopIteration:
+            raise
+        except Exception as error:
+            raise StopIteration from error
+
+
+class _TextReader(_KeepingIncludeLines, FortranStringReader):
+    """A reader of a text that keeps its INCLUDE lines."""
+
+
+class _FileReader(_KeepingIncludeLines, FortranFileReader):
+    """A reader of a file that keeps its INCLUDE lines."""
+
+
+def open_text_reader(text: str) -> FortranReaderBase:
+    """
+    Open a reader of the free-form Fortran ``text``, comments kept.
+
+    The reader reads no file that an INCLUDE line names.
+    """
+    return _TextReader(text, ignore_comments=False)
+
+
+def open_file_reader(file: str | IO[str]) -> FortranReaderBase:
+    """
+    Open a reader of a Fortran file, comments kept.
+
+    ``file`` is a path or an open file named as one, whose name and text tell
+    its form.
+    The reader reads no file that an INCLUDE line names.
+    """
+    return _FileReader(file, ignore_comments=False)
 
 
 def parse_fortran_once(text: str) -> Program:

@@ -378,8 +378,9 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
-    # Whether the scope includes a file, which may add attributes.
-    includes: bool
+    # The first INCLUDE line of the scope's own, whose file may add attributes
+    # (see ``resolver.ScopeNames``).
+    include: str | None
 
 
 def compute_once[Key, Value](
@@ -610,7 +611,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared),
-        includes=names.includes,
+        include=names.include,
     )
 
 
@@ -1248,7 +1249,7 @@ class Names:
             None if declared is None else Located(found.module, declared),
             found.name in scope.arrays,
             scope.type_specs.get(found.name),
-            attributes_known=not scope.includes
+            attributes_known=scope.include is None
             and found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
@@ -1287,6 +1288,20 @@ class Names:
         if found is None:
             return None
         return self.modules.read_declaring(found).exposures.get(found.name)
+
+    def find_include(self, name: str) -> str | None:
+        """
+        Find the INCLUDE line of the scope that declares a variable.
+
+        ``name`` is the variable's lower-case name in the routine.
+        The included file may give the variable any attribute.
+        Returns None where the scope has no INCLUDE line, and where the
+        sources do not show where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).include
 
     def find_entity(self, name: str) -> Entity | None:
         """

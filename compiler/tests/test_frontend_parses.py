@@ -1,7 +1,8 @@
 """
 Each parse that the compiler makes stands alone: it reads the declarations a
 fresh process would, keeps none of its own in fparser's symbol tables, and
-leaves those of other users of fparser as it found them.
+leaves those of other users of fparser as it found them. It reads no file that
+an INCLUDE line names.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from fparser.two.Fortran2003 import Block_Nonlabel_Do_Construct, Expr
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend import lower_file, syntax
+from compiler.frontend import discover_file, lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
     get_reference_name,
@@ -701,3 +702,85 @@ def test_trees_that_cache_lets_go_are_collectable(
     gc.collect()
     alive = [tree() is not None for tree in trees]
     assert alive == [False, False, False, True, True]
+
+
+# A module that includes the file `x.inc` among its routines, in a form that
+# reads as fixed and as free form.
+INCLUDING = indent(
+    dedent("""\
+        module including
+        implicit none
+        contains
+        include 'x.inc'
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = 1
+        end subroutine
+        end module
+        """),
+    " " * 6,
+)
+
+# The routine `extra`, which `x.inc` would add to `INCLUDING`.
+INCLUDED = dedent("""\
+    subroutine extra(a)
+    real(8), intent(inout) :: a(:)
+    a(1) = 2
+    end subroutine
+    """)
+
+
+def _write_including_source(directory: Path, suffix: str) -> Path:
+    """
+    Write `INCLUDING` as a source in a folder of `directory`, with `x.inc`
+    both next to it and in `directory`.
+    """
+    source = directory / "sources" / f"including{suffix}"
+    source.parent.mkdir()
+    source.write_text(INCLUDING)
+    for folder in (directory, source.parent):
+        (folder / "x.inc").write_text(INCLUDED)
+    return source
+
+
+def _parse_text(source: Path) -> Base:
+    return parse_fortran_once(source.read_text())
+
+
+def _parse_configured_source(source: Path) -> Base:
+    return SourceInputs([source]).parse(source)
+
+
+@pytest.mark.parametrize(
+    ("parse", "suffix"),
+    [
+        pytest.param(_parse_text, ".f90", id="text"),
+        pytest.param(_parse_configured_source, ".f90", id="free_form"),
+        pytest.param(_parse_configured_source, ".f", id="fixed_form"),
+    ],
+)
+def test_parse_keeps_include_line(
+    parse: Callable[[Path], Base],
+    suffix: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    source = _write_including_source(tmp_path, suffix)
+    monkeypatch.chdir(tmp_path)
+
+    tree = parse(source.resolve())
+
+    assert [
+        str(node)
+        for node in walk(tree)
+        if kind_of(node) in {"Include_Stmt", "Subroutine_Stmt"}
+    ] == ["INCLUDE 'x.inc'", "SUBROUTINE step(a)"]
+
+
+def test_lowering_reads_no_included_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    source = _write_including_source(tmp_path, ".f90")
+    monkeypatch.chdir(tmp_path)
+
+    assert [candidate.name for candidate in discover_file(source)] == ["step"]

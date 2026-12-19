@@ -15,7 +15,6 @@ from math import prod
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple, TypeGuard
 
-from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import Base, FortranSyntaxError
 
@@ -44,6 +43,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_dummy_argument_names,
+    open_file_reader,
     run_parser,
     walk_ancestors,
 )
@@ -4839,9 +4839,7 @@ class _Lowerer:
 
 def _parse_file(path: Path) -> Program:
     try:
-        return run_parser(
-            lambda: FortranFileReader(str(path), ignore_comments=False)
-        )
+        return run_parser(lambda: open_file_reader(str(path)))
     except OSError as error:
         raise CompilationError(
             f"cannot read source: {error}",

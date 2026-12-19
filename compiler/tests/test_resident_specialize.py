@@ -6,7 +6,8 @@ folded away.
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from textwrap import dedent, indent
 
@@ -186,27 +187,41 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         fold_step("".join(modules))
 
 
+NO_BRANCH = "decide no branch of config::step"
+
+
 @pytest.mark.parametrize(
-    "statement",
+    ("statement", "refusal"),
     [
-        "integer :: flag",
-        "integer, parameter :: flag = 1 + 1",
-        "parameter (flag = 2)",
-        "common /shared/ flag",
-        "save :: flag",
-        "use computed",
-        # A module that no source holds may bring any name, also through a
-        # module that passes its names on.
-        "use outside",
-        "use passing",
+        *(
+            pytest.param(statement, NO_BRANCH, id=statement)
+            for statement in [
+                "integer :: flag",
+                "integer, parameter :: flag = 1 + 1",
+                "parameter (flag = 2)",
+                "common /shared/ flag",
+                "save :: flag",
+                "use computed",
+                # A module that no source holds may bring any name, also
+                # through a module that passes its names on.
+                "use outside",
+                "use passing",
+            ]
+        ),
         # An included file may declare any name, and in a module make any name
         # public.
-        "include 'names.inc'",
-        "use including",
+        # In `step`, it may also give the tested **Dummy argument** `mode` any
+        # attribute, which is refused first.
+        pytest.param(
+            "include 'names.inc'",
+            "tests mode, whose declaring scope includes a file",
+            id="include 'names.inc'",
+        ),
+        pytest.param("use including", NO_BRANCH, id="use including"),
     ],
 )
 def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
-    statement,
+    statement, refusal
 ):
     modules = dedent("""\
         module computed
@@ -221,7 +236,7 @@ def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
         end module
         """)
     config = write_config("integer, parameter :: flag = 1", statement)
-    with pytest.raises(ValueError, match="decide no branch of config::step"):
+    with pytest.raises(ValueError, match=refusal):
         fold_step(modules + config)
 
 
@@ -906,15 +921,18 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts, openmp=False):
+def run_program(directory, *texts, openmp=False, included=None):
     """
     Build and run the program with gfortran and return its output words.
 
     With ``openmp``, gfortran builds it with ``-fopenmp`` and it runs on two
     threads.
+    The texts of `included`, by file name, sit next to the program.
     """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
+    for name, text in (included or {}).items():
+        (directory / name).write_text(text)
     built = subprocess.run(
         [require_fortran(), "all.f90", "-o", "run"]
         + (["-fopenmp"] if openmp else []),
@@ -963,6 +981,10 @@ class Program:
     outside_code: tuple[str, ...] = ()
     must_specialize: bool = False
     openmp: bool = False
+
+    # The text of each file that an INCLUDE line of the program names, by the
+    # file's name: gfortran finds them next to the program, `specialize` never.
+    included: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -2629,6 +2651,50 @@ OUTSIDE_CODE = [
 ]
 
 
+# `config` includes the file `shared.inc`, which may put `mode` in COMMON,
+# where `poke_shared` changes it: the call of `poke` in `step` names no `mode`.
+INCLUDING_CONFIG = dedent("""\
+    module config
+      implicit none
+      integer :: mode
+      external :: poke_shared
+      include 'shared.inc'
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        call poke()
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+      subroutine poke()
+        call poke_shared()
+      end subroutine
+    end module
+    """)
+
+POKE_SHARED = dedent("""\
+    subroutine poke_shared()
+      integer :: m
+      common /shared/ m
+      m = 2
+    end subroutine
+    """)
+
+CALL_INCLUDING_STEP = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: v
+      mode = 1
+      call step(v)
+      print *, v
+    end program
+    """)
+
+
 # The ways of changing a tested variable that #153 lists, but for VOLATILE,
 # which no program can show.
 HOLES_OF_153 = [
@@ -2681,6 +2747,14 @@ HOLES_OF_153 = [
         "mode = 2",
         prints="2",
         condition="get_mode() == 1",
+    ),
+    list_program(
+        "included file puts mode in COMMON",
+        POKE_SHARED,
+        INCLUDING_CONFIG,
+        prints="2",
+        main=CALL_INCLUDING_STEP,
+        included={"shared.inc": "common /shared/ mode\n"},
     ),
 ]
 
@@ -3374,6 +3448,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         *program.sources,
         program.main,
         openmp=program.openmp,
+        included=program.included,
     )
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
@@ -3399,6 +3474,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         text,
         program.main,
         openmp=program.openmp,
+        included=program.included,
     )
     assert specialized == original
 
@@ -3468,6 +3544,78 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
             ("mode == 1",),
             collect_integer_constants([settings, config]),
             summarize_changes([settings, config]),
+        )
+
+
+@pytest.mark.parametrize(
+    "included",
+    [
+        pytest.param("common /shared/ mode", id="COMMON beside"),
+        pytest.param("volatile :: mode", id="VOLATILE beside"),
+        pytest.param(None, id="no file"),
+    ],
+)
+def test_tested_variable_of_scope_that_includes_file_is_refused(
+    tmp_path, monkeypatch, included
+):
+    # Whether the included file sits in the working directory or not, it
+    # may give `mode` any attribute.
+    if included is not None:
+        (tmp_path / "shared.inc").write_text(included + "\n")
+    monkeypatch.chdir(tmp_path)
+    sources = [POKE_SHARED, INCLUDING_CONFIG]
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "An assumed condition of config::step tests mode, whose declaring"
+            " scope includes a file: INCLUDE 'shared.inc'"
+        ),
+    ):
+        specialize(
+            INCLUDING_CONFIG,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants(sources),
+            summarize_changes(sources),
+        )
+
+
+def test_tested_variable_of_host_that_includes_file_is_refused():
+    # The included file may put the host's `mode` in COMMON.
+    source = dedent("""\
+        module config
+          implicit none
+        contains
+          subroutine run(v)
+            integer, intent(out) :: v
+            integer :: mode
+            include 'shared.inc'
+            mode = 1
+            call step()
+          contains
+            subroutine step()
+              if (mode == 1) then
+                v = 1
+              else
+                v = 2
+              end if
+            end subroutine
+          end subroutine
+        end module
+        """)
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "An assumed condition of config::run::step tests mode, whose"
+            " declaring scope includes a file: INCLUDE 'shared.inc'"
+        ),
+    ):
+        specialize(
+            source,
+            ["config::run::step"],
+            ("mode == 1",),
+            collect_integer_constants([source]),
+            summarize_changes([source]),
         )
 
 
