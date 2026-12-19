@@ -1388,12 +1388,15 @@ def _collect_changed_names(node: Base) -> set[str]:
     Collect the lower-case base names of what ``_collect_changed_nodes`` says
     a statement or specifier may change.
 
-    Of every other statement, such as a call or a namelist read, each name
-    counts.
+    Of every other statement, such as a call, each name counts.
+    A namelist READ changes only the objects of its group, which it does not
+    name (see ``_list_changes``): none of its own names counts.
     """
     changed = _collect_changed_nodes(node)
     if changed is not None:
         return {_read_base(item) for item in changed}
+    if kind_of(node) == "Read_Stmt" and _read_namelist_group(node) is not None:
+        return set()
     return {str(item).lower() for item in walk(node, Name)}
 
 

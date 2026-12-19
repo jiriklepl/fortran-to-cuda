@@ -2605,3 +2605,95 @@ def test_name_of_outside_module_beside_host_reference_is_outside_code():
     summary = summarize_changes([source], ("MPI_*",))["exchange::send::post"]
 
     assert summary.is_known()
+
+
+# Namelist objects that the scope of their group does not declare, and names
+# that held modules bring beside USE statements of modules that no source
+# holds (`outside` and `mpi`).
+BESIDE_OUTSIDE = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    end module
+    module config
+      use settings, only: mode
+      implicit none
+      namelist /cfg/ mode
+    contains
+      subroutine read_config(u)
+        integer, intent(in) :: u
+        read(u, nml=cfg)
+      end subroutine
+      subroutine bump()
+        mode = 2
+      end subroutine
+    end module
+    module reader
+      implicit none
+    contains
+      subroutine read_mode(u)
+        use settings, only: mode
+        integer, intent(in) :: u
+        namelist /own/ mode
+        read(u, nml=own)
+      end subroutine
+    end module
+    module stepping
+      implicit none
+    contains
+      subroutine step(v)
+        use outside
+        use settings, only: mode
+        integer, intent(out) :: v
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    module grid
+      implicit none
+      type field
+        real :: a(3) = 0
+      end type
+      type(field) :: f
+      real :: w(3) = 0
+    end module
+    module user
+      implicit none
+    contains
+      subroutine total(v)
+        use mpi
+        use grid
+        real, intent(out) :: v
+        v = f%a(1) + w(1)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("routine", "variables"),
+    [
+        # A namelist READ changes the objects of its group, not the group.
+        ("config::read_config", {Variable("settings", "mode")}),
+        ("config::bump", {Variable("settings", "mode")}),
+        ("reader::read_mode", {Variable("settings", "mode")}),
+        ("stepping::step", set()),
+        ("user::total", set()),
+    ],
+)
+@pytest.mark.parametrize(
+    "outside_code",
+    [pytest.param((), id="no patterns"), pytest.param(("MPI_*",), id="MPI")],
+)
+def test_names_beside_outside_modules_and_namelists_are_summarized(
+    routine, variables, outside_code
+):
+    summaries = summarize_changes([BESIDE_OUTSIDE], outside_code)
+
+    assert summaries[routine].is_known()
+    assert summaries[routine].variables == variables
+    assert not summaries.handed.may_keep(Variable("grid", "f"), False)
+    assert not summaries.handed.may_keep(Variable("settings", "mode"), False)
