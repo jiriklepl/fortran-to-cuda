@@ -16,6 +16,7 @@ from compiler.resident.associations import Scopes
 from compiler.resident.change_summaries import (
     Reason,
     ReasonKind,
+    list_own_statements,
     summarize_changes,
 )
 from compiler.resident.names import Modules, Names, Variable
@@ -1612,17 +1613,21 @@ def test_final_binding_of_extension_gives_reason_wherever_base_is():
     assert not summary.is_known()
 
 
-def test_outside_assignment_keeps_derived_operands_only():
+def test_outside_assignment_keeps_derived_operands_through_pointers_only():
+    # Once the routine of `assignment(=)` returns, only a pointer to `kept`,
+    # which has TARGET, may stay; `count = count + 1` runs none.
     source = dedent("""\
         module app
           use lib, only: handle
           implicit none
           type(handle), target :: kept
+          type(handle) :: plain
           integer :: count = 0
         contains
           subroutine s(h)
             type(handle), intent(in) :: h
             kept = h
+            plain = h
             count = count + 1
           end subroutine
         end module
@@ -1630,8 +1635,93 @@ def test_outside_assignment_keeps_derived_operands_only():
 
     summaries = summarize_changes([source])
 
-    assert summaries.handed.may_keep(Variable("app", "kept"), False)
+    assert summaries.handed.may_keep(Variable("app", "kept"), True)
+    assert not summaries.handed.may_keep(Variable("app", "plain"), False)
     assert not summaries.handed.may_keep(Variable("app", "count"), False)
+
+
+# Beside a wholesale USE of a module that no source holds, the variables of
+# `settings` resolve only through the origins of their names.
+SETTINGS_BESIDE_LIB = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+      logical :: flag = .false.
+    end module
+    """)
+
+
+def test_intrinsic_operations_beside_outside_module_run_no_outside_code():
+    # Intrinsic assignment and intrinsic operators on intrinsic types have no
+    # generic interface of their own: no routine of `lib` runs for them.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine check(k)
+            integer, intent(out) :: k
+            k = 0
+            mode = 0
+            if (mode <= 0 .and. .not. flag) k = 1
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([SETTINGS_BESIDE_LIB, source])
+
+    assert not summaries.handed.may_keep(Variable("settings", "mode"), False)
+    assert not summaries.handed.may_keep(Variable("settings", "flag"), False)
+
+    # No statement of `check` runs `on_event`, which outside code may call.
+    check = next(
+        routine
+        for routine in list_procedures(parse_fortran(source))
+        if routine.qualified == "app::check"
+    )
+    scopes = Scopes(check, Names(check, summaries.modules))
+    assert all(
+        Variable("settings", "flag")
+        not in summaries.list_statement_changes(statement, scopes).variables
+        for statement in list_own_statements(check)
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("k = merge(1, 0, shared + flag)", id="operator"),
+        pytest.param("k = shared", id="assignment"),
+    ],
+)
+def test_operation_without_intrinsic_meaning_may_keep_targets_of_operands(
+    statement,
+):
+    # `lib` may give `+` for two LOGICAL operands, or assignment of a LOGICAL
+    # to an INTEGER, a routine of its own, which may keep a pointer to the
+    # TARGET `shared`.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          implicit none
+          logical, target :: shared = .false.
+        contains
+          subroutine s(k)
+            integer, intent(out) :: k
+            {statement}
+          end subroutine
+        end module
+        """).format(statement=statement)
+
+    summaries = summarize_changes([SETTINGS_BESIDE_LIB, source])
+
+    assert summaries.handed.may_keep(Variable("app", "shared"), True)
+    assert not summaries.handed.may_keep(Variable("settings", "flag"), False)
 
 
 def test_override_of_outside_type_is_called_by_outside_code():

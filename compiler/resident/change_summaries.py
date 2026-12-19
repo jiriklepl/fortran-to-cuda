@@ -1041,6 +1041,9 @@ def _add_outside_call(
     It changes each actual argument whose dummy argument its interface gives
     neither INTENT(IN) nor VALUE, all where none tells, and keeps each but
     for a VALUE one.
+    The routine of a defined operation changes no operand, and keeps one
+    only through a pointer: once it returns, a pointer to a dummy argument
+    is undefined unless the actual argument has TARGET.
     It may run each routine of the sources that it was handed.
     """
     changes.calls.append(
@@ -1050,7 +1053,7 @@ def _add_outside_call(
     if interface is not None:
         changed = list_changed_dummies(interface, scopes.names.modules)
     else:
-        changed = matched.keys() if code.changes_arguments else frozenset()
+        changed = frozenset() if code.defines_operation else matched.keys()
     copied = frozenset() if interface is None else list_value_dummies(interface)
     for dummy, actual in matched.items():
         read = _read_actual(actual, at, scopes, routines)
@@ -1060,6 +1063,8 @@ def _add_outside_call(
             read = read._replace(aliased=True)
         if dummy in changed:
             changes.change(read)
+        if code.defines_operation:
+            read = read._replace(variable=None)
         if dummy not in copied:
             changes.hand(read, code.described)
 

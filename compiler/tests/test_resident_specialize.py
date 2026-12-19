@@ -1830,12 +1830,14 @@ def list_settings_program(
     internal="",
     routines="",
     settings=SETTINGS,
+    outside=(),
     marks=(),
     must_specialize=False,
 ):
     """
     List the program of `settings`, a variant of `SETTINGS`, and
-    `config::step` of `write_settings_step`.
+    `config::step` of `write_settings_step`, beside the modules `outside`
+    that no source holds.
     """
     return list_program(
         name,
@@ -1844,6 +1846,7 @@ def list_settings_program(
         prints=prints,
         main=CALL_STEP_OF_SETTINGS,
         conditions=(condition,),
+        outside=outside,
         must_specialize=must_specialize,
         marks=marks,
     )
@@ -2494,6 +2497,23 @@ OUTSIDE_CODE = [
         prints="2",
         main=SET_MODE_AND_CALL_STEP,
         outside=(OUTSIDE_COMMON,),
+    ),
+    # Intrinsic assignment and intrinsic operators on intrinsic types run no
+    # routine of `outside`, which `inspect` uses wholesale.
+    list_settings_program(
+        "intrinsic operations beside a module of outside code",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use outside
+              integer, intent(out) :: k
+              k = 0
+              if (mode <= 0) k = 1
+            end subroutine
+            """),
+        outside=(OUTSIDE_TARGET,),
+        must_specialize=True,
     ),
 ]
 

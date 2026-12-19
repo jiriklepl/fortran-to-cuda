@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from enum import Enum
 from fnmatch import fnmatchcase
 from typing import NamedTuple
 
@@ -57,7 +58,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.frontend.uses import read_use_statement
-from compiler.resident.associations import Scopes
+from compiler.resident.associations import Scopes, calls_function
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Modules,
@@ -65,7 +66,6 @@ from compiler.resident.names import (
     Names,
     Redefinitions,
     Variable,
-    is_intrinsic_type,
     list_subscripts,
     read_generic_specs,
     read_path,
@@ -127,6 +127,49 @@ _INTRINSIC_OPERATIONS = frozenset(
         "Or_Operand",
     }
 )
+
+
+class _TypeClass(Enum):
+    """The intrinsic types, by the intrinsic operations that they take."""
+
+    NUMERIC = "numeric"
+
+    # Numeric, but with no ordering: ``<`` of two COMPLEX values is no
+    # intrinsic operation.
+    COMPLEX = "complex"
+
+    LOGICAL = "logical"
+
+    # Of the default kind: CHARACTER values of two kinds take no intrinsic
+    # operation together.
+    CHARACTER = "character"
+
+
+# Each intrinsic type spec, in normalized text, by its class.
+_TYPE_CLASSES = (
+    (re.compile(r"(?:complex|doublecomplex)(?![a-z0-9_])"), _TypeClass.COMPLEX),
+    (
+        re.compile(r"(?:integer|real|doubleprecision)(?![a-z0-9_])"),
+        _TypeClass.NUMERIC,
+    ),
+    (re.compile(r"logical(?![a-z0-9_])"), _TypeClass.LOGICAL),
+    (re.compile(r"character(?![a-z0-9_])(?!.*kind)"), _TypeClass.CHARACTER),
+)
+
+# The class of each kind of literal constant.
+_LITERAL_CLASSES = {
+    "Int_Literal_Constant": _TypeClass.NUMERIC,
+    "Real_Literal_Constant": _TypeClass.NUMERIC,
+    "Complex_Literal_Constant": _TypeClass.COMPLEX,
+    "Logical_Literal_Constant": _TypeClass.LOGICAL,
+    "Char_Literal_Constant": _TypeClass.CHARACTER,
+}
+
+# The intrinsic operators, in lower case, by the operands they take.
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "**"})
+_EQUALITY = frozenset({"==", "/=", ".eq.", ".ne."})
+_ORDERING = frozenset({"<", "<=", ">", ">=", ".lt.", ".le.", ".gt.", ".ge."})
+_LOGICAL_OPERATORS = frozenset({".not.", ".and.", ".or.", ".eqv.", ".neqv."})
 
 # The type spec of an object of a derived type, in normalized text, with the
 # name of the type: ``class(grid)``.
@@ -332,10 +375,13 @@ class OutsideCode(NamedTuple):
     # Whether the description names it (see ``SourceRoutines.outside_code``).
     described: bool = False
 
-    # Whether it may change the **Actual arguments** where no interface
+    # Whether it is the routine of a defined operation or assignment, which
+    # the operation runs with no interface that the sources show.
+    # It changes none of its operands, and keeps one only through a pointer
+    # (see ``change_summaries``).
+    # Other outside code changes its **Actual arguments** where no interface
     # tells.
-    # It may keep the operands of an operation, but changes none.
-    changes_arguments: bool = True
+    defines_operation: bool = False
 
 
 class Callees(NamedTuple):
@@ -1036,22 +1082,21 @@ def list_hidden_calls(
         for operation in operations
         for spec in read_generic_specs(f"operator({get_operator(operation)})")
     }
+    # Only an operation that the standard gives no meaning for the types of
+    # its operands may be a defined one: one with an operand of a derived
+    # type, or with operands such as two LOGICAL ones for ``+``.
     operands = [
         operand
         for operation in operations
+        if not _is_intrinsic_operation(operation, statement, scopes)
         for operand in list_operands(operation)
     ]
     if kind_of(statement) == "Assignment_Stmt":
         specs.add("assignment(=)")
-        operands += [
-            get_assignment_target(statement),
-            get_assignment_value(statement),
-        ]
-    operands = [
-        operand
-        for operand in operands
-        if _may_have_derived_type(operand, statement, scopes)
-    ]
+        target = get_assignment_target(statement)
+        value = get_assignment_value(statement)
+        if not _is_intrinsic_assignment(target, value, statement, scopes):
+            operands += [target, value]
 
     found = join_callees(
         [
@@ -1063,35 +1108,179 @@ def list_hidden_calls(
             resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
     )
-    if not redefinitions.outside:
+    if not redefinitions.outside or not _may_redefine_or_finalize(
+        statement, parts, operands, scopes
+    ):
         return [Call(found, [])]
 
-    # **Outside code** that the operations may run may keep their operands.
-    outside = Callees(outside=(OutsideCode(changes_arguments=False),))
+    # **Outside code** that the operations may run may keep their operands,
+    # through pointers.
+    outside = Callees(outside=(OutsideCode(defines_operation=True),))
     return [Call(found, []), Call(outside, operands)]
 
 
-def _may_have_derived_type(operand: Base, at: Base, scopes: Scopes) -> bool:
+def _may_redefine_or_finalize(
+    statement: Base,
+    parts: Iterable[Base],
+    operands: Sequence[Base],
+    scopes: Scopes,
+) -> bool:
     """
-    Tell whether an operand at ``at`` may be of a derived type.
+    Tell whether a statement may run a routine of **Outside code** that no
+    name shows, where ``operands`` are those of its operations that may be
+    defined ones (see ``list_hidden_calls``).
 
-    A literal is not, nor a variable or component that its type declaration
-    gives an intrinsic type.
+    One may run where an operation or the assignment may be a defined one,
+    where a DEALLOCATE statement or the result of a function reference may
+    be finalized.
+    ``mode = 0`` and ``if (mode <= 0) k = 1`` of INTEGER variables run none.
+    """
+    return (
+        bool(operands)
+        or kind_of(statement) == "Deallocate_Stmt"
+        or any(
+            calls_function(node, node, scopes)
+            for part in parts
+            for node in walk(part)
+        )
+    )
+
+
+def _is_intrinsic_operation(operation: Base, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether the standard gives an operation at ``at`` its meaning by
+    the types of its operands, so that no generic interface may: ``k + 1``
+    of an INTEGER ``k``, ``.not. flag`` of a LOGICAL ``flag``.
+    """
+    return _read_operation_class(operation, at, scopes) is not None
+
+
+def _is_intrinsic_assignment(
+    target: Base, value: Base, at: Base, scopes: Scopes
+) -> bool:
+    """
+    Tell whether the standard gives the assignment of ``value`` to
+    ``target`` at ``at`` its meaning by their types: numeric to numeric,
+    LOGICAL to LOGICAL, CHARACTER of default kind to the same.
+    """
+    classes = {
+        _read_type_class(target, at, scopes),
+        _read_type_class(value, at, scopes),
+    }
+    return (
+        classes <= {_TypeClass.NUMERIC, _TypeClass.COMPLEX}
+        or classes == {_TypeClass.LOGICAL}
+        or classes == {_TypeClass.CHARACTER}
+    )
+
+
+def _read_operation_class(
+    operation: Base, at: Base, scopes: Scopes
+) -> _TypeClass | None:
+    """
+    Read the class of the type of an operation at ``at`` that the standard
+    gives its meaning by the types of its operands.
+
+    Returns None where it does not, or where a type is not known: the
+    operation may then be a defined one.
+    """
+    operator = get_operator(operation).lower()
+    classes = {
+        _read_type_class(operand, at, scopes)
+        for operand in list_operands(operation)
+    }
+    if None in classes:
+        return None
+
+    numeric = {_TypeClass.NUMERIC, _TypeClass.COMPLEX}
+    if operator in _ARITHMETIC:
+        if not classes <= numeric:
+            return None
+        return (
+            _TypeClass.COMPLEX
+            if _TypeClass.COMPLEX in classes
+            else _TypeClass.NUMERIC
+        )
+    if operator == "//":
+        return (
+            _TypeClass.CHARACTER if classes == {_TypeClass.CHARACTER} else None
+        )
+    if operator in _EQUALITY:
+        same = classes <= numeric or classes == {_TypeClass.CHARACTER}
+        return _TypeClass.LOGICAL if same else None
+    if operator in _ORDERING:
+        same = classes == {_TypeClass.NUMERIC} or classes == {
+            _TypeClass.CHARACTER
+        }
+        return _TypeClass.LOGICAL if same else None
+    if operator in _LOGICAL_OPERATORS and classes == {_TypeClass.LOGICAL}:
+        return _TypeClass.LOGICAL
+    return None
+
+
+def _read_type_class(
+    operand: Base, at: Base, scopes: Scopes
+) -> _TypeClass | None:
+    """
+    Read the class of the intrinsic type of an operand at ``at``:
+    ``NUMERIC`` for ``k(2)`` of an INTEGER array ``k``.
+
+    Returns None for a derived type, a CHARACTER of another kind than the
+    default, and a type that the sources do not show.
+    A name that a module that no source holds may bring too stands for the
+    one variable that the sources show: a valid program has no two at hand.
     """
     kind = kind_of(operand)
-    if kind.endswith("_Literal_Constant"):
-        return False
+    if kind == "Parenthesis":
+        return _read_type_class(operand.items[1], at, scopes)
+    if kind in _INTRINSIC_OPERATIONS:
+        return _read_operation_class(operand, at, scopes)
+    if kind in _LITERAL_CLASSES:
+        if kind == "Char_Literal_Constant" and operand.items[1] is not None:
+            return None
+        return _LITERAL_CLASSES[kind]
 
     path = read_path(operand)
     if path is None:
-        return True
+        return None
     if len(path) > 1:
         declared = scopes.names.find_component(path)
         type_spec = None if declared is None else declared.dtype
     else:
-        found = scopes.find(path[0], at)
-        type_spec = found.type_spec if isinstance(found, Named) else None
-    return type_spec is None or not is_intrinsic_type(type_spec)
+        type_spec = _read_type_spec(path[0], at, scopes)
+    return None if type_spec is None else _classify_type(type_spec)
+
+
+def _read_type_spec(name: str, at: Base, scopes: Scopes) -> str | None:
+    """
+    Read the **Type spec** of the variable ``name`` at ``at``, also where
+    only a module that no source holds hides it (see ``_read_type_class``).
+    """
+    found = scopes.find(name, at)
+    if isinstance(found, Named) and found.type_spec is not None:
+        return found.type_spec
+
+    origins = find_origins_at(name, at, scopes)
+    if origins is None or len(origins.declared) != 1:
+        return None
+
+    declared = origins.declared[0]
+    scope = scopes.names.modules.read_declaring(declared)
+    declaration = scope.variables.get(declared.name)
+    return None if declaration is None else declaration.dtype
+
+
+def _classify_type(type_spec: str) -> _TypeClass | None:
+    """
+    Classify a **Type spec** by the intrinsic operations that it takes:
+    ``NUMERIC`` for ``real(8)``, None for ``type(grid)`` and for
+    ``character(kind=ucs4)``.
+    """
+    normalized = normalize(type_spec)
+    for pattern, type_class in _TYPE_CLASSES:
+        if pattern.match(normalized):
+            return type_class
+    return None
 
 
 def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
