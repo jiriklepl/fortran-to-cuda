@@ -50,7 +50,6 @@ from compiler.resident.change_summaries import (
     ChangeStep,
     ChangeSummaries,
     FollowedChanges,
-    Handed,
     list_own_statements,
     uncomment_openmp_line,
     write_openmp_source,
@@ -742,7 +741,7 @@ def _refuse_calling_conditions(
 
 
 def _find_tested_variables(
-    known: Conditions, names: Names, handed: Handed, name: str
+    known: Conditions, names: Names, summaries: ChangeSummaries, name: str
 ) -> frozenset[Variable]:
     """
     Find the variables that the conditions ``known`` test in the routine
@@ -753,7 +752,7 @@ def _find_tested_variables(
     or where it is declared, code may reach it without naming it, as it
     may a VOLATILE variable (see ``Names.find_exposure``), the scope that
     declares it includes a file, which may give it such an attribute, or
-    **Outside code** may keep it, as ``handed`` tells.
+    **Outside code** may keep it, as ``summaries.handed`` tells.
     """
     tested: set[Variable] = set()
     for base in sorted(
@@ -783,9 +782,21 @@ def _find_tested_variables(
         aliased = _is_aliased(
             names, [path for path in known.paths if path[0] == base]
         )
-        if handed.may_keep(variable, aliased):
+        if summaries.handed.may_keep(variable, aliased):
+            if variable in summaries.handed.variables:
+                reason = "which outside code may keep"
+                steps = summaries.trace_handed(variable)
+            else:
+                reason = (
+                    "which a pointer may reach. Outside code may keep a pointer"
+                )
+                steps = summaries.trace_handed(None)
+
+            detail = (
+                f": {steps[0].routine}: {_write_steps(steps)}" if steps else ""
+            )
             raise ValueError(
-                f"An assumed condition of {name} tests {base}, which outside code may keep"
+                f"An assumed condition of {name} tests {base}, {reason}{detail}"
             )
 
         tested.add(variable)
@@ -1073,7 +1084,7 @@ def _check_routine(
         raise ValueError(f"Procedure {name} has no executable statements")
 
     _refuse_calling_conditions(conditions, scopes, name)
-    tested = _find_tested_variables(known, names, summaries.handed, name)
+    tested = _find_tested_variables(known, names, summaries, name)
     aliased = _is_aliased(names, known.paths)
 
     for node in walk(execution):

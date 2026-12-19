@@ -480,13 +480,16 @@ class FollowedChanges(NamedTuple):
 
 
 class _Sought(NamedTuple):
-    """A change that a trace looks for (see ``trace_statement_changes``)."""
+    """A change or a variable handed to **Outside code** that a trace seeks."""
 
-    is_sought: Callable[[FollowedChanges], bool]
+    is_sought: Callable[[_Changes | ChangeSummary], bool]
 
     # The **Dummy argument** whose change it is, keyed as a variable of its
     # routine, or None for the change that the trace started with.
     variable: Variable | None = None
+
+    # Follow the arguments handed to **Outside code** instead of changes.
+    handing: bool = False
 
 
 class ChangeStep(NamedTuple):
@@ -842,6 +845,22 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             )
         )
 
+    def trace_handed(self, variable: Variable | None) -> tuple[ChangeStep, ...]:
+        """
+        Trace ``variable`` from a statement that names it to **Outside code**.
+
+        With None, trace any pointer handed to **Outside code**.
+        Where several routines hand it, try them in order of qualified name.
+        """
+        sought = _Sought(partial(_hands_variable, variable), handing=True)
+        entered: set[tuple[str, Variable | None]] = set()
+        for qualified in sorted(self):
+            if sought.is_sought(self[qualified]):
+                traced = self._enter(self._scopes[qualified], sought, entered)
+                if traced is not None:
+                    return traced
+        return ()
+
     def trace_statement_changes(
         self,
         statement: Base,
@@ -864,7 +883,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         such as **Outside code**.
         Returns the statement alone where no statement shows the change.
         """
-        traced = self._trace(statement, scopes, _Sought(is_sought), set())
+        sought = _Sought(lambda changes: is_sought(_freeze(changes)))
+        traced = self._trace(statement, scopes, sought, set())
         return traced or (_write_step(statement, scopes),)
 
     def _trace(
@@ -885,40 +905,55 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         read = _read_statement(
             statement, scopes, self.routines, self.compiles_openmp
         )
-        if not sought.is_sought(_freeze(_apply_calls(read, self._callees))):
+        if not sought.is_sought(_apply_calls(read, self._callees)):
             return None
 
         step = _write_step(statement, scopes)
-        if sought.is_sought(_freeze(read)):
+        if sought.is_sought(read):
             return (step,)
 
-        for call in read.calls:
+        calls = read.calls
+        if sought.handing:
+            calls = sorted(calls, key=lambda call: call.callee)
+        for call in calls:
             summary = self._callees[call.callee]
             callee = self._scopes.get(call.callee)
 
-            # A change of an **Actual argument** is a change of its **Dummy
-            # argument** in the callee.
+            # Follow an **Actual argument** as its **Dummy argument**.
             for dummy, actual in call.actuals.items():
+                variable = Variable(call.callee, dummy)
                 passed = _Changes()
-                passed.change(actual)
-                if dummy not in summary.changed_dummies or not sought.is_sought(
-                    _freeze(passed)
-                ):
+                if sought.handing:
+                    if variable not in summary.handed.variables:
+                        continue
+                    passed.hand(actual)
+                    follow = _hands_variable
+                else:
+                    if dummy not in summary.changed_dummies:
+                        continue
+                    passed.change(actual)
+                    follow = _changes_variable
+                if not sought.is_sought(passed):
                     continue
 
                 if callee is None:
                     return (step,)
 
-                changed = Variable(call.callee, dummy)
                 inner = self._enter(
                     callee,
-                    _Sought(partial(_changes_variable, changed), changed),
+                    _Sought(
+                        partial(follow, variable), variable, sought.handing
+                    ),
                     entered,
                 )
                 if inner is not None:
                     return (step, *inner)
 
-            if not sought.is_sought(_freeze(summary)):
+            # Start where the variable is named, even when the caller
+            # inherits what its callee hands to **Outside code**.
+            if sought.handing and sought.variable is None:
+                continue
+            if not sought.is_sought(summary):
                 continue
 
             if callee is None:
@@ -2027,7 +2062,18 @@ def _write_step(statement: Base, scopes: Scopes) -> ChangeStep:
     return ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
 
 
-def _changes_variable(variable: Variable, changes: FollowedChanges) -> bool:
+def _hands_variable(
+    variable: Variable | None, changes: _Changes | ChangeSummary
+) -> bool:
+    """Tell whether statements hand a variable, or any pointer for None."""
+    if variable is None:
+        return changes.handed.aliased
+    return variable in changes.handed.variables
+
+
+def _changes_variable(
+    variable: Variable, changes: _Changes | ChangeSummary
+) -> bool:
     """Tell whether ``changes`` name a change of ``variable``."""
     return variable in changes.variables
 
