@@ -843,34 +843,56 @@ def read_git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args])
 
 
-def list_changes() -> Iterator[tuple[str, str]]:
-    """Pair each staged module with its previous blob, following renames."""
-    # Git compares the index to HEAD by default, or the empty tree before
-    # the first commit.
-    # CI checks the whole change against its base instead.
-    base = os.environ.get("STANDARDS_BASE")
-    changes = run_git(
-        "diff",
-        "--cached",
-        "--raw",
-        "--no-abbrev",
-        "-z",
-        "--find-renames",
-        "--diff-filter=AMR",
-        *([base] if base else []),
-        "--",
-        MODULES,
-    )
+class Change(NamedTuple):
+    """A changed module and its blob ids before and after the change."""
+
+    path: str
+    before: str
+    after: str
+
+
+def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
+    """Pair each changed module with its before and after blobs."""
+    if commit is not None:
+        assert base is not None
+        changes = run_git(
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--find-renames",
+            "--diff-filter=AMR",
+            base,
+            commit,
+            "--",
+            MODULES,
+        )
+    else:
+        # Git compares the index to HEAD by default, or the empty tree before
+        # the first commit.
+        # CI checks the whole change against its base instead.
+        changes = run_git(
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--find-renames",
+            "--diff-filter=AMR",
+            *([base] if base else []),
+            "--",
+            MODULES,
+        )
     fields = iter(changes.split("\0"))
     for header in fields:
         if not header:
             break
-        _, mode, before, _, status = header.split()
+        _, mode, before, after, status = header.split()
         if status.startswith("R"):
             next(fields)
         path = next(fields)
         if mode != LINK:
-            yield path, before
+            yield Change(path, before, after)
 
 
 class Module(NamedTuple):
@@ -883,13 +905,16 @@ class Module(NamedTuple):
     previous: bytes
 
 
-def read_staged() -> Iterator[Module]:
-    """Read each staged module and its previous text."""
-    for path, before in list_changes():
+def read_changes(base: str | None, commit: str | None) -> Iterator[Module]:
+    """Read each changed module and its previous text from Git."""
+    for change in list_changes(base, commit):
         previous = (
-            read_git("cat-file", "blob", before) if before.strip("0") else b""
+            read_git("cat-file", "blob", change.before)
+            if change.before.strip("0")
+            else b""
         )
-        yield Module(path, read_git("show", f":{path}"), previous)
+        source = read_git("cat-file", "blob", change.after)
+        yield Module(change.path, source, previous)
 
 
 def read_working_folder() -> Iterator[Module]:
@@ -946,12 +971,20 @@ def try_find_new(module: Module) -> list[Finding] | str:
         return f"{module.path}: not UTF-8: {error.reason}"
 
 
-def check(*, whole_folder: bool, summary: bool) -> int:
+def check(
+    *,
+    whole_folder: bool,
+    summary: bool,
+    base: str | None = None,
+    commit: str | None = None,
+) -> int:
     """Report findings and return the exit status."""
     # Git and the settings read paths from the top of the repository.
     os.chdir(run_git("rev-parse", "--show-toplevel").strip())
 
-    modules = list(read_working_folder() if whole_folder else read_staged())
+    modules = list(
+        read_working_folder() if whole_folder else read_changes(base, commit)
+    )
 
     # Threads overlap the Ruff process each module starts.
     with ThreadPoolExecutor() as pool:
@@ -1009,10 +1042,38 @@ def main() -> int:
         help="print the number of violations and files per rule instead of "
         "each finding",
     )
+    parser.add_argument(
+        "--base",
+        metavar="REV",
+        help="compare against REV instead of STANDARDS_BASE or HEAD",
+    )
+    parser.add_argument(
+        "--commit",
+        metavar="REV",
+        help="check committed revision REV instead of staged changes",
+    )
     arguments = parser.parse_args()
 
+    if arguments.all and (
+        arguments.base is not None or arguments.commit is not None
+    ):
+        parser.error("--all cannot be used with --base or --commit")
+    if arguments.base == "":
+        parser.error("--base requires a revision")
+    if arguments.commit == "":
+        parser.error("--commit requires a revision")
+
+    base = arguments.base or os.environ.get("STANDARDS_BASE") or None
+    if arguments.commit is not None and base is None:
+        parser.error("--commit requires --base or STANDARDS_BASE")
+
     try:
-        return check(whole_folder=arguments.all, summary=arguments.summary)
+        return check(
+            whole_folder=arguments.all,
+            summary=arguments.summary,
+            base=base,
+            commit=arguments.commit,
+        )
     except (subprocess.CalledProcessError, OSError) as error:
         print(f"check_standards: {error}", file=sys.stderr)
         return FAILURE
