@@ -36,6 +36,8 @@ The README's [Development setup](../README.md#development-setup) says more, and 
 
 [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) holds the rules.
 `scripts/check_standards.py` checks four of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on fparser nodes outside `compiler/frontend/syntax.py`, and Fortran built without `dedent`.
+It also checks test names under `compiler/tests/`, `scripts/tests/` and `containers/tests/`.
+Each `test_` function or method with `a`, `an` or `the` as a whole word between underscores or at the end counts once.
 
 | Command | Checks | Prints |
 | --- | --- | --- |
@@ -57,6 +59,7 @@ comment and docstring length           3      2
 positional fparser reads               0      0
 fparser parent reads                   0      0
 Fortran built without dedent           1      1
+articles in test names                 0      0
 total                                  4      2
 files scanned: 284
 ```

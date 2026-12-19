@@ -1,5 +1,5 @@
 """
-Report violations of CODING_STANDARDS.md in compiler modules.
+Report violations of CODING_STANDARDS.md in compiler modules and test names.
 
 Without flags, report the new findings of staged modules.
 """
@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 # The modules checked, as a Git pathspec, whose `*` also matches `/`.
-MODULES = "compiler/*.py"
+TEST_DIRS = ("compiler/tests/", "scripts/tests/", "containers/tests/")
+MODULES = ("compiler/*.py", "scripts/tests/*.py", "containers/tests/*.py")
 
 # Git's mode of a symbolic link.
 # A link is not a module, as Git stores only its target's path.
@@ -37,7 +38,8 @@ LENGTH = "comment and docstring length"
 READS = "positional fparser reads"
 PARENTS = "fparser parent reads"
 DEDENT = "Fortran built without dedent"
-RULES = (LENGTH, READS, PARENTS, DEDENT)
+ARTICLES = "articles in test names"
+RULES = (LENGTH, READS, PARENTS, DEDENT, ARTICLES)
 
 # The module whose parent readers are the only allowed fparser `.parent` reads.
 SYNTAX_MODULE = "compiler/frontend/syntax.py"
@@ -810,10 +812,29 @@ def find_parent_reads(
     yield from find_parent_reads_in_body(tree.body, set(), imports)
 
 
+def find_articles(tree: ast.Module) -> Iterator[Finding]:
+    """Report each test whose name contains an article as a whole word."""
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and node.name.startswith("test_")
+            and {"a", "an", "the"}.intersection(node.name.split("_"))
+        ):
+            yield Finding(
+                node.lineno, "drop articles from test name", node.name, ARTICLES
+            )
+
+
 def check_source(
     source: str, filename: str, *, path: str | None = None
 ) -> Iterator[Finding]:
     tree = ast.parse(source, filename)
+    module = Path(path or filename).as_posix()
+    if module.startswith(TEST_DIRS):
+        yield from find_articles(tree)
+    if not module.startswith("compiler/"):
+        return
+
     base_names = {
         alias.asname or alias.name
         for statement in tree.body
@@ -823,7 +844,7 @@ def check_source(
         if alias.name == "Base"
     }
     yield from find_reads(tree, {}, "", base_names)
-    if Path(path or filename).as_posix() != SYNTAX_MODULE:
+    if module != SYNTAX_MODULE:
         imports = collect_fparser_imports(tree)
         yield from find_parent_reads(tree, imports)
     yield from find_fortran(tree)
@@ -849,6 +870,7 @@ class Change(NamedTuple):
     path: str
     before: str
     after: str
+    previous_path: str
 
 
 def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
@@ -871,7 +893,7 @@ def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
         "--diff-filter=AMR",
         *revisions,
         "--",
-        MODULES,
+        *MODULES,
     )
 
     fields = iter(changes.split("\0"))
@@ -879,11 +901,10 @@ def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
         if not header:
             break
         _, mode, before, after, status = header.split()
-        if status.startswith("R"):
-            next(fields)
-        path = next(fields)
+        previous_path = next(fields)
+        path = next(fields) if status.startswith("R") else previous_path
         if mode != LINK:
-            yield Change(path, before, after)
+            yield Change(path, before, after, previous_path)
 
 
 class Module(NamedTuple):
@@ -894,6 +915,7 @@ class Module(NamedTuple):
 
     # The text whose findings do not count, empty when all findings count.
     previous: bytes
+    previous_path: str | None = None
 
 
 def read_changes(base: str | None, commit: str | None) -> Iterator[Module]:
@@ -905,7 +927,7 @@ def read_changes(base: str | None, commit: str | None) -> Iterator[Module]:
             else b""
         )
         source = read_git("cat-file", "blob", change.after)
-        yield Module(change.path, source, previous)
+        yield Module(change.path, source, previous, change.previous_path)
 
 
 def read_working_folder() -> Iterator[Module]:
@@ -917,7 +939,7 @@ def read_working_folder() -> Iterator[Module]:
         "--others",
         "--exclude-standard",
         "--",
-        MODULES,
+        *MODULES,
     )
     for path in sorted(set(listed.split("\0")) - {""}):
         # Git still lists a tracked module deleted from the working folder.
@@ -938,7 +960,7 @@ def find_new(module: Module) -> Iterator[Finding]:
             for finding in check_source(
                 module.previous.decode(),
                 f"{module.path} (before the change)",
-                path=module.path,
+                path=module.previous_path or module.path,
             )
         )
         if module.previous
