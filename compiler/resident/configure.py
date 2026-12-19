@@ -11,10 +11,25 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from fparser.two.Fortran2003 import Block_Nonlabel_Do_Construct
+from fparser.common.readfortran import FortranStringReader
+from fparser.two.Fortran2003 import (
+    Block_Nonlabel_Do_Construct,
+    Nonlabel_Do_Stmt,
+)
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import get_item_span, parse_fortran, require_part
+from compiler.frontend.openmp import (
+    Directive,
+    list_directives,
+    read_parts,
+    skip_comments,
+)
+from compiler.frontend.syntax import (
+    get_item_span,
+    parse_alone,
+    parse_fortran,
+    require_part,
+)
 from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.editing import normalize_line_ends, separate_statements
 from compiler.resident.files import Identity, make_distinct_name, read_identity
@@ -82,10 +97,6 @@ _PROMISING_CLAUSES = frozenset(
     }
 )
 
-# A clause of a directive: its name and what its parentheses hold, one level of
-# them inside.
-_CLAUSE = re.compile(r"[\s,]*(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?")
-
 # What in a loop keeps its directive from promising: a line of OpenMP, a
 # directive or a line that only an OpenMP build compiles, and a call of a
 # routine that may hold one.
@@ -100,7 +111,7 @@ _PROCEDURE = re.compile(
 _PROCEDURE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 
 # The directive that gives each thread its own copy of a variable.
-_THREADPRIVATE = re.compile(r"(?im)^\s*!\$omp\s+threadprivate\b")
+_THREADPRIVATE = re.compile(r"(?i)threadprivate\b")
 
 # The preprocessor's options: those of an optimized OpenMP build, so that a
 # source sees the macros it is built with.
@@ -185,7 +196,9 @@ def configure_sources(
     # loop's directive speaks of: where a source declares one, no directive
     # promises that its loop's iterations are independent.
     promising = not any(
-        _THREADPRIVATE.search(output.text) for output in outputs
+        _THREADPRIVATE.match(directive.text)
+        for output in outputs
+        for directive in list_directives(output.text.splitlines())
     )
 
     # A loop that calls a routine keeps its promise where neither the routine
@@ -246,13 +259,13 @@ def configure_sources(
 
 
 def _find_construct_privates(
-    lines: Sequence[str], first: int, last: int
+    lines: Sequence[str], groups: Sequence[Directive]
 ) -> dict[int, set[str]]:
     """
     Find what a ``parallel`` construct makes private for its loop directives.
 
     Returns the names, in lower case, by the line of each loop directive
-    inside a construct of ``lines[first:last]``.
+    inside a construct of ``groups``.
 
     A name that is private to the construct belongs to each thread for the
     whole of it: it may be given a value before a loop and read in the loop.
@@ -271,12 +284,7 @@ def _find_construct_privates(
 
     these are ``i`` and ``t``, for the line of ``!$omp do``.
     """
-    # The lines of the directives and their texts after ``!$omp``.
-    directives = [
-        (index, re.sub(r"(?i)^\s*!\$omp&?", "", lines[index]).strip())
-        for index in range(first, last)
-        if re.match(r"(?i)\s*!\$omp\b", lines[index])
-    ]
+    directives = [(group.lines[0], group.words) for group in groups]
     found: dict[int, set[str]] = {}
     for place, (opening, text) in enumerate(directives):
         if not re.match(r"(?i)parallel\b(?!\s*do\b)", text):
@@ -291,16 +299,7 @@ def _find_construct_privates(
             None,
         )
 
-        # The directive with its continuation lines.
-        clauses, index = text, opening
-        while clauses.rstrip().endswith("&") and index + 1 < last:
-            index += 1
-            clauses = (
-                clauses.rstrip().rstrip("&")
-                + " "
-                + re.sub(r"(?i)^\s*!\$omp&?", "", lines[index]).strip()
-            )
-        private = parse_license(clauses)[1]
+        _, private = parse_license(groups[place].text)
         if closing is None or not private:
             continue
 
@@ -329,7 +328,7 @@ def _find_construct_privates(
         # The code of the construct that is in none of these loops.
         outside = [
             lines[index]
-            for index in range(opening + 1, closing)
+            for index in range(groups[place].lines[-1] + 1, closing)
             if not any(
                 begin <= index <= end
                 for begin, end in zip(loops, ends, strict=True)
@@ -352,31 +351,15 @@ def _find_loop_ends(node: Base) -> dict[int, int]:
     """
     Find the line of the END DO statement of each DO construct in ``node``.
 
-    Returns the lines by the line of the DO statement of the construct. Both
+    Returns the lines by the last line of the opening DO statement. Both
     are counted from 0, as the lines of the text are.
     """
     ends: dict[int, int] = {}
     for loop in walk(node, Block_Nonlabel_Do_Construct):
-        ends[get_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[0] - 1] = (
+        ends[get_item_span(require_part(loop, "Nonlabel_Do_Stmt"))[1] - 1] = (
             get_item_span(require_part(loop, "End_Do_Stmt"))[1] - 1
         )
     return ends
-
-
-def _list_clause_names(text: str) -> set[str] | None:
-    """
-    List the names of the clauses in the text of a directive after its name.
-
-    For `` private(t) collapse(2)``, the text of
-    ``parallel do private(t) collapse(2)`` after its name, they are
-    ``{"private", "collapse"}``. Returns None where the text is no list of
-    clauses.
-    """
-    return (
-        None
-        if _CLAUSE.sub("", text).strip()
-        else {name.lower() for name in _CLAUSE.findall(text)}
-    )
 
 
 def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
@@ -467,8 +450,11 @@ def _count_independent_loops(
     if ends is None or loop not in ends or start is None:
         return None
 
-    clauses = _list_clause_names(directive[start.end() :])
-    if clauses is None or not clauses <= _PROMISING_CLAUSES:
+    clauses = read_parts(directive[start.end() :])
+    if clauses is None or any(
+        part.word not in _PROMISING_CLAUSES or not part.arguments
+        for part in clauses
+    ):
         return None
 
     for line in lines[loop + 1 : ends[loop]]:
@@ -480,6 +466,22 @@ def _count_independent_loops(
         ):
             return None
     return read_collapse(directive)
+
+
+def _find_associated_loop(
+    lines: Sequence[str], first: int, last: int
+) -> int | None:
+    """Find the last line of the DO statement following a loop directive."""
+    start = skip_comments(lines, first, last)
+    if start == last or lines[start].lstrip().startswith("!"):
+        return None
+
+    # fparser handles statement labels, construct names and continuations.
+    reader = FortranStringReader("".join(lines[start:last]))
+    statement = parse_alone(Nonlabel_Do_Stmt, reader)
+    if statement is None:
+        return None
+    return start + get_item_span(statement)[1] - 1
 
 
 def serialize_openmp(
@@ -529,71 +531,46 @@ def serialize_openmp(
     Returns ``(index, text)`` of each removed line.
     """
     removed: list[tuple[int, str]] = []
-    constructs = _find_construct_privates(lines, first, last)
-    index = first
-    while index < last:
-        if not re.match(r"\s*!\$omp\b", lines[index], re.IGNORECASE):
-            index += 1
-            continue
-
-        # One directive, with its continuation lines.
-        group = [index]
-        while (
-            lines[group[-1]].rstrip().endswith("&")
-            and group[-1] + 1 < last
-            and re.match(r"\s*!\$omp\b", lines[group[-1] + 1], re.IGNORECASE)
-        ):
-            group.append(group[-1] + 1)
-        text = " ".join(
-            re.sub(r"(?i)^\s*!\$omp&?", "", lines[item]).strip().rstrip("&")
-            for item in group
-        )
+    directives = list(list_directives(lines, first, last))
+    constructs = _find_construct_privates(lines, directives)
+    for directive in directives:
+        group, text = directive.lines, directive.text
+        index = group[0]
         indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
         for item in group:
             removed.append((item, lines[item].rstrip()))
             lines[item] = "\n"
 
+        words = directive.words.split()
+        if not words or words[0] == "end" or "do" not in words:
+            continue
+
+        loop = _find_associated_loop(lines, group[-1] + 1, last)
+        if loop is None:
+            continue
+
         stated = write_license_line(text)
-        private = parse_license(text)[1] | constructs.get(index, set())
         if stated is not None:
             lines[index] = indent + stated + "\n"
-        elif re.search(r"(?i)\bdo\b", text) and not re.match(
-            r"(?i)\s*end\b", text
-        ):
-            # What a loop's directive makes private has no value when an
-            # iteration starts, and what it promises holds for the loop's
-            # iterations.
-            # That is said at the end of the DO statement, where it stays with
-            # the loop through every rewrite.
-            loop = next(
-                (
-                    item
-                    for item in range(group[-1] + 1, min(last, group[-1] + 8))
-                    if re.match(r"(?i)\s*do\b", lines[item])
-                ),
-                None,
-            )
-            if loop is not None and not lines[loop].rstrip().endswith("&"):
-                if private:
-                    code, comment = strip_inline_comment(
-                        lines[loop].rstrip("\n")
-                    )
-                    marker = write_private_marker(private, read_collapse(text))
-                    lines[loop] = (
-                        code.rstrip()
-                        + "  "
-                        + marker
-                        + (" " + comment if comment else "")
-                        + "\n"
-                    )
-                independent = _count_independent_loops(
-                    text, lines, loop, ends, free
-                )
-                if independent:
-                    lines[loop] = (
-                        lines[loop].rstrip("\n")
-                        + f" !$fort independent({independent})\n"
-                    )
+            continue
 
-        index = group[-1] + 1
+        _, private = parse_license(text)
+        private |= constructs.get(index, set())
+        if private:
+            code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
+            marker = write_private_marker(private, read_collapse(text))
+            lines[loop] = (
+                code.rstrip()
+                + "  "
+                + marker
+                + (" " + comment if comment else "")
+                + "\n"
+            )
+        independent = _count_independent_loops(text, lines, loop, ends, free)
+        if independent:
+            lines[loop] = (
+                lines[loop].rstrip("\n")
+                + f" !$fort independent({independent})\n"
+            )
+
     return removed

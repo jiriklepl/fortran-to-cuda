@@ -2299,6 +2299,23 @@ def test_a_call_whose_index_would_go_through_another_int_stays(
     assert printed == [["3.0", "2.0", "1.0"]] * 2
 
 
+def test_trailing_openmp_comment_cannot_make_array_private():
+    source = WALLS.replace(
+        "  do i = 1, size(points)",
+        dedent("""\
+            !$omp parallel do ! points
+            do i = 1, size(points)"""),
+    ).replace(
+        "  end do",
+        dedent("""\
+            end do
+            !$omp end parallel do"""),
+    )
+    _, records = prepare_helpers_across({"walls": source}, ["walls::sample"])
+    ((_, record),) = records
+    assert record.get("version") == "weighted_fort_1"
+
+
 @pytest.mark.parametrize(
     ("directive", "reason"),
     [

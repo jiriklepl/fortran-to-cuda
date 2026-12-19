@@ -19,6 +19,7 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Declared,
     Origins,
@@ -240,13 +241,17 @@ _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 # ``interface read(unformatted)``.
 _DEFINED_IO = re.compile(r"(?i)\b(?:read|write)\s*\(\s*(?:un)?formatted\s*\)")
 
-# A line of an OpenMP directive that may declare a reduction: it names
-# ``declare``, but not as ``declare simd`` or another declaration.
-# The lines of ``!$omp declare reduction`` may go on past ``declare``.
-_DECLARED_REDUCTION = re.compile(
-    r"(?im)^[ \t]*!\$omp\b[^!\n]*\bdeclare\b"
-    r"(?![ \t]*(?:simd|target|variant|mapper)\b)"
-)
+
+def _declares_reduction(text: str) -> bool:
+    """Tell whether a directive may give a reduction its own combiner."""
+    try:
+        return any(
+            re.match(r"(?i)declare\s*reduction\b", directive.text)
+            for directive in list_directives(text.splitlines())
+        )
+    except ValueError:
+        # The statement analysis reports the unreadable directive.
+        return True
 
 
 class IntrinsicRoutine(NamedTuple):
@@ -535,7 +540,7 @@ class SourceRoutines(NamedTuple):
     dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
     # Whether a source may declare a reduction for OpenMP, whose combiner a
-    # reduction clause may run (see ``_DECLARED_REDUCTION``).
+    # reduction clause may run (see ``_declares_reduction``).
     declares_reductions: bool = False
 
     # The routines with BIND(C), which **Outside code** may call.
@@ -634,9 +639,7 @@ def read_source_routines(
             for scopes in routines
         },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
-        declares_reductions=any(
-            _DECLARED_REDUCTION.search(text) for text in texts
-        ),
+        declares_reductions=any(_declares_reduction(text) for text in texts),
         bound_to_c=frozenset(
             scopes.routine.qualified
             for scopes in routines
@@ -971,11 +974,29 @@ class _Lookup(NamedTuple):
         """Find each meaning that ``name`` may have here."""
         return self.modules.resolver.find_origins(self.list_scopes(), name)
 
+    def find_module_variable(self, name: str) -> Entity | None:
+        """Find the module variable visible by this name in these scopes."""
+        found = self.modules.resolver.find_visible_declaration(
+            self.list_scopes(), name
+        )
+        if found is None:
+            return None
+
+        scope = self.modules.read_declaring(found)
+        module = found.module or scope.module
+        if module is None or scope.variables.get(found.name) is None:
+            return None
+        return Entity(module, found.name)
+
     def read_scope_name(self, found: Declared) -> str:
         """Read the name of the scope where a name was found here."""
         return read_scope_name(
             found, self.modules.resolver, self.chain, self.qualified
         )
+
+    def enter_declaring(self, origin: Declared) -> _Lookup:
+        """Look up names in the scope that gives a declaration its meaning."""
+        return self.enter(self.modules.resolver.find_declaring_node(origin))
 
     def enter(self, node: Base) -> _Lookup:
         """Look names up in the scope ``node``, one of these or a module."""
@@ -1482,7 +1503,7 @@ def _read_operand_type(
         if any(kind_of(part) != "Name" for part in list_path_parts(operand)):
             return None
         for place in range(2, len(path) + 1):
-            component = scopes.names.find_component(path[:place])
+            component = scopes.find_selected_declaration(path[:place], at)
             if component is None or rank is None:
                 return None
             declared = component
@@ -1574,41 +1595,23 @@ def _categorize(type_spec: str) -> _Category | None:
 
 
 class _FoundDeclaration(NamedTuple):
-    """The declaration of a variable, and the module that declares it."""
+    """A variable and its declaration in the scope that defines it."""
 
-    # None for a variable of the routine or of its hosts.
-    module: str | None
-
+    origin: Declared
     declaration: Declaration
 
 
 def _find_declaration(
     name: str, at: Base, scopes: Scopes
 ) -> _FoundDeclaration | None:
-    """
-    Find the declaration of the variable ``name`` at ``at``.
-
-    Where modules that no source holds may bring the name too, it stands
-    for the one variable that the sources show: a valid program has no two
-    at hand in one scope.
-    Returns None where the sources do not show it, and where such a module
-    may bring the name in a scope inside the one that declares it, where it
-    hides the declared variable.
-    """
-    found = scopes.find(name, at)
-    if isinstance(found, Named) and found.located is not None:
-        return _FoundDeclaration(*found.located)
-
-    origins = find_origins_at(name, at, scopes)
-    if origins is None or origins.hidden or len(origins.declared) != 1:
+    """Read the visible declaration of a variable, retaining its scope."""
+    origin = scopes.find_declaration(name, at)
+    if origin is None:
         return None
 
-    origin = origins.declared[0]
     scope = scopes.names.modules.read_declaring(origin)
     declared = scope.variables.get(origin.name)
-    return (
-        None if declared is None else _FoundDeclaration(origin.module, declared)
-    )
+    return None if declared is None else _FoundDeclaration(origin, declared)
 
 
 def takes_arguments(
@@ -1694,47 +1697,15 @@ def _read_argument_type(
     if found is None:
         return None
 
+    lookup = _Lookup.look_at(at, scopes)
+    declaring = lookup.enter_declaring(found.origin)
     type_and_kind = _read_type_and_kind(
-        found.declaration.dtype,
-        lambda kind: _resolve_kind(kind, name, found, at, scopes),
+        found.declaration.dtype, declaring.find_module_variable
     )
     rank = _read_rank(found.declaration.bounds)
     if type_and_kind is None or rank is None:
         return None
     return ArgumentType(type_and_kind, rank)
-
-
-def _resolve_kind(
-    kind: str,
-    variable: str,
-    declared: _FoundDeclaration,
-    at: Base,
-    scopes: Scopes,
-) -> Entity | None:
-    """
-    Resolve the named kind ``kind`` of the declaration of ``variable``, as
-    the scope that declares it sees the name.
-
-    Returns None where the sources do not show the constant.
-    """
-    modules = scopes.names.modules
-    if declared.module is not None:
-        return modules.find_variable_within(declared.module, kind)
-
-    # A host's variable takes its kind as the host sees it.
-    own = scopes.names.own
-    if variable not in own and kind in own:
-        return None
-
-    entity = scopes.names.find_module_variable(kind)
-    if entity is not None:
-        return entity
-
-    origins = find_origins_at(kind, at, scopes)
-    if origins is None or origins.hidden or len(origins.declared) != 1:
-        return None
-    origin = origins.declared[0]
-    return None if origin.module is None else Entity(origin.module, origin.name)
 
 
 def _read_type_and_kind(
@@ -1834,7 +1805,7 @@ def _read_type_name(reference: Base, at: Base, scopes: Scopes) -> str | None:
     if path is None:
         return None
     if len(path) > 1:
-        declared = scopes.names.find_component(path)
+        declared = scopes.find_selected_declaration(path, at)
         type_spec = None if declared is None else declared.dtype
     else:
         found = scopes.find(path[0], at)
@@ -2144,7 +2115,7 @@ def _resolve_generic(
     for brought in origins.declared:
         if brought in seen:
             continue
-        inner = lookup.enter(resolver.find_declaring_node(brought))
+        inner = lookup.enter_declaring(brought)
         found_here.append(
             _resolve_generic(brought, inner, routines, (*seen, found))
             if resolver.is_generic(brought)
@@ -2158,7 +2129,7 @@ def _resolve_generic(
     outer = resolver.find_origins(lookup.list_scopes()[1:], found.name)
     for around in () if outer is None else outer.declared:
         if around not in seen and resolver.is_generic(around):
-            inner = lookup.enter(resolver.find_declaring_node(around))
+            inner = lookup.enter_declaring(around)
             found_here.append(
                 _resolve_generic(around, inner, routines, (*seen, found))
             )

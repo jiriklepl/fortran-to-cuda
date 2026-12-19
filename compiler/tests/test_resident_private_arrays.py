@@ -67,6 +67,23 @@ def write_line_source(
     )
 
 
+def test_renamed_unit_step_allows_expansion():
+    constants = dedent("""\
+        module sizes
+          integer, parameter :: stride = 1
+        end module
+        """)
+    source = write_line_source(loop="1, m, width").replace(
+        "implicit none",
+        dedent("""\
+            use sizes, only: width => stride
+            implicit none"""),
+    )
+
+    _, records = expand_private_arrays(source, ["lines::smooth"], [constants])
+    assert records[0].get("expanded")
+
+
 def test_the_array_gets_a_dimension_for_the_loop_and_its_statements_get_the_loop_each_for_itself():
     text, records = expand_private_arrays(
         write_line_source(), ["lines::smooth"]

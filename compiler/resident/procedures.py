@@ -770,6 +770,12 @@ class Loop:
         """
         return list(self.counter[1]) if self.counter is not None else []
 
+    @property
+    def step(self) -> Base | None:
+        """The explicit step of a counted loop, or None if omitted."""
+        limits = self.limits
+        return limits[2] if len(limits) == 3 else None
+
     def read_counting(self) -> Counting | None:
         """
         Read how the loop counts, as text.

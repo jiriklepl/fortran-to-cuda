@@ -92,9 +92,11 @@ from compiler.scopes.segments import (
     write_private_marker,
 )
 
+from .associations import Scopes
 from .forms import (
     Form,
     are_equal,
+    counts_by_one,
     is_never_above,
     make_choice,
     parse_expression,
@@ -158,7 +160,7 @@ def _read_counting(node: Base) -> _Counted:
         loop.variable,
         limits[0],
         limits[1],
-        limits[2] if len(limits) == 3 else None,
+        loop.step,
     )
 
 
@@ -310,15 +312,19 @@ class _Producer:
     defines them.
     """
 
-    def __init__(self, nest: Base, names: Names, block: Sequence[Base]) -> None:
+    def __init__(
+        self, nest: Base, scopes: Scopes, block: Sequence[Base]
+    ) -> None:
         self.nest = nest
+        self.scopes = scopes
+        names = scopes.names
 
         # The loops of the nest, the outermost first.
         self.loops: list[_Range] = []
         chain = Loop(nest).list_chain()
         for loop in chain:
             counted = _read_counting(loop.node)
-            if counted.step is not None:
+            if not counts_by_one(loop, scopes):
                 raise Unchanged(
                     "the nest that assigns it does not count by one"
                 )
@@ -479,7 +485,7 @@ def _write_defining_expression(
         node = get_parent(node)
         if kind_of(node) == LOOP:
             counted = _read_counting(node)
-            if counted.step is not None:
+            if not counts_by_one(Loop(node), producer.scopes):
                 raise Unchanged(
                     f"a loop that reads {array} does not count by one"
                 )
@@ -659,9 +665,10 @@ class _Forwarding:
     """
 
     def __init__(
-        self, execution: Base, scratch: Collection[str], names: Names
+        self, execution: Base, scratch: Collection[str], scopes: Scopes
     ) -> None:
-        self.execution, self.names = execution, names
+        self.execution, self.names = execution, scopes.names
+        self.scopes = scopes
 
         # Why an array stays as it is, by the array.
         self.reasons: dict[str, str] = {}
@@ -732,7 +739,7 @@ class _Forwarding:
                 "the nest that assigns it stands in a branch that others follow"
             )
 
-        producer = _Producer(nest, self.names, block)
+        producer = _Producer(nest, self.scopes, block)
         if sorted(producer.elements) != sorted(arrays):
             raise Unchanged("the nest that assigns it assigns other arrays too")
 
@@ -894,7 +901,7 @@ def _forward(
     """
     changes: list[Edit] = []
     scratch = _find_scratch_arrays(scope, lines, names)
-    forwarding = _Forwarding(execution, scratch, names)
+    forwarding = _Forwarding(execution, scratch, Scopes(scope, names))
     forwarded: set[str] = set()
     for plan in forwarding.build_plans():
         changes.append(Edit(*read_line_span(plan.nest), []))
@@ -1027,7 +1034,9 @@ class _StripNest(NamedTuple):
     condition: str
 
 
-def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
+def _find_strips(
+    top: Base, lines: Sequence[str], scopes: Scopes
+) -> _StripNest | None:
     """
     Find the nest over strips that starts at the loop ``top``.
 
@@ -1073,7 +1082,7 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
         counted = _read_counting(node)
         begin = read_form(counted.lower)
         if (
-            counted.step is not None
+            not counts_by_one(Loop(node), scopes)
             or len(begin.terms) != 1
             or begin.constant
             or next(iter(begin.terms)) not in open_strips
@@ -1161,7 +1170,7 @@ def _join(
     opened: _GuardedNest | None = None
     for top in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
         try:
-            found = _find_strips(top, lines)
+            found = _find_strips(top, lines, Scopes(scope, names))
             if found is None:
                 continue
 

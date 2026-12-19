@@ -839,6 +839,27 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
     assert "begin_epoch" in mains["a"].read_text()
 
 
+def test_serial_reduction_reads_complete_directive():
+    source = dedent("""\
+        !$omp do red& ! sum
+        ! ordinary comment
+        !$omp&uction(+:s)
+        do i = 1, n
+          s = s + a(i)
+        end do
+        !$omp end &
+        !$omp& do
+        """)
+    text = apply_edit(
+        source, Edit(file="m.f90", action="replace", serial=("s",))
+    )
+    assert "!$omp master" in text
+    assert "!$fort reduction(+: s)" in text
+    assert "! ordinary comment" in text
+    assert "!$omp barrier" in text
+    assert "!$omp&" not in text
+
+
 def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(
     tmp_path,
 ):

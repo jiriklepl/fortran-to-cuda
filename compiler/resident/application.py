@@ -298,8 +298,10 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from textwrap import dedent
+from textwrap import indent as indent_text
 from typing import Any, TypedDict
 
+from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
     find_all_calls,
     find_routine_span,
@@ -314,6 +316,7 @@ from compiler.resident.editing import (
     compile_name_pattern,
     find_top_level_parts,
     read_code,
+    read_indent,
 )
 from compiler.resident.files import Identity, read_identity, write_record
 from compiler.resident.project import (
@@ -333,6 +336,7 @@ from compiler.resident.yields import (
     compare,
     compute_yield,
 )
+from compiler.scopes.segments import parse_license, write_license_line
 
 # Where an edit puts what it brings, relative to its place.
 _ACTIONS = {"before", "after", "replace"}
@@ -380,12 +384,9 @@ _CONTENTS = ("template", *_WRITTEN, "serial_reductions")
 # The name of a phase.
 _PHASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}\Z")
 
-# What ``serialize_reductions`` looks for: an OpenMP loop directive, with its
-# indentation and its clauses, the directive that ends its loop, and a
-# REDUCTION clause, with its operator and its scalars.
-_OMP_DO = re.compile(r"(?i)([ \t]*)!\$omp[ \t]+do\b(.*?)[ \t]*\Z")
-_OMP_END_DO = re.compile(r"(?i)[ \t]*!\$omp[ \t]+end[ \t]*do\b")
-_REDUCTION = re.compile(r"(?i)\breduction[ \t]*\(([^:()]+):([^()]*)\)")
+# Loop directives after joining their lines and removing sentinels.
+_OMP_DO = re.compile(r"(?i)do\b")
+_OMP_END_DO = re.compile(r"(?i)end\s*do\b")
 
 
 @dataclass(frozen=True)
@@ -1368,55 +1369,55 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
     lines = text.splitlines(keepends=True)
     wanted = {name.lower() for name in names}
     found: set[str] = set()
-    index = 0
-    while index < len(lines):
-        opening = _OMP_DO.match(lines[index].rstrip("\r\n"))
-        clause = _REDUCTION.search(opening.group(2)) if opening else None
-        summed = (
-            {name.strip().lower() for name in clause.group(2).split(",")}
-            if clause
-            else set()
-        )
-        if opening is None or clause is None or not summed & wanted:
-            index += 1
+    loops = (
+        directive
+        for directive in list_directives(lines)
+        if _OMP_DO.match(directive.text) or _OMP_END_DO.match(directive.text)
+    )
+    for opening in loops:
+        if not _OMP_DO.match(opening.text):
             continue
 
-        if (
-            opening.group(2)[: clause.start()]
-            + opening.group(2)[clause.end() :]
-        ).strip():
+        operators, _ = parse_license(opening.text)
+        summed = set(operators) & wanted
+        if not summed:
+            continue
+
+        index = opening.lines[0]
+        parts = read_parts(opening.text)
+        if not parts or len(parts) != 2:
             raise ValueError(
                 f"{where}: a loop with more clauses than its reduction is not made serial: "
                 + lines[index].strip()
             )
 
-        # The directive that ends the loop comes before the next loop directive.
-        end = next(
-            (
-                later
-                for later in range(index + 1, len(lines))
-                if _OMP_END_DO.match(lines[later])
-                or _OMP_DO.match(lines[later].rstrip("\r\n"))
-            ),
-            None,
-        )
-        if end is None or not _OMP_END_DO.match(lines[end]):
+        closing = next(loops, None)
+        if closing is None or not _OMP_END_DO.match(closing.text):
             raise ValueError(
                 f"{where}: no END DO directive ends the loop of "
                 + lines[index].strip()
             )
 
-        indent = opening.group(1)
-        operator, scalars = (
-            clause.group(1).strip(),
-            ", ".join(name.strip() for name in clause.group(2).split(",")),
+        indent = read_indent(lines[index])
+        for item in (*opening.lines, *closing.lines):
+            lines[item] = ""
+
+        stated = write_license_line(opening.text)
+        lines[index] = indent_text(
+            dedent(f"""\
+            !$omp master
+            {stated}
+            """),
+            indent,
         )
-        lines[index] = (
-            f"{indent}!$omp master\n{indent}!$fort reduction({operator}: {scalars})\n"
+        lines[closing.lines[0]] = indent_text(
+            dedent("""\
+            !$omp end master
+            !$omp barrier
+            """),
+            indent,
         )
-        lines[end] = f"{indent}!$omp end master\n{indent}!$omp barrier\n"
-        found |= summed & wanted
-        index = end + 1
+        found |= summed
 
     if wanted - found:
         raise ValueError(

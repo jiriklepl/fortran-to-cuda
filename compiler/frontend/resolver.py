@@ -1025,6 +1025,21 @@ class Resolver:
             return origins.join(Origins((listing,)))
         return origins
 
+    def find_visible_declaration(
+        self, chain: Iterable[Base], name: str
+    ) -> Declared | None:
+        """
+        Find the one visible declaration of a variable in the sources.
+
+        A valid reference cannot have two meanings in the same scope.
+        An outside module used in an inner scope may hide the declaration.
+        """
+        origins = self.find_origins(chain, name)
+        if origins is None or origins.hidden or len(origins.declared) != 1:
+            return None
+
+        return origins.declared[0]
+
     def find_brought_origins(
         self, imports: Iterable[Import], name: str
     ) -> Origins | None:

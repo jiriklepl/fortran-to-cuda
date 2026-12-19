@@ -95,7 +95,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.resolver import Unknown
+from compiler.frontend.resolver import Declared, Unknown
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -140,6 +140,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import (
     LOOP,
+    Declaration,
     Procedure,
     RoutinePatterns,
     Selected,
@@ -955,6 +956,15 @@ class Scopes:
                 return False
         return True
 
+    def find_selected_declaration(
+        self, path: Sequence[str], at: Base
+    ) -> Declaration | None:
+        """Find the declaration of a component through its visible variable."""
+        selected = self._find_selected(path, at)
+        if isinstance(selected, Named) and selected.located is not None:
+            return selected.located.declaration
+        return None
+
     def _find_selected(
         self, path: Sequence[str], at: Base
     ) -> _Associated | Named | None:
@@ -1125,6 +1135,30 @@ class Scopes:
         """
         found = self._find_around(name, at)
         return found if found is not None else self.names.find_named(name)
+
+    def find_declaration(self, name: str, at: Base) -> Declared | None:
+        """
+        Find the declaration of a whole variable at a statement.
+
+        Follow an associate name in the scope of its selector. An element,
+        expression or SELECT TYPE needs its own type or rank analysis.
+        Never fall through to a hidden declaration in those cases.
+        """
+        while isinstance(
+            found := self._find_construct_naming(name, at), _Associated
+        ):
+            if (
+                kind_of(found.construct) != "Associate_Construct"
+                or kind_of(found.selector) != "Name"
+            ):
+                return None
+
+            name = str(found.selector).lower()
+            at = found.construct
+
+        return self.names.resolver.find_visible_declaration(
+            self.routine.list_scopes_at(at), name
+        )
 
     def find_reach(self, name: str, construct: Base) -> Reach:
         """
