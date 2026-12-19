@@ -2853,3 +2853,54 @@ def test_refusal_follows_changed_argument_into_callee():
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
         )
+
+
+@pytest.mark.parametrize(
+    ("statement", "routines", "steps"),
+    [
+        pytest.param(
+            "call show(mode)",
+            dedent("""\
+            subroutine show(x)
+              integer, intent(inout) :: x
+              print *, x
+              call set()
+            end subroutine
+            """),
+            r"CALL show\(mode\) -> config::show: CALL set -> settings::set: "
+            r"mode = 2$",
+            id="argument that the callee only reads",
+        ),
+        pytest.param(
+            "call count(mode, 2)",
+            dedent("""\
+            recursive subroutine count(x, n)
+              integer, intent(inout) :: x
+              integer, intent(in) :: n
+              if (n > 0) call count(x, n - 1)
+              x = x + 1
+            end subroutine
+            """),
+            r"CALL count\(mode, 2\) -> config::count: x = x \+ 1$",
+            id="recursive routine",
+        ),
+    ],
+)
+def test_refusal_traces_argument_only_where_callee_changes_it(
+    statement, routines, steps
+):
+    config = write_settings_step(
+        statement=statement,
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=routines,
+    )
+    with pytest.raises(ValueError, match="tests: " + steps):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
+        )

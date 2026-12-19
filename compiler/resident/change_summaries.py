@@ -331,6 +331,16 @@ class FollowedChanges(NamedTuple):
     reasons: frozenset[Reason]
 
 
+class _Sought(NamedTuple):
+    """A change that a trace looks for (see ``trace_statement_changes``)."""
+
+    is_sought: Callable[[FollowedChanges], bool]
+
+    # The **Dummy argument** whose change it is, keyed as a variable of its
+    # routine, or None for the change that the trace started with.
+    variable: Variable | None = None
+
+
 class ChangeStep(NamedTuple):
     """
     A statement on the way from a statement to a change, through the calls
@@ -572,49 +582,45 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         is_sought: Callable[[FollowedChanges], bool],
     ) -> tuple[ChangeStep, ...]:
         """
-        Trace a change that ``is_sought`` tells from a statement of the
-        routine of ``scopes`` (see ``list_statement_changes``) to the
-        statement that makes it, through the calls on the way.
+        List the statements from ``statement`` to a change that ``is_sought``
+        tells, through the calls on the way.
 
-        For ``call reset()``, where ``settings::reset`` calls ``set``, which
+        ``statement`` is one of the routine of ``scopes`` (see
+        ``list_statement_changes``).
+        For ``CALL reset``, where ``settings::reset`` calls ``set``, which
         does ``mode = 2``, and ``is_sought`` tells a change of
-        ``Variable("settings", "mode")``, the steps are ``call reset()``,
-        ``call set()`` and ``mode = 2``.
+        ``Variable("settings", "mode")``, the steps are ``CALL reset``,
+        ``CALL set`` and ``mode = 2``.
         A change of an **Actual argument** is traced into the callee as a
         change of its **Dummy argument**.
         The steps end at a call of what the sources hold no statements of,
         such as **Outside code**.
         Returns the statement alone where no statement shows the change.
         """
-        traced = self._trace(statement, scopes, is_sought, set())
-        if traced is None:
-            return (
-                ChangeStep(
-                    scopes.routine.qualified, collapse_blanks(statement)
-                ),
-            )
-        return traced
+        traced = self._trace(statement, scopes, _Sought(is_sought), set())
+        return traced or (_write_step(statement, scopes),)
 
     def _trace(
         self,
         statement: Base,
         scopes: Scopes,
-        is_sought: Callable[[FollowedChanges], bool],
-        visited: set[str],
+        sought: _Sought,
+        entered: set[tuple[str, Variable | None]],
     ) -> tuple[ChangeStep, ...] | None:
         """
-        Trace as ``trace_statement_changes`` does, into no routine of
-        ``visited``, which grows by each routine entered.
+        Trace as ``trace_statement_changes`` does, into no routine that
+        ``entered`` holds for the same sought change, and add each routine
+        entered to it.
 
         Returns None where the statement makes no such change, or makes it
-        only through a routine of ``visited``.
+        only through a routine entered before.
         """
         read = _read_statement(statement, scopes, self.routines)
-        if not is_sought(_freeze(_apply_calls(read, self._callees))):
+        if not sought.is_sought(_freeze(_apply_calls(read, self._callees))):
             return None
 
-        step = ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
-        if is_sought(_freeze(read)):
+        step = _write_step(statement, scopes)
+        if sought.is_sought(_freeze(read)):
             return (step,)
 
         for call in read.calls:
@@ -626,45 +632,50 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for dummy, actual in call.actuals.items():
                 passed = _Changes()
                 passed.change(actual)
-                if dummy in summary.changed_dummies and is_sought(
+                if dummy not in summary.changed_dummies or not sought.is_sought(
                     _freeze(passed)
                 ):
-                    inner = (
-                        None
-                        if callee is None
-                        else self._trace_routine(
-                            callee,
-                            partial(
-                                _changes_variable, Variable(call.callee, dummy)
-                            ),
-                            {call.callee},
-                        )
-                    )
-                    return (step, *(inner or ()))
+                    continue
+                if callee is None:
+                    return (step,)
 
-            if call.callee in visited or not is_sought(_freeze(summary)):
+                changed = Variable(call.callee, dummy)
+                inner = self._enter(
+                    callee,
+                    _Sought(partial(_changes_variable, changed), changed),
+                    entered,
+                )
+                if inner is not None:
+                    return (step, *inner)
+
+            if not sought.is_sought(_freeze(summary)):
                 continue
             if callee is None:
                 return (step,)
 
-            visited.add(call.callee)
-            inner = self._trace_routine(callee, is_sought, visited)
+            inner = self._enter(callee, sought, entered)
             if inner is not None:
                 return (step, *inner)
         return None
 
-    def _trace_routine(
+    def _enter(
         self,
         scopes: Scopes,
-        is_sought: Callable[[FollowedChanges], bool],
-        visited: set[str],
+        sought: _Sought,
+        entered: set[tuple[str, Variable | None]],
     ) -> tuple[ChangeStep, ...] | None:
         """
-        Trace a change that ``is_sought`` tells from the first statement of
-        the routine of ``scopes`` that makes it (see ``_trace``).
+        Trace a change from the first statement of the routine of ``scopes``
+        that makes it (see ``_trace``), unless the routine was entered for it
+        before.
         """
+        key = (scopes.routine.qualified, sought.variable)
+        if key in entered:
+            return None
+
+        entered.add(key)
         for statement in list_own_statements(scopes.routine):
-            traced = self._trace(statement, scopes, is_sought, visited)
+            traced = self._trace(statement, scopes, sought, entered)
             if traced is not None:
                 return traced
         return None
@@ -1233,6 +1244,11 @@ def _keeps_block_value(found: Declared, names: Names) -> bool:
             )
         )
     )
+
+
+def _write_step(statement: Base, scopes: Scopes) -> ChangeStep:
+    """Write a statement of the routine of ``scopes`` as a ``ChangeStep``."""
+    return ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
 
 
 def _changes_variable(variable: Variable, changes: FollowedChanges) -> bool:
