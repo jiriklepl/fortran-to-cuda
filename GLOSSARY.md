@@ -64,6 +64,9 @@ What identifies a **Routine**: the name of its module and its own name, both in 
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
 apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
+A routine of a submodule has the module's and the submodule's names in place of the module's, such as
+`settings:impl` and `helper` for `submodule (settings) impl`; the body of a separate module procedure has the key of
+the interface that it implements, such as `settings` and `set`.
 _Avoid_: routine name (the name alone, which two routines can share), routine ID
 
 **Header**:
