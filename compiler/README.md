@@ -793,7 +793,8 @@ Forms beyond plain array loops that are supported in selected routines:
   or constants that the nest leaves alone. A nest of a selected routine that
   goes from element to element of a table may read REAL or default INTEGER
   fields of their rank-one allocatable lists on the device, including in
-  a pure helper. The table may have several dimensions. The compiler gathers
+  a pure helper, of its own module or of another, in any source. The table
+  may have several dimensions. The compiler gathers
   these fields and keeps the copies across calls until a host write or a new
   stay may have changed them. A device write to a gathered field rules out
   gathering. See `gathered_lists` in `prepared.json` for the decision.

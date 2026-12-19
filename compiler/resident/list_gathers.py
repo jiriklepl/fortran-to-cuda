@@ -66,14 +66,19 @@ The copies are exact where the nest only reads the lists while it runs:
 - it assigns nothing of the table, and nothing that the sources do not declare
   or that may be an element of a list under another name;
 - it allocates, frees and points nothing, and does no input or output;
-- it calls no subroutine, and no function but one of its source that says it
-  is PURE, whose result is not of derived type, and whose list reads can be
-  gathered into a version of the function taking the copies as extra dummy
-  arguments;
+- it calls no subroutine, and no function but one that says it is PURE, whose
+  result is not of derived type, and whose list reads can be gathered into a
+  version of the function taking the copies as extra dummy arguments;
+  the function is of the routine, of its hosts or of its module, or a module
+  routine of any source that a USE statement brings;
 - it uses an object of derived type only to read its fields or to ask its
   bounds, since an operator or an assignment may call a routine for one;
 - it names a list only to read a field of one of its elements, possibly split
   across continuation lines, ``points(i)%ip(j)%coef``.
+
+A version of a function of another module stands beside the function, in
+the function's source, which declares it PUBLIC; the routine that calls it
+uses it, ``use walls, only: interp_fort_gath1``.
 
 The table may have any rank, and is not of assumed size.
 It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
