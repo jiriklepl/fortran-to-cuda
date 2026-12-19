@@ -2052,7 +2052,7 @@ def test_dummy_procedure_handed_to_outside_code_makes_its_calls_unknown():
 def test_procedure_pointer_target_is_called_by_outside_code():
     source = dedent("""\
         module app
-          use lib
+          use lib, only: lib_run
           implicit none
           integer :: mode = 1
           procedure(callback), pointer :: hook => callback
@@ -2074,7 +2074,7 @@ def test_procedure_pointer_target_is_called_by_outside_code():
 def test_bind_c_routine_is_called_by_outside_code():
     source = dedent("""\
         module app
-          use lib
+          use lib, only: lib_run
           implicit none
           integer :: mode = 1
           character(*), parameter :: label = 'on_event'
@@ -2847,3 +2847,253 @@ def test_name_of_outside_module_beside_host_reference_is_outside_code():
     summary = summarize_changes([source], ("MPI_*",))["exchange::send::post"]
 
     assert summary.is_known()
+
+
+def test_routine_end_without_derived_objects_runs_no_outside_code():
+    # Beside `use lib`, only the finalization of an object may run outside
+    # code at the end of `quiet`, and `quiet` has no object of a derived
+    # type: nothing runs `on_event`.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine quiet(k)
+            integer, intent(out) :: k
+            k = 0
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS_BESIDE_LIB, source])["app::quiet"]
+
+    assert summary.is_known()
+    assert summary.variables == set()
+
+
+# The declarations and the body of `s(h, k)`, whose integer `k` has
+# INTENT(OUT); `h` has INTENT(IN) unless they declare it.
+@pytest.mark.parametrize(
+    ("declarations", "body", "finalized"),
+    [
+        pytest.param("", "k = 0", False, id="intrinsic types only"),
+        pytest.param("type(handle) :: x", "", True, id="local"),
+        pytest.param("type(handle), save :: x", "", False, id="saved local"),
+        pytest.param(
+            "",
+            "block\n  type(handle) :: x\nend block",
+            True,
+            id="local of block",
+        ),
+        pytest.param(
+            "type(handle), intent(out) :: h", "", True, id="intent(out) dummy"
+        ),
+        pytest.param(
+            "type(handle), intent(inout) :: h",
+            "",
+            False,
+            id="intent(inout) dummy",
+        ),
+    ],
+)
+def test_routine_end_runs_outside_code_where_it_may_finalize_object(
+    declarations, body, finalized
+):
+    # `lib` brings `handle`, whose FINAL binding may be outside code.
+    if ":: h" not in declarations:
+        declarations = "type(handle), intent(in) :: h\n" + declarations
+    source = dedent("""\
+        module app
+          use settings
+          use lib, only: handle
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine s(h, k)
+            integer, intent(out) :: k
+        {declarations}
+        {body}
+          end subroutine
+        end module
+        """).format(
+        declarations=indent(declarations, " " * 4),
+        body=indent(body, " " * 4),
+    )
+
+    summary = summarize_changes([SETTINGS_BESIDE_LIB, source])["app::s"]
+
+    assert (Variable("settings", "flag") in summary.variables) == finalized
+
+
+@pytest.mark.parametrize(
+    ("declaration", "finalized"),
+    [
+        pytest.param("type(handle) :: h", True, id="local with FINAL"),
+        pytest.param("integer :: k", False, id="intrinsic local"),
+    ],
+)
+def test_routine_end_runs_final_binding_where_it_may_finalize_object(
+    declaration, finalized
+):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: finalized = 0
+          type :: handle
+            integer :: id = 0
+          contains
+            final :: close_handle
+          end type
+        contains
+          subroutine close_handle(h)
+            type(handle), intent(inout) :: h
+            finalized = finalized + 1
+          end subroutine
+          subroutine s()
+            {declaration}
+          end subroutine
+        end module
+        """).format(declaration=declaration)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert (
+        Reason("m::s", ReasonKind.UNRESOLVED_CALL, "may run a FINAL binding")
+        in summary.reasons
+    ) == finalized
+
+
+# Generic bindings of `operator(+)`, which takes two objects of `base`, and
+# of assignment of an integer to one.
+BASE_WITH_OPERATIONS = dedent("""\
+    module types
+      implicit none
+      integer :: count = 0
+      type :: base
+      contains
+        procedure :: add
+        procedure :: assign
+        generic :: operator(+) => add
+        generic :: assignment(=) => assign
+      end type
+    contains
+      integer function add(x, y)
+        class(base), intent(in) :: x, y
+        count = count + 1
+        add = 0
+      end function
+      subroutine assign(x, y)
+        class(base), intent(inout) :: x
+        integer, intent(in) :: y
+        count = count + y
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("statement", "changed"),
+    [
+        pytest.param(
+            "k = k + 1", {Variable("user", "k")}, id="integer operands"
+        ),
+        pytest.param(
+            "k = a + b",
+            {Variable("user", "k"), Variable("types", "count")},
+            id="operands of base",
+        ),
+    ],
+)
+def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
+    statement, changed
+):
+    # A defined `operator(+)` cannot take two integer scalars, which the
+    # intrinsic `+` takes, nor a defined assignment an integer to an integer
+    # (Fortran 2018, 15.4.3.4.2 and 15.4.3.4.3).
+    source = dedent("""\
+        module user
+          use types, only: base
+          implicit none
+          integer :: k = 0
+        contains
+          subroutine s(a, b)
+            class(base), intent(in) :: a, b
+            {statement}
+          end subroutine
+        end module
+        """).format(statement=statement)
+
+    summary = summarize_changes([BASE_WITH_OPERATIONS, source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == changed
+
+
+# A function of the sources with the name of an intrinsic one.
+FUNCS = dedent("""\
+    module funcs
+      implicit none
+    contains
+      logical function any(mask)
+        logical, intent(in) :: mask(:)
+        any = .true.
+      end function
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("uses", "runs"),
+    [
+        pytest.param("", False, id="intrinsic any"),
+        pytest.param("use funcs", True, id="any of a source"),
+    ],
+)
+@pytest.mark.parametrize("outside_code", [(), ("lib_*",)])
+def test_operand_of_intrinsic_function_has_its_result_type(
+    uses, runs, outside_code
+):
+    # `any` gives a LOGICAL, so `.and.` is the intrinsic operator, which runs
+    # no routine of `lib`; a function of the sources may give another type.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          {uses}
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine anyuse(k, a)
+            integer, intent(out) :: k
+            integer, intent(in) :: a(3)
+            k = 0
+            if (any(a > 0) .and. mode > 0) k = 1
+          end subroutine
+        end module
+        """).format(uses=uses)
+
+    summaries = summarize_changes(
+        [SETTINGS_BESIDE_LIB, FUNCS, source], outside_code
+    )
+
+    anyuse = next(
+        routine
+        for routine in list_procedures(parse_fortran(source))
+        if routine.qualified == "app::anyuse"
+    )
+    scopes = Scopes(anyuse, Names(anyuse, summaries.modules))
+    statement = next(
+        statement
+        for statement in list_own_statements(anyuse)
+        if kind_of(statement) == "If_Stmt"
+    )
+    changes = summaries.list_statement_changes(statement, scopes)
+    assert (Variable("settings", "flag") in changes.variables) == runs
