@@ -52,7 +52,7 @@ from compiler.resident.change_summaries import (
     FollowedChanges,
     Handed,
     list_own_statements,
-    read_directive,
+    read_openmp_directive,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -110,7 +110,7 @@ _SYMBOLS = {
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 # An OpenMP directive that only declares, as read by
-# ``change_summaries.read_directive``: `` threadprivate(t)``.
+# ``change_summaries.read_openmp_directive``: `` threadprivate(t)``.
 _DECLARATIVE_DIRECTIVE = re.compile(
     r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
     r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant)|assumes)\b"
@@ -918,22 +918,23 @@ def _specialize_procedure(
             statement, scopes, summaries, tested, aliased, name
         )
 
-    first, last = read_body_span(routine)
+    body = read_body_span(routine)
     folder = Folder(lines, known)
     folded = folder.fold(execution.content)
     if not folder.decided:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
 
     # The OpenMP lines that open the body come before its first statement.
-    folded[:0] = lines[first - 1 : read_statement_span(execution)[0] - 1]
-    original = list(lines[first - 1 : last])
-    indent = read_indent(original[0])
+    folded[:0] = lines[body.first - 1 : body.statements - 1]
+
+    original = list(lines[body.first - 1 : body.last])
+    indent = read_indent(lines[body.statements - 1])
     test = (" .and. &\n" + indent + "    ").join(
         "(" + condition.strip() + ")" for condition in conditions
     )
     return Edit(
-        first,
-        last,
+        body.first,
+        body.last,
         [
             f"{indent}if ({test}) then\n",
             *folded,
@@ -944,11 +945,24 @@ def _specialize_procedure(
     )
 
 
-def read_body_span(routine: Procedure) -> tuple[int, int]:
+class BodySpan(NamedTuple):
+    """The lines of the body of a routine that ``specialize`` writes twice."""
+
+    # The first line: that of the first statement, or of an OpenMP line before
+    # it that the routine's executable code starts with.
+    first: int
+
+    # The first line of the first executable statement.
+    statements: int
+
+    last: int
+
+
+def read_body_span(routine: Procedure) -> BodySpan:
     """
-    Read the first and the last line of the body of ``routine`` that
-    ``specialize`` writes twice: its execution part, from the OpenMP line
-    before it that its executable code starts with.
+    Read the lines of the body of ``routine`` that ``specialize`` writes
+    twice: its execution part, from the OpenMP line before it that its
+    executable code starts with.
 
     The parser puts the comments before the first executable statement in
     the specification part, OpenMP lines among them. In
@@ -959,33 +973,34 @@ def read_body_span(routine: Procedure) -> tuple[int, int]:
         do i = 1, 4
 
     the body starts at ``!$omp parallel do``. A directive that only
-    declares, or any other comment, stays before the entry test.
+    declares, or any other comment, stays before the IF that tests the
+    conditions.
     Raises ValueError, naming the line, at a directive that may be either
     or that does not end.
     """
-    first, last = read_statement_span(
+    statements, last = read_statement_span(
         require_part(routine.node, "Execution_Part")
     )
     specification = find_part(routine.node, "Specification_Part")
-    lines = [
+    items = [
         node
         for node in walk(specification)
         if getattr(node, "item", None) is not None
     ]
-    declared = max(
+    last_declared = max(
         (
             get_item_span(node)[1]
-            for node in lines
+            for node in items
             if kind_of(node) != "Comment"
         ),
         default=0,
     )
-    for comment in lines:
-        start = get_item_span(comment)[0]
-        if start > declared and _opens_body(comment, routine.qualified):
-            return start, last
+    for comment in items:
+        first = get_item_span(comment)[0]
+        if first > last_declared and _opens_body(comment, routine.qualified):
+            return BodySpan(first, statements, last)
 
-    return first, last
+    return BodySpan(statements, statements, last)
 
 
 def _opens_body(comment: Base, name: str) -> bool:
@@ -1007,7 +1022,8 @@ def _opens_body(comment: Base, name: str) -> bool:
     if opens is None:
         raise ValueError(
             f"Procedure {name} has an OpenMP line that may come before or "
-            f"after its entry test: {collapse_blanks(comment)}"
+            f"after the IF that tests the conditions: "
+            f"{collapse_blanks(comment)}"
         )
 
     return opens
@@ -1021,7 +1037,7 @@ def _is_executable_directive(comment: Base) -> bool | None:
 
     None for a directive that has both forms or that does not end.
     """
-    directive = read_directive(comment)
+    directive = read_openmp_directive(comment)
     if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
         return None
 
