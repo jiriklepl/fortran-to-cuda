@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stops a push when a test fails,
-# and warns about a pushed branch that does not contain the remote's main.
+# warns about a pushed branch that does not contain the remote's main,
+# and warns when a push replaces commits on the remote.
 #
 # The tests run on an export of the commit of each pushed ref,
 # not on the working folder.
@@ -13,6 +14,7 @@
 remote=$1
 
 root=$(git rev-parse --show-toplevel) || exit 1
+scripts_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 python="$root/.venv/bin/python"
 
 cd "$root" || exit 1
@@ -84,10 +86,14 @@ while read -r local_ref local_object _remote_ref remote_object; do
     # It stays empty when this repository does not have that commit,
     # and without a remote, which is how GitHub's workflow runs the hook.
     # Git gives a ref that the remote does not have as a row of zeros.
+    remote_commit=
     base=
     if [ -n "$remote" ]; then
         case $remote_object in
-        *[!0]*) base=$(git rev-parse --verify --quiet "$remote_object^{commit}") ;;
+        *[!0]*)
+            remote_commit=$(git rev-parse --verify --quiet "$remote_object^{commit}")
+            base=$remote_commit
+            ;;
         *) [ -n "$remote_main" ] && base=$(git merge-base "$remote_main" "$commit") ;;
         esac
     fi
@@ -99,6 +105,24 @@ while read -r local_ref local_object _remote_ref remote_object; do
         if [ -n "$remote_main" ] && ! git merge-base --is-ancestor "$remote_main" "$commit"; then
             behind="$local_ref does not contain $remote/main $(printf '%.8s' "$remote_main")"
             say "pre-push: $behind; rebase or merge to test what merges."
+        fi
+        if [ -n "$remote_commit" ] && ! git merge-base --is-ancestor "$remote_commit" "$commit"; then
+            if [ -z "$remote_main" ]; then
+                say "pre-push: $remote/main is unknown; skipping rebase check for $local_ref."
+            elif [ ! -x "$python" ]; then
+                say "pre-push: $python not found; skipping rebase check for $local_ref."
+            else
+                report=$("$python" "$scripts_dir/check_rebase.py" \
+                    "$remote_commit" --base "$remote_main" --tip "$commit" 2>&1)
+                check_status=$?
+                if [ -n "$report" ]; then
+                    say "pre-push: $local_ref replaces $(printf '%.8s' "$remote_commit"):"
+                    say "$report"
+                    if [ "$check_status" -ne 2 ]; then
+                        say "pre-push: run 'python scripts/check_rebase.py $(printf '%.8s' "$remote_commit") --base $remote/main --each' to check each commit."
+                    fi
+                fi
+            fi
         fi
         ;;
     esac
