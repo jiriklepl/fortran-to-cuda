@@ -427,10 +427,12 @@ def test_close_combines_stream_ordered_retirement_without_delaying_host_boundary
     if result.returncode == 77:
         pytest.skip(result.stderr.strip())
     assert result.returncode == 0, result.stdout + result.stderr
-    expected = int(re.search(r"expected waits: (\d+)", result.stdout)[1])
-    boundary_waits = int(
-        re.search(r"observed boundary waits: (\d+)", result.stdout)[1]
-    )
+    expected_line = re.search(r"expected waits: (\d+)", result.stdout)
+    observed_line = re.search(r"observed boundary waits: (\d+)", result.stdout)
+    assert expected_line is not None
+    assert observed_line is not None
+    expected = int(expected_line[1])
+    boundary_waits = int(observed_line[1])
     completions = [
         json.loads(line.removeprefix("FORT_SCOPED evidence "))
         for line in result.stderr.splitlines()

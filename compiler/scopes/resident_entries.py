@@ -46,7 +46,11 @@ from compiler.scopes.resident_followed import (
     find_reached_selection,
     find_stay_spans,
 )
-from compiler.scopes.resident_records import RetriedExport, Temporary
+from compiler.scopes.resident_records import (
+    RetriedExport,
+    Temporary,
+    make_rejection,
+)
 from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
@@ -194,9 +198,9 @@ def _keep_unnamed_fields_on_host(
         for entry in export.entries:
             reached = sorted(
                 {
-                    resource["of"]
+                    of
                     for resource in entry.get("resources", ())
-                    if resource.get("of") in unnamed
+                    if (of := resource.get("of")) in unnamed
                 }
             )
             if not reached or entry.get("descends"):
@@ -204,20 +208,18 @@ def _keep_unnamed_fields_on_host(
                 continue
 
             export.rejected.append(
-                {
-                    "procedure": entry["procedure"],
-                    "source": entry["source"],
-                    "first_line": entry["first_line"],
-                    "last_line": entry["last_line"],
-                    "reason": "host code that the selection calls reaches fields the entry would keep where no access "
-                    "names them: " + ", ".join(reached),
-                    **(
-                        {"alternative_of": entry["alternative_of"]}
-                        if "alternative_of" in entry
-                        else {}
-                    ),
-                    **entry["host_code"],
-                }
+                make_rejection(
+                    {
+                        "procedure": entry["procedure"],
+                        "source": entry["source"],
+                        "first_line": entry["first_line"],
+                        "last_line": entry["last_line"],
+                        "reason": "host code that the selection calls reaches fields the entry would keep where "
+                        "no access names them: " + ", ".join(reached),
+                    },
+                    entry.get("alternative_of", ()),
+                    entry["host_code"],
+                )
             )
 
         export.entries[:] = kept

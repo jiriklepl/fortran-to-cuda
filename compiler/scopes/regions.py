@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
-from typing import Any, NamedTuple, TypeGuard, cast
+from typing import Any, NamedTuple, TypeGuard
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
@@ -32,6 +32,7 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_parent_begun_by,
     find_part,
     get_item_span,
     get_result_name,
@@ -233,7 +234,7 @@ class EntryNestsExtraction:
             "first_line": self.span[0],
             "last_line": self.span[1],
             "resources": [
-                cast(ResourceRecord, binding.make_record())
+                ResourceRecord(**binding.make_record())
                 for binding in self.bindings
             ],
             "parameters": [
@@ -994,7 +995,8 @@ class _Effects:
 
     # Every body with the routine it is a part of: the loops with the entry
     # nests' routine, and the statements of each helper with the helper.
-    bodies: list[tuple[Routine, Base]]
+    # A helper without statements has None.
+    bodies: list[tuple[Routine, Base | None]]
 
     # What the bodies name, by resource.
     used: dict[str, Binding]
@@ -1024,7 +1026,7 @@ class _Effects:
 def _admit(
     analysis: SourceEffects,
     helpers: Mapping[str, Routine],
-    bodies: Sequence[tuple[Routine, Base]],
+    bodies: Sequence[tuple[Routine, Base | None]],
 ) -> None:
     """
     Check that an entry can take everything the bodies hold.
@@ -1099,7 +1101,7 @@ def _chooses_list(binding: Binding, reference: Base) -> bool:
 def _collect_used(
     analysis: SourceEffects,
     routine: Routine,
-    bodies: Sequence[tuple[Routine, Base]],
+    bodies: Sequence[tuple[Routine, Base | None]],
 ) -> dict[str, Binding]:
     """
     Collect what the bodies name, by resource.
@@ -1190,8 +1192,9 @@ def _record_write(
         effects.private_arrays.add(binding.root)
     elif binding.rank:
         if kind_of(target) not in {"Name", "Part_Ref"} and not (
-            kind_of(target) == "Data_Ref"
-            and find_component_access(analysis, routine.scope, target).indices
+            (access := find_component_access(analysis, routine.scope, target))
+            is not None
+            and access.indices
         ):
             raise CompilationError(
                 "inline whole-array assignments require separate allocation/effect proofs"
@@ -1267,6 +1270,9 @@ def _collect_call_writes(
     for a dummy argument without an INTENT.
     """
     helper, actuals = resolve_helper_actuals(analysis, owner, call)
+
+    # The helper closure refuses a CALL statement that names no helper.
+    assert helper is not None
     for dummy, actual in zip(helper.arguments, actuals, strict=True):
         declared = helper.scope.bindings.get(dummy)
         if declared is None or declared.intent not in {"in", "out", "inout"}:
@@ -1290,13 +1296,18 @@ def _collect_call_writes(
         ):
             continue
 
+        # The array that the call hands whole, if it does.
         whole = (
-            binding is not None and binding.rank and kind_of(actual) == "Name"
+            binding
+            if binding is not None
+            and binding.rank
+            and kind_of(actual) == "Name"
+            else None
         )
         if (
-            whole
-            and _is_own(routine, binding.root)
-            and binding.attributes & LASTING
+            whole is not None
+            and _is_own(routine, whole.root)
+            and whole.attributes & LASTING
         ):
             raise CompilationError(
                 "inline helper array outputs require private storage in the original owner"
@@ -1304,13 +1315,13 @@ def _collect_call_writes(
 
         # A whole private array is a per-item output, rather than an external
         # allocation-changing array assignment.
-        if whole and not _is_own(routine, binding.root):
-            if binding.intent == "in":
+        if whole is not None and not _is_own(routine, whole.root):
+            if whole.intent == "in":
                 raise CompilationError(
                     "inline helper writes original INTENT(IN) storage"
                 )
 
-            effects.writes.add(binding.root)
+            effects.writes.add(whole.root)
         else:
             _record_write(analysis, routine, effects, binding, actual)
 
@@ -1969,10 +1980,7 @@ def _name_helpers(
             for name in walk(helper.execution, F.Name):
                 if (
                     analysis._find_binding(helper.scope, name) is binding
-                    and not (
-                        kind_of(name.parent) == "Part_Ref"
-                        and name.parent.items[0] is name
-                    )
+                    and find_parent_begun_by(name, "Part_Ref") is None
                     and not is_handed_on(analysis, helper, name, helpers)
                 ):
                     raise CompilationError(ELEMENT_REFERENCES)

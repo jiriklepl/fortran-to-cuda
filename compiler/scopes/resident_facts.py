@@ -260,14 +260,10 @@ def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                     procedure in analysis.routines
                     or procedure in analysis.numerical_helpers
                 )
-                if (
-                    not known
-                    or "pass" in attributes
-                    or found.get(key, set()) is None
-                ):
+                implementations = found.get(key, set())
+                if not known or "pass" in attributes or implementations is None:
                     found[key] = None
                 else:
-                    found.setdefault(key, set()).add(
-                        (procedure, "nopass" not in attributes)
-                    )
+                    implementations.add((procedure, "nopass" not in attributes))
+                    found[key] = implementations
     return {"specific": found, "generic": generics, "parents": parents}

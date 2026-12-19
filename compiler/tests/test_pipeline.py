@@ -26,6 +26,7 @@ from compiler.ir import (
     Size,
     Unary,
 )
+from compiler.tests.ir_support import narrow
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_FILES = (
@@ -123,6 +124,11 @@ def _evaluate(expression, scalars, arrays, extents):
     raise AssertionError(type(expression))
 
 
+def _evaluate_integer(expression, scalars, arrays, extents) -> int:
+    """Evaluate a loop bound or step, which is an integer."""
+    return narrow(_evaluate(expression, scalars, arrays, extents), int)
+
+
 def _interpret(block, scalars, arrays, extents):
     for statement in block.statements:
         if isinstance(statement, Assignment):
@@ -136,12 +142,12 @@ def _interpret(block, scalars, arrays, extents):
                 )
                 arrays[statement.target.symbol.name][coordinates] = value
         elif isinstance(statement, Loop):
-            lower = _evaluate(statement.lower, scalars, arrays, extents)
-            upper = _evaluate(statement.upper, scalars, arrays, extents)
+            lower = _evaluate_integer(statement.lower, scalars, arrays, extents)
+            upper = _evaluate_integer(statement.upper, scalars, arrays, extents)
             stride = (
                 statement.step
                 if isinstance(statement.step, int)
-                else _evaluate(statement.step, scalars, arrays, extents)
+                else _evaluate_integer(statement.step, scalars, arrays, extents)
             )
             for index in range(
                 lower, upper + (1 if stride > 0 else -1), stride
@@ -162,12 +168,12 @@ def _list_ordered_points(region, scalars, arrays, extents):
     schedule = region.schedule
     ranges = []
     for loop in region.loops:
-        lower = _evaluate(loop.lower, scalars, arrays, extents)
-        upper = _evaluate(loop.upper, scalars, arrays, extents)
+        lower = _evaluate_integer(loop.lower, scalars, arrays, extents)
+        upper = _evaluate_integer(loop.upper, scalars, arrays, extents)
         stride = (
             loop.step
             if isinstance(loop.step, int)
-            else _evaluate(loop.step, scalars, arrays, extents)
+            else _evaluate_integer(loop.step, scalars, arrays, extents)
         )
         ranges.append(
             tuple(range(lower, upper + (1 if stride > 0 else -1), stride))
@@ -234,7 +240,7 @@ def test_fusion_and_schedule_match_brute_force_source_execution(
         _interpret(function.body, {"n": n}, expected, shape)
         for reverse in (False, True):
             actual = {name: dict(values) for name, values in initial.items()}
-            scalars = {"n": n}
+            scalars: dict[str, int | float] = {"n": n}
             for statement in optimized.body.statements:
                 if isinstance(statement, Assignment):
                     scalars[statement.target.symbol.name] = _evaluate(

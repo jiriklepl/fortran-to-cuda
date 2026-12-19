@@ -490,7 +490,9 @@ CONSTRUCTED = dedent("""\
 def test_generic_constructor_leaves_type_to_its_name(tmp_path):
     routine = _find_routine(CONSTRUCTED, "boxes::fill")
     names = Names(routine, Modules.read(CONSTRUCTED, []))
-    assert names.locate_component(["b", "w"]).module == "shapes"
+    w = names.locate_component(["b", "w"])
+    assert w is not None
+    assert w.module == "shapes"
 
     path = tmp_path / "boxes.f90"
     path.write_text(CONSTRUCTED)

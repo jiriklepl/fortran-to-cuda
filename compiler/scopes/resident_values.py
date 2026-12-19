@@ -17,7 +17,7 @@ from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import find_index_of, kind_of
+from compiler.frontend.syntax import find_index_of, get_parent, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import (
     NUMERIC_TYPES,
@@ -201,6 +201,11 @@ def replace_with_scalars(
                 normalize_text_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
             )
             binding = analysis._find_binding(routine.scope, reference.items[0])
+            parent = get_parent(reference)
+
+            # ``find_fixed_elements`` finds elements of known arrays, inside
+            # the nests.
+            assert binding is not None
             edits.bind(
                 Binding(
                     name,
@@ -213,8 +218,8 @@ def replace_with_scalars(
 
             values[routine.qualified + "::" + name] = write_text_of(reference)
             new = Name(name)
-            new.parent = reference.parent
-            edits.put(reference.parent, reference, new)
+            new.parent = parent
+            edits.put(parent, reference, new)
     return values
 
 
@@ -317,14 +322,14 @@ class DecidedBranches:
         For the ELSE of ``if (flag) then``, ``else if (n > 3) then``, ``else``,
         the condition is ``.not. ((flag) .or. (n > 3))``.
         """
+        owner = get_parent(header)
         if kind_of(header) == "If_Stmt":
             return (
-                _Branch(header.parent, [header], write_text_of(header.items[0]))
+                _Branch(owner, [header], write_text_of(header.items[0]))
                 if self.is_fixed(header.items[0])
                 else None
             )
 
-        owner = header.parent
         places = [
             index
             for index, item in enumerate(owner.content)

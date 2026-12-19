@@ -25,6 +25,8 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     Rejection,
+    make_rejection,
+    mark_as_alternative,
 )
 from compiler.scopes.resident_syntax import ID_LENGTH
 
@@ -298,7 +300,7 @@ def _make_job(
 
 def _judge(
     report: dict[str, Any] | None, reason: str | None
-) -> dict[str, Any] | None:
+) -> Rejection | None:
     """
     Judge whether an entry is kept, from what came of compiling it.
 
@@ -306,6 +308,8 @@ def _judge(
     on the host. Returns None where it is kept.
     """
     if report is None:
+        # An entry that does not compile comes with why.
+        assert reason is not None
         return {"reason": reason}
 
     unavailable = [
@@ -325,7 +329,7 @@ def _compile_pending(
     extracted: Mapping[str, Any],
     directory: Path,
     host_threads: int,
-    expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None,
+    expand: Callable[[EntryNests], Mapping[str, Any]] | None,
     attempts: _Attempts,
 ) -> _Compiled:
     """
@@ -337,7 +341,7 @@ def _compile_pending(
     nests that share an entry; any other entry that fails is rejected.
     """
     compiled = _Compiled()
-    pending: list[dict[str, Any]] = list(extracted["entries"])
+    pending: list[EntryNests] = list(extracted["entries"])
     for entry_nests in pending:
         attempts.start(_make_job(entry_nests, directory, host_threads))
 
@@ -347,17 +351,13 @@ def _compile_pending(
             continue
 
         job = _make_job(entry_nests, directory, host_threads)
-        span = {
+        span: Rejection = {
             "procedure": entry_nests["procedure"],
             "source": entry_nests["source"],
             "first_line": entry_nests["first_line"],
             "last_line": entry_nests["last_line"],
-            **(
-                {"alternative_of": entry_nests["alternative_of"]}
-                if "alternative_of" in entry_nests
-                else {}
-            ),
         }
+        mark_as_alternative(span, entry_nests.get("alternative_of", ()))
         key = _Span(
             entry_nests["procedure"],
             entry_nests["first_line"],
@@ -367,6 +367,7 @@ def _compile_pending(
         report, reason = attempts.wait_for_result(job)
         failure = _judge(report, reason)
         if failure is None:
+            # A kept entry compiled, and so has its report.
             assert report is not None
             compiled.entries.append(
                 {
@@ -396,7 +397,9 @@ def _compile_pending(
             compiled.expanded_host_statements += more["host_statements"]
         else:
             compiled.rejected.append(
-                {**span, **failure, **entry_nests.get("host_code", {})}
+                make_rejection(
+                    {**span, **failure}, (), entry_nests.get("host_code", {})
+                )
             )
     return compiled
 
@@ -497,7 +500,7 @@ def compile_resident_entries(
     directory: Path,
     *,
     host_threads: int = HOST_THREADS,
-    expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None = None,
+    expand: Callable[[EntryNests], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
     """

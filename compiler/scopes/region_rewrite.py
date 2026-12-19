@@ -156,6 +156,7 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
         binding.rank >= 1
         and str(binding.dtype).lower().startswith("type")
         and (kind_of(reference) == "Name" or "list" in binding.attributes)
+        and parent is not None
         and kind_of(parent) == "Intrinsic_Function_Reference"
     ):
         return False
@@ -314,7 +315,7 @@ class Rewriter:
         self,
         analysis: SourceEffects,
         routine: Routine,
-        bodies: Sequence[tuple[Routine, Base]],
+        bodies: Sequence[tuple[Routine, Base | None]],
         interface: Interface,
     ) -> None:
         self.analysis, self.routine, self.bodies, self.interface = (
@@ -727,7 +728,9 @@ class Rewriter:
         # An action that takes several statements, such as the loop a whole
         # section becomes, needs the construct.
         action = self.rewrite(value.items[1], owner)
-        if isinstance(action, _Text) or hasattr(action, "content"):
+        if isinstance(action, _Text) or (
+            isinstance(action, Base) and hasattr(action, "content")
+        ):
             return _Text(
                 f"IF ({self.rewrite(value.items[0], owner)}) THEN\n{action.tofortran('  ')}\nEND IF"
             )
@@ -915,6 +918,10 @@ class Rewriter:
             find_source_scope(self.analysis, value, owner.scope),
             value,
         )
+
+        # The rewriter calls this for a ``Data_Ref``, which is a component
+        # reference.
+        assert access is not None
         binding = access.binding
         if binding.root not in self.interface.captures:
             raise CompilationError(
@@ -1173,6 +1180,8 @@ class Rewriter:
                 )
 
         if captured_array:
+            # A captured array is one of a binding.
+            assert binding is not None
             name = interface.capture_names[binding.root]
             indices = list_children(value.items[1])
             element = _write_reference(

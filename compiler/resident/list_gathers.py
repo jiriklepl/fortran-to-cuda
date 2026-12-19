@@ -110,6 +110,7 @@ from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
     find_kind_selector,
+    find_parent_past,
     find_part,
     get_assignment_target,
     get_construct_name,
@@ -160,6 +161,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     Rewrite,
+    RoutinePatterns,
     collapse_blanks,
     find_declarations_end,
     find_do_variable,
@@ -494,7 +496,7 @@ _SIZE_KIND = "use, intrinsic :: iso_c_binding, only: c_size_t"
 
 
 def gather_lists(
-    text: str, routines: Iterable[str], others: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, others: Sequence[str] = ()
 ) -> tuple[str, list[GatherRecord]]:
     """
     Make the nests that choose an element read gathered copies of its lists
@@ -1232,11 +1234,10 @@ def _is_inquired(item: Base) -> bool:
     Tell whether an object is an argument of an inquiry about bounds:
     ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
     """
-    holder = item.parent
-    while kind_of(holder) in {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}:
-        holder = holder.parent
+    holder = find_parent_past(item, {"Actual_Arg_Spec", "Actual_Arg_Spec_List"})
     return (
-        kind_of(holder) == "Intrinsic_Function_Reference"
+        holder is not None
+        and kind_of(holder) == "Intrinsic_Function_Reference"
         and get_reference_name(holder) in ARRAY_INQUIRIES
     )
 

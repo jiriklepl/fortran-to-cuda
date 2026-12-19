@@ -165,6 +165,10 @@ class AuditFinding(TypedDict):
     text: str
     access: str
 
+    # The test of a call that hands the array over only where it holds (see
+    # ``compiler.resident.copies``).
+    unless: NotRequired[str]
+
 
 class PreparedProject(TypedDict):
     """What ``prepare`` returns and writes as ``prepared.json``."""
@@ -178,6 +182,7 @@ class PreparedProject(TypedDict):
     directives: int
     audit: list[AuditFinding]
     inlined: list[InlineRecord]
+    associations: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
