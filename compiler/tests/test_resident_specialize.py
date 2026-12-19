@@ -4585,19 +4585,94 @@ def test_refusal_names_external_routine_beside_outside_code_without_patterns():
         )
 
 
-def test_tested_variable_that_outside_code_may_keep_is_refused():
+@pytest.mark.parametrize(
+    ("declaration", "routines", "detail"),
+    [
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL send(mode)",
+            id="direct",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  use transport, only: send
+                  integer :: x
+                  call send(x)
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL send(x)",
+            id="through dummy argument",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine second()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                subroutine first()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                """),
+            "which outside code may keep: settings::first: CALL send(mode)",
+            id="two routines",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  integer :: x
+                  call forward()
+                contains
+                  subroutine forward()
+                    use transport, only: send
+                    call send(x)
+                  end subroutine
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL forward"
+            " -> settings::pass::forward: CALL send(x)",
+            id="through internal routine",
+        ),
+        pytest.param(
+            "integer, target :: mode",
+            dedent("""\
+                subroutine share(p)
+                  use transport, only: send
+                  integer, pointer :: p
+                  call send(p)
+                end subroutine
+                """),
+            "which a pointer may reach. Outside code may keep a pointer: "
+            "settings::share: CALL send(p)",
+            id="through pointer",
+        ),
+    ],
+)
+def test_tested_variable_that_outside_code_may_keep_is_refused(
+    declaration, routines, detail
+):
     # `send` of a module that no source holds may keep `mode` and change it
     # during any later call of outside code.
-    settings = SETTINGS.replace(
-        "contains\n",
-        dedent("""\
-            contains
-              subroutine share()
-                use transport, only: send
-                call send(mode)
-              end subroutine
-            """),
-    )
+    settings = SETTINGS.replace("end module", routines + "end module")
+    settings = settings.replace("integer :: mode", declaration)
     config = write_settings_step(
         statement="k = 0",
         condition="mode == 1",
@@ -4605,7 +4680,8 @@ def test_tested_variable_that_outside_code_may_keep_is_refused():
         internal="",
         routines="",
     )
-    with pytest.raises(ValueError, match="tests mode, which outside code"):
+    message = f"An assumed condition of config::step tests mode, {detail}"
+    with pytest.raises(ValueError, match=rf"^{re.escape(message)}$"):
         specialize(
             config,
             ["config::step"],
