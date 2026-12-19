@@ -123,7 +123,7 @@ def load_parser() -> type[Program]:
 
         # Only after CONTAINS, where a routine list cannot appear.
         Base.subclasses["Module_Subprogram"].append(Separate_Module_Subprogram)
-        Base.subclasses["End_Routine_Stmt"] = []
+        Base.subclasses[End_Routine_Stmt.__name__] = []
         return parser
 
 
@@ -476,6 +476,7 @@ def _declare_in_scopes(
         # the intrinsic.
         extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
+
         # A separate body inherits names from an interface that the parser
         # may not have seen, such as an array dummy named SCALE.
         inherits = isinstance(node, Module_Routine_Stmt)

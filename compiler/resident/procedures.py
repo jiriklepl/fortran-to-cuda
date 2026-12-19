@@ -19,6 +19,8 @@ from typing import Any, NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    Module_Routine_Stmt,
+    Separate_Module_Subprogram,
     find_part,
     get_designator,
     get_keyword_argument,
@@ -564,9 +566,9 @@ def list_procedures(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Procedure]:
         for node in nodes:
-            inherits_header = kind_of(node) == "Separate_Module_Subprogram"
+            inherits_header = isinstance(node, Separate_Module_Subprogram)
             if inherits_header and units:
-                statement = require_part(node, "Module_Routine_Stmt")
+                statement = require_part(node, Module_Routine_Stmt.__name__)
             elif kind_of(node) in {
                 "Subroutine_Subprogram",
                 "Function_Subprogram",
