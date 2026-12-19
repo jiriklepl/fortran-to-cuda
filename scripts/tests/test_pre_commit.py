@@ -323,3 +323,15 @@ def test_glossary_in_staged_changes_and_ci(
     ci = run_hook(module_path, source)
     assert ci.returncode == 1, ci.stdout
     assert expected in ci.stdout
+
+
+def test_glossary_leaves_other_meanings_to_review(module_path: Path):
+    result = run_hook(
+        module_path,
+        '''"""Link the shared library and check the numerical requirements."""
+
+# Find the place to edit each piece of the constant expression.
+library = "shared"
+''',
+    )
+    assert result.returncode == 0, result.stdout

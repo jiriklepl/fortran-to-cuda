@@ -57,7 +57,8 @@ application's description lists, such as an MPI routine that a source declares b
 changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
 call, as `MPI_Wait` completes an `MPI_Irecv`. A module that no source holds is taken to bring only names that the
 description's routine names and patterns match, such as `MPI_*`, and no name where the description lists none.
-_Avoid_: external routine (a routine outside any module, which the sources may hold), library
+_Avoid_: external routine (a routine outside any module, which the sources may hold), library (a static or shared
+library that the linker takes)
 
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
@@ -117,11 +118,12 @@ _Avoid_: version (a **Version** is a copy beside the routine)
 **Type spec**:
 A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `double precision`. Several type specs
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
-_Avoid_: spelling
+_Avoid_: spelling (two names can have the same spelling and name different objects)
 
 **Initializer**:
 The expression after `=` that gives a **Named constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
-_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
+_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression (a bound or a kind
+can be one too)
 
 **Named constant**:
 A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
@@ -232,7 +234,7 @@ The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
 **Checked tuple**:
 A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and conditions around it, that
 the **Index check** covers in the iterations that reach it.
-_Avoid_: requirement, injective (reads are no injectivity condition)
+_Avoid_: requirement (a condition on numerical results), injective (reads are no injectivity condition)
 
 **Index check**:
 The test that the call of an **Entry** makes before it runs: that the **Checked tuples** of its **Nests** let their
@@ -263,12 +265,12 @@ _Avoid_: loan
 **Site**:
 A statement of the generated code that borrows **Lent storage**, where a **Selected routine** allocated a temporary
 array. Each site keeps **Slots** of its own.
-_Avoid_: place
+_Avoid_: place (where an edit goes in the source)
 
 **Slot**:
 One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
 DEALLOCATE; a slot that no call has is idle.
-_Avoid_: piece, loan
+_Avoid_: piece (part of an expression or a line of source), loan
 
 ## Builds
 
