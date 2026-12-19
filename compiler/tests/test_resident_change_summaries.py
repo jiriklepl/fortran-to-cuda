@@ -2502,3 +2502,82 @@ def test_routine_of_submodule_is_summarized_under_its_module():
     assert summaries["settings::step"].variables == {
         Variable("settings", "mode")
     }
+
+
+def test_routine_of_submodule_of_submodule_in_other_source_is_summarized():
+    submodules = dedent("""\
+        submodule (settings) settings_base
+          implicit none
+          integer :: step_mode = 2
+        end submodule
+        submodule (settings:settings_base) settings_impl
+          implicit none
+        contains
+          module subroutine set()
+            mode = step_mode
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([submodules, SEPARATE_SETTINGS])
+
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries["settings::step"].is_known()
+    assert summaries["settings::step"].variables == {
+        Variable("settings", "mode")
+    }
+
+
+def test_calls_within_submodule_run_its_routines():
+    source = dedent("""\
+        module settings
+          implicit none
+          integer :: mode = 1
+          interface
+            module subroutine set()
+            end subroutine
+            module function next_mode() result(r)
+              integer :: r
+            end function
+          end interface
+        end module
+        submodule (settings) settings_impl
+          implicit none
+          integer :: counter = 0
+        contains
+          module subroutine set()
+            mode = next_mode()
+          end subroutine
+          module function next_mode() result(r)
+            integer :: r
+            call bump()
+            r = counter
+          end function
+          subroutine bump()
+            counter = counter + 1
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["settings::set"].is_known()
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode"),
+        Variable("settings:settings_impl", "counter"),
+    }
+    assert "settings:settings_impl::bump" in summaries
+
+
+def test_separate_module_procedure_without_body_gives_reason():
+    summary = summarize_changes([SEPARATE_SETTINGS])["settings::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "settings::step",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls set, which no source defines",
+        )
+    }
