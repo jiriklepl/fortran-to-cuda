@@ -115,11 +115,18 @@ class Preparation(NamedTuple):
     # The **Entries** of its `packages.json`, by key.
     entries: Counter[EntryKey]
 
+    # Sequential loop counts per **Entry** (see `collect_entry_sequential`).
+    entry_sequential: dict[EntryKey, list[int]]
+
     # Why **Nests** stay on the host, by routine name (see `collect_reasons`).
     reasons: dict[str, list[str]]
 
     # The **Host accesses**, by routine name (see `collect_statements`).
     statements: dict[str, list[str]]
+
+    # Gather host statements by owning routine (see
+    # `collect_gather_statements`).
+    gather_statements: dict[str, list[str]]
 
 
 def run_git(root: Path, *arguments: str) -> str:
@@ -311,6 +318,8 @@ def read_preparation(side: Side) -> Preparation:
     from compiler.resident.application import HOST_ACCESSES, RESIDENT
     from compiler.resident.project import PACKAGES, PREPARED
     from compiler.resident.yields import (
+        collect_entry_sequential,
+        collect_gather_statements,
         collect_reasons,
         collect_statements,
         count_entry_keys,
@@ -331,8 +340,10 @@ def read_preparation(side: Side) -> Preparation:
         return Preparation(
             record["yields"],
             count_entry_keys(packages),
+            collect_entry_sequential(packages),
             collect_reasons(selection),
             collect_statements(audit),
+            collect_gather_statements(audit),
         )
     except SetupError as error:
         problem = str(error)
@@ -368,30 +379,45 @@ def compare_preparations(
     Print how the preparation `found` of `head` differs from `before`, that of
     `base`; return the exit status.
     """
-    from compiler.resident.yields import compare, compare_entries
+    from compiler.resident.yields import (
+        compare,
+        compare_entries,
+        list_added_entries,
+    )
 
     print_totals(base, before.entries)
     print_totals(head, found.entries)
 
-    worse, better = compare(
-        before.yields, found.yields, found.reasons, found.statements
+    comparison = compare(
+        before.yields,
+        found.yields,
+        found.reasons,
+        found.statements,
+        gather_statements=found.gather_statements,
+        before_entries=before.entry_sequential,
+        found_entries=found.entry_sequential,
     )
-    added, removed = compare_entries(before.entries, found.entries)
+    added_entries = list_added_entries(
+        before.entry_sequential, found.entry_sequential
+    )
+    _added, removed = compare_entries(before.entries, found.entries)
 
-    print_lines(f"Better than {base}", better)
-    print_lines(f"Worse than {base}", worse)
+    print_lines(f"Better than {base}", comparison.better)
+    print_lines(f"Worse than {base}", comparison.worse)
+    print_lines("Gather cost", comparison.gather_costs)
     print_lines(
-        f"Entries added ({len(added)})", [key.format() for key in added]
+        f"Entries added ({len(added_entries)})",
+        [entry.format() for entry in added_entries],
     )
     print_lines(
         f"Entries removed ({len(removed)})", [key.format() for key in removed]
     )
 
-    if worse:
+    if comparison.worse:
         print(f"{head} yields less than {base}.")
         return WORSE
 
-    if added or removed:
+    if added_entries or removed:
         print(f"{head} yields no less than {base}, with other entries.")
         return OTHER_ENTRIES
 

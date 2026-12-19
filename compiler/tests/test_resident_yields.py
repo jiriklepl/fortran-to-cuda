@@ -725,3 +725,72 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             fortran=require_fortran(),
             earlier=tmp_path / "first",
         )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_packages(
+    tmp_path, capsys
+):
+    shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
+    source = tmp_path / "cdu/src/cdu.f90"
+    changed_app = load(tmp_path / "cdu/cdu.toml")
+    base_app = load(ROOT / "benchmarks/cdu/cdu.toml")
+
+    prepare(
+        base_app,
+        {},
+        tmp_path / "base",
+        variant="default",
+        fortran=require_fortran(),
+    )
+
+    anchor = "    !$OMP END PARALLEL DO\n  end subroutine set\n"
+    assert anchor in source.read_text()
+    source.write_text(
+        source.read_text().replace(
+            anchor,
+            "    !$OMP END PARALLEL DO\n"
+            "    call start_hot()\n"
+            "    do k = 2, Unz + 1\n"
+            "      do j = 2, Uny + 1\n"
+            "        do i = 2, Unx + 1\n"
+            "          arr(i,j,k) = val + 0 * arr(i-1,j,k)\n"
+            "        end do\n"
+            "      end do\n"
+            "    end do\n"
+            "  end subroutine set\n",
+            1,
+        )
+    )
+
+    capsys.readouterr()
+    prepare(
+        changed_app,
+        {},
+        tmp_path / "with_packages",
+        variant="default",
+        fortran=require_fortran(),
+        earlier=tmp_path / "base",
+    )
+    out = capsys.readouterr().out
+    assert "Added entry: momentumadvection::set," in out
+    assert "(1 sequential loop)" in out
+
+    # Without packages.json in the earlier preparation, comparison falls back
+    # to routine-level sequential totals and catches the increase.
+    (tmp_path / "base/packages.json").unlink()
+    with pytest.raises(
+        ValueError,
+        match="set: entries run 1 loops one iteration after another, 0 before",
+    ):
+        prepare(
+            changed_app,
+            {},
+            tmp_path / "without_packages",
+            variant="default",
+            fortran=require_fortran(),
+            earlier=tmp_path / "base",
+        )

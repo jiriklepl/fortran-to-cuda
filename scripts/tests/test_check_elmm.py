@@ -38,7 +38,7 @@ needs_fortran = pytest.mark.skipif(
 )
 
 
-def make_entry(procedure, *spans, directory="/out"):
+def make_entry(procedure, *spans, directory="/out", sequential=0):
     """
     Make an entry of `packages.json` whose **Entry nests** have `spans`.
 
@@ -51,11 +51,11 @@ def make_entry(procedure, *spans, directory="/out"):
             "source_loop_spans": [list(span) for span in spans],
         },
         "directory": f"{directory}/entries/a1",
-        "entry": {"region_execution": [{"sequential_loops": 0}]},
+        "entry": {"region_execution": [{"sequential_loops": sequential}]},
     }
 
 
-def write_preparation(folder, entries, rejected=()):
+def write_preparation(folder, entries, rejected=(), audit=(), yields=None):
     """
     Write the records of a preparation of `entries` into `folder`, where
     `rejected` are the procedures of **Nests** that stay on the host.
@@ -70,14 +70,20 @@ def write_preparation(folder, entries, rejected=()):
             for procedure in rejected
         ]
     }
+    audit_list = list(audit)
+    computed = (
+        yields
+        if yields is not None
+        else compute_yield(packages, selection, audit_list)
+    )
     records = {
         "prepared.json": {
-            "yields": compute_yield(packages, selection, []),
+            "yields": computed,
             "packages": str(side.preparation / "packages.json"),
         },
         "packages.json": packages,
-        "resident/prepared.json": {"selection": selection, "audit": []},
-        "host-accesses.json": [],
+        "resident/prepared.json": {"selection": selection, "audit": audit_list},
+        "host-accesses.json": audit_list,
     }
     for path, record in records.items():
         file = side.preparation / path
@@ -155,6 +161,208 @@ def test_worse_yield_exits_1_and_lists_entries_too(tmp_path, capsys):
     assert compare_sides(head, base) == OTHER_ENTRIES
     assert "Better than head:\n  step: 0 loop nests stay on the host" in (
         capsys.readouterr().out
+    )
+
+
+def test_added_entry_with_sequential_loops_and_gather_exits_2(tmp_path, capsys):
+    base = write_preparation(
+        tmp_path / "base", [make_entry("m::ib", (1, 4))], rejected=["m::ib"]
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        [
+            make_entry("m::ib", (1, 4)),
+            make_entry("m::ib", (10, 14), sequential=1),
+            make_entry("m::ib", (20, 24), sequential=2),
+        ],
+        audit=[
+            {
+                "procedure": "m::ib::fort_gath1",
+                "text": "c(n) = p(e)%c",
+                "access": "arrays",
+            },
+            {
+                "procedure": "m::ib::fort_gath1_count",
+                "text": "t = size(p(e)%ip)",
+                "access": "read",
+            },
+        ],
+    )
+
+    assert compare_sides(base, head) == OTHER_ENTRIES
+    out = capsys.readouterr().out
+    assert "Worse than base:" not in out
+    assert (
+        "Better than base:\n  ib: 0 loop nests stay on the host, 1 before\n"
+        in out
+    )
+    assert (
+        "Gather cost:\n"
+        "  ib: gather runs 2 host statements taking arrays from the device, "
+        "0 before\n" in out
+    )
+    assert (
+        "Entries added (2):\n"
+        "  m::ib, lines 10-14 (1 sequential loop)\n"
+        "  m::ib, lines 20-24 (2 sequential loops)\n" in out
+    )
+    assert "head yields no less than base, with other entries.\n" in out
+
+
+def test_older_base_without_gather_accesses_and_with_region_key_exits_2(
+    tmp_path, capsys
+):
+    legacy_entry = {
+        "region": {
+            "procedure": "m::ib",
+            "source_loop_spans": [[1, 4]],
+        },
+        "entry": {"region_execution": [{"sequential_loops": 0}]},
+    }
+    older_yield = {
+        "compiled": {"ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {"ib::fort_gath1": 1},
+        "leaves": [],
+        "publishes": [],
+    }
+    base = write_preparation(
+        tmp_path / "base", [legacy_entry], yields=older_yield
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        [make_entry("m::ib", (1, 4)), make_entry("m::ib", (10, 14))],
+        audit=[
+            {
+                "procedure": "m::ib::fort_gath1",
+                "text": "c(n) = p(e)%c",
+                "access": "arrays",
+            },
+            {
+                "procedure": "m::ib::fort_gath1_count",
+                "text": "t = size(p(e)%ip)",
+                "access": "read",
+            },
+        ],
+    )
+
+    assert compare_sides(base, head) == OTHER_ENTRIES
+    out = capsys.readouterr().out
+    assert "Worse than base:" not in out
+    assert (
+        "Gather cost:\n"
+        "  ib: gather runs 2 host statements taking arrays from the device, "
+        "1 before\n" in out
+    )
+
+
+def test_matched_entry_sequential_increase_exits_1_beside_added_entry(
+    tmp_path, capsys
+):
+    base = write_preparation(
+        tmp_path / "base", [make_entry("m::ib", (1, 4), sequential=0)]
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        [
+            make_entry("m::ib", (1, 4), sequential=1),
+            make_entry("m::ib", (10, 14), sequential=1),
+        ],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    out = capsys.readouterr().out
+    assert (
+        "Worse than base:\n"
+        "  ib: entries run 1 loops one iteration after another, 0 before\n"
+        in out
+    )
+
+
+def test_removed_and_added_entry_with_sequential_increase_exits_1(
+    tmp_path, capsys
+):
+    base = write_preparation(
+        tmp_path / "base", [make_entry("m::ib", (1, 4), sequential=0)]
+    )
+    head = write_preparation(
+        tmp_path / "head", [make_entry("m::ib", (2, 5), sequential=1)]
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert (
+        "Worse than base:\n"
+        "  ib: entries run 1 loops one iteration after another, 0 before\n"
+        in capsys.readouterr().out
+    )
+
+
+def test_gather_increase_without_added_entry_exits_1_with_statements(
+    tmp_path, capsys
+):
+    base = write_preparation(tmp_path / "base", [make_entry("m::ib", (1, 4))])
+    head = write_preparation(
+        tmp_path / "head",
+        [make_entry("m::ib", (1, 4))],
+        audit=[
+            {
+                "procedure": "m::ib::fort_gath1",
+                "text": "c(n) = p(e)%c",
+                "access": "arrays",
+            }
+        ],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert (
+        "Worse than base:\n"
+        "  ib: gather runs 1 host statements taking arrays from the device, "
+        "0 before\n"
+        "      c(n) = p(e)%c\n" in capsys.readouterr().out
+    )
+
+
+def test_gather_decrease_reports_as_better(tmp_path, capsys):
+    base = write_preparation(
+        tmp_path / "base",
+        [make_entry("m::ib", (1, 4))],
+        audit=[
+            {
+                "procedure": "m::ib::fort_gath1",
+                "text": "c(n) = p(e)%c",
+                "access": "arrays",
+            }
+        ],
+    )
+    head = write_preparation(tmp_path / "head", [make_entry("m::ib", (1, 4))])
+
+    assert compare_sides(base, head) == SAME
+    assert (
+        "Better than base:\n"
+        "  ib: gather runs 0 host statements taking arrays from the device, "
+        "1 before\n" in capsys.readouterr().out
+    )
+
+
+def test_leave_in_gather_routine_exits_1(tmp_path, capsys):
+    base = write_preparation(tmp_path / "base", [make_entry("m::ib", (1, 4))])
+    head = write_preparation(
+        tmp_path / "head",
+        [make_entry("m::ib", (1, 4)), make_entry("m::ib", (10, 14))],
+        audit=[
+            {
+                "procedure": "m::ib::fort_gath1",
+                "text": "CALL bad(a)",
+                "access": "leave",
+            }
+        ],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert (
+        "ib::fort_gath1: 1 host statements end the stay on the device, "
+        "0 before" in capsys.readouterr().out
     )
 
 
@@ -292,9 +500,9 @@ def test_commit_with_itself_exits_0_and_working_folder_stays(
     with (repository.folder / "compiler/resident/yields.py").open("a") as file:
         file.write(
             "\n\n_compare = compare\n\n\n"
-            "def compare(*arguments):\n"
-            "    worse, better = _compare(*arguments)\n"
-            '    return [*worse, "uncommitted"], better\n'
+            "def compare(*arguments, **keywords):\n"
+            "    found = _compare(*arguments, **keywords)\n"
+            "    return found._replace(worse=[*found.worse, 'uncommitted'])\n"
         )
     (repository.folder / "notes.txt").write_text("not added\n")
     status = repository.run_git("status", "--porcelain")
