@@ -434,6 +434,8 @@ class _LoopChanges:
 
     def __init__(self, loop: Base, scopes: Scopes, summaries: ChangeSummaries):
         self.names = scopes.names
+        self.scopes = scopes
+        self.summaries = summaries
         self.variables: set[Variable] = set()
         self.stores_aliased = False
         self.unknown = False
@@ -454,6 +456,38 @@ class _LoopChanges:
                         (statement,), scopes.routine, self.names
                     )
                 )
+
+    def calls_unsafe_function(self, bound: Base) -> bool:
+        """Tell whether evaluating a bound again may change the program."""
+        functions = self.summaries.list_functions(bound, self.scopes)
+        if functions is None:
+            return True
+
+        # Summaries do not list what a function reads. It may read any
+        # module or COMMON variable, as well as its actual arguments.
+        if functions and (
+            self.unknown
+            or self.stores_aliased
+            or any(
+                self.summaries.is_module_or_common(variable)
+                for variable in self.variables
+            )
+            or self.may_change_bound(bound)
+        ):
+            return True
+
+        for function in functions:
+            summary = self.summaries[function]
+            if (
+                function.startswith(self.scopes.routine.qualified + "::")
+                or not summary.is_known()
+                or summary.variables
+                or summary.changed_dummies
+                or summary.stores_aliased
+                or self.summaries.may_stop_or_do_io(function)
+            ):
+                return True
+        return False
 
     def may_change_bound(self, bound: Base) -> bool:
         """Tell whether the loop may change a variable in this bound."""
@@ -620,6 +654,11 @@ class _Private:
                     return "a loop around it does not open and close on lines of their own"
 
                 changes = self.collect_changed_within(loop)
+                if any(
+                    changes.calls_unsafe_function(bound) for bound in limits
+                ):
+                    return "a bound of a loop around it calls a function"
+
                 if any(changes.may_change_bound(bound) for bound in limits):
                     return "the bounds of a loop around it change while the loops run"
 

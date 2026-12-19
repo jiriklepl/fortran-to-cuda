@@ -897,3 +897,113 @@ def test_call_may_change_bound_through_pointer():
     text, records = expand_private_arrays(source, ["lines::smooth"])
     assert text == source
     assert records[0].get("reason") == CHANGING
+
+
+CALLING = "a bound of a loop around it calls a function"
+
+
+@pytest.mark.parametrize(
+    ("effect", "expanded"),
+    [
+        ("", True),
+        ("nmod = 4", False),
+        ("call missing()", False),
+        ("p = 4", False),
+    ],
+)
+def test_bound_function_needs_known_summary_without_changes(effect, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              {effect}
+              width = 4
+            end function
+            """),
+    ).replace("integer :: nmod", "integer :: nmod\ninteger, pointer :: p")
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if expanded:
+        assert records[0].get("expanded")
+        assert "allocate(line(0:n, 1:m, 1:width()))" in text
+    else:
+        assert text == source
+        assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    "effect", ["print *, 4", "stop", "error stop", "flush(6)"]
+)
+def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              call report()
+              width = 4
+            end function
+            subroutine report()
+              if (nmod == 0) {effect}
+            end subroutine
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+def test_bound_cannot_repeat_internal_function():
+    source = write_counted_loop(
+        "width()",
+        "",
+        internal=True,
+        routine=dedent("""\
+            integer function width()
+              width = n
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    ("statement", "expanded"),
+    [
+        ("s = 0", True),
+        ("k = 2", False),
+        ("call reset()", False),
+        ("call reset_common()", False),
+    ],
+)
+def test_bound_function_requires_stable_arguments_module_and_common(
+    statement, expanded
+):
+    source = write_counted_loop(
+        "width(k)",
+        statement,
+        more="integer :: k\n",
+        first="k = n\n",
+        routine=dedent("""\
+            integer function width(size)
+              integer, intent(in) :: size
+              width = size
+            end function
+            subroutine reset()
+              nmod = 2
+            end subroutine
+            subroutine reset_common()
+              integer :: value
+              common /state/ value
+              value = 2
+            end subroutine
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if expanded:
+        assert records[0].get("expanded")
+    else:
+        assert text == source
+        assert records[0].get("reason") == CALLING

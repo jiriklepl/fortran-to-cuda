@@ -112,6 +112,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
+    INPUT_OUTPUT_STATEMENTS,
     Procedure,
     collapse_blanks,
     collect_escaping_names,
@@ -730,6 +731,15 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for routine in routines
         }
 
+        self._calling_outside = {
+            routine.qualified
+            for routine in routines
+            if any(
+                call.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
+                for call in routine.own_changes.calls
+            )
+        }
+
         # What all the routines of the sources hand to **Outside code**.
         self.handed = Handed(variables=self.routines.bound_variables)
         for summary in self.values():
@@ -757,6 +767,59 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         List the routines of the sources that a routine's body calls by name.
         """
         return self._called[qualified]
+
+    def is_module_or_common(self, variable: Variable) -> bool:
+        """Tell whether a variable belongs to a module or stands in COMMON."""
+        scopes = self._scopes.get(variable.scope)
+        return (
+            scopes is None
+            or scopes.names.find_exposure(variable.name) == "in COMMON"
+        )
+
+    def may_stop_or_do_io(self, qualified: str) -> bool:
+        """
+        Tell whether a routine may stop or do input or output, calls followed.
+
+        For a known summary, only **Outside code** has no body to inspect.
+        """
+        seen: set[str] = set()
+        pending = [qualified]
+        while pending:
+            routine = pending.pop()
+            if routine in seen:
+                continue
+
+            seen.add(routine)
+            if routine in self._calling_outside or any(
+                kind_of(statement)
+                in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
+                for statement in list_own_statements(
+                    self._scopes[routine].routine
+                )
+            ):
+                return True
+            pending.extend(self.list_called_routines(routine))
+        return False
+
+    def list_functions(
+        self, expression: Base, scopes: Scopes
+    ) -> frozenset[str] | None:
+        """
+        List the non-intrinsic functions an expression may call.
+
+        Return None if a call may run a routine the sources do not show.
+        """
+        found = _Changes()
+        _add_calls(expression, [expression], scopes, self.routines, found)
+        if found.reasons or any(
+            call.callee in {OUTSIDE, DESCRIBED_OUTSIDE} for call in found.calls
+        ):
+            return None
+        return frozenset(
+            call.callee
+            for call in found.calls
+            if not call.callee.startswith(INTRINSIC)
+        )
 
     def list_statement_changes(
         self, statement: Base, scopes: Scopes
@@ -1108,15 +1171,7 @@ def _read_statement(
         if kind in _HOLDING
         else [statement]
     )
-    for part in parts:
-        for node in walk(part):
-            if kind_of(node) == "Call_Stmt" or calls_function(
-                node, node, scopes
-            ):
-                for call in list_calls(node, scopes, routines):
-                    _add_call(call, node, scopes, routines, changes)
-    for call in list_hidden_calls(statement, parts, scopes, routines):
-        _add_call(call, statement, scopes, routines, changes)
+    _add_calls(statement, parts, scopes, routines, changes)
 
     if kind in _HOLDING:
         return changes
@@ -1580,6 +1635,25 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
     return bool(
         read_generic_specs(f"operator({operator})") & redefinitions.specs
     )
+
+
+def _add_calls(
+    node_at: Base,
+    parts: Sequence[Base],
+    scopes: Scopes,
+    routines: SourceRoutines,
+    changes: _Changes,
+) -> None:
+    """Add the calls of a statement or expression, looking in its parts."""
+    for part in parts:
+        for node in walk(part):
+            if kind_of(node) == "Call_Stmt" or calls_function(
+                node, node, scopes
+            ):
+                for call in list_calls(node, scopes, routines):
+                    _add_call(call, node, scopes, routines, changes)
+    for call in list_hidden_calls(node_at, parts, scopes, routines):
+        _add_call(call, node_at, scopes, routines, changes)
 
 
 def _add_call(
