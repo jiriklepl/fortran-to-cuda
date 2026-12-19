@@ -63,7 +63,7 @@ from compiler.resident.procedures import (
     list_names_in,
     list_written_in,
     read_declarations,
-    read_heading,
+    read_header,
     read_routine_name,
 )
 
@@ -202,7 +202,7 @@ class ResultFunctions:
     ) -> bool:
         """Tell whether a function's body only computes its result."""
         node = found.routine.node
-        header = read_heading(node)
+        header = read_header(node)
         if (
             kind_of(header) != "Function_Stmt"
             or hidden & set(list_names_in(node))

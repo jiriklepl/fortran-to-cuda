@@ -359,7 +359,7 @@ def read_indent(line: str) -> str:
 def make_margin(heading: str) -> str:
     """
     Make the blanks that the declarations of a routine are indented by, from the
-    line its heading stands on.
+    line its header stands on.
     """
     return " " * (len(read_indent(heading)) + len(INDENT))
 

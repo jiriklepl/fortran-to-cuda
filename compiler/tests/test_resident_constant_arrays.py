@@ -307,7 +307,7 @@ def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_woul
     )
 
     # The version with the argument keeps its mask; the one without names none.
-    before, _heading, version = text.partition("subroutine " + name)
+    before, _header, version = text.partition("subroutine " + name)
     version = version[: version.index("end subroutine")]
     assert "el(" in before
     assert "el(" not in version

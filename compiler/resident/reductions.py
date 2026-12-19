@@ -164,7 +164,7 @@ from compiler.resident.procedures import (
     read_constant_bounds,
     read_declarations,
     read_entity_name,
-    read_heading,
+    read_header,
     read_line_span,
 )
 from compiler.resident.result_functions import ResultFunctions
@@ -1456,9 +1456,9 @@ def find_marker_before(
 def _find_margin(scope: Procedure, lines: Sequence[str]) -> str:
     """
     Find what the declarations of a routine are indented by, from the first line
-    of its heading.
+    of its header.
     """
-    return make_margin(lines[read_line_span(read_heading(scope.node))[0] - 1])
+    return make_margin(lines[read_line_span(read_header(scope.node))[0] - 1])
 
 
 class ElementSums(Place):
@@ -4506,15 +4506,15 @@ class _ProcedureReductions:
                 f"  {_NEGATIVE_INFINITY} => ieee_negative_inf, {_POSITIVE_INFINITY} => ieee_positive_inf",
             ]
 
-        heading = read_line_span(read_heading(self.scope.node))[1]
+        header = read_line_span(read_header(self.scope.node))[1]
         declarations = self.declarations
-        if find_declarations_end(self.scope.node) == heading:
+        if find_declarations_end(self.scope.node) == header:
             uses, declarations = uses + declarations, []
 
         if uses:
             self.edits.append(
                 Edit.insert_after(
-                    heading, [margin + item + "\n" for item in uses]
+                    header, [margin + item + "\n" for item in uses]
                 )
             )
 

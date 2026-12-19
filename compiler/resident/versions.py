@@ -48,7 +48,7 @@ from compiler.resident.procedures import (
     Procedure,
     has_entry_statement,
     read_declarations,
-    read_heading,
+    read_header,
     read_line_span,
 )
 
@@ -103,7 +103,7 @@ def rename_in_copy(
     Raises ``Unchanged`` where the function names itself as a keyword, as in
     ``keep(f=f)``: the copy would name a keyword that ``keep`` does not take.
     """
-    header = read_heading(routine.node)
+    header = read_header(routine.node)
     original = get_routine_name(header)
     ending = re.sub(
         r"(?i)(\bend\s*(?:subroutine|function)\s+)"

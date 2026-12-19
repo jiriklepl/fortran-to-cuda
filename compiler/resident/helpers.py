@@ -152,7 +152,7 @@ from compiler.resident.procedures import (
     read_constant_bounds,
     read_declarations,
     read_entity_name,
-    read_heading,
+    read_header,
     read_line_span,
 )
 
@@ -259,8 +259,8 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
     For ``subroutine s(a, b)`` with ``real, optional :: b``: ``["a", "b"]`` and
     ``{"b"}``. The names are in lower case.
     """
-    heading = read_heading(scope.node)
-    dummies = list_dummy_argument_names(heading)
+    original_header = read_header(scope.node)
+    dummies = list_dummy_argument_names(original_header)
     optional = {
         read_entity_name(entity)
         for declaration in list_type_declarations(scope.node)
@@ -314,9 +314,9 @@ def _copy(
     ``versions.rename_in_copy``), and where the copy would not parse.
     """
     _first, last = read_line_span(scope.node)
-    heading = read_heading(scope.node)
-    head_first, head_last = read_line_span(heading)
-    original = get_routine_name(heading)
+    original_header = read_header(scope.node)
+    head_first, head_last = read_line_span(original_header)
+    original = get_routine_name(original_header)
 
     # The header without its comments, which may hold any text.
     text = "".join(
@@ -338,13 +338,13 @@ def _copy(
     ]
 
     suffix = text[match.end() :]
-    if get_header_binding(heading) is not None:
+    if get_header_binding(original_header) is not None:
         # Only rewritten Fortran calls call a **Pruned copy**: the original
         # keeps its BIND clause and C name for its C callers.
         suffix = (
-            f" result({get_result_name(heading)})\n"
-            if kind_of(heading) == "Function_Stmt"
-            and has_result_clause(heading)
+            f" result({get_result_name(original_header)})\n"
+            if kind_of(original_header) == "Function_Stmt"
+            and has_result_clause(original_header)
             else "\n"
         )
 
@@ -1722,7 +1722,7 @@ def _make_optional_versions(
                 continue
 
             if kind_of(call) != "Call_Stmt":
-                if kind_of(read_heading(callee.node)) != "Function_Stmt":
+                if kind_of(read_header(callee.node)) != "Function_Stmt":
                     continue
 
                 dummies, optional = _list_optional_dummies(callee)
@@ -3066,7 +3066,7 @@ def prepare_helpers_across[Source: Hashable](
                     keep(source, [{**record, "version": version}])
 
                 if used:
-                    last = read_line_span(read_heading(scope.node))[1]
+                    last = read_line_span(read_header(scope.node))[1]
                     margin = read_indent(lines[last - 1]) + INDENT
                     edits.append(
                         Edit.insert_after(

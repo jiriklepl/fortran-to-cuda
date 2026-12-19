@@ -2103,7 +2103,7 @@ def _build_name_pattern(alternatives: Iterable[str]) -> re.Pattern[str]:
     )
 
 
-def _insert_initial_values(
+def _set_iteration_inputs(
     text: str,
     original: Base,
     routine: Routine,
@@ -2369,7 +2369,7 @@ def extract_entry_nests(
     body: list[str] = []
     for (loop, _), original in zip(normalized, loops, strict=True):
         body.append(
-            _insert_initial_values(
+            _set_iteration_inputs(
                 str(rewriter.rewrite(loop, routine)),
                 original,
                 routine,

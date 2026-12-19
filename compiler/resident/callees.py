@@ -92,7 +92,7 @@ from compiler.resident.procedures import (
     normalize,
     read_chain_scope_name,
     read_declarations,
-    read_heading,
+    read_header,
     read_routine_name,
     read_unit_name,
 )
@@ -643,7 +643,7 @@ def read_source_routines(
         bound_to_c=frozenset(
             scopes.routine.qualified
             for scopes in routines
-            if _binds_to_c(read_heading(scopes.routine.node))
+            if _binds_to_c(read_header(scopes.routine.node))
         ),
         labels=_collect_labels(scopes.routine for scopes in routines),
         bound_variables=frozenset(
@@ -833,7 +833,7 @@ def _binds_to_c(header: Base) -> bool:
 
 def _has_pointer_result(names: Names) -> bool:
     """Tell whether a routine is a function whose result is a pointer."""
-    header = read_heading(names.node)
+    header = read_header(names.node)
     return (
         kind_of(header) == "Function_Stmt"
         and get_result_name(header) in names.scopes[0].pointers
@@ -849,7 +849,7 @@ def _collect_labels(
     """
     labels: dict[str, tuple[str, ...]] = {}
     for routine in routines:
-        label = read_label(read_heading(routine.node))
+        label = read_label(read_header(routine.node))
         if label is not None:
             labels[label] = (*labels.get(label, ()), routine.qualified)
     return labels
@@ -2036,7 +2036,7 @@ def _find_interface_named(node: Base, name: str) -> Base | None:
     an abstract one, or a routine that the scope writes.
     """
     written = (
-        (routine, read_heading(routine)) for routine in list_written_in(node)
+        (routine, read_header(routine)) for routine in list_written_in(node)
     )
     return next(
         (

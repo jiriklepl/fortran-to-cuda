@@ -46,7 +46,7 @@ from compiler.resident.procedures import (
     list_type_declarations,
     read_declarations,
     read_entity_name,
-    read_heading,
+    read_header,
     read_line_span,
 )
 from compiler.scopes.segments import read_private_names
@@ -151,8 +151,8 @@ def keep_automatic_arrays(
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
-        heading = read_heading(scope.node)
-        if kind_of(heading) == "Program_Stmt" or list_prefix_specs(heading) & {
+        header = read_header(scope.node)
+        if kind_of(header) == "Program_Stmt" or list_prefix_specs(header) & {
             "recursive",
             "pure",
             "elemental",
@@ -588,7 +588,7 @@ def _describes_external(body: Base) -> bool:
     if str(block.content[0]).lower().startswith("abstract"):
         return False
 
-    heading = next(
+    header = next(
         item
         for item in body.content
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
@@ -601,7 +601,7 @@ def _describes_external(body: Base) -> bool:
         ),
         None,
     )
-    return host is None or get_routine_name(heading) not in list_dummy_names(
+    return host is None or get_routine_name(header) not in list_dummy_names(
         host
     )
 
