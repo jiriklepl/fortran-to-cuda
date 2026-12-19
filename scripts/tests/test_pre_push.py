@@ -1336,8 +1336,6 @@ if len(sys.argv) > 1 and sys.argv[1].endswith("check_standards.py"):
     with open({checks_log!r}, "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\\n")
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
-if len(sys.argv) > 1 and sys.argv[1].endswith("check_rebase.py"):
-    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """
 
 
@@ -1350,6 +1348,7 @@ def test_checks_standards_once_for_commit_of_two_refs(repository, tmp_path):
         )
     )
     python.chmod(0o755)
+
     start = repository.run_git("rev-parse", "HEAD")
     repository.run_git("update-ref", "refs/remotes/origin/main", start)
     repository.run_git("switch", "-q", "-c", "topic", start)

@@ -852,37 +852,28 @@ class Change(NamedTuple):
 
 
 def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
-    """Pair each changed module with its before and after blobs."""
+    """List each changed module with its before and after blobs."""
     if commit is not None:
         assert base is not None
-        changes = run_git(
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            "--find-renames",
-            "--diff-filter=AMR",
-            base,
-            commit,
-            "--",
-            MODULES,
-        )
+        revisions = [base, commit]
     else:
         # Git compares the index to HEAD by default, or the empty tree before
         # the first commit.
         # CI checks the whole change against its base instead.
-        changes = run_git(
-            "diff",
-            "--cached",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            "--find-renames",
-            "--diff-filter=AMR",
-            *([base] if base else []),
-            "--",
-            MODULES,
-        )
+        revisions = ["--cached", *([base] if base else [])]
+
+    changes = run_git(
+        "diff",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--find-renames",
+        "--diff-filter=AMR",
+        *revisions,
+        "--",
+        MODULES,
+    )
+
     fields = iter(changes.split("\0"))
     for header in fields:
         if not header:

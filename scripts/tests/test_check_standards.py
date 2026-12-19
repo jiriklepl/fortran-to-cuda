@@ -815,6 +815,7 @@ def test_clean_commit_ignores_staged_and_working_folder_violations(
     base = repository.commit()
     repository.stage("compiler/code.py", "answer = 2\n")
     topic = repository.commit()
+
     repository.stage("compiler/code.py", LONG_COMMENT)
     repository.write("compiler/code.py", POSITIONAL_READ)
 
@@ -844,7 +845,7 @@ def test_commit_ignores_moved_and_renamed_existing_findings(
     assert failing.stdout == "compiler/new.py:3: wrap at 80 columns\n"
 
 
-def test_commit_summary_and_skips_links(repository: Repository):
+def test_commit_summarizes_and_skips_links(repository: Repository):
     repository.stage("compiler/base.py", "answer = 1\n")
     base = repository.commit()
     repository.write("scripts/outside.py", LONG_COMMENT)

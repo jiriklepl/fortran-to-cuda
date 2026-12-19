@@ -196,16 +196,21 @@ EOF
     fi
 done
 
+# Exits with an error when the virtual environment's Python is missing.
+require_python() {
+    if [ ! -x "$python" ]; then
+        say "pre-push: $python not found; create the virtual environment as README.md describes."
+        exit 1
+    fi
+}
+
 # Check compiler coding standards against the remote's main before tests run.
 # Each commit is compared with its merge base with the remote's main,
 # using the current checkout's checker and settings.
 if [ -n "$remote_main" ] && [ -n "$pushed_commits" ]; then
     for commit in $pushed_commits; do
         standards_base=$(git merge-base "$remote_main" "$commit" 2>/dev/null) || continue
-        if [ ! -x "$python" ]; then
-            say "pre-push: $python not found; create the virtual environment as README.md describes."
-            exit 1
-        fi
+        require_python
         report=$("$python" "$scripts_dir/check_standards.py" \
             --base "$standards_base" --commit "$commit" 2>&1)
         check_status=$?
@@ -223,10 +228,7 @@ if [ -z "$commits" ]; then
     exit 0
 fi
 
-if [ ! -x "$python" ]; then
-    say "pre-push: $python not found; create the virtual environment as README.md describes."
-    exit 1
-fi
+require_python
 
 # `-n auto` starts one test worker per CPU,
 # or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.

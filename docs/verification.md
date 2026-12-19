@@ -24,7 +24,8 @@ The CUDA tools are those that the README's [Setup](../README.md#setup) lists for
 Tests that run CUDA programs also need a device.
 `FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
-Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`, without reading or modifying the working folder.
+Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
+It reads the committed modules from Git without modifying the working folder or index, using the current checkout's checker and settings.
 The pre-push hook tests the commit of each pushed ref, not the working folder.
 It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
 Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
