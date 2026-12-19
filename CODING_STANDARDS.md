@@ -34,8 +34,8 @@ Give a value a name where the reader would have to know what its position means:
   meaning depends on their position.
 - Read a part of an fparser node through a getter instead of indexing into its `items`.
 - Read an fparser node's parent through a syntax parent reader (`get_parent`, `find_parent_of_kind`, `find_parent_past`,
-  `find_parent_begun_by`, `walk_ancestors`) instead of `.parent` or `getattr(..., "parent", ...)` outside
-  `compiler/frontend/syntax.py`.
+  `find_parent_begun_by`, `walk_ancestors`, `walk_parent_pairs`) instead of `.parent` or `getattr(..., "parent", ...)`
+  outside `compiler/frontend/syntax.py`.
 
 Why: a name says what a value is, while a position has to be looked up every time the value is read.
 
