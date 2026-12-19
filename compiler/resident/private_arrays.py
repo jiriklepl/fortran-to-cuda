@@ -136,8 +136,13 @@ from compiler.scopes.segments import (
 )
 
 from .array_statements import write_nest
-from .associations import Scopes, calls_function, list_changes
-from .change_summaries import ChangeSummaries, summarize_changes
+from .associations import Change, Scopes, list_changes
+from .change_summaries import (
+    ChangeSummaries,
+    find_variable_at,
+    list_explicit_calls,
+    summarize_changes,
+)
 from .forms import counts_by_one
 from .names import (
     ELEMENTAL,
@@ -439,7 +444,12 @@ class _LoopChanges:
         self.variables: set[Variable] = set()
         self.stores_aliased = False
         self.unknown = False
-        self.handed: set[str] = set()
+        self.loop = loop
+
+        # Names in calls in statements whose changes are not all known,
+        # including what their associate names stand for.
+        self.possible_arguments: set[str] = set()
+
         for statement in walk(loop):
             kind = kind_of(statement)
             if not (kind.endswith("_Stmt") or kind == "Comment"):
@@ -451,11 +461,9 @@ class _LoopChanges:
             if changes.reasons:
                 # An unknown call may change even a local passed to it.
                 self.unknown = True
-                self.handed.update(
+                self.possible_arguments.update(
                     scopes.find_standing_for(name, call).name
-                    for call in walk(statement)
-                    if kind_of(call) == "Call_Stmt"
-                    or calls_function(call, call, scopes)
+                    for call in list_explicit_calls(statement, scopes)
                     for name in list_names_in(call)
                 )
 
@@ -465,8 +473,8 @@ class _LoopChanges:
         if functions is None:
             return True
 
-        # Summaries do not list what a function reads. It may read any
-        # module or COMMON variable, as well as its actual arguments.
+        # Summaries do not list what a function reads.
+        # It may read any module or COMMON variable and its actual arguments.
         if functions and (
             self.unknown
             or self.stores_aliased
@@ -482,10 +490,7 @@ class _LoopChanges:
             summary = self.summaries[function]
             if (
                 function.startswith(self.scopes.routine.qualified + "::")
-                or not summary.is_known()
-                or summary.variables
-                or summary.changed_dummies
-                or summary.stores_aliased
+                or not summary.changes_nothing()
                 or self.summaries.may_stop_or_do_io(function)
             ):
                 return True
@@ -504,16 +509,26 @@ class _LoopChanges:
                 return True
 
         return any(
-            self.may_change(self.scopes.find_standing_for(name, bound).name)
+            self.may_change(self.scopes.find_standing_for(name, bound))
             for name in list_names_in(bound)
         )
 
-    def may_change(self, name: str) -> bool:
+    def may_change(self, bound: Change) -> bool:
         """Tell whether the loop may change what this name stands for."""
-        return self.names.find_variable(name) in self.variables or (
+        name = bound.name
+        variable = find_variable_at(name, bound.at, self.scopes)
+
+        # Summaries omit locals that live only for a BLOCK.
+        # Their assignments and uses as arguments still count inside it.
+        if variable is None:
+            return name in _collect_changed_names(
+                (self.loop,), self.scopes.routine, self.names
+            )
+
+        return variable in self.variables or (
             self.unknown
             and (
-                name in self.handed
+                name in self.possible_arguments
                 or self.names.find_reach(name) != Reach.NOTHING
             )
         )
@@ -584,6 +599,7 @@ class _Private:
                     _collect_changed_names((item,), scope, self.names) - theirs
                 )
 
+        # What each loop may change, by the loop's id.
         self._within: dict[int, _LoopChanges] = {}
 
     def collect_changed_within(self, loop: Base) -> _LoopChanges:
@@ -1740,11 +1756,12 @@ def expand_private_arrays(
     if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
 
-    # An array that a later step refuses is left out, and the source is
-    # rewritten from the start without it.
     if summaries is None:
         summaries = summarize_changes([text, *sources])
     modules = summaries.modules
+
+    # An array that a later step refuses is left out, and the source is
+    # rewritten from the start without it.
     refused: dict[str, dict[str, str]] = {}
     while True:
         try:

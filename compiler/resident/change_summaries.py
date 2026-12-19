@@ -452,6 +452,15 @@ class ChangeSummary(NamedTuple):
         """Tell whether the summary names all that the routine may change."""
         return not self.reasons
 
+    def changes_nothing(self) -> bool:
+        """Tell whether the routine is known to change nothing."""
+        return (
+            self.is_known()
+            and not self.variables
+            and not self.changed_dummies
+            and not self.stores_aliased
+        )
+
     def may_change(self, variable: Variable, aliased: bool) -> bool:
         """
         Tell whether the routine may change ``variable``.
@@ -1066,7 +1075,7 @@ def _read_routine(
     escaping = frozenset(collect_escaping_names(names.node))
 
     # A variable of a BLOCK construct that keeps its value counts as the
-    # routine's own (see ``_find_variable_at``).
+    # routine's own (see ``find_variable_at``).
     blocks = {
         name
         for block in walk(find_part(names.node, "Execution_Part"))
@@ -1708,6 +1717,13 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
     )
 
 
+def list_explicit_calls(part: Base, scopes: Scopes) -> Iterator[Base]:
+    """Yield CALL statements and function references in a syntax tree."""
+    for node in walk(part):
+        if kind_of(node) == "Call_Stmt" or calls_function(node, node, scopes):
+            yield node
+
+
 def _add_calls(
     node_at: Base,
     parts: Sequence[Base],
@@ -1717,12 +1733,10 @@ def _add_calls(
 ) -> None:
     """Add the calls of a statement or expression, looking in its parts."""
     for part in parts:
-        for node in walk(part):
-            if kind_of(node) == "Call_Stmt" or calls_function(
-                node, node, scopes
-            ):
-                for call in list_calls(node, scopes, routines):
-                    _add_call(call, node, scopes, routines, changes)
+        for node in list_explicit_calls(part, scopes):
+            for call in list_calls(node, scopes, routines):
+                _add_call(call, node, scopes, routines, changes)
+
     for call in list_hidden_calls(node_at, parts, scopes, routines):
         _add_call(call, node_at, scopes, routines, changes)
 
@@ -1941,7 +1955,7 @@ def _read_actual(
         return _Actual(None, False)
 
     standing = scopes.find_standing_for(named[0], at)
-    variable = _find_variable_at(standing.name, standing.at, scopes)
+    variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(
         actual, at
     ) or scopes.may_designate_target(actual, at)
@@ -1956,14 +1970,14 @@ def _add_change(change: Change, scopes: Scopes, changes: _Changes) -> None:
     Add the change of the variable that a name stands for (see
     ``Scopes.find_standing_for``), or why the sources do not show it.
     """
-    variable = _find_variable_at(change.name, change.at, scopes)
+    variable = find_variable_at(change.name, change.at, scopes)
     if isinstance(variable, Reason):
         changes.reasons.add(variable)
     elif variable is not None:
         changes.variables.add(variable)
 
 
-def _find_variable_at(
+def find_variable_at(
     name: str, at: Base, scopes: Scopes
 ) -> Variable | Reason | None:
     """

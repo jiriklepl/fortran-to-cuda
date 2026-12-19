@@ -1346,8 +1346,8 @@ def rewrite_sources(
         sources.update(original, text)
         inlined += records
 
-    # Specialization changes nothing that a summary counts. The summaries
-    # hold for each assumption and for calls in private array loops.
+    # Specialization changes nothing that a summary counts.
+    # Summaries hold for each assumption and calls in private array loops.
     summaries = summarize_changes(
         sources.texts.values(), selection.outside_code
     )

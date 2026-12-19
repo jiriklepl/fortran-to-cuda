@@ -1129,3 +1129,30 @@ def test_bound_function_must_leave_actual_argument_unchanged():
             """),
     )
     assert_refused(source, CALLING)
+
+
+@pytest.mark.parametrize("statement", ["k = k + 1", "call bump(k)"])
+@pytest.mark.parametrize("block", [False, True])
+def test_loop_changes_implicit_or_block_bound(statement, block):
+    source = write_counted_loop(
+        "k",
+        statement,
+        first=dedent("""\
+            block
+            integer :: k
+            k = 1
+            """)
+        if block
+        else "k = 1\n",
+        after="end block\n" if block else "",
+        routine=dedent("""\
+            subroutine bump(x)
+              integer :: x
+              x = x + 1
+            end subroutine
+            """),
+    )
+    if not block:
+        source = source.replace("implicit none", "")
+
+    assert_refused(source, CHANGING)
