@@ -1094,7 +1094,7 @@ def _settle_gathers(
     branch whose lines it stands in.
     Returns the package without what it found of the branch that does not run.
     Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
-    it is not, which the rejection of its original nest then gives.
+    it is not; a rejected original nest then gives that reason.
     """
     switches: list[_GatherSwitch] = []
     for record in gathered:
@@ -1170,16 +1170,17 @@ def _settle_gathers(
     for switch in switches:
         routine = switch.record["procedure"]
         idle = switch.find_idle_span()
-        # The original nest stays with the host because its gathered copies
-        # do not compile, which its own rejection did not know.
-        rejected = [
-            {**item, "reason": switch.record["reason"]}
-            if not switch.record["compiled"]
-            and _stands_in(item, routine, switch.branches.original)
-            else item
-            for item in package["rejected"]
-        ]
-        package = {**package, "rejected": rejected}
+
+        # A rejected original nest stays with the host because its gathered
+        # copies do not compile, not for the list it chooses.
+        if not switch.record["compiled"]:
+            package = {
+                **package,
+                "rejected": _give_original_reason(
+                    package, routine, switch.branches.original, switch.record
+                ),
+            }
+
         package = {
             **package,
             **{
@@ -1200,6 +1201,38 @@ def _settle_gathers(
             },
         }
     return package
+
+
+def _give_original_reason(
+    package: Mapping[str, Any],
+    routine: str,
+    original: tuple[int, int],
+    record: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """
+    Return the rejections of ``package`` where the original nest of a gather,
+    the branch at the lines ``original`` of ``routine``, gives the reason of
+    the gather's ``record``.
+
+    The branch ends with the nest (see ``write_switch_construct``), and the
+    loops inside it end before it.
+    A nest that was tried piece by piece is not rejected, and its pieces keep
+    their own reasons.
+    """
+    nest = min(
+        (
+            item
+            for item in package["rejected"]
+            if _stands_in(item, routine, original)
+            and item["last_line"] == original[1]
+        ),
+        key=lambda item: item["first_line"],
+        default=None,
+    )
+    return [
+        {**item, "reason": record["reason"]} if item is nest else item
+        for item in package["rejected"]
+    ]
 
 
 def _is_same_field(gathered: str, written: str) -> bool:
