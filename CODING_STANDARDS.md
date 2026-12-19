@@ -101,6 +101,18 @@ def write_declaration_source(type_spec: str) -> Source:
     """
 ```
 
+## Base compiler decisions on Fortran rules
+
+Name the fact that justifies the decision. Check whether the compiler already establishes it. Keep the rule in
+one place and let each use decide what to do when the fact is unknown.
+
+When reviewing a special case, ask which change to the example should change the decision. Test an equivalent
+form and a nearby case where the rule no longer applies.
+
+For example, a rewrite that requires a loop to count by one can use the same proof for `do i = 1, n` and
+`do i = 1, n, 1`. The proof fails for `do i = 1, n, 2`. If the step is unknown, the rewrite needs a check
+or must leave the loop alone.
+
 ## The plain expression over the special case
 
 Write the plain expression when the special case it ignores is harmless.
