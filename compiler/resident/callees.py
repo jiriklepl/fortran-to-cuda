@@ -1222,31 +1222,30 @@ def list_hidden_calls(
     if not redefinitions.may_run():
         return []
 
-    operations = [
+    # Only an operation that the standard gives no meaning for the types of
+    # its operands may be a defined one: one with an operand of a derived
+    # type, or with operands such as two LOGICAL ones for ``+``
+    # (Fortran 2018, 15.4.3.4.2); so for assignment (15.4.3.4.3).
+    defined = [
         node
         for part in parts
         for node in walk(part)
         if kind_of(node) in _INTRINSIC_OPERATIONS
+        and _read_operation_type(node, statement, scopes) is None
     ]
     specs = {
         spec
-        for operation in operations
+        for operation in defined
         for spec in read_generic_specs(f"operator({get_operator(operation)})")
     }
-    # Only an operation that the standard gives no meaning for the types of
-    # its operands may be a defined one: one with an operand of a derived
-    # type, or with operands such as two LOGICAL ones for ``+``.
     operands = [
-        operand
-        for operation in operations
-        if _read_operation_type(operation, statement, scopes) is None
-        for operand in list_operands(operation)
+        operand for operation in defined for operand in list_operands(operation)
     ]
     if kind_of(statement) == "Assignment_Stmt":
-        specs.add("assignment(=)")
         target = get_assignment_target(statement)
         value = get_assignment_value(statement)
         if not _is_intrinsic_assignment(target, value, statement, scopes):
+            specs.add("assignment(=)")
             operands += [target, value]
 
     found = join_callees(

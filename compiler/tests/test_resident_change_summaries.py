@@ -2582,3 +2582,69 @@ def test_routine_end_runs_final_binding_where_it_may_finalize_object(
         Reason("m::s", ReasonKind.UNRESOLVED_CALL, "may run a FINAL binding")
         in summary.reasons
     ) == finalized
+
+
+# Generic bindings of `operator(+)`, which takes two objects of `base`, and
+# of assignment of an integer to one.
+BASE_WITH_OPERATIONS = dedent("""\
+    module types
+      implicit none
+      integer :: count = 0
+      type :: base
+      contains
+        procedure :: add
+        procedure :: assign
+        generic :: operator(+) => add
+        generic :: assignment(=) => assign
+      end type
+    contains
+      integer function add(x, y)
+        class(base), intent(in) :: x, y
+        count = count + 1
+        add = 0
+      end function
+      subroutine assign(x, y)
+        class(base), intent(inout) :: x
+        integer, intent(in) :: y
+        count = count + y
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("statement", "changed"),
+    [
+        pytest.param(
+            "k = k + 1", {Variable("user", "k")}, id="integer operands"
+        ),
+        pytest.param(
+            "k = a + b",
+            {Variable("user", "k"), Variable("types", "count")},
+            id="operands of base",
+        ),
+    ],
+)
+def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
+    statement, changed
+):
+    # A defined `operator(+)` cannot take two integer scalars, which the
+    # intrinsic `+` takes, nor a defined assignment an integer to an integer
+    # (Fortran 2018, 15.4.3.4.2 and 15.4.3.4.3).
+    source = dedent("""\
+        module user
+          use types, only: base
+          implicit none
+          integer :: k = 0
+        contains
+          subroutine s(a, b)
+            class(base), intent(in) :: a, b
+            {statement}
+          end subroutine
+        end module
+        """).format(statement=statement)
+
+    summary = summarize_changes([BASE_WITH_OPERATIONS, source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == changed
