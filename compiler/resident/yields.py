@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
+
+from compiler.resident.editing import Prefix
 
 
 class Yield(TypedDict):
@@ -41,8 +43,13 @@ class Yield(TypedDict):
     sequential: dict[str, int]
 
     # Host statements that take arrays from the device where they run, by
-    # routine.
+    # routine, excluding generated gather routines.
     accesses: dict[str, int]
+
+    # Host statements of generated gather routines that take arrays from the
+    # device, by owning routine.
+    # Absent in records written by older compilers (see ``normalize_yield``).
+    gather_accesses: NotRequired[dict[str, int]]
 
     # Host code that ends the stay on the device where it runs, as
     # ``procedure: statement``.
@@ -56,6 +63,28 @@ class Yield(TypedDict):
 # to show.
 _NEST = "(a loop nest)"
 
+# Matches a generated gather routine name after dropping its module prefix:
+# ``<owner>::fort_gath1`` or ``<owner>::fort_gath1_count``.
+_GATHER_ROUTINE = re.compile(
+    rf"^(.+)::{re.escape(Prefix.GATHER)}\d+(?:_count)?\Z"
+)
+
+
+class _NormalizedAccesses(NamedTuple):
+    """Regular and gather host access counts separated by owning routine."""
+
+    accesses: dict[str, int]
+    gather_accesses: dict[str, int]
+
+
+class Comparison(NamedTuple):
+    """What one preparation yields worse or better than another, and notes."""
+
+    worse: list[str]
+    better: list[str]
+    gather_costs: list[str]
+    added_sequential: list[str]
+
 
 def _drop_module(procedure: str) -> str:
     """
@@ -65,6 +94,52 @@ def _drop_module(procedure: str) -> str:
     another.
     """
     return procedure.split("::", 1)[-1]
+
+
+def _read_gather_owner(procedure: str) -> str | None:
+    """
+    Return the owning routine of a generated gather routine, or None.
+
+    Given ``scalar_ib::fort_gath1_count``, returns ``scalar_ib``.
+    """
+    match = _GATHER_ROUTINE.match(procedure)
+    return match.group(1) if match is not None else None
+
+
+def _normalize_accesses(yielded: Yield) -> _NormalizedAccesses:
+    """Move any gather routine entries from ``accesses`` to gather counts."""
+    accesses: Counter[str] = Counter()
+    gather_accesses: Counter[str] = Counter(yielded.get("gather_accesses", {}))
+    for procedure, count in yielded["accesses"].items():
+        owner = _read_gather_owner(procedure)
+        if owner is not None:
+            gather_accesses[owner] += count
+        else:
+            accesses[procedure] += count
+
+    return _NormalizedAccesses(
+        dict(sorted(accesses.items())),
+        dict(sorted(gather_accesses.items())),
+    )
+
+
+def normalize_yield(yielded: Yield) -> Yield:
+    """
+    Return a copy of ``yielded`` with gather accesses moved under their owner.
+
+    Older records lack ``gather_accesses`` and keep ``<owner>::fort_gathN`` and
+    ``<owner>::fort_gathN_count`` in ``accesses``.
+    """
+    normalized = _normalize_accesses(yielded)
+    return {
+        "compiled": yielded["compiled"],
+        "host": yielded["host"],
+        "sequential": yielded["sequential"],
+        "accesses": normalized.accesses,
+        "gather_accesses": normalized.gather_accesses,
+        "leaves": yielded["leaves"],
+        "publishes": yielded["publishes"],
+    }
 
 
 def compute_yield(
@@ -102,13 +177,17 @@ def compute_yield(
                 )
 
     accesses: Counter[str] = Counter()
+    gather_accesses: Counter[str] = Counter()
     for finding in audit:
+        procedure = _drop_module(finding["procedure"])
         if finding["access"] in found:
             found[finding["access"]].append(
-                f"{_drop_module(finding['procedure'])}: {' '.join(finding['text'].split())}"
+                f"{procedure}: {' '.join(finding['text'].split())}"
             )
+        elif (owner := _read_gather_owner(procedure)) is not None:
+            gather_accesses[owner] += 1
         else:
-            accesses[_drop_module(finding["procedure"])] += 1
+            accesses[procedure] += 1
 
     return {
         "compiled": dict(sorted(compiled.items())),
@@ -119,6 +198,7 @@ def compute_yield(
             if loops
         },
         "accesses": dict(sorted(accesses.items())),
+        "gather_accesses": dict(sorted(gather_accesses.items())),
         "leaves": sorted(found["leave"]),
         "publishes": sorted(found["publish"]),
     }
@@ -149,18 +229,41 @@ def collect_statements(
     audit: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[str]]:
     """
-    Collect the host statements that take arrays from the device, by routine, as
-    the sources write them.
+    Collect the non-gather host statements that take arrays from the device, by
+    routine, as the sources write them.
 
     A statement of several lines is written on one, with a single blank between
     its words.
     """
     statements: dict[str, list[str]] = {}
     for finding in audit:
-        if finding["access"] not in {"leave", "publish"}:
-            statements.setdefault(
-                _drop_module(finding["procedure"]), []
-            ).append(" ".join(finding["text"].split()))
+        procedure = _drop_module(finding["procedure"])
+        if (
+            finding["access"] not in {"leave", "publish"}
+            and _read_gather_owner(procedure) is None
+        ):
+            statements.setdefault(procedure, []).append(
+                " ".join(finding["text"].split())
+            )
+
+    return statements
+
+
+def collect_gather_statements(
+    audit: Iterable[Mapping[str, Any]],
+) -> dict[str, list[str]]:
+    """
+    Collect host statements of generated gather routines that take arrays from
+    the device, keyed by owning routine.
+    """
+    statements: dict[str, list[str]] = {}
+    for finding in audit:
+        procedure = _drop_module(finding["procedure"])
+        owner = _read_gather_owner(procedure)
+        if finding["access"] not in {"leave", "publish"} and owner is not None:
+            statements.setdefault(owner, []).append(
+                " ".join(finding["text"].split())
+            )
 
     return statements
 
@@ -170,22 +273,42 @@ def compare(
     found: Yield,
     reasons: Mapping[str, list[str]],
     statements: Mapping[str, list[str]] = MappingProxyType({}),
-) -> tuple[list[str], list[str]]:
+    *,
+    gather_statements: Mapping[str, list[str]] = MappingProxyType({}),
+    before_entries: Mapping[EntryKey, Sequence[int]] | None = None,
+    found_entries: Mapping[EntryKey, Sequence[int]] | None = None,
+) -> Comparison:
     """
     Compare a yield with the one ``before`` it.
 
-    Returns what it has worse and what it has better, each as sentences.
-    Worse is a routine with more nests on the host, more sequential loops
-    or more host statements that take arrays
-    from the device, end the stay on it or bring every value back, each counted
-    by routine. How many nests entries cover is not compared: a nest that moves
+    Returns what it has worse, what it has better, informational gather-cost
+    notes and sequential-loop notes for added **Entries**.
+    Worse is a routine with more nests on the host, more sequential loops,
+    more non-gather host statements that take arrays from the device, more
+    gather host statements without an added **Entry** in the owning routine,
+    or more host statements that end the stay on the device or bring every
+    value back. How many nests entries cover is not compared: a nest that moves
     to another routine is lost only if it ends up on the host or behind a host
     statement, which shows there. ``reasons`` gives, by routine, why nests of
-    ``found`` stay on the host, and ``statements`` its host statements that take
-    arrays, of which a routine that has more than before shows its own.
+    ``found`` stay on the host, ``statements`` its non-gather host statements
+    that take arrays, and ``gather_statements`` its gather host statements by
+    owning routine.
     """
     worse: list[str] = []
     better: list[str] = []
+    gather_costs: list[str] = []
+    added_sequential: list[str] = []
+
+    before_accesses = _normalize_accesses(before)
+    found_accesses = _normalize_accesses(found)
+
+    added_routines: set[str] | None = None
+    if before_entries is not None and found_entries is not None:
+        added_routines = {
+            _drop_module(key.routine)
+            for key, loops in found_entries.items()
+            if len(loops) > len(before_entries.get(key, ()))
+        }
 
     def compare_counts(
         now: Mapping[str, int],
@@ -217,7 +340,9 @@ def compare(
         listed = "; ".join(reasons.get(procedure, ())[:3])
         return f" ({listed})" if listed else ""
 
-    def write_statements(procedure: str) -> str:
+    def format_statements(
+        source: Mapping[str, list[str]], procedure: str
+    ) -> str:
         """
         Write the first twelve statements of a routine, each on a line of its
         own.
@@ -226,8 +351,11 @@ def compare(
         # reader to tell.
         return "".join(
             f"\n      {statement}"
-            for statement in statements.get(procedure, ())[:12]
+            for statement in source.get(procedure, ())[:12]
         )
+
+    def write_statements(procedure: str) -> str:
+        return format_statements(statements, procedure)
 
     compare_counts(
         found["host"],
@@ -245,11 +373,33 @@ def compare(
         lambda _procedure: "",
     )
     compare_counts(
-        found["accesses"],
-        before["accesses"],
+        found_accesses.accesses,
+        before_accesses.accesses,
         "{now} host statements take arrays from the device, {earlier} before",
         write_statements,
     )
+
+    for procedure in sorted(
+        {*found_accesses.gather_accesses, *before_accesses.gather_accesses}
+    ):
+        count = found_accesses.gather_accesses.get(procedure, 0)
+        before_count = before_accesses.gather_accesses.get(procedure, 0)
+        if count == before_count:
+            continue
+
+        sentence = (
+            f"{procedure}: gather runs {count} host statements taking arrays "
+            f"from the device, {before_count} before"
+        )
+        if count < before_count:
+            better.append(sentence)
+        elif added_routines is not None and procedure in added_routines:
+            gather_costs.append(sentence)
+        else:
+            worse.append(
+                sentence + format_statements(gather_statements, procedure)
+            )
+
     for key, effect in (
         ("leaves", "end the stay on the device"),
         ("publishes", "bring every value back"),
@@ -274,7 +424,7 @@ def compare(
             ),
         )
 
-    return worse, better
+    return Comparison(worse, better, gather_costs, added_sequential)
 
 
 class EntryKey(NamedTuple):

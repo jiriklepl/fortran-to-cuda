@@ -8,14 +8,17 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.resident.yields import (
+    Comparison,
     EntryKey,
     Yield,
+    collect_gather_statements,
     collect_reasons,
     collect_statements,
     compare,
     compare_entries,
     compute_yield,
     count_entry_keys,
+    normalize_yield,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
@@ -84,6 +87,7 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         "host": {"step": 2},
         "sequential": {"walls": 2},
         "accesses": {"step": 1},
+        "gather_accesses": {},
         "leaves": ["step: (a loop nest)", "step: CALL finish(a)"],
         "publishes": ["walls: CALL peek"],
     }
@@ -126,7 +130,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "leaves": ["m::walls: IF (masked) CALL correct(a)"],
         "publishes": ["m::step: CALL peek"],
     }
-    worse, better = compare(
+    comparison = compare(
         before,
         found,
         {"m::step": ["unsupported inline numerical statement: Exit_Stmt"]},
@@ -136,7 +140,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
     # The nests of a procedure that entries no longer cover are no loss by
     # themselves: they may have moved to another procedure.
     # Where they ended up on the host, or behind a host statement, that shows.
-    assert worse == [
+    assert comparison.worse == [
         "m::step: 2 loop nests stay on the host, 1 before (unsupported inline numerical statement: Exit_Stmt)",
         "m::step: entries run 2 loops one iteration after another, 0 before",
         "m::step: 4 host statements take arrays from the device, 1 before"
@@ -144,18 +148,168 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "m::walls: 1 host statements end the stay on the device, 0 before\n      IF (masked) CALL correct(a)",
         "m::step: 1 host statements bring every value back, 0 before\n      CALL peek",
     ]
-    assert better == [
+    assert comparison.better == [
         "m::walls: 0 loop nests stay on the host, 1 before",
         "m::walls: entries run 1 loops one iteration after another, 2 before",
         "m::walls: 1 host statements take arrays from the device, 2 before",
         "m::step: 0 host statements end the stay on the device, 1 before",
     ]
-    assert compare(before, before, {}) == ([], [])
+    assert compare(before, before, {}) == Comparison([], [], [], [])
 
     # A statement that ends the stay as it did, with another text, is the
     # statement it was.
     reworded: Yield = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
-    assert compare(before, reworded, {}) == ([], [])
+    assert compare(before, reworded, {}) == Comparison([], [], [], [])
+
+
+def test_gather_accesses_filed_under_owner_and_helper_versions_stay_regular():
+    audit = [
+        {
+            "procedure": "immersed::scalar_ib::fort_gath1",
+            "text": "fort_gath1_1_coef(n)  =  points(e)%ip(k)%coef",
+            "access": "arrays",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath1_count",
+            "text": "t = t + size(points(e)%ip)",
+            "access": "read",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath2",
+            "text": "CALL  bad_gather(a)",
+            "access": "leave",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath2_count",
+            "text": "CALL  flush_gather",
+            "access": "publish",
+        },
+        {
+            "procedure": "walls::interp_fort_gath1",
+            "text": "s = s + c",
+            "access": "arrays",
+        },
+        {
+            "procedure": "walls::fort_gath1_helper1",
+            "text": "s = s + d",
+            "access": "arrays",
+        },
+    ]
+
+    found = compute_yield([], {"rejected": []}, audit)
+
+    assert found["accesses"] == {
+        "fort_gath1_helper1": 1,
+        "interp_fort_gath1": 1,
+    }
+    assert found["gather_accesses"] == {"scalar_ib": 2}
+    assert found["leaves"] == ["scalar_ib::fort_gath2: CALL bad_gather(a)"]
+    assert found["publishes"] == [
+        "scalar_ib::fort_gath2_count: CALL flush_gather"
+    ]
+    assert collect_statements(audit) == {
+        "interp_fort_gath1": ["s = s + c"],
+        "fort_gath1_helper1": ["s = s + d"],
+    }
+    assert collect_gather_statements(audit) == {
+        "scalar_ib": [
+            "fort_gath1_1_coef(n) = points(e)%ip(k)%coef",
+            "t = t + size(points(e)%ip)",
+        ]
+    }
+
+
+def test_gather_accesses_compare_without_entries_and_normalize_older_yield():
+    older: Yield = {
+        "compiled": {"m::ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {
+            "ib::fort_gath1": 1,
+            "ib::fort_gath1_count": 1,
+            "ib": 2,
+        },
+        "leaves": [],
+        "publishes": [],
+    }
+    assert normalize_yield(older) == {
+        "compiled": {"m::ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {"ib": 2},
+        "gather_accesses": {"ib": 2},
+        "leaves": [],
+        "publishes": [],
+    }
+
+    grown: Yield = {
+        "compiled": {"m::ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {"ib": 2},
+        "gather_accesses": {"ib": 3},
+        "leaves": [],
+        "publishes": [],
+    }
+    comparison = compare(
+        older,
+        grown,
+        {},
+        gather_statements={"ib": ["a(n) = p(e)%c", "t = size(p(e)%ip)"]},
+    )
+    assert comparison.worse == [
+        "ib: gather runs 3 host statements taking arrays from the device, "
+        "2 before\n      a(n) = p(e)%c\n      t = size(p(e)%ip)"
+    ]
+    assert comparison.better == []
+    assert comparison.gather_costs == []
+
+    shrunk: Yield = {**grown, "gather_accesses": {"ib": 1}}
+    assert compare(older, shrunk, {}).better == [
+        "ib: gather runs 1 host statements taking arrays from the device, "
+        "2 before"
+    ]
+    assert compare(older, shrunk, {}).worse == []
+
+
+def test_leave_or_publish_in_gather_routine_is_worse_even_with_added_entry():
+    before: Yield = {
+        "compiled": {},
+        "host": {},
+        "sequential": {},
+        "accesses": {},
+        "gather_accesses": {},
+        "leaves": [],
+        "publishes": [],
+    }
+    found: Yield = {
+        "compiled": {"ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {},
+        "gather_accesses": {"ib": 2},
+        "leaves": ["ib::fort_gath1: CALL bad(a)"],
+        "publishes": ["ib::fort_gath1_count: CALL flush"],
+    }
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        before_entries={},
+        found_entries={EntryKey("m::ib", ((10, 12),)): [0]},
+    )
+
+    assert comparison.worse == [
+        "ib::fort_gath1: 1 host statements end the stay on the device, "
+        "0 before\n      CALL bad(a)",
+        "ib::fort_gath1_count: 1 host statements bring every value back, "
+        "0 before\n      CALL flush",
+    ]
+    assert comparison.gather_costs == [
+        "ib: gather runs 2 host statements taking arrays from the device, "
+        "0 before"
+    ]
 
 
 def make_entry(procedure, *spans, directory="/out"):
