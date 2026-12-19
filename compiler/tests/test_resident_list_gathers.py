@@ -1173,6 +1173,19 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
 
+    # The original nest stays with the host for the writer, not for the list
+    # its statements choose.
+    assert [
+        (item["procedure"], item["reason"])
+        for item in prepared["selection"]["rejected"]
+    ] == [
+        (
+            "walls::interpolate",
+            "an entry writes a gathered field on the device: "
+            "stencil_point%coef",
+        )
+    ]
+
 
 @pytest.mark.parametrize("renamed", [False, True])
 def test_device_writer_matches_declared_list_type(tmp_path, renamed):
