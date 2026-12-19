@@ -150,6 +150,7 @@ from compiler.resident.names import (
     list_path_parts,
     list_subscripts,
 )
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
@@ -188,9 +189,9 @@ _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 # A line that ends with the ``%`` before a component parts the two as well.
 _SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
 
-# The start of a line of a directive of OpenMP or OpenACC, or of what a
+# The start of a line of a directive of OpenACC, or of what a
 # serialized OpenMP directive leaves: ``!$fort`` of ``!$fort private(t)``.
-_DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
+_DIRECTIVE = re.compile(r"(?i)\s*!\$(?:acc|fort)\b")
 
 # The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``, and
 # of a line that continues one, as ``!$& + 1`` does.
@@ -201,7 +202,7 @@ OPENMP_ONLY_LINE = re.compile(r"\s*!\$(?:\s|&|$)")
 _SENTINEL = re.compile(r"\s*!\$")
 
 # The clause that makes the variables of a construct private by default.
-_PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
+_PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first\s*)?private\b")
 
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
@@ -615,6 +616,14 @@ def _list_directives(node: Base) -> list[str]:
     directives: list[str] = []
     continued = False
     for comment in walk(node, Comment):
+        directive = read_directive(comment)
+        if directive is None:
+            raise ValueError(f"invalid OpenMP continuation: {comment}")
+        if directive:
+            directives.append(directive)
+            continued = False
+            continue
+
         sentinel = _DIRECTIVE.match(str(comment))
         if sentinel is None:
             continue

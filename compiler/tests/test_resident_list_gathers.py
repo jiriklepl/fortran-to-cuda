@@ -1562,6 +1562,22 @@ SPLIT_DRIVER = dedent("""\
     """)
 
 
+def _prepare_sources(tmp_path, texts, routines):
+    """
+    Write the sources ``texts``, by the name of each file without its suffix,
+    and prepare them with the selected ``routines``.
+    """
+    paths = []
+    for name, text in texts.items():
+        paths.append(tmp_path / f"{name}.f90")
+        paths[-1].write_text(text)
+    return prepare(
+        ResidentProject(tuple(paths), Selection(routines, minimum_nests=0)),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+
+
 def _run_split(directory, texts):
     """
     Build the sources ``texts`` with INTERPOLATING, which also uses the module
@@ -1859,16 +1875,7 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
         ),
         "driver": ELEMENT_DRIVER,
     }
-    for name, text in texts.items():
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            (tmp_path / "walls.f90", tmp_path / "driver.f90"),
-            Selection(("driver::interpolate",), minimum_nests=0),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1
     assert [
@@ -1909,16 +1916,7 @@ def test_nest_calling_nested_element_helper_of_another_source_becomes_entry(
             "interpolate_one => interp_point", "interpolate_one => scaled_point"
         ),
     }
-    for name, text in texts.items():
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            (tmp_path / "walls.f90", tmp_path / "driver.f90"),
-            Selection(("driver::interpolate",), minimum_nests=0),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1
     assert [
@@ -1948,3 +1946,202 @@ def test_nest_after_statement_and_directive_is_gathered(tmp_path):
         (record["lists"], record["compiled"])
         for record in prepared["gathered_lists"]
     ] == [(["points%ip"], True)]
+
+
+# ELMM's kind module, as its immersed-boundary routines use it.
+IB_KINDS = dedent("""\
+    module kinds
+    integer, parameter :: knd = 8
+    end module
+    """)
+
+# ELMM's immersed boundaries (src/immersedboundary.f90 at ddb426f): each point
+# interpolates from a list of its own, of a type that a module of the same
+# source declares, and ImmersedBoundary keeps its names PRIVATE unless it says
+# otherwise.
+IB_MODULES = dedent("""\
+    module ibpoint_types
+    use kinds
+    implicit none
+    type tinterpolationpoint
+      integer :: xi, yj, zk
+      real(knd) :: coef
+    end type
+    type tibpoint
+      integer :: xi, yj, zk
+      integer :: interp
+      type(tinterpolationpoint), allocatable :: intpoints(:)
+    end type
+    end module
+
+    module immersedboundary
+    use kinds
+    use ibpoint_types
+    implicit none
+    private
+    public :: tibpoint, tibpoint_interpolate, tibpoint_viscosity, &
+              uibpoints, vibpoints, wibpoints
+    type(tibpoint), allocatable :: uibpoints(:), vibpoints(:), wibpoints(:)
+    contains
+    pure recursive function TIBPoint_Interpolate(IBP,U,lb) result(Uint)
+      real(knd) :: Uint
+      type(TIBPoint),intent(in) :: IBP
+      integer,intent(in) :: lb
+      real(knd),dimension(lb:,lb:,lb:),intent(in) :: U
+      integer :: i
+      Uint = 0
+      do i=1,IBP%interp
+        Uint = Uint + IBP%IntPoints(i)%coef * U(IBP%IntPoints(i)%xi,&
+                                                IBP%IntPoints(i)%yj,&
+                                                IBP%IntPoints(i)%zk)
+      end do
+    end function TIBPoint_Interpolate
+    pure recursive function TIBPoint_Viscosity(IBP,Viscosity) result(src)
+      real(knd) :: src
+      type(TIBPoint),intent(in) :: IBP
+      real(knd),intent(in) :: Viscosity(-1:,-1:,-1:)
+      src = TIBPoint_Interpolate(IBP,Viscosity,-1)
+    end function TIBPoint_Viscosity
+    end module
+    """)
+
+# ELMM's IBMomentum (src/tsteps.f90 at ddb426f), whose nests stand after
+# statements and directive lines.
+IB_TIMESTEPS = dedent("""\
+    module timesteps
+    use kinds
+    implicit none
+    real(knd), allocatable :: uwm(:), vwm(:), wwm(:)
+    contains
+    subroutine IBMomentum(U, V, W)
+      use ImmersedBoundary, only: Up => UIBPoints, &
+                                  Vp => VIBPoints, &
+                                  Wp => WIBPoints, &
+                                  Interpolate => TIBPoint_Interpolate
+      real(knd), dimension(-2:,-2:,-2:), contiguous, intent(inout) :: U, V, W
+      integer :: i
+      if (size(Up) + size(Vp) + size(Wp)>0) then
+        if (.not. allocated(Uwm)) allocate(Uwm(size(Up)))
+        if (.not. allocated(Vwm)) allocate(Vwm(size(Vp)))
+        if (.not. allocated(Wwm)) allocate(Wwm(size(Wp)))
+        !$omp parallel
+        !$omp do
+        do i = 1, ubound(Up, 1)
+            Uwm(i) = Interpolate(Up(i), U, -2)
+        end do
+        !$omp end do
+        !$omp do
+        do i = 1, ubound(Up, 1)
+            U(Up(i)%xi, Up(i)%yj, Up(i)%zk) = Uwm(i)
+        end do
+        !$omp end do nowait
+        !$omp do
+        do i = 1, ubound(Vp, 1)
+            Vwm(i) = Interpolate(Vp(i), V, -2)
+        end do
+        !$omp end do
+        !$omp do
+        do i = 1, ubound(Vp, 1)
+            V(Vp(i)%xi, Vp(i)%yj, Vp(i)%zk) = Vwm(i)
+        end do
+        !$omp end do nowait
+        !$omp do
+        do i = 1, ubound(Wp, 1)
+            Wwm(i) = Interpolate(Wp(i), W, -2)
+        end do
+        !$omp end do
+        !$omp do
+        do i = 1, ubound(Wp, 1)
+            W(Wp(i)%xi, Wp(i)%yj, Wp(i)%zk) = Wwm(i)
+        end do
+        !$omp end do
+        !$omp end parallel
+      end if
+    end subroutine IBMomentum
+    end module
+    """)
+
+# A routine that reaches the lists through TIBPoint_Viscosity, as ELMM's
+# SubgridStresses (src/dynamics.f90 at ddb426f) does.
+# SubgridStresses writes the viscosity it reads at other points, so its nest
+# stays with the host; this one writes another array.
+IB_DYNAMICS = dedent("""\
+    module dynamics
+    use kinds
+    implicit none
+    real(knd), allocatable :: visc(:,:,:), sv(:)
+    contains
+    subroutine viscous()
+      use ImmersedBoundary, only: Up => UIBPoints, TIBPoint_Viscosity
+      integer :: i
+      !$omp parallel do
+      do i = 1, size(Up)
+        sv(i) = TIBPoint_Viscosity(Up(i), visc)
+      end do
+      !$omp end parallel do
+    end subroutine
+    end module
+    """)
+
+
+def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
+    prepared = _prepare_sources(
+        tmp_path,
+        {
+            "kinds": IB_KINDS,
+            "immersedboundary": IB_MODULES,
+            "tsteps": IB_TIMESTEPS,
+            "dynamics": IB_DYNAMICS,
+        },
+        ("timesteps::ibmomentum", "dynamics::viscous"),
+    )
+    assert prepared["selection"]["rejected"] == []
+
+    # The six nests of IBMomentum and the one of viscous.
+    assert prepared["selection"]["entries"] == 7
+    assert [
+        (
+            record["procedure"],
+            record["lists"],
+            record["compiled"],
+            record["versions"],
+        )
+        for record in prepared["gathered_lists"]
+    ] == [
+        (
+            "timesteps::ibmomentum",
+            ["up%intpoints"],
+            True,
+            ["immersedboundary::tibpoint_interpolate_fort_1_fort_gath1"],
+        ),
+        (
+            "timesteps::ibmomentum",
+            ["vp%intpoints"],
+            True,
+            ["immersedboundary::tibpoint_interpolate_fort_2_fort_gath2"],
+        ),
+        (
+            "timesteps::ibmomentum",
+            ["wp%intpoints"],
+            True,
+            ["immersedboundary::tibpoint_interpolate_fort_3_fort_gath3"],
+        ),
+        (
+            "dynamics::viscous",
+            ["up%intpoints"],
+            True,
+            ["immersedboundary::tibpoint_viscosity_fort_1_fort_gath1"],
+        ),
+    ]
+
+    # The PRIVATE module publishes each Version that another module calls, and
+    # the Version for viscous calls one of TIBPoint_Interpolate beside it.
+    published = (tmp_path / "prepared/sources/immersedboundary.f90").read_text()
+    for version in (
+        "tibpoint_interpolate_fort_1_fort_gath1",
+        "tibpoint_interpolate_fort_2_fort_gath2",
+        "tibpoint_interpolate_fort_3_fort_gath3",
+        "tibpoint_viscosity_fort_1_fort_gath1",
+    ):
+        assert f"public :: {version}\n" in published
+    assert "src = tibpoint_interpolate_fort_" in published

@@ -137,6 +137,7 @@ from compiler.scopes.segments import (
 
 from .array_statements import write_loop_nest
 from .associations import Scopes, list_changes
+from .forms import counts_by_one
 from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
 
 # The intrinsic functions that ask an array for its bounds or its size and read
@@ -550,9 +551,7 @@ class _Private:
         for loop in mine:
             for level in Loop(loop).list_chain():
                 limits = level.limits
-                if level.counter is None or (
-                    len(limits) == 3 and normalize(limits[2]) != "1"
-                ):
+                if not counts_by_one(level, Scopes(self.scope, self.names)):
                     return "a loop around it does not count by one"
 
                 if not _has_own_line(

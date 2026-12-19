@@ -18,15 +18,21 @@ from textwrap import dedent
 from fparser.two.Fortran2003 import Expr
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.kinds import KindScope
 from compiler.frontend.syntax import (
+    find_index_of,
+    find_part,
     get_argument_list,
     get_reference_name,
     kind_of,
     parse_alone,
     parse_fortran_once,
+    unwrap_parentheses,
 )
+from compiler.ir import CompilationError, FileLine, SourceLocation
+from compiler.resident.associations import Scopes
 from compiler.resident.names import Unchanged
-from compiler.resident.procedures import list_names_in, normalize
+from compiler.resident.procedures import Loop, list_names_in, normalize
 
 # How deep the least and the greatest of forms are opened to compare two forms.
 _CHOICES_OPENED = 6
@@ -244,6 +250,78 @@ def read_form(node: Base, strict: bool = False) -> Form:
     # Any other expression is a part by its text.
     part = normalize(node)
     return Form({part: 1}, 0, {part: frozenset(list_names_in(node))})
+
+
+def counts_by_one(loop: Loop, scopes: Scopes) -> bool:
+    """Tell whether a counted loop has an omitted or constant step of one."""
+    if loop.counter is None:
+        return False
+
+    step = loop.step
+    if step is None:
+        return True
+
+    # Resolve each initializer where it was declared.
+    # Cancelling terms in a form could hide a run-time name or a call.
+    location = SourceLocation(FileLine(scopes.routine.qualified), ())
+    resolver = scopes.names.resolver
+
+    def evaluate(
+        expression: Base,
+        chain: Sequence[Base],
+        active: frozenset[tuple[int, str]],
+    ) -> int | None:
+        expression = unwrap_parentheses(expression)
+        if kind_of(expression) == "Int_Literal_Constant":
+            return read_form(expression, strict=True).constant
+
+        # Even KIND can be the name of an array or a user function.
+        if any(
+            kind_of(item) == "Intrinsic_Function_Reference"
+            for item in walk(expression)
+        ):
+            return None
+
+        kinds = KindScope()
+        for name in set(list_names_in(expression)):
+            origin = (
+                resolver.find_visible_declaration(chain, name)
+                if active
+                else scopes.find_declaration(name, loop.statement)
+            )
+            if origin is None:
+                return None
+
+            node = resolver.find_declaring_node(origin)
+            key = id(node), origin.name
+            if key in active:
+                return None
+
+            declaring = KindScope(find_part(node, "Specification_Part"))
+            value = declaring.values.get(origin.name)
+            if isinstance(value, Base):
+                outer = (
+                    (node,)
+                    if origin.module
+                    else chain[find_index_of(chain, node) :]
+                )
+                value = evaluate(value, outer, active | {key})
+            if not isinstance(value, int):
+                return None
+
+            kinds.values[name] = value
+
+        return kinds.evaluate_constant(expression, location)
+
+    try:
+        return (
+            evaluate(
+                step, scopes.routine.list_scopes_at(loop.statement), frozenset()
+            )
+            == 1
+        )
+    except CompilationError:
+        return False
 
 
 @lru_cache(maxsize=_KEPT_FORMS)

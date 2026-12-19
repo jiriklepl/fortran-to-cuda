@@ -18,7 +18,8 @@ Comments and docstrings wrap at 80 columns.
 
 The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/`, including tests.
 It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
-It also flags some positional reads of known fparser fields and multiline Fortran built without `dedent`.
+It also flags some positional reads of known fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on
+fparser nodes outside `compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
 `python scripts/check_standards.py --all` checks every module in the working folder.
@@ -31,6 +32,9 @@ Give a value a name where the reader would have to know what its position means:
 - Use a `NamedTuple` or a frozen `@dataclass` where a tuple, or a dict of tuples of functions, would hold values whose
   meaning depends on their position.
 - Read a part of an fparser node through a getter instead of indexing into its `items`.
+- Read an fparser node's parent through a syntax parent reader (`get_parent`, `find_parent_of_kind`, `find_parent_past`,
+  `find_parent_begun_by`, `walk_ancestors`) instead of `.parent` or `getattr(..., "parent", ...)` outside
+  `compiler/frontend/syntax.py`.
 
 Why: a name says what a value is, while a position has to be looked up every time the value is read.
 
@@ -60,6 +64,18 @@ suffix = statement.items[3]
 suffix = get_header_suffix(statement)
 ```
 
+```python
+# Not this: open-codes parent narrowing.
+parent = node.parent
+if parent is not None and kind_of(parent) == "If_Stmt":
+    ...
+
+# This:
+parent = find_parent_of_kind(node, "If_Stmt")
+if parent is not None:
+    ...
+```
+
 ## Docstrings: a brief description and an example
 
 A function's docstring opens with one short sentence that describes it. Then, where it helps, it shows a small
@@ -84,6 +100,18 @@ def write_declaration_source(type_spec: str) -> Source:
     end subroutine entry
     """
 ```
+
+## Base compiler decisions on Fortran rules
+
+Name the fact that justifies the decision. Check whether the compiler already establishes it. Keep the rule in
+one place and let each use decide what to do when the fact is unknown.
+
+When reviewing a special case, ask which change to the example should change the decision. Test an equivalent
+form and a nearby case where the rule no longer applies.
+
+For example, a rewrite that requires a loop to count by one can use the same proof for `do i = 1, n` and
+`do i = 1, n, 1`. The proof fails for `do i = 1, n, 2`. If the step is unknown, the rewrite needs a check
+or must leave the loop alone.
 
 ## The plain expression over the special case
 
@@ -190,6 +218,7 @@ For example, a Fortran type as written is a **Type spec**, so a variable that ho
 
 Names, comments and docstrings leave out words the meaning does not need, such as most articles ("a", "the") and
 phrases like "Check that". Keep a word where the meaning would change without it.
+A test's name leaves out every article: "a", "an" and "the".
 
 Why: the fact comes first and takes fewer words to read.
 
