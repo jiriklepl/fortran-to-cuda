@@ -25,7 +25,8 @@ Tests that run CUDA programs also need a device.
 `FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
 The pre-push hook tests the commit of each pushed ref, not the working folder.
-It runs fewer tests, or none, when a push changes only files that few tests or none check.
+It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
+Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
 `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets its number of test workers.
 The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
 

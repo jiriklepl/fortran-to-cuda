@@ -9,6 +9,8 @@
 # and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
 # A ref whose push changes only scripts runs only the scripts' tests.
+# A ref whose push changes only `compiler/tests/test_*.py` modules runs those
+# modules and their direct and transitive test-module importers.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -64,11 +66,14 @@ if [ -n "$remote" ]; then
     remote_main=$(git rev-parse --verify --quiet "refs/remotes/$remote/main^{commit}")
 fi
 
-commits=
+exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
+trap 'rm -rf "$exports"' EXIT
 
-# The pushed commits that run every test, not only the scripts' tests.
-# A commit that two refs push runs every test when one of them needs it.
-full_run_commits=
+# A signal, such as Ctrl-C, ends the hook through the EXIT trap,
+# which removes the exports.
+trap 'exit 1' HUP INT TERM
+
+commits=
 
 # Git writes one line per pushed ref to standard input.
 while read -r local_ref local_object _remote_ref remote_object; do
@@ -143,9 +148,40 @@ while read -r local_ref local_object _remote_ref remote_object; do
     *) commits="$commits $commit" ;;
     esac
 
-    # Without a base, or with a change outside the scripts, every test runs.
-    if [ -z "$base" ] || ! git diff --quiet "$base" "$commit" -- $full_run_paths; then
-        full_run_commits="$full_run_commits $commit"
+    # Without a base, every test runs.
+    # Otherwise narrow when only scripts or direct-child compiler test modules
+    # changed; a commit pushed by two refs combines their needs.
+    if [ -z "$base" ]; then
+        : >"$exports/$commit.full"
+    elif git diff --quiet "$base" "$commit" -- $full_run_paths; then
+        : >"$exports/$commit.scripts"
+    else
+        only_compiler_tests=1
+        changed_tests=
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            case $path in
+            compiler/tests/*/* | *[!A-Za-z0-9_./-]*)
+                only_compiler_tests=0
+                break
+                ;;
+            compiler/tests/test_*.py)
+                changed_tests="$changed_tests$path
+"
+                ;;
+            *)
+                only_compiler_tests=0
+                break
+                ;;
+            esac
+        done <<EOF
+$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$commit" -- $tested_paths)
+EOF
+        if [ "$only_compiler_tests" -eq 1 ] && [ -n "$changed_tests" ]; then
+            printf '%s' "$changed_tests" >>"$exports/$commit.tests"
+        else
+            : >"$exports/$commit.full"
+        fi
     fi
 done
 
@@ -186,13 +222,6 @@ stop_tests() {
     kill -"$1" "-$group" 2>/dev/null || kill -"$1" "$group" 2>/dev/null
 }
 
-exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
-trap 'rm -rf "$exports"' EXIT
-
-# A signal, such as Ctrl-C, ends the hook through the EXIT trap,
-# which removes the exports.
-trap 'exit 1' HUP INT TERM
-
 for commit in $commits; do
     folder="$exports/$commit"
 
@@ -205,10 +234,41 @@ for commit in $commits; do
     fi
 
     # The tests to run; empty runs every test.
-    tests=$script_tests
-    case " $full_run_commits " in
-    *" $commit "*) tests= ;;
-    esac
+    tests=
+    if [ ! -f "$exports/$commit.full" ]; then
+        full_suite=0
+        : >"$exports/$commit.targets"
+
+        if [ -f "$exports/$commit.scripts" ]; then
+            printf '%s\n' "$script_tests" >>"$exports/$commit.targets"
+        fi
+
+        if [ -f "$exports/$commit.tests" ]; then
+            # Paths were restricted to `[A-Za-z0-9_./-]` above, so splitting is safe.
+            # shellcheck disable=SC2046
+            selected=$("$python" "$scripts_dir/select_pre_push_tests.py" \
+                "$folder/compiler/tests" $(LC_ALL=C sort -u "$exports/$commit.tests"))
+            select_status=$?
+
+            if [ "$select_status" -eq 2 ]; then
+                full_suite=1
+            elif [ "$select_status" -ne 0 ]; then
+                say "pre-push: could not select tests for $commit, nothing was pushed."
+                exit 1
+            elif [ -n "$selected" ]; then
+                printf '%s\n' "$selected" >>"$exports/$commit.targets"
+            fi
+        fi
+
+        if [ "$full_suite" -eq 0 ]; then
+            tests=$(LC_ALL=C sort -u "$exports/$commit.targets" | tr '\n' ' ' | sed 's/ $//')
+            if [ -z "$tests" ]; then
+                say "pre-push: $commit deletes only unimported tests; skipping its tests."
+                rm -rf "$folder" "$folder.tar"
+                continue
+            fi
+        fi
+    fi
 
     say "pre-push: testing $commit${tests:+ with $tests only}."
 

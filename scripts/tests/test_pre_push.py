@@ -27,7 +27,7 @@ WORKERS_LINE = re.compile(
 )
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
-# Passes `check_rebase.py` invocations through to the real script.
+# Passes `check_rebase.py` and `select_pre_push_tests.py` invocations through.
 STAND_IN = """\
 #!{python}
 import json
@@ -35,7 +35,9 @@ import os
 import sys
 from pathlib import Path
 
-if len(sys.argv) > 1 and sys.argv[1].endswith("check_rebase.py"):
+if len(sys.argv) > 1 and sys.argv[1].endswith(
+    ("check_rebase.py", "select_pre_push_tests.py")
+):
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 
 record = {{
@@ -778,3 +780,368 @@ def test_checks_replaced_non_head_branch(repository):
     )
     assert "Missing merge edits:" in result.stderr
     assert f"--tip {branch.pushed[:8]} --each" in result.stderr
+
+
+def test_compiler_test_change_runs_module_and_importers(repository):
+    repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
+    repository.commit(
+        "compiler/tests/test_b.py", "from compiler.tests import test_a\n"
+    )
+    repository.commit("compiler/tests/test_c.py", "from . import test_b\n")
+    remote = repository.commit(
+        "compiler/tests/test_unrelated.py", "def test_other(): pass\n"
+    )
+    repository.commit("README.md", "docs update\n")
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def helper(): return 1\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    expected = [
+        "compiler/tests/test_a.py",
+        "compiler/tests/test_b.py",
+        "compiler/tests/test_c.py",
+    ]
+    assert run.arguments[-3:] == expected
+    line = f"pre-push: testing {pushed} with {' '.join(expected)} only."
+    assert line in result.stderr
+    assert line in (repository.folder / ".git/pre-push.log").read_text()
+
+
+def test_new_branch_changing_compiler_test_narrows(repository):
+    repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
+    start = repository.commit(
+        "compiler/tests/test_b.py", "from .test_a import helper\n"
+    )
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def helper(): return 2\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-2:] == [
+        "compiler/tests/test_a.py",
+        "compiler/tests/test_b.py",
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "compiler/tests/conftest.py",
+        "compiler/tests/ir_support.py",
+        "compiler/tests/fixtures/data.txt",
+        "compiler/tests/apps/test_app.py",
+        "compiler/tests/test_sub/test_x.py",
+    ],
+)
+def test_non_narrowable_test_paths_run_full_suite(repository, path):
+    remote = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): pass\n"
+    )
+    pushed = repository.commit(path, "changed\n")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
+
+
+@pytest.mark.parametrize("other", ["scripts/pre-push", "compiler/other.py"])
+def test_mixing_compiler_test_with_other_path_runs_full_suite(
+    repository, other
+):
+    remote = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): pass\n"
+    )
+    repository.commit("compiler/tests/test_a.py", "def test_a(): return 1\n")
+    pushed = repository.commit(other, "changed\n")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
+
+
+def test_uncommitted_import_edit_does_not_affect_selection(repository):
+    repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
+    remote = repository.commit(
+        "compiler/tests/test_b.py", "def test_b(): pass\n"
+    )
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def helper(): return 1\n"
+    )
+    (repository.folder / "compiler/tests/test_b.py").write_text(
+        "from compiler.tests import test_a\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "compiler/tests/test_a.py"
+    assert "compiler/tests/test_b.py" not in run.arguments
+
+
+def test_deleting_imported_test_module_runs_importer_only(repository):
+    repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
+    remote = repository.commit(
+        "compiler/tests/test_b.py", "from compiler.tests import test_a\n"
+    )
+    repository.run_git("rm", "-q", "compiler/tests/test_a.py")
+    repository.run_git("commit", "-q", "-m", "Delete test_a")
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "compiler/tests/test_b.py"
+    assert "compiler/tests/test_a.py" not in run.arguments
+
+
+def test_deleting_unimported_test_module_skips_pytest(repository):
+    remote = repository.commit(
+        "compiler/tests/test_unused.py", "def test_u(): pass\n"
+    )
+    repository.run_git("rm", "-q", "compiler/tests/test_unused.py")
+    repository.run_git("commit", "-q", "-m", "Delete test_unused")
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repository.read_runs() == []
+    assert "skipping its tests." in result.stderr
+    assert (
+        "skipping its tests."
+        in (repository.folder / ".git/pre-push.log").read_text()
+    )
+
+
+def test_renaming_test_module_runs_new_and_both_importers(repository):
+    repository.commit("compiler/tests/test_old.py", "def helper(): pass\n")
+    repository.commit(
+        "compiler/tests/test_old_user.py",
+        "from compiler.tests import test_old\n",
+    )
+    remote = repository.commit(
+        "compiler/tests/test_new_user.py",
+        "from compiler.tests import test_new\n",
+    )
+    repository.run_git(
+        "mv", "compiler/tests/test_old.py", "compiler/tests/test_new.py"
+    )
+    repository.run_git("commit", "-q", "-m", "Rename test_old to test_new")
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-3:] == [
+        "compiler/tests/test_new.py",
+        "compiler/tests/test_new_user.py",
+        "compiler/tests/test_old_user.py",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("file_name", "content"),
+    [
+        ("test_broken.py", "def broken(:\n"),
+        ("conftest.py", "from compiler.tests import test_a\n"),
+    ],
+)
+def test_exported_commit_fallback_runs_full_suite(
+    repository, file_name, content
+):
+    repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
+    remote = repository.commit(f"compiler/tests/{file_name}", content)
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def helper(): return 1\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
+
+
+def test_two_refs_same_commit_union_narrowed_compiler_tests(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    after_a = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): pass\n"
+    )
+    pushed = repository.commit(
+        "compiler/tests/test_b.py", "def test_b(): pass\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {start}",
+        f"refs/heads/main {pushed} refs/heads/main {after_a}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-2:] == [
+        "compiler/tests/test_a.py",
+        "compiler/tests/test_b.py",
+    ]
+
+
+def test_two_refs_same_commit_union_compiler_test_and_scripts(repository):
+    base = repository.commit("compiler/tests/test_a.py", "def test_a(): pass\n")
+    repository.run_git("switch", "-q", "-c", "scripts-branch", base)
+    scripts_base = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): return 1\n"
+    )
+    repository.run_git("switch", "-q", "main")
+    tests_base = repository.commit("scripts/pre-push", "changed\n")
+    repository.run_git(
+        "merge", "-q", "--no-ff", "-m", "Combine", "scripts-branch"
+    )
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {scripts_base}",
+        f"refs/heads/main {pushed} refs/heads/main {tests_base}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-2:] == [
+        "compiler/tests/test_a.py",
+        "scripts/tests",
+    ]
+
+
+def test_no_remote_and_unknown_base_run_full_suite_for_test_change(repository):
+    remote = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): pass\n"
+    )
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): return 1\n"
+    )
+
+    no_remote = repository.push(
+        f"refs/heads/ci {pushed} refs/heads/ci {remote}", remote=None
+    )
+    assert no_remote.returncode == 0, no_remote.stderr
+    unknown_base = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {'1' * 40}"
+    )
+    assert unknown_base.returncode == 0, unknown_base.stderr
+
+    runs = repository.read_runs()
+    assert len(runs) == 2
+    assert runs[0].arguments[-1] == "-rfE"
+    assert runs[1].arguments[-1] == "-rfE"
+
+
+def test_two_refs_same_commit_ignores_untested_ref(repository):
+    repository.commit("compiler/tests/test_a.py", "def test_a(): pass\n")
+    start = repository.commit(
+        "compiler/tests/test_b.py", "def test_b(): pass\n"
+    )
+    after_a = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): return 1\n"
+    )
+    pushed = repository.commit("README.md", "docs update\n")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {start}",
+        f"refs/heads/main {pushed} refs/heads/main {after_a}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "compiler/tests/test_a.py"
+    assert "compiler/tests/test_b.py" not in run.arguments
+
+
+def test_two_refs_same_commit_runs_full_suite_if_either_ref_needs_it(
+    repository,
+):
+    start = repository.run_git("rev-parse", "HEAD")
+    after_src = repository.commit("compiler/other.py", "changed\n")
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): pass\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {start}",
+        f"refs/heads/main {pushed} refs/heads/main {after_src}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
+
+
+def test_narrowed_targets_sorted_by_codepoint(repository):
+    repository.commit("compiler/tests/test_a.py", "def test_a(): pass\n")
+    repository.commit("compiler/tests/test_a2.py", "def test_a2(): pass\n")
+    remote = repository.commit(
+        "compiler/tests/test_a_b.py", "def test_ab(): pass\n"
+    )
+    repository.commit("compiler/tests/test_a2.py", "def test_a2(): return 1\n")
+    repository.commit("compiler/tests/test_a_b.py", "def test_ab(): return 1\n")
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): return 1\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-3:] == [
+        "compiler/tests/test_a.py",
+        "compiler/tests/test_a2.py",
+        "compiler/tests/test_a_b.py",
+    ]
+
+
+def test_compiler_test_path_with_space_runs_full_suite(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit(
+        "compiler/tests/test_a b.py", "def test_ab(): pass\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
