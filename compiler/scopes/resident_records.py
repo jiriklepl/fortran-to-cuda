@@ -61,6 +61,13 @@ class Structure(TypedDict):
     apart: NotRequired[bool]
 
 
+class CheckedIterator(TypedDict):
+    """A loop variable declared by the **Index check** for a helper's loop."""
+
+    name: str
+    kind: NotRequired[int]
+
+
 class CheckedTuple(TypedDict):
     """
     A **Subscript tuple** through which a **Nest** writes or reads an array
@@ -104,6 +111,9 @@ class CheckedTuple(TypedDict):
     # for, such as ``allocated(jdx)``, in the order in which they are asked.
     # Where one is not, the nest runs on the host.
     there: NotRequired[list[str]]
+
+    # Loop variables declared in the check block for loops inside helpers.
+    iterators: NotRequired[list[CheckedIterator]]
 
 
 class StatementForm(TypedDict):

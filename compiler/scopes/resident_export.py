@@ -1249,6 +1249,7 @@ class _SelectedProcedure(_ProcedureScan):
             loops,
             extract.public,
             called_in_loop=self.procedure in self.setting.called_in_loops,
+            spelled=spelled,
         ):
             updated = checked_tuple.copy()
             updated["resource"] = standing.get(

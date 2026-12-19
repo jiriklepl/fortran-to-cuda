@@ -1809,9 +1809,9 @@ def _collect_certified_tuples(
     the same iteration, and a read meets a write of its own outer iteration
     only, whatever the index values are.
 
-    The check covers the region's own statements, as the source writes them: an
-    array that the statements of an inlined helper access is not certified.
-    Nor is one that the region also only reads through a tuple, unless the
+    The check covers the region's own statements and reads inside inlined
+    helpers: a write inside an inlined helper is not certified.
+    Nor is an array that the region also only reads through a tuple, unless the
     caller checks its reads too: a region may join a nest that writes the array
     to one that only reads it.
 
@@ -1835,7 +1835,12 @@ def _collect_certified_tuples(
         write_coordinates = events[writes[0].event].frame.coordinates
         depth = len(write_coordinates)
         if write_coordinates and all(
-            not events[access.event].origin.location.inlined_through_chain
+            (
+                access.kind == "read"
+                or not events[
+                    access.event
+                ].origin.location.inlined_through_chain
+            )
             and any(value is None for value in access.values)
             and any(
                 isinstance(node, ArrayAccess)

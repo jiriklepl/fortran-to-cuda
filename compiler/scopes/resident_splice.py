@@ -1080,6 +1080,12 @@ def _write_index_check_block(
         if (split := _split_checked_tuples(group)).reads
     }
 
+    # Loop variables declared for loops inside helpers.
+    iterators: dict[str, int | None] = {}
+    for check in checks:
+        for iterator in check.get("iterators", ()):
+            iterators.setdefault(iterator["name"], iterator.get("kind"))
+
     declarations = [
         f"      logical, save :: {_DISTINCT} = .false.",
         f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices) + len(values)}) = -1_c_int64_t",
@@ -1088,6 +1094,12 @@ def _write_index_check_block(
             for number, group in enumerate(checked_arrays.values(), 1)
         ),
         *([f"      integer :: {_COUNT}"] if numbered else []),
+        *(
+            f"      integer({kind}) :: {name}"
+            if kind is not None
+            else f"      integer :: {name}"
+            for name, kind in iterators.items()
+        ),
         *(
             [f"      logical :: {_REACHED}"]
             if any(check.get("ways") for check in checks)

@@ -30,6 +30,7 @@ from compiler.tests.test_resident_index_reads import (
     FLAGGED,
     GUARDED,
     HALVED,
+    HELPER_LOOP,
     KEYED_FLAGS,
     MOVED,
     MOVED_BY_DUMMY,
@@ -736,6 +737,96 @@ def test_read_one_loop_deeper_than_write_runs_and_falls_back(
 ):
     device, native = build_and_run(
         tmp_path, build_cache, DEEPER_READ, DEEPER_READING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 2
+
+
+HELPER_NEAR = FILL.replace(
+    "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
+).replace(
+    "end module",
+    dedent("""\
+        pure real(8) function near(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          near = f(k)
+        end function
+        end module"""),
+)
+
+HELPER_NEAR_MAIN = dedent("""\
+    program helper_near
+    use walls
+    implicit none
+    integer :: i
+    allocate(points(8), v(20))
+    v = [(0.5d0 * i, i = 1, 20)]
+    do i = 1, 8
+      points(i) = point(2 * i, 2 * i - 1, 2 * i + 1)
+    end do
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    points(3)%left = points(3)%xi
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    points(3)%left = points(2)%xi
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    !$fort close
+    end program
+    """)
+
+HELPER_LOOP_NON_ONE = dedent("""\
+    program helper_loop_non_one
+    use walls
+    implicit none
+    integer :: i
+    allocate(points(8), nb(2, 8), v(-2:20))
+    v = [(0.5d0 * i, i = -2, 20)]
+    do i = 1, 8
+      points(i) = point(2 * i)
+      nb(1, i) = 2 * i + 2
+      nb(2, i) = 2 * i + 4
+    end do
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(23f8.3)', v
+    nb(1, 3) = points(3)%xi - lbound(v, 1) + 1
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(23f8.3)', v
+    nb(1, 3) = points(2)%xi - lbound(v, 1) + 1
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(23f8.3)', v
+    !$fort close
+    end program
+    """)
+
+
+def test_helper_read_runs_and_falls_back(tmp_path, build_cache):
+    device, native = build_and_run(
+        tmp_path, build_cache, HELPER_NEAR, HELPER_NEAR_MAIN, "walls::fill"
+    )
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 2
+
+
+def test_helper_loop_read_with_non_one_lower_bound_runs_and_falls_back(
+    tmp_path, build_cache
+):
+    device, native = build_and_run(
+        tmp_path, build_cache, HELPER_LOOP, HELPER_LOOP_NON_ONE, "walls::fill"
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 2
