@@ -93,9 +93,8 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     assert "fort_seen_1(points(i) % xi) = fort_count" in text
 
 
-def test_a_tuple_read_in_a_helper_stays_unchecked(tmp_path):
-    # The check covers the nest's own statements: a read in a helper keeps the
-    # nest on the host.
+def test_a_tuple_read_in_a_helper_is_checked(tmp_path):
+    # The check follows the helper's read into the caller's terms.
     with_helper = FILL.replace(
         "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
     ).replace(
@@ -109,9 +108,12 @@ def test_a_tuple_read_in_a_helper_stays_unchecked(tmp_path):
             end module"""),
     )
     prepared = prepare_source(tmp_path, with_helper, "walls::fill")
-    assert prepared["selection"]["entries"] == 0
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "RAW possible loop-carried conflict" in rejected["reason"]
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+    reads = list_read_checked_tuples(tmp_path)
+    assert len(reads) == 2
+    assert any("points(i) % left" in item["indices"][0] for item in reads)
+    assert any(item["indices"] == ["points(i) % right"] for item in reads)
 
 
 # One nest writes the array through index values; the other only reads it,
@@ -1477,3 +1479,727 @@ def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
         tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"
     )
     assert list_read_checked_tuples(tmp_path)
+
+
+# A caller's loop sets the module scalar before every call to `inner`.
+CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A selected outer routine calls a followed routine that calls `inner` in a
+# loop.
+FOLLOWED_CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine mid()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    subroutine outer()
+      call mid()
+    end subroutine
+    end module
+    """)
+
+# A caller's loop calls `inner` through another routine.
+TRANSITIVE_CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine bridge()
+      call inner()
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call bridge()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A caller's loop calls `inner`, whose check reads no scalar variable.
+CALLER_LOOP_NO_SCALAR = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A caller's loop sets the scalar read by a write-only check in `inner`.
+CALLER_LOOP_WRITE_ONLY = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(cells(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("source", "routines"),
+    [
+        (CALLER_LOOP, ("walls::inner", "walls::fill")),
+        (FOLLOWED_CALLER_LOOP, ("walls::outer", "walls::inner")),
+        (TRANSITIVE_CALLER_LOOP, ("walls::inner", "walls::fill")),
+    ],
+    ids=[
+        "selected caller loop",
+        "followed caller loop",
+        "transitive caller loop",
+    ],
+)
+def test_check_reading_scalar_in_caller_loop_stays_on_host(
+    tmp_path, source, routines
+):
+    prepared = prepare_source(tmp_path, source, *routines)
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = [
+        item
+        for item in prepared["selection"]["rejected"]
+        if item["procedure"] == "walls::inner"
+    ]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+def test_write_only_check_in_caller_loop_is_kept(tmp_path):
+    prepared = prepare_source(
+        tmp_path, CALLER_LOOP_WRITE_ONLY, "walls::inner", "walls::fill"
+    )
+    assert prepared["selection"]["entries"] == 1
+    (entry,) = read_entries(tmp_path)
+    assert entry["entry_nests"]["procedure"] == "walls::inner"
+    assert [
+        (item["indices"], item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [(["cells(k) + j"], False)]
+
+
+def test_nest_in_caller_loop_reading_no_scalar_is_checked(tmp_path):
+    prepare_source(
+        tmp_path, CALLER_LOOP_NO_SCALAR, "walls::inner", "walls::fill"
+    )
+    assert list_read_checked_tuples(tmp_path)
+
+
+# Each point reads its neighbours in an inner loop, one loop deeper than its
+# write.
+DEEPER_READ = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, 2
+          s = s + v(nb(j, i))
+        end do
+        v(points(i)%xi) = 0.5d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+# The deeper read stands inside an IF guard inside the writing loop.
+DEEPER_READ_GUARDED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, flag
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        if (points(i)%flag > 0) then
+          do j = 1, 2
+            s = s + v(nb(j, i))
+          end do
+        end if
+        v(points(i)%xi) = 0.5d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+# The read stands two loops deeper than the write.
+TWO_LOOPS_DEEPER_READ = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j, k
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, 2
+          do k = 1, 2
+            s = s + v(nb(k, j, i))
+          end do
+        end do
+        v(points(i)%xi) = 0.25d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_read_one_loop_deeper_than_write_is_checked_and_numbered(tmp_path):
+    prepared = prepare_source(tmp_path, DEEPER_READ, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (item["indices"], len(item["loops"]), item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [
+        (["nb(j, i)"], 2, True),
+        (["points(i) % xi"], 1, False),
+    ]
+
+    # Iteration count increments in the outer write loop before the inner loop.
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    read_block = text[text.index("fort_seen_1(nb(j, i))") - 240 :]
+    assert "fort_count = fort_count + 1" in read_block
+    assert read_block.index("fort_count = fort_count + 1") < read_block.index(
+        "DO j = 1, 2"
+    )
+    assert (
+        "else if (fort_seen_1(nb(j, i)) /= 0 .and. "
+        "fort_seen_1(nb(j, i)) /= fort_count) then"
+    ) in text
+
+
+def test_deeper_read_under_outer_guard_counts_before_guard(tmp_path):
+    prepared = prepare_source(tmp_path, DEEPER_READ_GUARDED, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    read_start = text.index("fort_seen_1(nb(j, i))")
+    window = text[read_start - 300 : read_start]
+    assert window.index("fort_count = fort_count + 1") < window.index(
+        "if (points(i) % flag > 0) then"
+    )
+
+
+def test_read_two_loops_deeper_than_write_is_checked(tmp_path):
+    prepared = prepare_source(tmp_path, TWO_LOOPS_DEEPER_READ, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (item["indices"], len(item["loops"]), item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [
+        (["nb(k, j, i)"], 3, True),
+        (["points(i) % xi"], 1, False),
+    ]
+
+
+# A helper reads `v` through an index array inside its own loop.
+HELPER_LOOP = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:)
+    real(8), allocatable :: v(:)
+    contains
+    pure real(8) function interp(f, nbr, idx)
+      real(8), intent(in) :: f(:)
+      integer, intent(in) :: nbr(:,:), idx
+      integer :: j
+      interp = 0.0d0
+      do j = 1, 2
+        interp = interp + f(nbr(j, idx))
+      end do
+    end function
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = 0.5d0 * interp(v, nb, i)
+      end do
+    end subroutine
+    end module
+    """)
+
+# Nested helpers where the inner helper declares a non-1 lower bound.
+HELPER_NESTED_LOWER = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    pure real(8) function read_at(u, k, lb) result(val)
+      integer, intent(in) :: k, lb
+      real(8), intent(in) :: u(lb:)
+      val = u(k)
+    end function
+    pure real(8) function near(f, k) result(val)
+      real(8), intent(in) :: f(-1:)
+      integer, intent(in) :: k
+      val = read_at(f, k, -1)
+    end function
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = near(v, points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    end module
+    """)
+
+# Helper read under both a caller IF guard and a helper IF guard.
+HELPER_GUARDED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left, flag
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: v(:)
+    contains
+    pure real(8) function maybe_read(f, k)
+      real(8), intent(in) :: f(:)
+      integer, intent(in) :: k
+      maybe_read = 0.0d0
+      if (k > 0) then
+        maybe_read = f(k)
+      end if
+    end function
+    subroutine fill()
+      integer :: i
+      do i = 1, size(points)
+        if (points(i)%flag > 0) then
+          v(points(i)%xi) = maybe_read(v, points(i)%left)
+        else
+          v(points(i)%xi) = 0.0d0
+        end if
+      end do
+    end subroutine
+    end module
+    """)
+
+# Uncheckable helper reads: each must keep the nest on the host even when a
+# direct read is also present.
+HELPER_UNCHECKABLE = {
+    "computed local scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          integer :: m
+          m = k
+          m = m + 1
+          bad = f(m)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "non-indexed read": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function near(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          near = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = near(v, i) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "early return": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          bad = 0.0d0
+          if (k <= 0) return
+          bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "unkeyed scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        real(8) :: shift
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          bad = f(k + nint(shift))
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "array section actual": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function near(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          near = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = near(v(2:), points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "forwarded real scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          real(8) :: scale
+          scale = 0.5d0
+          bad = 0.0d0
+          if (scale > 0.0d0) bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "forwarded logical scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          logical :: ok
+          ok = k > 0
+          bad = 0.0d0
+          if (ok) bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "modified value scalar dummy": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, value :: k
+          k = k + 1
+          bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "derived component in helper": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, p)
+          real(8), intent(in) :: f(:)
+          type(point), intent(in) :: p
+          bad = f(p%left)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "outer return before nested helper": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function inner_read(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          inner_read = f(k)
+        end function
+        pure real(8) function outer_guard(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          outer_guard = 0.0d0
+          if (k <= 0) return
+          outer_guard = inner_read(f, k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = outer_guard(v, points(i)%left) &
+                + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "module scalar modified by caller": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        integer :: offset
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          bad = f(k + offset)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            offset = 1
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+}
+
+
+def test_helper_with_inner_loop_is_checked_with_iterator(tmp_path):
+    prepared = prepare_source(tmp_path, HELPER_LOOP, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (read,) = list_read_checked_tuples(tmp_path)
+    assert len(read["loops"]) == 2
+    assert read.get("iterators")
+    iterator = read["iterators"][0]["name"]
+
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    assert f"integer :: {iterator}" in text
+    assert f"DO {iterator} = 1, 2" in text
+    read_start = text.index(f"DO {iterator} = 1, 2")
+    window = text[read_start - 160 : read_start + 40]
+    assert window.index("fort_count = fort_count + 1") < window.index(
+        f"DO {iterator} = 1, 2"
+    )
+
+
+def test_nested_helper_with_lower_bound_is_checked(tmp_path):
+    prepared = prepare_source(tmp_path, HELPER_NESTED_LOWER, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (read,) = list_read_checked_tuples(tmp_path)
+    assert "points(i) % left" in read["indices"][0]
+    assert "- (- 1)" in read["indices"][0]
+    assert "lbound(v, 1)" in read["indices"][0]
+
+
+def test_helper_read_keeps_caller_and_helper_guards(tmp_path):
+    prepared = prepare_source(tmp_path, HELPER_GUARDED, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (read,) = list_read_checked_tuples(tmp_path)
+    assert read["guards"] == [["points(i) % flag > 0", "points(i) % left > 0"]]
+
+
+@pytest.mark.parametrize(
+    "source", HELPER_UNCHECKABLE.values(), ids=list(HELPER_UNCHECKABLE)
+)
+def test_uncheckable_helper_read_keeps_nest_on_host(tmp_path, source):
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert rejected["reason"]

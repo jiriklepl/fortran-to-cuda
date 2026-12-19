@@ -279,6 +279,10 @@ class ExportSetting:
     # selected and the followed ones.
     asking: Collection[str]
 
+    # The routines that a selected or followed routine calls inside a DO loop,
+    # directly or through other calls.
+    called_in_loops: Collection[str] = ()
+
     # The groups of nests that were tried as one entry, by routine and span, so
     # that their nests can be tried one by one where the entry does not compile
     # (see ``export_split``).
@@ -1219,7 +1223,12 @@ class _SelectedProcedure(_ProcedureScan):
         }
         checked_tuples: list[CheckedTuple] = []
         for checked_tuple in list_indirect_writes(
-            self.analysis, self.routine, loops, extract.public
+            self.analysis,
+            self.routine,
+            loops,
+            extract.public,
+            called_in_loop=self.procedure in self.setting.called_in_loops,
+            spelled=spelled,
         ):
             updated = checked_tuple.copy()
             updated["resource"] = standing.get(
