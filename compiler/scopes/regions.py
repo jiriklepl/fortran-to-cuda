@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
-from itertools import product
+from itertools import pairwise, product
 from pathlib import Path
 from typing import Any, NamedTuple, TypeGuard
 
@@ -41,6 +41,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     require_part,
+    walk_ancestors,
 )
 from compiler.ir import CompilationError
 from compiler.ir.integers import INTEGER_MAX, fits_integer
@@ -748,8 +749,7 @@ def _collect_present_arguments(node: Base) -> set[str]:
             yield condition
 
     names: set[str] = set()
-    inner, outer = node, getattr(node, "parent", None)
-    while outer is not None:
+    for inner, outer in pairwise((node, *walk_ancestors(node))):
         if kind_of(outer) == "If_Construct":
             header = None
             for item in outer.content:
@@ -764,7 +764,6 @@ def _collect_present_arguments(node: Base) -> set[str]:
                     )
                     if found:
                         names.add(found[1])
-        inner, outer = outer, getattr(outer, "parent", None)
     return names
 
 

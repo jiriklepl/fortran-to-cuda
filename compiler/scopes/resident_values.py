@@ -11,13 +11,19 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from itertools import pairwise
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import find_index_of, get_parent, kind_of
+from compiler.frontend.syntax import (
+    find_index_of,
+    get_parent,
+    kind_of,
+    walk_ancestors,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import (
     NUMERIC_TYPES,
@@ -119,10 +125,14 @@ def find_fixed_elements(
             )
 
             # Whether the reference stands under a condition inside its nest.
-            above, conditional = reference.parent, False
-            while above is not None and id(above) not in tops:
+            conditional = False
+            for above in walk_ancestors(reference):
+                if id(above) in tops:
+                    break
+
                 conditional = conditional or kind_of(above) in CONDITIONAL
-                above = getattr(above, "parent", None)
+            else:
+                above = None
 
             if fixed and above is not None and conditional:
                 guarded.setdefault(root, []).append(reference)
@@ -370,8 +380,10 @@ class DecidedBranches:
         one which fixed scalars decide. The branches inside ``top`` are looked
         at. None where the statement stands in no such branch.
         """
-        below, above = statement, getattr(statement, "parent", None)
-        while above is not None and below is not top:
+        for below, above in pairwise((statement, *walk_ancestors(statement))):
+            if below is top:
+                break
+
             header = None
             if kind_of(above) == "If_Stmt" and below is above.items[1]:
                 header = above
@@ -389,8 +401,6 @@ class DecidedBranches:
 
             if header is not None and self.read_branch(header) is not None:
                 return header
-
-            below, above = above, getattr(above, "parent", None)
         return None
 
     def comes_to_entries(self, statements: Iterable[Base]) -> bool:
@@ -504,8 +514,11 @@ def find_arrays_under_conditions(
             if binding is None or not binding.rank:
                 continue
 
-            under, below, above = False, name, name.parent
-            while above is not None and below is not node:
+            under = False
+            for below, above in pairwise((name, *walk_ancestors(name))):
+                if below is node:
+                    break
+
                 kind = kind_of(above)
                 if kind == "If_Stmt":
                     under = under or below is not above.items[0]
@@ -514,7 +527,6 @@ def find_arrays_under_conditions(
                         "If_Then_Stmt",
                         "Else_If_Stmt",
                     }
-                below, above = above, getattr(above, "parent", None)
 
             guarded[binding.root] = guarded.get(binding.root, True) and under
     return {root for root, under in guarded.items() if under}

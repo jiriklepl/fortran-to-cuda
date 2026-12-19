@@ -90,7 +90,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import product
+from itertools import pairwise, product
 from textwrap import dedent
 from typing import NamedTuple, NotRequired, TypedDict
 
@@ -843,14 +843,8 @@ def _list_following_statements(
         return None
 
     found: list[Base] = []
-    node = nest
-    while True:
-        parent = getattr(node, "parent", None)
-        if (
-            parent is None
-            or Loop.match(parent) is not None
-            or not hasattr(parent, "content")
-        ):
+    for node, parent in pairwise((nest, *walk_ancestors(nest))):
+        if Loop.match(parent) is not None or not hasattr(parent, "content"):
             return None
 
         index = find_index_of(parent.content, node)
@@ -861,7 +855,7 @@ def _list_following_statements(
             if kind_of(item) in _PART_ENDS:
                 break
             found.append(item)
-        node = parent
+    return None
 
 
 def _find_first_read(

@@ -108,6 +108,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_header_binding,
     get_item_span,
+    get_parent,
     get_result_name,
     get_routine_name,
     has_result_clause,
@@ -1253,19 +1254,17 @@ def _is_read_outside(procedure: Base, loop: Base, variable: str) -> bool:
         if str(name).lower() != variable:
             continue
 
-        node: Base | None = name
-        while (
-            node is not None
-            and node is not loop
-            and not (kind_of(node) == LOOP and Loop(node).variable == variable)
-        ):
-            node = node.parent
-
-        if node is None and kind_of(name.parent) not in {
-            "Entity_Decl",
-            "Entity_Decl_List",
-        }:
-            return True
+        for node in (name, *walk_ancestors(name)):
+            if node is loop or (
+                kind_of(node) == LOOP and Loop(node).variable == variable
+            ):
+                break
+        else:
+            if kind_of(get_parent(name)) not in {
+                "Entity_Decl",
+                "Entity_Decl_List",
+            }:
+                return True
     return False
 
 

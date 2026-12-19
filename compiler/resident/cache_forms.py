@@ -53,6 +53,7 @@ import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -204,20 +205,19 @@ def _list_statements_before(node: Base, top: Base) -> Iterator[Base]:
     The pass is the one through the loops and branches that ``node`` stands
     in, up to ``top``. The nearest statement comes first.
     """
-    while node is not top and node.parent is not None:
-        siblings = (
-            node.parent.content if hasattr(node.parent, "content") else ()
-        )
+    for below, above in pairwise((node, *walk_ancestors(node))):
+        if below is top:
+            break
+
+        siblings = above.content if hasattr(above, "content") else ()
         place = next(
-            (index for index, item in enumerate(siblings) if item is node), 0
+            (index for index, item in enumerate(siblings) if item is below), 0
         )
         for item in reversed(siblings[:place]):
             if kind_of(item) in _PARTS:
                 break
 
             yield item
-
-        node = node.parent
 
 
 def _has_value(reference: Base, top: Base) -> bool:
@@ -243,10 +243,11 @@ def _has_value(reference: Base, top: Base) -> bool:
     ):
         return True
 
-    node = statement
-    while node is not top and node.parent is not None:
-        node = node.parent
-        if kind_of(node) == LOOP and _read_counting(node).variable == name:
+    for below, above in pairwise((statement, *walk_ancestors(statement))):
+        if below is top:
+            break
+
+        if kind_of(above) == LOOP and _read_counting(above).variable == name:
             return True
 
     return any(
