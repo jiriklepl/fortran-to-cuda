@@ -3,17 +3,18 @@
 import os
 from collections import Counter
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import pytest
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Send marker membership with each worker's reports."""
-    # report.keywords also contains node names, including parameter IDs.
-    for item in items:
-        if item.get_closest_marker("cuda") is not None:
-            item.user_properties.append(("ftc_cuda", True))
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item):
+    """Send actual marker membership with the worker's report."""
+    # Keywords include node names, and user properties belong to the test.
+    report = yield
+    report.ftc_cuda = item.get_closest_marker("cuda") is not None
+    return report
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -23,9 +24,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 class Result(NamedTuple):
-    outcome: str
+    outcome: Literal["passed", "failed", "errored", "skipped"]
     cuda: bool
-    reason: str = ""
+    reason: str
 
 
 def get_skip_reason(report: pytest.TestReport) -> str:
@@ -48,14 +49,21 @@ def format_counts(label: str, results: list[Result]) -> str:
     )
 
 
-def format_skips(label: str, results: list[Result]) -> list[str]:
-    """Group skip reasons with the CUDA share of each."""
-    skips = [result for result in results if result.outcome == "skipped"]
-    counts = Counter(skip.reason for skip in skips)
-    cuda = Counter(skip.reason for skip in skips if skip.cuda)
+def format_skips(tests: list[Result], subtests: list[Result]) -> list[str]:
+    """Print each reason once, with separate test and subtest counts."""
+    groups: dict[str, list[str]] = {}
+    for label, results in (("skips", tests), ("subtest skips", subtests)):
+        skips = [result for result in results if result.outcome == "skipped"]
+        counts = Counter(skip.reason for skip in skips)
+        cuda = Counter(skip.reason for skip in skips if skip.cuda)
+
+        for reason, count in counts.items():
+            group = f"{label}: {count} ({cuda[reason]} CUDA)"
+            groups.setdefault(reason, []).append(group)
+
     return [
-        f"pre-push: {label}: {count} ({cuda[reason]} CUDA) {reason}"
-        for reason, count in sorted(counts.items())
+        f"pre-push: {', '.join(entries)} {reason}"
+        for reason, entries in sorted(groups.items())
     ]
 
 
@@ -83,7 +91,7 @@ class Report:
         if report.when != "call" and report.passed:
             return
 
-        cuda = any(name == "ftc_cuda" for name, _ in report.user_properties)
+        cuda = getattr(report, "ftc_cuda", False)
         outcome = report.outcome
         if report.failed and report.when != "call":
             outcome = "errored"
@@ -124,14 +132,12 @@ class Report:
 
         if not cuda:
             lines[-1] += " (no CUDA tests selected)"
-
         elif all(test.outcome == "skipped" for test in cuda):
             lines[-1] += f" (all {len(cuda)} CUDA tests skipped)"
 
         if self.subtests:
             lines.append(format_counts("subtests", self.subtests))
-        lines.extend(format_skips("skips", tests))
-        lines.extend(format_skips("subtest skips", self.subtests))
+        lines.extend(format_skips(tests, self.subtests))
 
         path = Path(os.environ["FTC_PRE_PUSH_REPORT"])
         try:

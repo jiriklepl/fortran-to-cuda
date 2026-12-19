@@ -230,12 +230,19 @@ fi
 
 require_python
 
+report_workers() {
+    unit=workers
+    [ "$workers" = 1 ] && unit=worker
+    say "pre-push: $workers test $unit, set by $1."
+}
+
 # An explicit budget wins even on a busy machine. The caller may already
 # have divided its resources among several jobs.
 set_worker_limit() {
     limit=
     if [ -n "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
-        say "pre-push: $PYTEST_XDIST_AUTO_NUM_WORKERS test workers, set by PYTEST_XDIST_AUTO_NUM_WORKERS=$PYTEST_XDIST_AUTO_NUM_WORKERS."
+        workers=$PYTEST_XDIST_AUTO_NUM_WORKERS
+        report_workers "PYTEST_XDIST_AUTO_NUM_WORKERS=$workers"
         return
     fi
 
@@ -277,7 +284,7 @@ set_worker_limit() {
     fi
 
     limit="--maxprocesses=$workers"
-    say "pre-push: $workers test workers, set by $reason: $cpu_info; $memory_info."
+    report_workers "$reason: $cpu_info; $memory_info"
 }
 
 # The tests' own session, where the system has setsid.
@@ -366,10 +373,17 @@ for commit in $commits; do
     interrupted=
     trap 'stop_tests TERM "$folder.pid"; interrupted=1' HUP INT TERM
     {
-        (cd "$folder" &&
-            export PYTHONPATH="$exports${PYTHONPATH:+:$PYTHONPATH}" FTC_PRE_PUSH_REPORT="$folder.report" &&
+        (
+            cd "$folder" || exit 1
+            export PYTHONPATH="$exports${PYTHONPATH:+:$PYTHONPATH}"
+            export FTC_PRE_PUSH_REPORT="$folder.report"
+            # With psutil, xdist may choose fewer CPUs than nproc.
+            # Give this run the reported count as well as the cap.
+            export PYTEST_XDIST_AUTO_NUM_WORKERS="$workers"
             exec $session sh -c 'echo $$ >"$1"; shift; exec "$@"' \
-            sh "$folder.pid" "$python" -m pytest -n auto $limit $plugin --durations=20 -q -rfE $tests)
+                sh "$folder.pid" "$python" -m pytest -n auto $limit $plugin \
+                --durations=20 -q -rfE $tests
+        )
         echo $? >"$folder.status"
     } 2>&1 | tee -i -a "$log" &
     pipeline=$!

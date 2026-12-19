@@ -154,7 +154,7 @@ The `cuda` row counts the subset marked `cuda`, including module marks.
 It says `no CUDA tests selected` when the selection contains none.
 In the example, all 20 CUDA tests were selected and skipped.
 Each skip count includes the CUDA share in parentheses.
-Subtests and their skips get separate lines when present.
+Subtests get a separate row. When tests and subtests skip for the same reason, that line gives both counts separately.
 An interrupted run, a worker crash or a missing report gives `test counts unavailable`.
 The report leaves the push decision to pytest.
 

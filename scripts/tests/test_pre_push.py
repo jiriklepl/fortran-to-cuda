@@ -117,6 +117,11 @@ class Repository:
         )
         python.chmod(0o755)
 
+    def use_real_python(self) -> None:
+        """Run pytest with this suite's interpreter in place of the stand-in."""
+        python = self.folder / ".venv/bin/python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+
     def push(
         self,
         *lines: str,
@@ -231,8 +236,7 @@ def test_reports_slowest_phases_and_elapsed_time(repository, status):
 
 def run_pytest(repository: Repository, source: str, status: int = 0) -> str:
     """Run the hook with two real pytest workers and return its log."""
-    python = repository.folder / ".venv/bin/python"
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    repository.use_real_python()
     pushed = repository.commit("scripts/tests/test_example.py", dedent(source))
     result = repository.push(
         f"refs/heads/main {pushed} refs/heads/main {ABSENT}", auto_workers="2"
@@ -257,7 +261,8 @@ def test_reports_passes_and_counts_only_cuda_markers(repository):
         def test_gpu(): pass
 
         @pytest.mark.parametrize("name", ["cuda"])
-        def test_cpu(name): pass
+        def test_cpu(name, record_property):
+            record_property("ftc_cuda", False)
         """,
     )
 
@@ -373,6 +378,8 @@ def test_counts_subtests_separately_from_failed_parent(repository):
         """
         import pytest
 
+        def test_input(): pytest.skip("missing input")
+
         @pytest.mark.cuda
         def test_values(subtests):
             with subtests.test(value=1):
@@ -385,10 +392,11 @@ def test_counts_subtests_separately_from_failed_parent(repository):
         status=1,
     )
 
-    assert "selected: 0 passed, 1 failed, 0 errored, 0 skipped" in log
+    assert "selected: 0 passed, 1 failed, 0 errored, 1 skipped" in log
     assert "cuda: 0 passed, 1 failed, 0 errored, 0 skipped" in log
     assert "subtests: 1 passed, 1 failed, 0 errored, 1 skipped" in log
-    assert "subtest skips: 1 (1 CUDA) missing input" in log
+    assert "skips: 1 (0 CUDA), subtest skips: 1 (1 CUDA) missing input" in log
+    assert log.count("missing input") == 1
 
 
 def test_reports_unavailable_counts_after_worker_crash(repository):
@@ -408,8 +416,7 @@ def test_reports_unavailable_counts_after_worker_crash(repository):
 
 
 def test_reports_each_export_separately(repository):
-    python = repository.folder / ".venv/bin/python"
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    repository.use_real_python()
     path = "scripts/tests/test_example.py"
     first = repository.commit(path, "def test_ok(): pass\n")
     second = repository.commit(
@@ -789,33 +796,44 @@ def test_tests_new_branch_when_remote_main_is_unknown(repository):
     assert "scripts/tests" not in run.arguments
 
 
+class WorkerCase(NamedTuple):
+    """Fixed host readings and the worker limit they should give."""
+
+    cpus: int
+    # One- and five-minute averages as in /proc/loadavg.
+    loads: str | None
+    available_mb: int | None
+    workers: int
+    reason: str
+
+
 @pytest.mark.parametrize(
-    ("cpus", "loads", "memory", "workers", "reason"),
+    "case",
     [
-        (12, "0.00 0.00", 4499, 2, "memory"),
-        (4, "0.00 0.00", 14753, 4, "CPU count"),
-        (15, "28.70 2.00", 10341, 3, "load"),
-        (12, "1.00 4.01", 18000, 7, "load"),
-        (12, "4.00 1.00", 18000, 8, "load"),
-        (12, None, 4500, 3, "memory"),
-        (12, "3.50 1.00", None, 8, "load"),
-        (4, None, None, 4, "CPU count"),
-        (12, "1.00 1.00", 500, 1, "memory"),
-        (2, "3.10 1.00", None, 1, "load"),
+        WorkerCase(12, "0.00 0.00", 4499, 2, "memory"),
+        WorkerCase(4, "0.00 0.00", 14753, 4, "CPU count"),
+        WorkerCase(15, "28.70 2.00", 10341, 3, "load"),
+        WorkerCase(12, "1.00 4.01", 18000, 7, "load"),
+        WorkerCase(12, "4.00 1.00", 18000, 8, "load"),
+        WorkerCase(12, None, 4500, 3, "memory"),
+        WorkerCase(12, "3.50 1.00", None, 8, "load"),
+        WorkerCase(4, None, None, 4, "CPU count"),
+        WorkerCase(12, "1.00 1.00", 500, 1, "memory"),
+        WorkerCase(2, "3.10 1.00", None, 1, "load"),
     ],
 )
-def test_limits_workers(
-    repository, tmp_path, monkeypatch, cpus, loads, memory, workers, reason
-):
+def test_limits_workers(repository, tmp_path, monkeypatch, case: WorkerCase):
     nproc = tmp_path / "nproc"
-    nproc.write_text(f"#!/bin/sh\necho {cpus}\n")
+    nproc.write_text(f"#!/bin/sh\necho {case.cpus}\n")
     nproc.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("PRE_PUSH_PROC", str(tmp_path))
-    if loads is not None:
-        (tmp_path / "loadavg").write_text(f"{loads} 0.00 1/100 1\n")
-    if memory is not None:
-        (tmp_path / "meminfo").write_text(f"MemAvailable: {memory * 1024} kB\n")
+    if case.loads is not None:
+        (tmp_path / "loadavg").write_text(f"{case.loads} 0.00 1/100 1\n")
+    if case.available_mb is not None:
+        (tmp_path / "meminfo").write_text(
+            f"MemAvailable: {case.available_mb * 1024} kB\n"
+        )
 
     pushed = repository.run_git("rev-parse", "HEAD")
     result = repository.push(
@@ -825,15 +843,16 @@ def test_limits_workers(
     assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
-    assert f"--maxprocesses={workers}" in run.arguments
+    assert f"--maxprocesses={case.workers}" in run.arguments
+    assert run.auto_workers == str(case.workers)
 
     hook_log = (repository.folder / ".git/pre-push.log").read_text()
     for output in (result.stderr, hook_log):
         ((count, details),) = WORKERS_LINE.findall(output)
-        assert count == str(workers)
-        assert details.startswith(f"{reason}: {cpus} CPUs")
-        assert ("load unavailable" in details) == (loads is None)
-        assert ("memory unavailable" in details) == (memory is None)
+        assert count == str(case.workers)
+        assert details.startswith(f"{case.reason}: {case.cpus} CPUs")
+        assert ("load unavailable" in details) == (case.loads is None)
+        assert ("memory unavailable" in details) == (case.available_mb is None)
 
 
 def test_auto_workers_variable_sets_workers(repository):
