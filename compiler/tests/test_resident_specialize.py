@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -909,18 +910,14 @@ def run_program(directory, *texts, openmp=False):
     """
     Build and run the program with gfortran and return its output words.
 
-    With `openmp`, gfortran builds it with OpenMP.
+    With ``openmp``, gfortran builds it with ``-fopenmp`` and it runs on two
+    threads.
     """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
-        [
-            require_fortran(),
-            "all.f90",
-            *(("-fopenmp",) if openmp else ()),
-            "-o",
-            "run",
-        ],
+        [require_fortran(), "all.f90", "-o", "run"]
+        + (["-fopenmp"] if openmp else []),
         cwd=directory,
         check=False,
         capture_output=True,
@@ -929,7 +926,12 @@ def run_program(directory, *texts, openmp=False):
     if built.returncode != 0:
         pytest.fail(built.stderr)
     return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+        ["./run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "OMP_NUM_THREADS": "2"} if openmp else None,
     ).stdout.split()
 
 
@@ -945,8 +947,9 @@ class Program:
 
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
-    refused it would refuse too much. With `openmp`, gfortran builds both
-    programs with OpenMP.
+    refused it would refuse too much.
+    Where `openmp` is set, gfortran builds the program with `-fopenmp` and it
+    runs on two threads (see `run_program`).
     """
 
     sources: tuple[str, ...]
