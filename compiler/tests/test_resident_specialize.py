@@ -3500,6 +3500,44 @@ OPENMP_CLAUSES = [
 ]
 
 
+# A module that no source holds, whose `run_it` runs the routine it is handed.
+OUTSIDE_RUNNING = dedent("""\
+    module outside
+      implicit none
+      integer, target :: ext = 1
+    contains
+      subroutine run_it(f)
+        external :: f
+        call f()
+      end subroutine
+    end module
+    """)
+
+# `step`, whose call of `inspect` hands `set` of `settings` to `run_it` beside
+# `use outside`: the name `set` is that of `settings` where `outside` cannot
+# bring it, and may be either where it can.
+HANDED_BESIDE_OUTSIDE = [
+    list_settings_program(
+        f"routine handed to outside code beside its module, {patterns}",
+        "call inspect()",
+        prints="2",
+        routines=dedent("""\
+            subroutine inspect()
+              use outside
+              call run_it(set)
+            end subroutine
+            """),
+        outside=(OUTSIDE_RUNNING,),
+        outside_code=outside_code,
+    )
+    for patterns, outside_code in [
+        ("no patterns", ()),
+        ("patterns of its names", ("run_it", "ext")),
+        ("a pattern names the routine", ("run_it", "ext", "set")),
+    ]
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -3515,6 +3553,7 @@ PROGRAMS = [
     *INCLUDED_STATEMENTS,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
+    *HANDED_BESIDE_OUTSIDE,
 ]
 
 

@@ -2697,3 +2697,35 @@ def test_names_beside_outside_modules_and_namelists_are_summarized(
     assert summaries[routine].variables == variables
     assert not summaries.handed.may_keep(Variable("grid", "f"), False)
     assert not summaries.handed.may_keep(Variable("settings", "mode"), False)
+
+
+# `inspect` hands `set` of `settings` to `run_it` beside `use outside`.
+HANDING_SET = dedent("""\
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine inspect()
+        use outside
+        call run_it(set)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "outside_code",
+    [
+        pytest.param(("run_it", "ext"), id="patterns of its names"),
+        # `set` may be that of `settings` or one of `outside`.
+        pytest.param(("run_it", "ext", "set"), id="a pattern names set"),
+    ],
+)
+def test_routine_handed_beside_outside_module_is_run(outside_code):
+    summaries = summarize_changes([SETTINGS, HANDING_SET], outside_code)
+
+    assert summaries["config::inspect"].is_known()
+    assert summaries["config::inspect"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries.handed.described_routines == {"settings::set"}

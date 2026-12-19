@@ -1091,14 +1091,24 @@ def resolve_name_at(
     Resolve the name of a routine at the node ``at`` of a routine, as an
     **Actual argument** names one: ``f`` of ``call apply(f)``.
 
+    Where a module that no source holds may bring the name too, it is the
+    routine, or outside code's: both count.
     Returns None where the name is no routine's, such as a variable's.
     """
-    found = find_meaning_at(name, at, scopes)
-    if not isinstance(found, Declared) or found.name not in (
-        scopes.names.modules.read_declaring(found).not_variables
+    lookup = _Lookup.look_at(at, scopes)
+    found = lookup.find_meaning(name)
+    if isinstance(found, Declared):
+        meanings: Sequence[Declared] = [found]
+    else:
+        origins = lookup.find_origins(name) if found is not None else None
+        meanings = () if origins is None else origins.declared
+
+    declaring = scopes.names.modules.read_declaring
+    if not any(
+        meaning.name in declaring(meaning).not_variables for meaning in meanings
     ):
         return None
-    return _resolve_name(name, _Lookup.look_at(at, scopes), routines)
+    return _resolve_name(name, lookup, routines)
 
 
 def read_redefinitions(

@@ -13,7 +13,7 @@ from typing import NamedTuple
 import pytest
 from fparser.two.utils import walk
 
-from compiler.frontend.resolver import Resolver
+from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
 from compiler.resident.associations import Scopes
@@ -676,3 +676,51 @@ def test_namelist_object_means_what_a_reference_means(
 ):
     names = _names_of(NAMELIST_OBJECTS, qualified, outside_patterns)
     assert names.find_variable(name) == variable
+
+
+# `inspect` hands `set`, of the module `settings` that its host uses, to a
+# routine beside `use outside`.
+HANDING_SET = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine set()
+        mode = 2
+      end subroutine
+    end module
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine inspect()
+        use outside
+        call run_it(set)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("outside_patterns", "meaning", "outside"),
+    [
+        pytest.param((), Declared("settings", "set"), False, id="none"),
+        pytest.param(
+            ("run_it", "ext"), Declared("settings", "set"), False, id="others"
+        ),
+        # Where `outside` may bring it, its meaning is undecided.
+        pytest.param(("run_it", "set"), UNKNOWN, True, id="names set"),
+    ],
+)
+def test_name_that_outside_module_cannot_bring_means_host_routine(
+    outside_patterns, meaning, outside
+):
+    inspect = _find_routine(HANDING_SET, "config::inspect")
+    resolver = Resolver.read([HANDING_SET], outside_patterns)
+
+    origins = resolver.find_origins(inspect.chain, "set")
+
+    assert resolver.find_meaning(inspect.chain, "set") == meaning
+    assert origins is not None
+    assert origins.declared == (Declared("settings", "set"),)
+    assert bool(origins.outside) == outside
