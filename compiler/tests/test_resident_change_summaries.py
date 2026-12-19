@@ -956,6 +956,47 @@ def test_openmp_directive_that_does_not_end_gives_reason():
     }
 
 
+@pytest.mark.parametrize(
+    "directive",
+    [
+        pytest.param("!$acc parallel loop", id="OpenACC construct"),
+        # It changes `mode` to the device's copy with no statement doing it.
+        pytest.param("!$acc update self(mode)", id="OpenACC update"),
+        pytest.param("!$ACC KERNELS", id="upper case"),
+        pytest.param("!$dir ivdep", id="other sentinel"),
+    ],
+)
+def test_directive_of_other_sentinel_than_openmp_gives_reason(directive):
+    source = STEP_AFTER_DIRECTIVE.format(
+        directive="    " + directive + "\n    !$omp parallel"
+    )
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "config::step",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has a directive that is not OpenMP's: " + directive,
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        pytest.param("    !$OMP PARALLEL", id="upper case"),
+        pytest.param(
+            "    !$omp parallel &\n    !$omp& shared(n)", id="continued"
+        ),
+    ],
+)
+def test_openmp_directive_is_no_directive_of_other_sentinel(directive):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    assert summarize_changes([source])["config::step"].is_known()
+
+
 def test_operator_of_generic_interface_in_clause_gives_reason():
     source = dedent("""\
         module config

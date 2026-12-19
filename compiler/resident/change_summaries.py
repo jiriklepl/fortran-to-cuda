@@ -237,6 +237,9 @@ _OPENMP_DIRECTIVES = frozenset(
     }
 )
 
+# A line of a directive whose sentinel is not OpenMP's: ``!$acc kernels``.
+_OTHER_DIRECTIVE = re.compile(r"(?i)\s*!\$(?!omp\b)[a-z]")
+
 # The directives whose names take an argument: ``critical (update)``.
 # ``depobj(o)`` changes ``o``.
 _TAKING_ARGUMENT = frozenset(
@@ -1036,9 +1039,10 @@ def _read_comment(
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_list_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
-    The summary does not recognize a line that only OpenMP compiles, nor a
-    directive that may run a routine (see ``_may_run_routine``), whose last
-    line goes on, or whose clauses it does not know.
+    The summary does not recognize a line that only OpenMP compiles, a
+    directive of another sentinel, such as ``!$acc update self(mode)``, nor
+    an OpenMP directive that may run a routine (see ``_may_run_routine``),
+    whose last line goes on, or whose clauses it does not know.
     The line that opens a directive tells for the lines that continue it.
     """
     changes = _Changes()
@@ -1049,6 +1053,11 @@ def _read_comment(
             Reason(qualified, ReasonKind.UNRECOGNIZED_STATEMENT, text)
         )
         return changes
+
+    if _OTHER_DIRECTIVE.match(str(comment)):
+        return add_reason(
+            "has a directive that is not OpenMP's: " + collapse_blanks(comment)
+        )
 
     if OPENMP_ONLY_LINE.match(str(comment)):
         return add_reason(

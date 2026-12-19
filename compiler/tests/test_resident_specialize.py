@@ -3917,6 +3917,48 @@ def test_routine_that_opens_task_is_refused(body, directive):
         specialize_step(source)
 
 
+@pytest.mark.parametrize(
+    ("body", "routines"),
+    [
+        # Built with -fopenacc, the directive would apply to the IF (#221).
+        pytest.param(
+            dedent("""\
+                !$acc parallel loop
+                do i = 1, 4
+                end do
+                !$acc end parallel loop
+                """),
+            "",
+            id="construct that opens body",
+        ),
+        # It changes `mode` to the device's copy, with no statement doing it.
+        pytest.param("!$acc update self(mode)\n", "", id="update"),
+        pytest.param(
+            "call copy()\n",
+            dedent("""\
+                subroutine copy()
+                  !$acc update self(mode)
+                end subroutine
+                """),
+            id="in called routine",
+        ),
+    ],
+)
+def test_routine_that_runs_directive_of_other_sentinel_is_refused(
+    body, routines
+):
+    source = write_openmp_step(
+        body + "if (mode == 1) v = 1\n", routines=routines
+    )
+    line = next(
+        line
+        for line in body.splitlines() + routines.splitlines()
+        if "!$acc" in line
+    )
+    with pytest.raises(ValueError, match=re.escape(line.strip())):
+        specialize_step(source)
+
+
 # `step` loops in parallel over `i` before it tests `mode`; its specification
 # part ends with `{specification}`, and `{opening}` opens the loop.
 STEP_OPENING_WITH_DIRECTIVE = dedent("""\
