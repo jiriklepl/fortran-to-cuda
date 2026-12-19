@@ -50,8 +50,9 @@ from compiler.resident.change_summaries import (
     ChangeSummaries,
     FollowedChanges,
     Handed,
-    compile_openmp_lines,
     list_own_statements,
+    read_openmp_source,
+    uncomment_openmp_line,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -431,16 +432,6 @@ class _Branch(NamedTuple):
     value: bool | None
 
 
-class Decision(NamedTuple):
-    """
-    What the conditions decide of a branch or an IF statement, by the first
-    line of the statement that opens it.
-    """
-
-    line: int
-    value: bool
-
-
 class Folder:
     """
     Writes the source lines of statements with the IFs that conditions decide
@@ -450,9 +441,9 @@ class Folder:
     decided IF statement. Lines are written whole and once: a statement on
     a line already written, the second of two on a line or the comment
     after a statement, is written with it. ``covered`` is the last line
-    written or folded away, ``decisions`` those of the branches and IF
-    statements that were decided, in the order of their lines. A decided IF
-    must have its first and last lines to itself: ValueError otherwise.
+    written or folded away, ``decided`` the number of branches and IF
+    statements that were decided. A decided IF must have its first and last
+    lines to itself: ValueError otherwise.
     """
 
     def __init__(
@@ -460,12 +451,7 @@ class Folder:
     ) -> None:
         self.lines, self.conditions, self.one_line = lines, conditions, one_line
         self.covered = 0
-        self.decisions: list[Decision] = []
-
-    @property
-    def decided(self) -> int:
-        """Count the branches and IF statements that were decided."""
-        return len(self.decisions)
+        self.decided = 0
 
     def fold(self, nodes: Iterable[Base]) -> list[str]:
         """Write the lines of ``nodes`` with their decided IFs folded away."""
@@ -479,7 +465,7 @@ class Folder:
                 and (value := self.conditions.decide(node.items[0])) is not None
             ):
                 self._check_alone(first, last)
-                self.decisions.append(Decision(first, value))
+                self.decided += 1
                 if value:
                     output.append(
                         read_indent(self.lines[first - 1])
@@ -610,15 +596,12 @@ class Folder:
                 else self.conditions.decide(header.items[0])
             )
             if value is False:
-                self.decisions.append(Decision(get_item_span(header)[0], False))
+                self.decided += 1
                 continue
 
             kept.append(_Branch(header, body, value))
             if value:
-                if kind_of(header) != "Else_Stmt":
-                    self.decisions.append(
-                        Decision(get_item_span(header)[0], True)
-                    )
+                self.decided += kind_of(header) != "Else_Stmt"
                 break
 
         if kept and kept[0].value:
@@ -707,25 +690,32 @@ def specialize(
     Where a source has lines that only OpenMP compiles, the routine is
     checked as well as a compiler with OpenMP reads them (see
     ``ChangeSummaries.with_openmp``): it is refused where it is refused so,
-    and where the conditions decide other branches so, such as where a
-    ``!$ use`` gives a named constant another value.
+    and where the conditions fold its body otherwise so, such as where a
+    ``!$ use`` gives a named constant another value or a line ``!$ else``
+    opens a branch.
+    Raises it too where a source does not parse with such lines as
+    statements.
     """
-    views = [_View.read(text, summaries, constants)]
-    with_openmp = summaries.with_openmp
-    if with_openmp is not summaries:
-        views.append(
-            _View.read(
-                compile_openmp_lines(text),
-                with_openmp,
-                IntegerConstants(with_openmp.modules.resolver),
+    reading = _Reading.read(text, summaries, constants)
+    with_openmp = None
+    if summaries.with_openmp is not summaries:
+        openmp = summaries.with_openmp
+        if openmp.unreadable:
+            raise ValueError(
+                "A source does not parse with its lines that only OpenMP "
+                "compiles as statements: " + openmp.unreadable[0]
             )
+        with_openmp = _Reading.read(
+            read_openmp_source(text) or text,
+            openmp,
+            IntegerConstants(openmp.modules.resolver),
         )
 
-    lines = views[0].lines
     edits = [
-        _specialize_procedure(views, name, conditions) for name in procedures
+        _specialize_procedure(reading, with_openmp, name, conditions)
+        for name in procedures
     ]
-    return "".join(apply_edits(lines, edits, ties_by_text=True))
+    return "".join(apply_edits(reading.lines, edits, ties_by_text=True))
 
 
 def _refuse_calling_conditions(
@@ -920,7 +910,7 @@ def _write_steps(steps: Sequence[ChangeStep]) -> str:
     )
 
 
-class _View(NamedTuple):
+class _Reading(NamedTuple):
     """
     A source as one compiler reads it, with the summaries and constants of
     all sources read so.
@@ -940,7 +930,7 @@ class _View(NamedTuple):
         text: str,
         summaries: ChangeSummaries,
         constants: IntegerConstants,
-    ) -> _View:
+    ) -> _Reading:
         """Read the routines of ``text``."""
         return cls(
             text.splitlines(keepends=True),
@@ -952,59 +942,70 @@ class _View(NamedTuple):
             constants,
         )
 
+    def fold_procedure(
+        self, name: str, conditions: Sequence[str]
+    ) -> tuple[Procedure, Folder, list[str]]:
+        """
+        Check that the routine ``name`` may be specialized for
+        ``conditions`` (see ``_check_procedure``), and fold its execution
+        part.
+
+        Returns the routine, the folder and the lines it wrote.
+        """
+        routine = self.routines.get(name.lower())
+        if routine is None:
+            raise ValueError(f"Expected the procedure {name} to specialize")
+
+        known = Conditions(conditions, self.constants.find_values(routine))
+        execution = _check_procedure(
+            Scopes(routine, Names(routine, self.summaries.modules)),
+            self.summaries,
+            name,
+            conditions,
+            known,
+        )
+        folder = Folder(self.lines, known)
+        return routine, folder, folder.fold(execution.content)
+
 
 def _specialize_procedure(
-    views: Sequence[_View], name: str, conditions: Sequence[str]
+    reading: _Reading,
+    with_openmp: _Reading | None,
+    name: str,
+    conditions: Sequence[str],
 ) -> Edit:
     """
     Give one routine its specialization for the case that ``conditions``
     hold.
 
     Returns the edit that writes the body twice, as the module shows, from
-    the first of ``views``; the conditions must decide the same branches in
-    each of the others.
+    ``reading``, the source as a compiler without OpenMP reads it.
+    ``with_openmp`` reads it as a compiler with OpenMP does, where a line
+    that only OpenMP compiles holds a statement: the routine must be
+    specialized the same way so.
     Raises ValueError as ``specialize`` says.
     """
-    folders: list[Folder] = []
-    folded: list[str] = []
-    for view in views:
-        routine = view.routines.get(name.lower())
-        if routine is None:
-            raise ValueError(f"Expected the procedure {name} to specialize")
+    routine, folder, folded = reading.fold_procedure(name, conditions)
+    if not folder.decided:
+        raise ValueError(f"The assumed conditions decide no branch of {name}")
 
-        known = Conditions(conditions, view.constants.find_values(routine))
-        try:
-            execution = _check_procedure(
-                Scopes(routine, Names(routine, view.summaries.modules)),
-                view.summaries,
-                name,
-                conditions,
-                known,
-            )
-        except ValueError as refusal:
-            if not folders:
-                raise
-            raise ValueError(f"{refusal}, with OpenMP") from refusal
-
-        folder = Folder(view.lines, known)
-        written = folder.fold(execution.content)
-        if not folder.decided:
-            raise ValueError(
-                f"The assumed conditions decide no branch of {name}"
-            )
-        if folders and folder.decisions != folders[0].decisions:
-            raise ValueError(
-                f"The assumed conditions decide other branches of {name} with OpenMP"
-            )
-        if not folders:
-            folded = written
-        folders.append(folder)
-
-    lines = views[0].lines
-    body = read_body_span(views[0].routines[name.lower()])
+    lines = reading.lines
+    body = read_body_span(routine)
 
     # The OpenMP lines that open the body come before its first statement.
     folded[:0] = lines[body.first - 1 : body.statements - 1]
+
+    if with_openmp is not None:
+        try:
+            written = with_openmp.fold_procedure(name, conditions)[2]
+        except ValueError as refusal:
+            raise ValueError(f"{refusal}, with OpenMP") from refusal
+        if _list_code_lines(map(uncomment_openmp_line, folded)) != (
+            _list_code_lines(written)
+        ):
+            raise ValueError(
+                f"The assumed conditions fold {name} otherwise with OpenMP"
+            )
 
     original = list(lines[body.first - 1 : body.last])
     indent = read_indent(lines[body.statements - 1])
@@ -1022,6 +1023,18 @@ def _specialize_procedure(
             f"{indent}end if\n",
         ],
     )
+
+
+def _list_code_lines(lines: Iterable[str]) -> list[str]:
+    """
+    List the lines that hold code, without their blanks at either end: not
+    those that are blank or a comment alone.
+    """
+    return [
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("!")
+    ]
 
 
 def _check_procedure(

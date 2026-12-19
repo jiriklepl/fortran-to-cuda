@@ -969,7 +969,8 @@ class Program:
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
-    `openmp` builds and runs it as `run_program` does with `openmp`.
+    `openmp` builds and runs it as `run_program` does with `openmp`, and
+    `serial` also without it.
     """
 
     sources: tuple[str, ...]
@@ -981,6 +982,7 @@ class Program:
     outside_code: tuple[str, ...] = ()
     must_specialize: bool = False
     openmp: bool = False
+    serial: bool = False
 
     # The text of each file that an INCLUDE line of the program names, by the
     # file's name: gfortran finds them next to the program, `specialize` never.
@@ -3475,6 +3477,24 @@ COUNT_THREAD = dedent("""\
     end subroutine
     """)
 
+
+def write_step_body(body):
+    """
+    Write `config::step`, which runs `body` to set `v`; `body` starts at the
+    first column.
+    """
+    return dedent("""\
+        module config
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+        {body}  end subroutine
+        end module
+        """).format(body=indent(body, "    "))
+
+
 # `kinds` and `other` give `fast` values of their own.
 FAST_CONSTANTS = dedent("""\
     module kinds
@@ -3485,6 +3505,14 @@ FAST_CONSTANTS = dedent("""\
     end module
     """)
 
+# `step` tests `mode == fast`, where `fast` comes from `kinds`, and with
+# OpenMP from `other`.
+STEP_OF_OTHER_FAST = (
+    write_openmp_line_step("", "", use="!$ use other, only: fast\n")
+    .replace("if (mode == 1)", "if (mode == fast)")
+    .replace("  implicit none\n", "  use kinds\n  implicit none\n", 1)
+)
+
 # Lines that only OpenMP compiles are their statements, built with OpenMP
 # (#219).
 OPENMP_ONLY_LINES = [
@@ -3494,6 +3522,7 @@ OPENMP_ONLY_LINES = [
         prints="1",
         main=CALL_STEP_OF_SETTINGS,
         openmp=True,
+        serial=True,
         must_specialize=True,
     ),
     list_program(
@@ -3502,6 +3531,7 @@ OPENMP_ONLY_LINES = [
         prints="2",
         main=CALL_STEP_IN_MODE_2,
         openmp=True,
+        serial=True,
         must_specialize=True,
     ),
     list_program(
@@ -3575,12 +3605,163 @@ OPENMP_ONLY_LINES = [
     list_program(
         "USE gives constant another value",
         FAST_CONSTANTS,
-        write_openmp_line_step("", "", use="!$ use other, only: fast\n")
-        .replace("if (mode == 1)", "if (mode == fast)")
-        .replace("  implicit none\n", "  use kinds\n  implicit none\n", 1),
+        STEP_OF_OTHER_FAST,
         prints="2",
         main=CALL_STEP_OF_SETTINGS,
         openmp=True,
+    ),
+    # Without OpenMP, the IF has no other branch, and it is folded away.
+    list_program(
+        "ELSE that only OpenMP compiles",
+        write_step_body(
+            dedent("""\
+                v = 0
+                if (mode == 2) then
+                  v = 1
+                !$ else
+                !$  v = 2
+                end if
+                """)
+        ),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    list_program(
+        "ELSE IF that only OpenMP compiles",
+        write_step_body(
+            dedent("""\
+                v = 0
+                if (mode == 2) then
+                  v = 1
+                !$ else if (v == 0) then
+                !$  v = 3
+                end if
+                """)
+        ),
+        prints="3",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    list_program(
+        "ELSE that only OpenMP compiles after chosen branch",
+        write_step_body(
+            dedent("""\
+                if (mode == 1) then
+                  v = 1
+                !$ else
+                !$  v = 2
+                end if
+                """)
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    list_program(
+        "line that only OpenMP compiles continues statement",
+        write_step_body(
+            dedent("""\
+                v = 0 + &
+                !$ & 5 + &
+                  0
+                if (mode == 1) then
+                  v = v + 1
+                end if
+                """)
+        ),
+        prints="6",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    list_program(
+        "line that only OpenMP compiles continues condition",
+        write_step_body(
+            dedent("""\
+                v = 0
+                if (mode == 1 &
+                !$ & .and. v == 0 &
+                ) then
+                  v = 1
+                end if
+                """)
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    # fparser cannot read `kinds` with its lines that only OpenMP compiles,
+    # whose USE gives `fast` the value 2 (#219).
+    list_program(
+        "source that does not parse with OpenMP",
+        dedent("""\
+            module other
+              integer, parameter :: fast = 2
+            end module
+            module kinds
+              !$ use other, only: fast
+            contains
+              subroutine stop()
+                !$ error stop 'x', quiet=.true.
+              end subroutine
+            end module
+            """),
+        dedent("""\
+            module config
+              implicit none
+              integer :: mode = 1
+              integer, parameter :: fast = 1
+            contains
+              subroutine step(v)
+                use kinds
+                integer, intent(out) :: v
+                if (mode == fast) then
+                  v = 1
+                else
+                  v = 2
+                end if
+              end subroutine
+            end module
+            """),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
+    # A tested dummy argument keeps its meaning under `omp_lib` (#210).
+    list_program(
+        "USE of omp_lib before directive that opens body",
+        dedent("""\
+            module config
+              implicit none
+            contains
+              subroutine step(mode, v)
+                !$ use omp_lib
+                integer, intent(in) :: mode
+                integer, intent(out) :: v
+                integer :: i
+                !$omp parallel do
+                do i = 1, 4
+                end do
+                !$omp end parallel do
+                v = 0
+                !$ v = omp_get_max_threads() * 0
+                if (mode == 1) then
+                  v = v + 1
+                else
+                  v = v + 2
+                end if
+              end subroutine
+            end module
+            """),
+        prints="1",
+        openmp=True,
+        outside_code=("omp_*",),
+        must_specialize=True,
     ),
 ]
 
@@ -3661,16 +3842,20 @@ PROGRAMS = [
 def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
-    original = run_program(
-        tmp_path / "original",
-        *program.outside,
-        *program.sources,
-        program.main,
-        openmp=program.openmp,
-        included=program.included,
-    )
-    if original != program.prints.split():
-        pytest.fail(f"The original prints {original}, not {program.prints}")
+    builds = [program.openmp, *([False] if program.serial else [])]
+    originals = [
+        run_program(
+            tmp_path / f"original-{openmp}",
+            *program.outside,
+            *program.sources,
+            program.main,
+            openmp=openmp,
+            included=program.included,
+        )
+        for openmp in builds
+    ]
+    if originals[0] != program.prints.split():
+        pytest.fail(f"The original prints {originals[0]}, not {program.prints}")
 
     # As `prepare` does, give `specialize` the summaries of all sources.
     try:
@@ -3686,16 +3871,17 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             pytest.fail(f"specialize refuses the routine: {refusal}")
         return
 
-    specialized = run_program(
-        tmp_path / "specialized",
-        *program.outside,
-        *program.sources[:-1],
-        text,
-        program.main,
-        openmp=program.openmp,
-        included=program.included,
-    )
-    assert specialized == original
+    for openmp, original in zip(builds, originals, strict=True):
+        specialized = run_program(
+            tmp_path / f"specialized-{openmp}",
+            *program.outside,
+            *program.sources[:-1],
+            text,
+            program.main,
+            openmp=openmp,
+            included=program.included,
+        )
+        assert specialized == original
 
 
 @pytest.mark.parametrize(
@@ -4154,13 +4340,21 @@ def test_line_that_only_openmp_compiles_is_refused_with_openmp(
 
 
 def test_constant_of_other_value_with_openmp_is_refused():
-    source = write_openmp_line_step(
-        "", "", use="!$ use other, only: fast\n"
-    ).replace("if (mode == 1)", "if (mode == fast)")
-    source = FAST_CONSTANTS + source.replace(
-        "  implicit none\n", "  use kinds\n  implicit none\n", 1
+    source = FAST_CONSTANTS + STEP_OF_OTHER_FAST
+    with pytest.raises(ValueError, match="config::step.* with OpenMP"):
+        specialize_step(source)
+
+
+def test_source_that_does_not_parse_with_openmp_is_refused():
+    source = write_step_body(
+        dedent("""\
+            !$ error stop 'x', quiet=.true.
+            if (mode == 1) v = 1
+            """)
     )
-    with pytest.raises(ValueError, match="decide other branches.*with OpenMP"):
+    with pytest.raises(
+        ValueError, match=re.escape("!$ error stop 'x', quiet=.true.")
+    ):
         specialize_step(source)
 
 

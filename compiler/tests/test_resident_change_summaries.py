@@ -569,7 +569,7 @@ NO_CHANGE = dedent("""\
     """)
 
 
-def test_summaries_without_lines_that_only_openmp_compiles_are_their_own():
+def test_summaries_without_lines_that_only_openmp_compiles_read_same_with_openmp():
     summaries = summarize_changes([NO_CHANGE])
 
     assert summaries.with_openmp is summaries

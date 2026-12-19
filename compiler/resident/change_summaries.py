@@ -33,7 +33,7 @@ reason and is unknown.
 The summaries read the sources as a compiler without OpenMP does, a line that
 only OpenMP compiles a comment: ``!$ mode = 2`` changes nothing.
 ``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
-each such line the statement it holds (see ``compile_openmp_lines``).
+each such line the statement it holds (see ``read_openmp_source``).
 """
 
 from __future__ import annotations
@@ -595,7 +595,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
 
     With ``compiles_openmp``, the summaries read each source as
-    ``compile_openmp_lines`` writes it.
+    ``read_openmp_source`` writes it.
     """
 
     def __init__(
@@ -609,11 +609,29 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
         # Whether a line that only OpenMP compiles is the statement it holds,
         # or a comment.
-        # Such a line that is left gives a reason: its source does not parse
-        # with its statements.
         self.compiles_openmp = compiles_openmp
+
+        # The first line that only OpenMP compiles of each source that does
+        # not parse with these lines as statements.
+        # Its lines stay comments, which give reasons, but what its modules
+        # bring with them is not seen.
+        self.unreadable: list[str] = []
+
+        read = [read_openmp_source(text) for text in texts]
         if compiles_openmp:
-            texts = [compile_openmp_lines(text) for text in texts]
+            for text, source in zip(texts, read, strict=True):
+                if source is None:
+                    self.unreadable.append(
+                        next(
+                            line.strip()
+                            for line in text.splitlines()
+                            if OPENMP_ONLY_LINE.match(line)
+                        )
+                    )
+            texts = [
+                text if source is None else source
+                for text, source in zip(texts, read, strict=True)
+            ]
 
         # What the modules of the sources declare: what ``Names`` of their
         # routines read (see ``summarize_changes`` for ``outside_code``).
@@ -683,7 +701,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # these where no source has a line that only OpenMP compiles.
         self.with_openmp = (
             self
-            if compiles_openmp or not any(map(_holds_openmp_only_line, texts))
+            if compiles_openmp or read == texts
             else ChangeSummaries(texts, outside_code, compiles_openmp=True)
         )
 
@@ -848,32 +866,35 @@ def summarize_changes(
     return ChangeSummaries(texts, outside_code)
 
 
-def compile_openmp_lines(text: str) -> str:
+def uncomment_openmp_line(line: str) -> str:
     """
-    Write a source as a compiler with OpenMP reads it: each line that only
-    OpenMP compiles loses its sentinel, its columns kept, and ``!$ tid = 0``
-    becomes ``   tid = 0``.
+    Write a line as a compiler with OpenMP reads it.
 
-    Returns the text as it is where it does not parse so.
+    A line that only OpenMP compiles loses its sentinel, its columns kept:
+    ``!$ tid = 0`` becomes ``   tid = 0``.
+    Any other line stays as it is.
     """
-    lines = text.splitlines(keepends=True)
-    for place, line in enumerate(lines):
-        if OPENMP_ONLY_LINE.match(line):
-            lines[place] = line.replace("!$", "  ", 1)
-    compiled = "".join(lines)
-    if compiled == text:
+    if OPENMP_ONLY_LINE.match(line):
+        return line.replace("!$", "  ", 1)
+    return line
+
+
+def read_openmp_source(text: str) -> str | None:
+    """
+    Write a source as a compiler with OpenMP reads it, each of its lines as
+    ``uncomment_openmp_line`` writes it.
+
+    Returns None where it does not parse so.
+    """
+    source = "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
+    if source == text:
         return text
 
     try:
-        parse_fortran(compiled)
+        parse_fortran(source)
     except FortranSyntaxError:
-        return text
-    return compiled
-
-
-def _holds_openmp_only_line(text: str) -> bool:
-    """Tell whether a source has a line that only OpenMP compiles."""
-    return any(OPENMP_ONLY_LINE.match(line) for line in text.splitlines())
+        return None
+    return source
 
 
 def _read_routine(
@@ -1123,12 +1144,13 @@ def _read_comment(
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_list_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
-    A line that only OpenMP compiles changes nothing without
-    ``compiles_openmp`` (see ``ChangeSummaries.compiles_openmp``).
-    With it, the summary does not recognize such a line, nor a directive of
-    another sentinel, such as ``!$acc update self(mode)``, nor
-    an OpenMP directive that may run a routine (see ``_may_run_routine``),
-    whose last line goes on, or whose clauses it does not know.
+    Without ``compiles_openmp`` (see ``ChangeSummaries.compiles_openmp``), a
+    line that only OpenMP compiles changes nothing; with it, the summary
+    does not recognize such a line.
+    Either way it does not recognize a directive of another sentinel, such
+    as ``!$acc update self(mode)``, nor an OpenMP directive that may run a
+    routine (see ``_may_run_routine``), whose last line goes on, or whose
+    clauses it does not know.
     The line that opens a directive tells for the lines that continue it.
     """
     changes = _Changes()
