@@ -20,9 +20,11 @@ prepares its own file at that path.
 The inputs are checked against the head's description before anything is
 prepared; the base's preparation checks those it needs against its own.
 The input check and the comparison use the head's committed compiler.
-Then the base is prepared and then the head, one after the other, with the same
-inputs, variant and `--jobs`.
-Only the preparation runs: nothing is built.
+The gate checks the base first, then the head. It builds nothing.
+It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
+(default ~/.cache/ftc/check-elmm) when the commit, description, variant,
+input revisions and files, and preprocessor match. It prepares afresh
+when it cannot identify the inputs.
 
 It prints the two commits, the report's folder, the totals of **Entries** and
 of the **Nests** they cover on each revision, then:
@@ -31,7 +33,8 @@ of the **Nests** they cover on each revision, then:
 - the **Entries** that the head has and the base has not, and the reverse, each
   by the **Routine key** of its routine and the lines of its **Nests**.
 
-Each revision's export, preparation and log stay in the report's folder.
+The report holds each export and links to the original preparation and log
+when cached. Treat those files as shared across reports.
 
 It exits with:
 - 0 when the head has the same **Entries** and yields nothing worse;
@@ -45,8 +48,11 @@ It exits with:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -56,9 +62,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-# The head's compiler reads the description and compares, from the head's export, so
-# that uncommitted changes do not count (see `use_compiler_of`).
-# The functions that need it import it where they run.
+# Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
     from compiler.resident.yields import EntryKey, Yield
 
@@ -270,7 +274,7 @@ def prepare(
         "compiler.resident",
         str(side.export / description),
         "--output",
-        str(side.preparation),
+        str(side.preparation.resolve()),
         "--variant",
         variant,
         "--jobs",
@@ -357,6 +361,122 @@ def read_preparation(side: Side) -> Preparation:
         f"the preparation of {side.describe()} is incomplete: {problem}; "
         f"its report is in {side.folder}"
     )
+
+
+def file_digest(path: Path) -> str:
+    """Hash a regular file without reading it all into memory."""
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def tree_digest(root: Path) -> str:
+    """Include local, untracked and ignored files. Skip Git's own metadata."""
+    files = []
+    for path in sorted(root.iterdir()):
+        if path.name == ".git":
+            continue
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise OSError(f"Cannot identify {path}")
+        digest = tree_digest(path) if path.is_dir() else file_digest(path)
+        files.append((path.name, path.is_dir(), digest))
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
+def cache_folder(
+    side: Side,
+    description: Path,
+    variant: str,
+    inputs: Mapping[str, Path],
+    fortran: str,
+) -> Path | None:
+    """Where to look for completed preparations of this revision."""
+    try:
+        executable = shutil.which(fortran)
+        if not executable or not Path(executable).is_absolute():
+            return None
+        preprocessor = (
+            fortran,
+            executable,
+            file_digest(Path(executable)),
+            os.environ.get("CPATH"),
+            os.environ.get("GCC_EXEC_PREFIX"),
+            os.environ.get("COMPILER_PATH"),
+        )
+        sources = [
+            (name, str(path), resolve_revision(path, "HEAD"), tree_digest(path))
+            for name, path in sorted(inputs.items())
+        ]
+    except (OSError, SetupError):
+        # A description can accept inputs without an identifiable checkout.
+        return None
+    home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    key = json.dumps(
+        [side.commit, str(description), variant, preprocessor, sources]
+    )
+    return (
+        home.resolve()
+        / "ftc/check-elmm"
+        / hashlib.sha256(key.encode()).hexdigest()
+    )
+
+
+def completion_record(side: Side) -> str:
+    """Detect moved or damaged output, even outside the comparison records."""
+    output = side.preparation.resolve()
+    return json.dumps([str(output), tree_digest(output), file_digest(side.log)])
+
+
+def link_preparation(side: Side, folder: Path) -> None:
+    """Keep the original output path, including in expansions of __FILE__."""
+    for path in (side.preparation, side.log):
+        path.symlink_to(folder / path.name)
+
+
+def prepare_side(
+    side: Side,
+    description: Path,
+    variant: str,
+    inputs: Mapping[str, Path],
+    fortran: str,
+    jobs: int,
+) -> Preparation:
+    """Reuse a completed preparation or prepare in a new, permanent folder."""
+    cache = cache_folder(side, description, variant, inputs, fortran)
+    if cache is not None:
+        for marker in cache.glob("*/complete"):
+            cached = side._replace(folder=marker.parent)
+            try:
+                if marker.read_text() != completion_record(cached):
+                    continue
+                result = read_preparation(cached)
+            except (OSError, SetupError, UnicodeError):
+                continue
+            link_preparation(side, cached.folder)
+            print(
+                f"Reusing {side.describe()} from {cached.preparation}",
+                flush=True,
+            )
+            return result
+
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(dir=cache))
+        except OSError as error:
+            print(f"Cache unavailable: {error}", file=sys.stderr)
+            cache = None
+        else:
+            link_preparation(side, folder)
+
+    prepare(side, description, variant, inputs, fortran, jobs)
+    result = read_preparation(side)
+    # Do not publish under an old key if an input changed while preparing.
+    if cache is not None and cache == cache_folder(
+        side, description, variant, inputs, fortran
+    ):
+        # A partial marker cannot match the complete record.
+        marker = side.preparation.resolve().parent / "complete"
+        marker.write_text(completion_record(side))
+    return result
 
 
 def print_totals(label: str, entries: Counter[EntryKey]) -> None:
@@ -462,8 +582,8 @@ def check(arguments: argparse.Namespace) -> int:
     export_revision(root, base)
 
     # One after the other: the machine may be shared.
-    for side in (base, head):
-        prepare(
+    before, found = (
+        prepare_side(
             side,
             description,
             arguments.variant,
@@ -471,8 +591,9 @@ def check(arguments: argparse.Namespace) -> int:
             arguments.fortran,
             arguments.jobs,
         )
-
-    return compare_sides(base, head)
+        for side in (base, head)
+    )
+    return compare_preparations(base.label, before, head.label, found)
 
 
 def count_jobs(text: str) -> int:
@@ -541,7 +662,7 @@ def main() -> int:
 
     try:
         return check(arguments)
-    except SetupError as error:
+    except (SetupError, OSError) as error:
         print(f"check_elmm: {error}", file=sys.stderr)
         return CANNOT_COMPARE
 

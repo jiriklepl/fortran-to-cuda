@@ -449,11 +449,8 @@ class Repository:
         )
 
 
-def make_repository(folder: Path) -> Repository:
-    """
-    Make a repository whose one commit holds the compiler, the benchmarks and
-    the command.
-    """
+def init_repository(folder: Path) -> Repository:
+    """Set up a Git repository with its own commit identity."""
     subprocess.run(
         ["git", "init", "-q", "-b", "main", str(folder)],
         check=True,
@@ -464,6 +461,15 @@ def make_repository(folder: Path) -> Repository:
     repository.run_git("config", "user.name", "Test")
     repository.run_git("config", "user.email", "test@example.com")
     repository.run_git("config", "commit.gpgsign", "false")
+    return repository
+
+
+def make_repository(folder: Path) -> Repository:
+    """
+    Make a repository whose one commit holds the compiler, the benchmarks and
+    the command.
+    """
+    repository = init_repository(folder)
     shutil.copytree(
         ROOT / "compiler",
         folder / "compiler",
@@ -480,7 +486,8 @@ def make_repository(folder: Path) -> Repository:
 
 
 @pytest.fixture
-def repository(tmp_path: Path) -> Repository:
+def repository(tmp_path: Path, monkeypatch) -> Repository:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     return make_repository(tmp_path / "repository")
 
 
@@ -611,27 +618,8 @@ def make_empty_folder(folder: Path) -> Path:
 
 def make_other_checkout(folder: Path) -> Path:
     """Make a git checkout that no pinned revision is in."""
-    subprocess.run(
-        ["git", "init", "-q", str(folder)], check=True, env=read_environment()
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(folder),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "other",
-        ],
-        check=True,
-        env=read_environment(),
-    )
+    repository = init_repository(folder)
+    repository.run_git("commit", "-q", "--allow-empty", "-m", "other")
     return folder
 
 
@@ -675,8 +663,190 @@ def test_wrong_command_line_exits_3(repository):
 
 @pytest.mark.parametrize("option", ["--base", "--head"])
 def test_unknown_revision_exits_3_before_preparing(repository, option):
-    result = repository.run_check("--base", "main", option, "no-such-branch")
+    base = "no-such-branch" if option == "--base" else "main"
+    head = "no-such-branch" if option == "--head" else "HEAD"
+    result = repository.run_check("--base", base, "--head", head)
     assert "Preparing" not in result.stdout
 
     assert result.returncode == CANNOT_COMPARE
     assert "this repository has no commit `no-such-branch`" in result.stderr
+
+
+def check_cdu(
+    repository,
+    report,
+    *options,
+    base="main",
+    description=CDU,
+    variant="default",
+    status=SAME,
+):
+    result = repository.run_check(
+        "--base",
+        base,
+        "--description",
+        description,
+        "--variant",
+        variant,
+        "--jobs",
+        "1",
+        "--report",
+        str(report),
+        *options,
+    )
+    assert result.returncode == status, result.stdout + result.stderr
+    return result.stdout
+
+
+@needs_fortran
+def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
+    base = repository.run_git("rev-parse", "HEAD")
+    source = "benchmarks/cdu/src/cdu.f90"
+    repository.replace(source, "\n", "\n! Move the nests.\n")
+    repository.commit("Move the nests")
+    first = tmp_path / "first"
+    check_cdu(repository, first, base=base, status=OTHER_ENTRIES)
+    original = (first / "base/preparation").resolve()
+    assert (
+        Path(json.loads((original / "prepared.json").read_text())["packages"])
+        == original / "packages.json"
+    )
+    shutil.rmtree(first)
+
+    repository.replace(source, "\n", "\n! Move again.\n")
+    repository.commit("Move again")
+    second = tmp_path / "second"
+    out = check_cdu(repository, second, base=base, status=OTHER_ENTRIES)
+    assert "Reusing base" in out
+    assert "Preparing base" not in out
+    assert "Preparing HEAD" in out
+    assert (second / "base/preparation").resolve() == original
+    assert (second / "base/preparation.log").is_file()
+    assert (second / "base/export" / source).is_file()
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty"))
+    fresh = check_cdu(
+        repository, tmp_path / "fresh", base=base, status=OTHER_ENTRIES
+    )
+    totals = f"base {base}:"
+    assert out[out.index(totals) :] == fresh[fresh.index(totals) :]
+
+
+@needs_fortran
+def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
+    source = tmp_path / "input"
+    checkout = Repository(make_other_checkout(source))
+    shutil.copytree(repository.folder / "benchmarks/cdu/src", source / "src")
+    pin = checkout.commit("Add CDU")
+    repository.replace(CDU, '"src/', '"input:src/')
+    with (repository.folder / CDU).open("a") as file:
+        file.write(f'\n[inputs.input]\nrevision = "{pin}"\ncopy = ["src"]\n')
+    repository.commit("Take CDU from a checkout")
+    options = ("--input", f"input={source}")
+
+    check_cdu(repository, tmp_path / "first", *options)
+    again = check_cdu(repository, tmp_path / "again", *options)
+    assert "Reusing base" in again
+    assert "Reusing HEAD" in again
+
+    checkout.run_git("commit", "--allow-empty", "-m", "Descendant")
+    changed = check_cdu(repository, tmp_path / "descendant", *options)
+    assert "Preparing base" in changed
+
+    checkout.replace("src/cdu.f90", "\n", "\n! Local edit.\n")
+    edited = check_cdu(repository, tmp_path / "edited", *options)
+    assert "Preparing base" in edited
+    assert (
+        "! Local edit."
+        in (
+            tmp_path / "edited/base/preparation/application/input/src/cdu.f90"
+        ).read_text()
+    )
+
+    checkout.run_git("checkout", "-f", f"{pin}~1")
+    invalid = repository.run_check(
+        "--base", "main", "--description", CDU, "--variant", "default", *options
+    )
+    assert invalid.returncode == CANNOT_COMPARE
+    assert "must be based on" in invalid.stderr
+    assert "Reusing" not in invalid.stdout
+
+
+@needs_fortran
+def test_changed_preprocessor_at_same_path_prevents_reuse(repository, tmp_path):
+    wrapper = tmp_path / "fortran"
+    wrapper.write_text('#!/bin/sh\nexec gfortran "$@"\n')
+    wrapper.chmod(0o755)
+    options = ("--fortran", str(wrapper))
+    check_cdu(repository, tmp_path / "first", *options)
+
+    wrapper.write_text("#!/bin/sh\nexit 1\n")
+    out = check_cdu(
+        repository, tmp_path / "again", *options, status=CANNOT_COMPARE
+    )
+    assert "Preparing base" in out
+    assert "Reusing" not in out
+
+
+@needs_fortran
+def test_incomplete_cached_output_is_prepared_again(repository, tmp_path):
+    first = tmp_path / "first"
+    check_cdu(repository, first)
+    original = (first / "base/preparation").resolve()
+    # Leave all four comparison records readable.
+    source = next((original / "resident/configured").glob("*_cdu.f90"))
+    source.unlink()
+
+    second = tmp_path / "second"
+    out = check_cdu(repository, second)
+    assert "Preparing base" in out
+    assert (second / "base/preparation").resolve() != original
+    assert list(
+        (second / "base/preparation/resident/configured").glob("*_cdu.f90")
+    )
+
+
+@needs_fortran
+def test_description_and_variant_each_select_new_preparation(
+    repository, tmp_path
+):
+    with (repository.folder / CDU).open("a") as file:
+        file.write("\n[variants.other]\ndefines = []\n")
+    other = "benchmarks/cdu/other.toml"
+    shutil.copyfile(repository.folder / CDU, repository.folder / other)
+    repository.commit("Offer two descriptions and variants")
+
+    check_cdu(repository, tmp_path / "first")
+    changed = check_cdu(repository, tmp_path / "description", description=other)
+    assert "Preparing base" in changed
+    variant = check_cdu(repository, tmp_path / "variant", variant="other")
+    assert "Preparing base" in variant
+
+
+@needs_fortran
+def test_interrupted_preparation_with_records_is_never_reused(
+    repository, tmp_path
+):
+    repository.replace(
+        "compiler/resident/__main__.py",
+        "    main()\n",
+        "    main()\n    raise KeyboardInterrupt\n",
+    )
+    repository.commit("Interrupt after writing all the records")
+    for name in ("first", "retry"):
+        report = tmp_path / name
+        out = check_cdu(repository, report, status=CANNOT_COMPARE)
+        assert "Preparing base" in out
+        assert (report / "base/preparation/prepared.json").exists()
+        assert (
+            "KeyboardInterrupt" in (report / "base/preparation.log").read_text()
+        )
+
+
+@needs_fortran
+def test_unavailable_cache_keeps_output_in_report(repository, tmp_path):
+    (tmp_path / "cache").write_text("Not a directory")
+    report = tmp_path / "report"
+    out = check_cdu(repository, report)
+    assert "Reusing" not in out
+    assert (report / "base/preparation/prepared.json").is_file()
