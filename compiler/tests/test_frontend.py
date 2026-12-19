@@ -623,8 +623,10 @@ def test_helper_initializer_error_names_declaration_and_call(
               real(8), parameter :: h = missing
             end subroutine"""),
     )
+
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
+
     assert str(failure.value) == (
         f"{path}:10 (inlined through entry at {path}:7 -> helper): "
         "unknown or undeclared variable missing"
@@ -644,11 +646,14 @@ def test_internal_helper_without_host_names_header_and_call(
               end subroutine
             end subroutine"""),
     )
-    # Lower the helper directly because lowering entry keeps its host active.
+
     lowerer = _Lowerer(path)
     lowerer.discover(_parse_file(path))
     helper = lowerer.get_routine(("example", "entry::helper"))
-    call = InlinedThroughCall("entry", FileLine(str(path), 7), "helper")
+    call_line = path.read_text().splitlines().index("  call helper()") + 1
+    call = InlinedThroughCall("entry", FileLine(str(path), call_line), "helper")
+
+    # Lower the helper directly because lowering entry keeps its host active.
     with pytest.raises(CompilationError) as failure:
         lowerer.lower_routine_body(
             helper,
@@ -657,8 +662,9 @@ def test_internal_helper_without_host_names_header_and_call(
             inlined_through_chain=(call,),
             active_iterators=frozenset(),
         )
+
     assert str(failure.value) == (
-        f"{path}:9 (inlined through entry at {path}:7 -> helper): "
+        f"{path}:9 (inlined through entry at {path}:{call_line} -> helper): "
         "internal helper requires its lexical host activation"
     )
 
