@@ -8,7 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
@@ -234,6 +234,15 @@ class HostStatement(HostCode):
     alternative_of: NotRequired[LineSpans]
 
 
+class ListChoiceReason(str):
+    """
+    A rejection because the statements or a helper choose a list.
+
+    Gather settlement recognizes the reason by its type in memory. In JSON
+    it remains the same text as any other reason.
+    """
+
+
 class Rejection(TypedDict, total=False):
     """
     Nests that stay on the host, with the reason; the keys of ``HostCode`` are
@@ -245,7 +254,6 @@ class Rejection(TypedDict, total=False):
     first_line: int
     last_line: int
     reason: str
-    chooses_list: bool
     alternative_of: LineSpans
     regions: list[dict[str, Any]]
     inside: list[str]
@@ -260,16 +268,6 @@ class Rejection(TypedDict, total=False):
     action: str
     condition_names: list[str]
     runs: str
-
-
-def report_rejections(
-    rejected: Iterable[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Leave the List choice used to settle gathers out of reports."""
-    return [
-        {key: value for key, value in item.items() if key != "chooses_list"}
-        for item in rejected
-    ]
 
 
 def mark_as_alternative(

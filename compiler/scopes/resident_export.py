@@ -61,6 +61,7 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     HostUses,
+    ListChoiceReason,
     ModuleImport,
     Rejection,
     ResourceRecord,
@@ -1116,20 +1117,23 @@ class _SelectedProcedure(_ProcedureScan):
             # stands in its body is looked at in its own right.
             return
 
-        rejection = make_rejection(
-            {
-                "procedure": self.procedure,
-                "source": str(self.routine.scope.path),
-                "first_line": group.first,
-                "last_line": group.last,
-                "reason": str(error),
-            },
-            outer,
-            self.describe_host_code(nodes),
-        )
+        reason = str(error)
         if isinstance(error, (ListChosenInside, ListChosenByHelper)):
-            rejection["chooses_list"] = True
-        self.found.rejected.append(rejection)
+            reason = ListChoiceReason(reason)
+
+        self.found.rejected.append(
+            make_rejection(
+                {
+                    "procedure": self.procedure,
+                    "source": str(self.routine.scope.path),
+                    "first_line": group.first,
+                    "last_line": group.last,
+                    "reason": reason,
+                },
+                outer,
+                self.describe_host_code(nodes),
+            )
+        )
 
     def _list_structures(
         self, nodes: Sequence[Base], spelled: Mapping[str, str]

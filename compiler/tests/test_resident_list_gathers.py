@@ -1142,21 +1142,23 @@ def test_gathers_rank_two_table_read_inside_helper():
     ) in changed
 
 
-UPDATE_COEFS = dedent("""\
-    subroutine update_coefs(n)
-      integer, intent(in) :: n
-      integer :: j
-      do j = 1, n
-        points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
-      end do
-    end subroutine
-    """)
+WALLS_WITH_WRITER = WALLS.replace(
+    "end module",
+    dedent("""\
+        subroutine update_coefs(n)
+          integer, intent(in) :: n
+          integer :: j
+          do j = 1, n
+            points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
+          end do
+        end subroutine
+        end module"""),
+)
 
 
 def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
-    source = WALLS.replace("end module", UPDATE_COEFS + "end module")
     path = tmp_path / "walls.f90"
-    path.write_text(source)
+    path.write_text(WALLS_WITH_WRITER)
     prepared = prepare(
         ResidentProject(
             (path,), Selection(("walls::interpolate", "walls::update_coefs"))
@@ -2196,24 +2198,24 @@ def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
     assert "a helper chooses the list it uses" not in rejected["reason"]
 
 
-def _with_sibling_loop(walls, assignment):
+def _add_sibling_loop(walls, assignment):
     """Repeat the interpolation loop and a second loop over v together."""
     start = walls.index("  do i = 1, size(points)")
     end = walls.index("end subroutine", start)
+    stepped = dedent("""\
+        integer :: t
+        do t = 1, 3
+        {interpolation}
+          do i = 2, size(v)
+            {assignment}
+          end do
+        end do
+        """).format(
+        interpolation=walls[start:end].rstrip(), assignment=assignment
+    )
     return (
         walls[:start].replace("u(:), w(:)", "u(:), w(:), v(:)")
-        + "  integer :: t\n"
-        + "  do t = 1, 3\n"
-        + indent(walls[start:end], "  ")
-        + indent(
-            dedent(f"""\
-                do i = 2, size(v)
-                  {assignment}
-                end do
-                """),
-            "    ",
-        )
-        + "  end do\n"
+        + indent(stepped, "  ")
         + walls[end:]
     )
 
@@ -2229,7 +2231,7 @@ def _with_sibling_loop(walls, assignment):
 def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
     tmp_path, walls, choice
 ):
-    stepped = _with_sibling_loop(walls, "v(i) = v(i-1) + 1")
+    stepped = _add_sibling_loop(walls, "v(i) = v(i-1) + 1")
     prepared = _prepare_sources(
         tmp_path, {"walls": stepped}, ("walls::interpolate",)
     )
@@ -2246,10 +2248,10 @@ def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
 
 
 def test_piece_that_chooses_list_reports_device_writer(tmp_path):
-    stepped = _with_sibling_loop(WALLS, "v(i) = u(i) + 1")
+    stepped = _add_sibling_loop(WALLS_WITH_WRITER, "v(i) = u(i) + 1")
     prepared = _prepare_sources(
         tmp_path,
-        {"walls": stepped.replace("end module", UPDATE_COEFS + "end module")},
+        {"walls": stepped},
         ("walls::interpolate", "walls::update_coefs"),
     )
     (record,) = prepared["gathered_lists"]
@@ -2260,7 +2262,9 @@ def test_piece_that_chooses_list_reports_device_writer(tmp_path):
 
     selection = prepared["selection"]
     assert "descended" not in selection
-    assert selection["entries"] == 2  # The sibling loop and update_coefs.
+
+    # The sibling loop and update_coefs both compile.
+    assert selection["entries"] == 2
     (choosing,) = selection["rejected"]
     assert choosing["reason"] == (
         "the statements change which list they use: points(i)%ip "
