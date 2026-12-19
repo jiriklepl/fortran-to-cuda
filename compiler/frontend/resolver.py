@@ -749,7 +749,7 @@ class _Module(NamedTuple):
     access: Access
 
 
-def _names_alone(module: _Module, name: str) -> bool:
+def _names_without_declaring(module: _Module, name: str) -> bool:
     """
     Tell whether a module names ``name`` where it neither declares it nor
     brings it: a PUBLIC or PRIVATE statement, or a NAMELIST group, makes it a
@@ -1115,7 +1115,11 @@ class Resolver:
 
         own = Declared(module=module, name=name)
         found = self._find_origins_in(read.names, name, own, seen)
-        if found is not None and found.is_empty() and _names_alone(read, name):
+        if (
+            found is not None
+            and found.is_empty()
+            and _names_without_declaring(read, name)
+        ):
             return Origins((own,))
         return found
 
@@ -1299,7 +1303,7 @@ class Resolver:
         found = self._find_named_or_brought(
             read.names, name, own, type_name=type_name
         )
-        if found is None and _names_alone(read, name):
+        if found is None and _names_without_declaring(read, name):
             return own
         return found
 

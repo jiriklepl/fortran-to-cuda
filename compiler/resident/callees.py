@@ -806,16 +806,16 @@ def _extends_outside(name: str, parents: Mapping[str, str | None]) -> bool:
     return False
 
 
-def _list_bound_variables(module: Base) -> Iterator[Variable]:
+def _list_bound_variables(unit: Base) -> Iterator[Variable]:
     """
     List the variables of a module or a submodule that BIND(C) gives a
     binding label, by an attribute or by a BIND statement.
     """
-    name = read_unit_name(module)
-    for variable, declared in read_declarations(module).items():
+    name = read_unit_name(unit)
+    for variable, declared in read_declarations(unit).items():
         if "bind(" in normalize(declared.attributes):
             yield Variable(name, variable)
-    for statement in _list_specification_statements(module):
+    for statement in _list_specification_statements(unit):
         if kind_of(statement) == "Bind_Stmt":
             for variable in list_entity_names(statement):
                 if not variable.startswith("/"):

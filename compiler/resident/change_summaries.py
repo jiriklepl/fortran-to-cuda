@@ -1195,7 +1195,7 @@ def _read_changed_items(directive: str) -> _ChangedItems | None:
     clauses (see ``_OPENMP_DIRECTIVES`` and ``_CLAUSES``), and where a list
     item is no name.
     """
-    named = _read_name(directive)
+    named = _split_directive_name(directive)
     if named is None:
         return None
     if named.name in _DECLARING:
@@ -1250,7 +1250,7 @@ class _NamedDirective(NamedTuple):
     clauses: list[DirectivePart]
 
 
-def _read_name(directive: str) -> _NamedDirective | None:
+def _split_directive_name(directive: str) -> _NamedDirective | None:
     """
     Split an OpenMP directive, its lines joined, into its name and clauses.
 
@@ -1328,7 +1328,7 @@ def _list_construct_statements(
             continue
 
         directive = read_directive(node)
-        named = _read_name(directive) if directive else None
+        named = _split_directive_name(directive) if directive else None
         if named is not None and named.name == name:
             depth += 1
         elif named is not None and named.name == "end " + name:
