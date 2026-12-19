@@ -291,6 +291,9 @@ that any host statement gets (see below). `minimum_nests` makes lost coverage an
 error; an application described in TOML can record what a preparation yields,
 routine by routine, and have every later one compared with the record
 (`expected`, see `compiler/resident/application.py`).
+A nest that `prepared.json` lists counts its `first_line` and `last_line` in
+the file its `source` names: under `rewritten/` where a pass changed the
+source, never in `sources/`, whose lines also hold the calls of the entries.
 `build` generates a CMake project that compiles the application twice, from
 the original sources (`box-native`) and from the prepared ones with the entries
 and the runtime (`box`), both with the compiler's numerical options.
