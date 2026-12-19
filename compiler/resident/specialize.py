@@ -52,8 +52,8 @@ from compiler.resident.change_summaries import (
     FollowedChanges,
     Handed,
     list_own_statements,
-    read_openmp_source,
     uncomment_openmp_line,
+    write_openmp_source,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -701,15 +701,20 @@ def specialize(
     with_openmp = None
     if summaries.with_openmp is not summaries:
         openmp = summaries.with_openmp
-        if openmp.unreadable:
+        source = write_openmp_source(text)
+        if openmp.unreadable_lines:
             raise ValueError(
                 "A source does not parse with its lines that only OpenMP "
-                "compiles as statements: " + openmp.unreadable[0]
+                "compiles as statements, the first of which is: "
+                + openmp.unreadable_lines[0]
+            )
+        if source is None:
+            raise ValueError(
+                "The source to specialize does not parse with its lines that"
+                " only OpenMP compiles as statements"
             )
         with_openmp = _Reading.read(
-            read_openmp_source(text) or text,
-            openmp,
-            IntegerConstants(openmp.modules.resolver),
+            source, openmp, IntegerConstants(openmp.modules.resolver)
         )
 
     edits = [
@@ -879,12 +884,15 @@ def _refuse_opening_task(routine: Procedure, name: str) -> None:
     The parser may put the first directive of the body among the
     specification statements, so every comment of the routine counts.
     """
-    for comment in list_own_statements(routine):
-        directive = kind_of(comment) == "Comment" and read_directive(comment)
+    for statement in list_own_statements(routine):
+        if kind_of(statement) != "Comment":
+            continue
+
+        directive = read_directive(statement)
         if directive and _OPENING_TASK.match(directive):
             raise ValueError(
                 f"Procedure {name} opens a task, which may run after it"
-                f" returns: {collapse_blanks(comment)}"
+                f" returns: {collapse_blanks(statement)}"
             )
 
 
@@ -909,6 +917,16 @@ def _write_steps(steps: Sequence[ChangeStep]) -> str:
         step.statement if position == 0 else f"{step.routine}: {step.statement}"
         for position, step in enumerate(steps)
     )
+
+
+class _Folded(NamedTuple):
+    """A routine whose execution part a ``Folder`` folded."""
+
+    routine: Procedure
+    folder: Folder
+
+    # The lines that the folder wrote.
+    lines: list[str]
 
 
 class _Reading(NamedTuple):
@@ -943,22 +961,17 @@ class _Reading(NamedTuple):
             constants,
         )
 
-    def fold_procedure(
-        self, name: str, conditions: Sequence[str]
-    ) -> tuple[Procedure, Folder, list[str]]:
+    def fold_routine(self, name: str, conditions: Sequence[str]) -> _Folded:
         """
-        Check that the routine ``name`` may be specialized for
-        ``conditions`` (see ``_check_procedure``), and fold its execution
-        part.
-
-        Returns the routine, the folder and the lines it wrote.
+        Fold the execution part of the routine ``name`` for ``conditions``,
+        once ``_check_routine`` lets it be specialized.
         """
         routine = self.routines.get(name.lower())
         if routine is None:
             raise ValueError(f"Expected the procedure {name} to specialize")
 
         known = Conditions(conditions, self.constants.find_values(routine))
-        execution = _check_procedure(
+        execution = _check_routine(
             Scopes(routine, Names(routine, self.summaries.modules)),
             self.summaries,
             name,
@@ -966,7 +979,7 @@ class _Reading(NamedTuple):
             known,
         )
         folder = Folder(self.lines, known)
-        return routine, folder, folder.fold(execution.content)
+        return _Folded(routine, folder, folder.fold(execution.content))
 
 
 def _specialize_procedure(
@@ -986,7 +999,7 @@ def _specialize_procedure(
     specialized the same way so.
     Raises ValueError as ``specialize`` says.
     """
-    routine, folder, folded = reading.fold_procedure(name, conditions)
+    routine, folder, folded = reading.fold_routine(name, conditions)
     if not folder.decided:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
 
@@ -998,7 +1011,7 @@ def _specialize_procedure(
 
     if with_openmp is not None:
         try:
-            written = with_openmp.fold_procedure(name, conditions)[2]
+            written = with_openmp.fold_routine(name, conditions).lines
         except ValueError as refusal:
             raise ValueError(f"{refusal}, with OpenMP") from refusal
         if _list_code_lines(map(uncomment_openmp_line, folded)) != (
@@ -1038,7 +1051,7 @@ def _list_code_lines(lines: Iterable[str]) -> list[str]:
     ]
 
 
-def _check_procedure(
+def _check_routine(
     scopes: Scopes,
     summaries: ChangeSummaries,
     name: str,
@@ -1046,8 +1059,9 @@ def _check_procedure(
     known: Conditions,
 ) -> Base:
     """
-    Check that the routine ``name`` of ``scopes`` may be specialized for the
-    case that ``known`` holds, and return its execution part.
+    Refuse the routine ``name`` of ``scopes`` where it may not be
+    specialized for the case that ``known`` holds; returns its execution
+    part.
 
     ``summaries`` tell what its statements may change, ``conditions`` are
     the texts that the IF tests.

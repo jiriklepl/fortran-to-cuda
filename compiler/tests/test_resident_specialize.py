@@ -3509,11 +3509,23 @@ FAST_CONSTANTS = dedent("""\
 
 # `step` tests `mode == fast`, where `fast` comes from `kinds`, and with
 # OpenMP from `other`.
-STEP_OF_OTHER_FAST = (
-    write_openmp_line_step("", "", use="!$ use other, only: fast\n")
-    .replace("if (mode == 1)", "if (mode == fast)")
-    .replace("  implicit none\n", "  use kinds\n  implicit none\n", 1)
-)
+STEP_OF_OTHER_FAST = dedent("""\
+    module config
+      use kinds
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine step(v)
+        !$ use other, only: fast
+        integer, intent(out) :: v
+        if (mode == fast) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
 
 # Lines that only OpenMP compiles are their statements, built with OpenMP
 # (#219).
@@ -3911,7 +3923,10 @@ PROGRAMS = [
 def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
-    builds = [program.openmp, *([False] if program.serial else [])]
+    builds = [
+        program.openmp,
+        *([False] if program.openmp and program.serial else []),
+    ]
     originals = [
         run_program(
             tmp_path / f"original-{openmp}",
@@ -4338,7 +4353,7 @@ def test_routine_that_opens_task_is_refused(body, directive):
 
 
 @pytest.mark.parametrize(
-    ("body", "routines"),
+    ("body", "routines", "line"),
     [
         # Built with -fopenacc, the directive would apply to the IF (#221).
         pytest.param(
@@ -4349,10 +4364,16 @@ def test_routine_that_opens_task_is_refused(body, directive):
                 !$acc end parallel loop
                 """),
             "",
+            "!$acc parallel loop",
             id="construct that opens body",
         ),
         # It changes `mode` to the device's copy, with no statement doing it.
-        pytest.param("!$acc update self(mode)\n", "", id="update"),
+        pytest.param(
+            "!$acc update self(mode)\n",
+            "",
+            "!$acc update self(mode)",
+            id="update",
+        ),
         pytest.param(
             "call copy()\n",
             dedent("""\
@@ -4360,22 +4381,18 @@ def test_routine_that_opens_task_is_refused(body, directive):
                   !$acc update self(mode)
                 end subroutine
                 """),
+            "!$acc update self(mode)",
             id="in called routine",
         ),
     ],
 )
 def test_routine_that_runs_directive_of_other_sentinel_is_refused(
-    body, routines
+    body, routines, line
 ):
     source = write_openmp_step(
         body + "if (mode == 1) v = 1\n", routines=routines
     )
-    line = next(
-        line
-        for line in body.splitlines() + routines.splitlines()
-        if "!$acc" in line
-    )
-    with pytest.raises(ValueError, match=re.escape(line.strip())):
+    with pytest.raises(ValueError, match=re.escape(line)):
         specialize_step(source)
 
 

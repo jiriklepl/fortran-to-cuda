@@ -33,7 +33,7 @@ reason and is unknown.
 The summaries read the sources as a compiler without OpenMP does, a line that
 only OpenMP compiles a comment: ``!$ mode = 2`` changes nothing.
 ``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
-each such line the statement it holds (see ``read_openmp_source``).
+each such line the statement it holds (see ``write_openmp_source``).
 """
 
 from __future__ import annotations
@@ -595,7 +595,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
 
     With ``compiles_openmp``, the summaries read each source as
-    ``read_openmp_source`` writes it.
+    ``write_openmp_source`` writes it.
     """
 
     def __init__(
@@ -615,13 +615,13 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # not parse with these lines as statements.
         # Its lines stay comments, which give reasons, but what its modules
         # bring with them is not seen.
-        self.unreadable: list[str] = []
+        self.unreadable_lines: list[str] = []
 
-        read = [read_openmp_source(text) for text in texts]
+        openmp_texts = [write_openmp_source(text) for text in texts]
         if compiles_openmp:
-            for text, source in zip(texts, read, strict=True):
+            for text, source in zip(texts, openmp_texts, strict=True):
                 if source is None:
-                    self.unreadable.append(
+                    self.unreadable_lines.append(
                         next(
                             line.strip()
                             for line in text.splitlines()
@@ -630,7 +630,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                     )
             texts = [
                 text if source is None else source
-                for text, source in zip(texts, read, strict=True)
+                for text, source in zip(texts, openmp_texts, strict=True)
             ]
 
         # What the modules of the sources declare: what ``Names`` of their
@@ -701,7 +701,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # these where no source has a line that only OpenMP compiles.
         self.with_openmp = (
             self
-            if compiles_openmp or read == texts
+            if compiles_openmp or openmp_texts == texts
             else ChangeSummaries(texts, outside_code, compiles_openmp=True)
         )
 
@@ -879,12 +879,13 @@ def uncomment_openmp_line(line: str) -> str:
     return line
 
 
-def read_openmp_source(text: str) -> str | None:
+def write_openmp_source(text: str) -> str | None:
     """
     Write a source as a compiler with OpenMP reads it, each of its lines as
     ``uncomment_openmp_line`` writes it.
 
-    Returns None where it does not parse so.
+    Returns the text itself where it has no line that only OpenMP compiles,
+    and None where it does not parse so.
     """
     source = "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
     if source == text:

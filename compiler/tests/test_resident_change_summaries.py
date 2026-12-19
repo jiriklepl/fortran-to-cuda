@@ -537,6 +537,18 @@ def test_routine_declared_external_resolves_to_its_body():
     assert summary.variables == {Variable("m", "mode")}
 
 
+# ``caller`` changes nothing.
+NO_CHANGE = dedent("""\
+    module m
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine caller()
+      end subroutine
+    end module
+    """)
+
+
 def test_line_that_only_openmp_compiles_changes_only_with_openmp():
     source = dedent("""\
         module m
@@ -555,18 +567,6 @@ def test_line_that_only_openmp_compiles_changes_only_with_openmp():
     with_openmp = summaries.with_openmp["m::caller"]
     assert with_openmp.is_known()
     assert with_openmp.variables == {Variable("m", "mode")}
-
-
-# ``caller`` changes nothing.
-NO_CHANGE = dedent("""\
-    module m
-      implicit none
-      integer :: mode = 1
-    contains
-      subroutine caller()
-      end subroutine
-    end module
-    """)
 
 
 def test_summaries_without_lines_that_only_openmp_compiles_read_same_with_openmp():
