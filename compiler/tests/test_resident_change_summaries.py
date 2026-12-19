@@ -1248,6 +1248,43 @@ def test_default_private_changes_what_construct_names(body, changed):
     assert summary.variables == {Variable("settings", name) for name in changed}
 
 
+def test_default_private_changes_no_routine_that_construct_names():
+    source = dedent("""\
+        module settings
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine poke(x)
+            integer, intent(inout) :: x
+            x = x + 1
+          end subroutine
+          integer function twice(x)
+            integer, intent(in) :: x
+            twice = 2 * x
+          end function
+        end module
+        module config
+          use settings
+          implicit none
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            !$omp parallel default(private)
+            k = twice(mode)
+            call poke(k)
+            !$omp end parallel
+            v = 0
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
 @pytest.mark.parametrize(
     "body",
     [

@@ -1076,8 +1076,8 @@ def _read_comment(
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_read_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
-    With ``default(private)``, it changes each name that the statements of
-    its construct name and that no clause keeps.
+    With ``default(private)``, it changes each variable that the statements
+    of its construct name and that no clause keeps.
     The summary does not recognize a line that only OpenMP compiles, nor a
     directive that may run a routine (see ``_may_run_routine``), whose last
     line goes on, or whose clauses it does not know.
@@ -1135,6 +1135,7 @@ def _read_comment(
             for statement in statements
             for name in list_names_in(statement)
             if name not in read.kept
+            and _may_name_variable(name, statement, scopes)
         ]
 
     for name, at in named:
@@ -1145,6 +1146,20 @@ def _read_comment(
         ) or scopes.may_designate_target(reference, at):
             changes.stores_aliased = True
     return changes
+
+
+def _may_name_variable(name: str, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether ``name`` at the node ``at`` of a routine may stand for a
+    variable: not where the scope that names it makes it a routine, a
+    namelist group or an enumerator.
+    """
+    found = find_meaning_at(name, at, scopes)
+    return not (
+        isinstance(found, Declared)
+        and found.name
+        in scopes.names.modules.read_declaring(found).not_variables
+    )
 
 
 class _ChangedItems(NamedTuple):
