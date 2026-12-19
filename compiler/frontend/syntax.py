@@ -1406,6 +1406,22 @@ def walk_ancestors(node: Base) -> Iterator[Base]:
         yield node
 
 
+def walk_parent_pairs(
+    node: Base, top: Base | None = None
+) -> Iterator[tuple[Base, Base]]:
+    """
+    Yield child and parent pairs from ``node`` out to ``top`` or the whole tree.
+
+    Include the pair reaching ``top``. A walk starting there yields nothing.
+    """
+    while (
+        node is not top
+        and (parent := getattr(node, "parent", None)) is not None
+    ):
+        yield node, parent
+        node = parent
+
+
 def find_statement_of(node: Base) -> Base:
     """
     Find the statement a node stands in, or is.

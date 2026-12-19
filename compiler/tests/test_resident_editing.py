@@ -19,6 +19,7 @@ from compiler.frontend.syntax import (
     kind_of,
     parse_fortran_once,
     walk_ancestors,
+    walk_parent_pairs,
     widen_to_one_line_if,
 )
 from compiler.resident.editing import (
@@ -259,6 +260,31 @@ def test_name_finds_reference_it_begins():
     assert find_parent_begun_by(array, "Part_Ref") is target
     assert find_parent_begun_by(array, "Data_Ref") is None
     assert find_parent_begun_by(subscripts.items[0], "Part_Ref") is None
+
+
+def test_parent_pairs_reach_top_in_order():
+    tree = parse_fortran_once(SOURCE)
+    outer, inner, _ = (node for node in walk(tree) if kind_of(node) == LOOP)
+    guard = next(node for node in walk(tree) if kind_of(node) == "If_Stmt")
+    assignment = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+
+    assert list(walk_parent_pairs(assignment, inner)) == [
+        (assignment, guard),
+        (guard, inner),
+    ]
+    assert list(walk_parent_pairs(inner, inner)) == []
+    assert list(walk_parent_pairs(tree)) == []
+
+    other = parse_fortran_once(SOURCE)
+    equal = next(node for node in walk(other) if kind_of(node) == LOOP)
+    assert equal == outer
+    assert equal is not outer
+    pairs = list(walk_parent_pairs(inner))
+    assert pairs[0] == (inner, outer)
+    assert pairs[-1][1] is tree
+    assert list(walk_parent_pairs(inner, equal)) == pairs
 
 
 def test_parent_found_by_kind():
