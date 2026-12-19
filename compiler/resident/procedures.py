@@ -19,6 +19,8 @@ from typing import Any, NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    Module_Routine_Stmt,
+    Separate_Module_Subprogram,
     find_part,
     get_designator,
     get_keyword_argument,
@@ -27,6 +29,7 @@ from compiler.frontend.syntax import (
     get_routine_name,
     get_submodule_names,
     is_separate_module_procedure,
+    join_module_routine,
     kind_of,
     list_actual_arguments,
     list_children,
@@ -551,7 +554,8 @@ def list_procedures(
     A routine of a submodule has the submodule and its ancestors as hosts,
     which ``units`` maps by name (see ``map_units``). By default it maps
     none, so no submodule routine is listed: only the change summaries know
-    them (#200).
+    them (#200). Bodies that inherit their headers also require ``units``,
+    since rewrites need the header in the body itself.
     A separate module procedure is the routine of the scope that declares its
     interface, ``settings::set``; the submodule names its other routines,
     ``settings:impl::helper``.
@@ -562,25 +566,37 @@ def list_procedures(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Procedure]:
         for node in nodes:
-            statement = (
-                read_header(node)
-                if kind_of(node)
-                in {"Subroutine_Subprogram", "Function_Subprogram"}
-                else None
-            )
-            if statement is None:
+            inherits_header = isinstance(node, Separate_Module_Subprogram)
+            if inherits_header and units:
+                statement = require_part(node, Module_Routine_Stmt.__name__)
+            elif kind_of(node) in {
+                "Subroutine_Subprogram",
+                "Function_Subprogram",
+            }:
+                statement = read_header(node)
+            else:
                 continue
 
             name = get_routine_name(statement)
-            scope = Procedure(
-                _name_separate(name, hosts)
-                if hosts
+            owner = prefix
+            if inherits_header or (
+                hosts
                 and kind_of(hosts[0]) == "Submodule"
                 and is_separate_module_procedure(statement)
-                else prefix + "::" + name,
-                node,
-                hosts,
-            )
+            ):
+                interface = _find_separate_interface(name, hosts)
+                if interface is None:
+                    if inherits_header:
+                        continue
+
+                    # An explicit **Header** can stand alone.
+                    owner = read_unit_name(hosts[-1])
+                else:
+                    owner = interface.owner
+                    if inherits_header:
+                        node = join_module_routine(statement, interface.header)
+
+            scope = Procedure(f"{owner}::{name}", node, hosts)
             yield scope
             yield from list_internal(scope)
 
@@ -648,30 +664,26 @@ def list_unit_chain(
     return (*hosts, module)
 
 
-def _name_separate(name: str, hosts: Sequence[Base]) -> str:
-    """
-    Name the separate module procedure ``name`` of a submodule after the scope
-    of ``hosts`` whose interface body declares it: ``settings::set``.
+class _ModuleInterface(NamedTuple):
+    """The declaring scope and **Header** of a separate module routine."""
 
-    The module names it where none does.
-    """
+    owner: str
+    header: Base
+
+
+def _find_separate_interface(
+    name: str, hosts: Sequence[Base]
+) -> _ModuleInterface | None:
+    """Find the nearest declaration of a separate module routine."""
     for host in hosts:
-        if _declares_separate_interface(host, name):
-            return f"{read_unit_name(host)}::{name}"
-    return f"{read_unit_name(hosts[-1])}::{name}"
+        for _, header in list_interface_bodies(host):
+            if not is_separate_module_procedure(header):
+                continue
 
+            if get_routine_name(header) == name:
+                return _ModuleInterface(read_unit_name(host), header)
 
-def _declares_separate_interface(scope: Base, name: str) -> bool:
-    """
-    Tell whether a module or a submodule declares the interface of a separate
-    module procedure ``name``: ``module subroutine set()`` in an interface
-    block.
-    """
-    return any(
-        get_routine_name(header) == name
-        and is_separate_module_procedure(header)
-        for _body, header in list_interface_bodies(scope)
-    )
+    return None
 
 
 def list_interface_bodies(

@@ -20,7 +20,7 @@ from compiler.resident.change_summaries import (
     summarize_changes,
 )
 from compiler.resident.names import Modules, Names, Variable
-from compiler.resident.procedures import list_procedures
+from compiler.resident.procedures import Selected, list_procedures
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -3365,19 +3365,54 @@ SEPARATE_SETTINGS = dedent("""\
     """)
 
 
-def test_routine_of_submodule_is_summarized_under_its_module():
-    submodule = dedent("""\
+def test_separate_module_body_changes_module_variable():
+    source = dedent("""\
+        module settings
+          integer :: mode
+          interface
+            module subroutine set()
+            end subroutine
+          end interface
+        end module
+
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = 1
+          end procedure set
+        end submodule
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert set(summaries) == {"settings::set"}
+    assert summaries["settings::set"].is_known()
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode")
+    }
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("module subroutine set()", "end subroutine"),
+        ("module procedure set", "end procedure set"),
+    ],
+)
+def test_routine_of_submodule_is_summarized_under_its_module(opening, closing):
+    submodule = dedent(f"""\
         submodule (settings) settings_impl
           implicit none
         contains
-          module subroutine set()
+          {opening}
             mode = 2
-          end subroutine
+          {closing}
         end submodule
         """)
 
     summaries = summarize_changes([SEPARATE_SETTINGS + submodule])
 
+    assert summaries["settings::set"].is_known()
     assert summaries["settings::set"].variables == {
         Variable("settings", "mode")
     }
@@ -3387,8 +3422,17 @@ def test_routine_of_submodule_is_summarized_under_its_module():
     }
 
 
-def test_routine_of_submodule_of_submodule_in_other_source_is_summarized():
-    submodules = dedent("""\
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("module subroutine set()", "end subroutine"),
+        ("module procedure set", "end procedure"),
+    ],
+)
+def test_routine_of_submodule_of_submodule_in_other_source_is_summarized(
+    opening, closing
+):
+    submodules = dedent(f"""\
         submodule (settings) settings_base
           implicit none
           integer :: step_mode = 2
@@ -3396,18 +3440,86 @@ def test_routine_of_submodule_of_submodule_in_other_source_is_summarized():
         submodule (settings:settings_base) settings_impl
           implicit none
         contains
-          module subroutine set()
+          {opening}
             mode = step_mode
-          end subroutine
+          {closing}
         end submodule
         """)
 
     summaries = summarize_changes([submodules, SEPARATE_SETTINGS])
 
+    assert summaries["settings::set"].is_known()
     assert summaries["settings::set"].variables == {
         Variable("settings", "mode")
     }
     assert summaries["settings::step"].is_known()
+    assert summaries["settings::step"].variables == {
+        Variable("settings", "mode")
+    }
+
+
+def test_separate_bodies_inherit_arguments_and_function_result():
+    module = dedent("""\
+        module settings
+          implicit none
+          integer :: mode, saved, answer
+          interface
+            module subroutine set(value, target)
+              integer, intent(in) :: value
+              integer, intent(out) :: target
+            end subroutine
+            module function next_mode(x) result(answer)
+              integer, intent(in) :: x
+              integer :: answer
+            end function
+          end interface
+        contains
+          subroutine step()
+            call set(target=mode, value=next_mode(x=saved))
+          end subroutine
+        end module
+        """)
+    explicit_header = dedent("""\
+        submodule (settings) impl
+        contains
+          module subroutine set(value, target)
+            integer, intent(in) :: value
+            integer, intent(out) :: target
+            integer :: local
+            local = value
+            target = local
+          end subroutine
+          module function next_mode(x) result(answer)
+            integer, intent(in) :: x
+            integer :: answer
+            answer = x + 1
+          end function
+        end submodule
+        """)
+    inherited_header = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            integer :: local
+            ! Keep a copy of the input.
+            local = value
+            target = local
+          end procedure
+          module procedure next_mode
+            answer = x + 1
+          end procedure next_mode
+        end submodule
+        """)
+
+    expected = summarize_changes([module, explicit_header])
+    summaries = summarize_changes([inherited_header, module])
+
+    for name in ("settings::set", "settings::next_mode", "settings::step"):
+        assert summaries[name].is_known()
+        assert summaries[name] == expected[name]
+
+    assert summaries["settings::set"].changed_dummies == {"target"}
+    assert summaries["settings::next_mode"].variables == set()
     assert summaries["settings::step"].variables == {
         Variable("settings", "mode")
     }
@@ -3452,6 +3564,80 @@ def test_calls_within_submodule_run_its_routines():
         Variable("settings:settings_impl", "counter"),
     }
     assert "settings:settings_impl::bump" in summaries
+
+
+def test_generic_interface_calls_separate_body_in_declaring_module():
+    source = dedent("""\
+        module settings
+          integer :: mode, saved(3)
+          interface
+            module subroutine set(scale)
+              integer, intent(in) :: scale(3)
+            end subroutine
+          end interface
+          interface update
+            module procedure set
+          end interface
+        contains
+          subroutine step()
+            call update(saved)
+          end subroutine
+          module procedure set
+            mode = scale(1)
+          end procedure
+        end module
+        """)
+
+    # Rewrites need the header in the body itself.
+    selected = Selected.make(["settings::set"])
+    assert not list(selected.select_from(parse_fortran(source)))
+
+    summary = summarize_changes([source])["settings::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_only_arguments_and_result_are_inherited_from_interface():
+    source = dedent("""\
+        module settings
+          integer :: mode
+          interface
+            module subroutine set(value)
+              integer :: value, mode
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = value
+          end procedure
+        end submodule
+        """)
+
+    summary = summarize_changes([source])["settings::set"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_external_interface_cannot_supply_separate_module_header():
+    source = dedent("""\
+        module settings
+          interface
+            subroutine set()
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+        contains
+          module procedure set
+          end procedure
+        end submodule
+        """)
+
+    assert not summarize_changes([source])
 
 
 def test_separate_module_procedure_without_body_gives_reason():

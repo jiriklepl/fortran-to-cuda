@@ -15,6 +15,7 @@ import re
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
@@ -28,11 +29,20 @@ from fparser.common.readfortran import (
     FortranStringReader,
     Line,
 )
-from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2003 import (
+    Execution_Part,
+    Function_Subprogram,
+    Internal_Subprogram_Part,
+    Module_Stmt,
+    Name,
+    Program,
+    Specification_Part,
+    Subroutine_Subprogram,
+)
 from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.parser import ParserFactory
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, BlockBase, EndStmtBase, walk
 
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
 
@@ -67,6 +77,39 @@ _PIECE = "fort:piece"
 NodeOrSequence = Base | Sequence[Any]
 
 
+# fparser 0.2.5 lacks the separate module subprogram of Fortran 2008.
+# Use its grammar for a named scope, its statements and its internal routines.
+class Module_Routine_Stmt(Module_Stmt):
+    """Open a separate module routine by name."""
+
+    @staticmethod
+    def match(string: str):
+        if match := _SEPARATE_HEADER.fullmatch(string):
+            return "MODULE PROCEDURE", Name(match[1])
+        return None
+
+
+class End_Routine_Stmt(EndStmtBase):
+    """Close a separate module routine, optionally by name."""
+
+    @staticmethod
+    def match(string: str):
+        return EndStmtBase.match("PROCEDURE", Name, string)
+
+
+class Separate_Module_Subprogram(BlockBase):
+    """A module routine whose **Header** is given by its interface."""
+
+    @staticmethod
+    def match(reader: FortranReaderBase):
+        return BlockBase.match(
+            Module_Routine_Stmt,
+            [Specification_Part, Execution_Part, Internal_Subprogram_Part],
+            End_Routine_Stmt,
+            reader,
+        )
+
+
 @cache
 def load_parser() -> type[Program]:
     """
@@ -76,7 +119,12 @@ def load_parser() -> type[Program]:
     """
     # Creating a parser clears fparser's symbol tables.
     with _set_symbol_tables_aside():
-        return ParserFactory().create(std="f2008")
+        parser = ParserFactory().create(std="f2008")
+
+        # Only after CONTAINS, where a routine list cannot appear.
+        Base.subclasses["Module_Subprogram"].append(Separate_Module_Subprogram)
+        Base.subclasses[End_Routine_Stmt.__name__] = []
+        return parser
 
 
 # The trees of the texts parsed last, by their text; the one used last comes
@@ -246,8 +294,7 @@ class _Block(Enum):
 
     # A block whose declarations bind no routine to the scope around, or
     # whose scope fparser names by a count: a derived-type definition, a
-    # BLOCK construct, BLOCK DATA, and the body that a MODULE PROCEDURE
-    # statement opens in a submodule.
+    # BLOCK construct and BLOCK DATA.
     HIDING = auto()
 
 
@@ -293,10 +340,9 @@ _HIDING = re.compile(
     r"|block|block\s*data(?:\s+\w+)?"
 )
 
-# A MODULE PROCEDURE statement: in a submodule it opens the body of a
-# routine, and in a generic interface block it names the routines of the
-# interface.
-_MODULE_PROCEDURE = re.compile(r"module\s+procedure\b.*")
+# A separate body opens a named scope, like an explicit **Header**.
+# The same statement in a generic interface only lists a routine.
+_SEPARATE_HEADER = re.compile(r"module\s+procedure\s+(\w+)", re.I)
 
 # An EXTERNAL statement or a PROCEDURE declaration, which gives the names it
 # declares: ``p => null(), q`` of ``procedure(shape), pointer :: p => null(),
@@ -379,9 +425,10 @@ def _read_opened(
         return _Block.INTERFACE
 
     in_interface = bool(open_blocks) and open_blocks[-1] is _Block.INTERFACE
-    if _HIDING.fullmatch(statement) or (
-        _MODULE_PROCEDURE.fullmatch(statement) and not in_interface
-    ):
+    if not in_interface and (body := _SEPARATE_HEADER.fullmatch(statement)):
+        return body[1]
+
+    if _HIDING.fullmatch(statement):
         return _Block.HIDING
     return None
 
@@ -429,7 +476,11 @@ def _declare_in_scopes(
         # the intrinsic.
         extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
-        if extends or (cut_from_module and top_routine):
+
+        # A separate body inherits names from an interface that the parser
+        # may not have seen, such as an array dummy named SCALE.
+        inherits = isinstance(node, Module_Routine_Stmt)
+        if extends or inherits or (cut_from_module and top_routine):
             _use_unknown_module(scope)
 
     SYMBOL_TABLES.enter_scope = enter_declaring
@@ -1259,9 +1310,106 @@ def get_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
+def _inherit_declarations(header: Base) -> Iterator[Base]:
+    """
+    Keep declarations of the dummy arguments and function result.
+
+    Other names in the interface are local to it. In ``integer :: x, mode``
+    with dummy argument ``x``, the body can still see its host's ``mode``.
+    """
+    names = set(list_dummy_argument_names(header))
+    if kind_of(header) == "Function_Stmt":
+        names.add(get_result_name(header))
+
+    specification = find_part(get_parent(header), "Specification_Part")
+    for statement in list_children(specification):
+        kind = kind_of(statement)
+        if kind in {
+            "Type_Declaration_Stmt",
+            "Procedure_Declaration_Stmt",
+            "External_Stmt",
+        }:
+            declared = list_declared_names(statement)
+        elif kind in {"Intent_Stmt", "Value_Stmt", "Optional_Stmt"}:
+            declared = list_entity_names(statement)
+        elif kind in {
+            "Dimension_Stmt",
+            "Pointer_Stmt",
+            "Target_Stmt",
+            "Allocatable_Stmt",
+        }:
+            declared = list(get_array_specs(statement))
+        else:
+            continue
+
+        if names.isdisjoint(declared):
+            continue
+
+        if names.issuperset(declared):
+            yield statement
+            continue
+
+        # Each of these statements ends with the entities it declares.
+        *prefix, entities = statement.items
+        kept = [
+            entity
+            for name, entity in zip(
+                declared, list_children(entities), strict=True
+            )
+            if name in names
+        ]
+        if isinstance(entities, list):
+            selected = kept
+        else:
+            selected = copy(entities)
+            selected.items = tuple(kept)
+
+        inherited = copy(statement)
+        inherited.items = (*prefix, selected)
+        yield inherited
+
+
+def join_module_routine(opening: Base, header: Base) -> Base:
+    """
+    Read a separate body with the **Header** of its declaring interface.
+
+    This view is for analysis only. Statements keep their original parents
+    and source lines in the two shared trees.
+    """
+    body = get_parent(opening)
+    routine = object.__new__(
+        Function_Subprogram
+        if kind_of(header) == "Function_Stmt"
+        else Subroutine_Subprogram
+    )
+    routine.parent = body.parent
+    routine.string = body.string
+    routine.item = None
+    routine.content = list(body.content)
+    start = body.content.index(opening)
+    routine.content[start] = header
+
+    inherited = list(_inherit_declarations(header))
+    if inherited:
+        local = find_part(body, "Specification_Part")
+        if local is None:
+            specification = copy(
+                require_part(get_parent(header), "Specification_Part")
+            )
+            routine.content.insert(start + 1, specification)
+        else:
+            specification = copy(local)
+            routine.content[body.content.index(local)] = specification
+
+        specification.content = [*inherited, *list_children(local)]
+        specification.parent = routine
+
+    return routine
+
+
 def get_routine_name(statement: Base, *, lower: bool = True) -> str:
     """
-    Get a routine's name from its ``Subroutine_Stmt`` or ``Function_Stmt``.
+    Get a routine's name from the statement that opens its body.
 
     For ``subroutine Scale(arr, val)``: ``scale``, or ``Scale`` with
     ``lower=False``.

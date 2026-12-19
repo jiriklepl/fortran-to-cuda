@@ -784,3 +784,38 @@ def test_lowering_reads_no_included_file(
     monkeypatch.chdir(tmp_path)
 
     assert [candidate.name for candidate in discover_file(source)] == ["step"]
+
+
+def test_separate_module_body_parses_without_declaring_module():
+    source = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = 1
+          end procedure set
+        end submodule
+        """)
+
+    tree = parse_fortran(source)
+
+    assert "MODULE PROCEDURE set" in str(tree)
+    assert "mode = 1" in str(tree)
+    assert "END PROCEDURE set" in str(tree)
+
+
+def test_internal_function_hides_intrinsic_in_separate_body():
+    source = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = scale(1, 2)
+          contains
+            integer function scale(i, j)
+              integer :: i, j
+              scale = i + j
+            end function
+          end procedure set
+        end submodule
+        """)
+
+    assert _list_intrinsics(parse_fortran(source)) == []
