@@ -1612,7 +1612,7 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
     )
     assert qualify_name("mean") == "*::mean"
 
-    # Whatever the heading names before FUNCTION.
+    # Whatever the Header names before FUNCTION.
     assert (qualify_name("area"), qualify_name("volume")) == (
         "$program::box::area",
         "*::volume",

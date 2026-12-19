@@ -3422,7 +3422,7 @@ def test_imported_type_hides_different_field_type_in_host():
     ]
 
 
-# A routine of another source whose heading may name its result's type spec.
+# A routine of another source whose Header may name its result's type spec.
 TYPED_WALLS = dedent("""\
     module walls
     implicit none
@@ -3433,7 +3433,7 @@ TYPED_WALLS = dedent("""\
     type(point), allocatable :: points(:)
     real(8), allocatable :: w(:)
     contains
-    {heading}
+    {header}
       type(point), intent(in) :: p
       {body}
     end function
@@ -3473,7 +3473,7 @@ TYPED_MAIN = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("heading", "body", "statement", "printed"),
+    ("header", "body", "statement", "printed"),
     [
         (
             "pure real(8) function weighted(p) result(r)",
@@ -3506,13 +3506,19 @@ TYPED_MAIN = dedent("""\
             ["2.0", "4.0", "6.0"],
         ),
     ],
-    ids=["real(8)", "real*8 pure", "continued", "character", "type"],
+    ids=[
+        "real(8)",
+        "real*8 pure",
+        "continued",
+        "character",
+        "type",
+    ],
 )
-def test_routine_of_another_source_gets_version_whatever_its_heading_names(
-    tmp_path, heading, body, statement, printed
+def test_routine_of_another_source_gets_version_whatever_its_header_names(
+    tmp_path, header, body, statement, printed
 ):
     texts = {
-        "walls": TYPED_WALLS.format(heading=heading, body=body),
+        "walls": TYPED_WALLS.format(header=header, body=body),
         "driver": TYPED_DRIVER.format(statement=statement),
     }
     rewritten, records = prepare_helpers_across(texts, ["driver::sample"])
@@ -3524,3 +3530,21 @@ def test_routine_of_another_source_gets_version_whatever_its_heading_names(
         )
         == [printed] * 2
     )
+
+
+@pytest.mark.parametrize(
+    "gap", ["! the weight\n", "\n"], ids=["comment", "blank"]
+)
+def test_routine_of_another_source_is_found_past_line_in_its_header(gap):
+    texts = {
+        "walls": TYPED_WALLS.format(
+            header=f"pure real(8) function &\n{gap}  weighted(p) result(r)",
+            body="r = 2 * p%dist",
+        ),
+        "driver": TYPED_DRIVER.format(statement="w(i) = weighted(points(i))"),
+    }
+    rewritten, records = prepare_helpers_across(texts, ["driver::sample"])
+    assert rewritten == texts
+    assert _list_reasons(records) == [
+        "the header of walls::weighted is not found"
+    ]

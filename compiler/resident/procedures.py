@@ -330,23 +330,30 @@ def collect_unit_names(text: str) -> set[str]:
 _GLOB = "*?["
 
 # The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one,
-# also on the line that continues the keyword's.
+# also on a line that continues the keyword's, past comment and blank lines.
 _DECLARED = re.compile(
     r"(?i)\b(?:subroutine|function|program)"
-    r"(?:[ \t]|&[ \t]*(?:![^\n]*)?\n[ \t]*&?)+([a-z_]\w*)"
+    r"(?:[ \t]|&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&?)+"
+    r"([a-z_]\w*)"
 )
 
 
-@lru_cache(maxsize=1024)
-def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
-    """
-    Collect the units of a text and the names it declares.
+class _Declared(NamedTuple):
+    """The units of a text and the names it declares."""
 
-    The units are those of ``collect_unit_names``; the names are those of its
-    routines and programs, in lower case.
-    """
-    return frozenset(collect_unit_names(text)), frozenset(
-        name.lower() for name in _DECLARED.findall(text)
+    # The units, as ``collect_unit_names`` gives them.
+    units: frozenset[str]
+
+    # The names of its routines and programs, in lower case.
+    names: frozenset[str]
+
+
+@lru_cache(maxsize=1024)
+def _collect_declared(text: str) -> _Declared:
+    """Collect the units of a text and the names it declares."""
+    return _Declared(
+        frozenset(collect_unit_names(text)),
+        frozenset(name.lower() for name in _DECLARED.findall(text)),
     )
 
 
@@ -355,11 +362,12 @@ def may_declare_routine(text: str, name: str) -> bool:
     Tell whether a text may declare a routine of the lower-case ``name``,
     without parsing it.
 
-    It may wherever SUBROUTINE or FUNCTION stands before the name, whatever
-    the heading names before them: ``pure real(8) function weighted(p)`` and
+    It may wherever SUBROUTINE, FUNCTION or PROGRAM stands before the name,
+    whatever the **Header** names before them:
+    ``pure real(8) function weighted(p)`` and
     ``real*8 pure function weighted(p)`` may declare ``weighted``.
     """
-    return name in _collect_declared(text)[1]
+    return name in _collect_declared(text).names
 
 
 @dataclass(frozen=True)
