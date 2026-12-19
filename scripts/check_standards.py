@@ -18,7 +18,7 @@ import traceback
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -826,16 +826,32 @@ def find_parent_reads(
 class Vocabulary(NamedTuple):
     """Match phrases with their preferred terms, longest first."""
 
-    phrases: re.Pattern[str]
+    avoided: re.Pattern[str]
+    preferred: re.Pattern[str]
     replacements: dict[str, str]
 
 
-@cache
-def read_vocabulary() -> Vocabulary:
-    """Leave a phrase to review if any entry qualifies it."""
-    path = Path("GLOSSARY.md")
+def read_vocabulary(
+    *, whole_folder: bool, commit: str | None
+) -> Vocabulary | None:
+    """Read the glossary from the same snapshot as the compiler modules."""
     # Older commits checked during a rebase may predate the glossary.
-    text = check_glossary.blank_code(path.read_text()) if path.exists() else ""
+    path = "GLOSSARY.md"
+    if whole_folder:
+        if not Path(path).exists():
+            return None
+        source = Path(path).read_text()
+    else:
+        listed = (
+            run_git("ls-tree", commit, "--", path)
+            if commit
+            else run_git("ls-files", "--", path)
+        )
+        if not listed:
+            return None
+        source = read_git("show", f"{commit or ''}:{path}").decode()
+
+    text = check_glossary.blank_code(source)
     entries = check_glossary.read_entries(text)
     replacements = {}
     qualified = set()
@@ -849,35 +865,54 @@ def read_vocabulary() -> Vocabulary:
     for word in qualified:
         replacements.pop(word, None)
 
-    # Consume preferred phrases such as "runtime library" as a whole,
-    # so "library" inside them does not trigger a finding.
-    preferred = check_glossary.collect_names(entries)
-    phrases = sorted(
-        replacements.keys() | preferred.keys(), key=len, reverse=True
+    return Vocabulary(
+        compile_phrases(replacements),
+        compile_phrases(check_glossary.collect_names(entries)),
+        replacements,
     )
+
+
+def compile_phrases(phrases: dict[str, str]) -> re.Pattern[str]:
+    """Match the longest phrase at each word boundary."""
     pattern = "|".join(
-        re.escape(phrase).replace(r"\ ", r"\s+") for phrase in phrases
+        re.escape(phrase).replace(r"\ ", r"\s+")
+        for phrase in sorted(phrases, key=len, reverse=True)
     )
-    return Vocabulary(re.compile(rf"\b(?:{pattern})\b", re.I), replacements)
+    return re.compile(rf"\b(?:{pattern})\b" if pattern else r"(?!)", re.I)
 
 
-def find_glossary_terms(text: str, line: int) -> Iterator[Finding]:
+def find_glossary_terms(
+    text: str, line: int, vocabulary: Vocabulary
+) -> Iterator[Finding]:
     """Report each avoided phrase in a name or prose."""
-    vocabulary = read_vocabulary()
-    for match in vocabulary.phrases.finditer(text.replace("_", " ")):
+    words = text.replace("_", " ")
+    for match in vocabulary.avoided.finditer(words):
+        # "Runtime library" protects "library", but "Embedded helper"
+        # does not protect "helper version" in "embedded helper version".
+        if any(
+            term.start() <= match.start() and match.end() <= term.end()
+            for term in vocabulary.preferred.finditer(words)
+        ):
+            continue
+
         phrase = " ".join(match[0].lower().split())
-        if term := vocabulary.replacements.get(phrase):
-            wording = " ".join(text[match.start() : match.end()].split())
-            yield Finding(
-                line + text.count("\n", 0, match.start()),
-                f'use {term} instead of "{wording}"',
-                text,
-                GLOSSARY,
-            )
+        term = vocabulary.replacements[phrase]
+        wording = " ".join(text[match.start() : match.end()].split())
+        offset = text.count("\n", 0, match.start())
+        yield Finding(
+            line + offset,
+            f'use {term} instead of "{wording}"',
+            text.split("\n")[offset],
+            GLOSSARY,
+        )
 
 
 def check_source(
-    source: str, filename: str, *, path: str | None = None
+    source: str,
+    filename: str,
+    *,
+    path: str | None = None,
+    vocabulary: Vocabulary | None = None,
 ) -> Iterator[Finding]:
     tree = ast.parse(source, filename)
     base_names = {
@@ -893,14 +928,17 @@ def check_source(
         imports = collect_fparser_imports(tree)
         yield from find_parent_reads(tree, imports)
     yield from find_fortran(tree)
-    for doc in iter_docstrings(tree):
-        text = ast.get_source_segment(source, doc)
-        if text:
-            yield from find_glossary_terms(text, doc.lineno)
+    if vocabulary:
+        for doc in iter_docstrings(tree):
+            text = ast.get_source_segment(source, doc)
+            if text:
+                yield from find_glossary_terms(text, doc.lineno, vocabulary)
 
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type in (tokenize.NAME, tokenize.COMMENT):
-            yield from find_glossary_terms(token.string, token.start[0])
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type in (tokenize.NAME, tokenize.COMMENT):
+                yield from find_glossary_terms(
+                    token.string, token.start[0], vocabulary
+                )
 
     lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):
@@ -1001,9 +1039,13 @@ def read_working_folder() -> Iterator[Module]:
             yield Module(path, Path(path).read_bytes(), b"")
 
 
-def find_new(module: Module) -> Iterator[Finding]:
+def find_new(
+    module: Module, vocabulary: Vocabulary | None = None
+) -> Iterator[Finding]:
     """Report each finding that has no counterpart in the previous text."""
-    current = sorted(check_source(module.source.decode(), module.path))
+    current = sorted(
+        check_source(module.source.decode(), module.path, vocabulary=vocabulary)
+    )
     if not current:
         return
 
@@ -1014,6 +1056,7 @@ def find_new(module: Module) -> Iterator[Finding]:
                 module.previous.decode(),
                 f"{module.path} (before the change)",
                 path=module.path,
+                vocabulary=vocabulary,
             )
         )
         if module.previous
@@ -1027,10 +1070,12 @@ def find_new(module: Module) -> Iterator[Finding]:
             yield finding
 
 
-def try_find_new(module: Module) -> list[Finding] | str:
+def try_find_new(
+    module: Module, *, vocabulary: Vocabulary | None
+) -> list[Finding] | str:
     """Report new findings, or why a text cannot be read."""
     try:
-        return list(find_new(module))
+        return list(find_new(module, vocabulary))
     except SyntaxError as error:
         return f"{error.filename}:{error.lineno}: cannot parse: {error.msg}"
     except UnicodeDecodeError as error:
@@ -1052,9 +1097,13 @@ def check(
         read_working_folder() if whole_folder else read_changes(base, commit)
     )
 
+    vocabulary = read_vocabulary(whole_folder=whole_folder, commit=commit)
+
     # Threads overlap the Ruff process each module starts.
     with ThreadPoolExecutor() as pool:
-        outcomes = list(pool.map(try_find_new, modules))
+        outcomes = list(
+            pool.map(partial(try_find_new, vocabulary=vocabulary), modules)
+        )
 
     violations = Counter[str]()
     affected = {rule: set[str]() for rule in RULES}

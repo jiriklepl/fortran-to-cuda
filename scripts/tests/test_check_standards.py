@@ -984,3 +984,64 @@ def test_glossary_controls_avoided_names(repository: Repository):
     result = repository.run_check()
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
+
+
+def test_compare_glossary_findings_in_index_and_commits(repository: Repository):
+    path = "compiler/code.py"
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
+    repository.stage(path, "read_heading()\n")
+    base = repository.commit()
+
+    moved = "start()\nread_heading()\n"
+    repository.stage(path, moved)
+    repository.write(path, moved + "read_heading()\n")
+    clean = repository.run_check()
+    assert clean.returncode == 0, clean.stderr
+    tip = repository.commit()
+    assert repository.run_check("--base", base, "--commit", tip).returncode == 0
+
+    repository.stage(path, moved + "read_heading()\n")
+    repository.write(path, moved)
+    staged = repository.run_check()
+    expected = 'compiler/code.py:3: use Header instead of "heading"\n'
+    assert staged.returncode == 1, staged.stderr
+    assert staged.stdout == expected
+
+    tip = repository.commit()
+    repository.write("GLOSSARY.md", "**Header**:\n_Avoid_: title\n")
+    result = repository.run_check("--base", base, "--commit", tip)
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == expected
+
+
+def test_preferred_terms_protect_only_their_own_words(repository: Repository):
+    repository.stage(
+        "GLOSSARY.md",
+        "**Outside code**:\n_Avoid_: library\n\n"
+        "**Runtime library**:\n\n"
+        "**Embedded helper**:\n\n"
+        "**Pruned copy**:\n_Avoid_: helper version\n",
+    )
+    repository.stage(
+        "compiler/code.py",
+        '"""Runtime libraries and an embedded helper version."""\n'
+        'runtime_library = "library"\n'
+        "library = 1\n",
+    )
+
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        'compiler/code.py:1: use Pruned copy instead of "helper version"',
+        'compiler/code.py:3: use Outside code instead of "library"',
+    ]
+
+
+def test_multiline_docstring_keeps_existing_findings(repository: Repository):
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
+    path = "compiler/code.py"
+    repository.stage(path, '"""Read\nthe heading.\n"""\n')
+    repository.commit()
+    repository.stage(path, '"""Read another line before\nthe heading.\n"""\n')
+    result = repository.run_check()
+    assert result.returncode == 0, result.stdout

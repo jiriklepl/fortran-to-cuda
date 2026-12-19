@@ -23,6 +23,7 @@ def module_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "init", "-q"], check=True)
     for name in ("pyproject.toml", "GLOSSARY.md"):
         shutil.copy(ROOT / name, name)
+    subprocess.run(["git", "add", "GLOSSARY.md"], check=True)
     Path("scripts").symlink_to(ROOT / "scripts")
     Path(".venv").symlink_to(sys.prefix)
     Path(MODULE).parent.mkdir(parents=True)
