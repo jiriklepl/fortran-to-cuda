@@ -55,6 +55,7 @@ typeCheckingMode = "standard"
 stubPath = "typings"
 
 [tool.ruff]
+force-exclude = true
 target-version = "py312"
 line-length = 80
 fix = false
