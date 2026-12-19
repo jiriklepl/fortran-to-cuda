@@ -147,12 +147,12 @@ def write_config(module_line, routine_line=""):
         """).format(module_line=module_line, routine_line=routine_line)
 
 
-def specialize_step(source, condition="mode == 1"):
-    """Specialize `config::step` of `source` for `condition`."""
+def specialize_step(source):
+    """Specialize `config::step` of `source` for `mode == 1`."""
     return specialize(
         source,
         ["config::step"],
-        (condition,),
+        ("mode == 1",),
         collect_integer_constants([source]),
     )
 
@@ -773,8 +773,8 @@ def test_prepare_specializes_test_of_array_of_another_source(
     assert "if ((bc(west) == PERIODIC)) then" in text
 
 
-# Soundness of **Specialization**: each program below changes, or only reads,
-# a variable that the conditions of its routine test.
+# Soundness of **Specialization**: each program below changes, only reads, or
+# hides under its name a variable that the conditions of its routine test.
 # `specialize` must refuse the routine, or keep what the program prints.
 # `PROGRAMS` joins the groups of cases below.
 # A newly found hole becomes one more case of a group, or a new group.
@@ -842,13 +842,13 @@ class Program:
     A program whose routine `routine`, in the last of `sources`, tests
     `conditions`.
 
-    `main` calls the routine, and the original prints `prints`. The build
-    links the modules of `outside` before `sources`, but they are code that no
-    source holds: `specialize` does not see them.
+    `main` calls the routine, and the original prints `prints`.
+    The modules of `outside` come before `sources` in the program, but they are
+    code that no source holds: `specialize` does not see them.
 
     Where `must_specialize` is set, `specialize` must keep the routine: the
-    program only reads what the conditions test, and a check that refused it
-    would refuse too much.
+    program leaves what the conditions test unchanged, and a check that
+    refused it would refuse too much.
     """
 
     sources: tuple[str, ...]
@@ -1531,7 +1531,7 @@ def list_apply_program(name, statement, *, condition, prints):
     )
 
 
-# Modules that no source holds.
+# A module that no source holds, whose namelist group holds `other`.
 OUTSIDE_GROUP = dedent("""\
     module outside
       implicit none
@@ -1540,6 +1540,7 @@ OUTSIDE_GROUP = dedent("""\
     end module
     """)
 
+# A module that no source holds, with a pointer `ext`.
 OUTSIDE_POINTER = dedent("""\
     module outside
       implicit none
@@ -1547,6 +1548,7 @@ OUTSIDE_POINTER = dedent("""\
     end module
     """)
 
+# A module that no source holds, with a TARGET `ext`.
 OUTSIDE_TARGET = dedent("""\
     module outside
       implicit none
@@ -1554,6 +1556,7 @@ OUTSIDE_TARGET = dedent("""\
     end module
     """)
 
+# A module that no source holds, with a TARGET `mode`.
 OUTSIDE_MODE = dedent("""\
     module outside
       implicit none
@@ -2011,8 +2014,7 @@ FUNCTION_REFERENCES = [
 ]
 
 
-# Pointers to the TARGET `mode`.
-# A pointer that only reads it is refused too.
+# Pointers and TARGETs that may share storage with what a condition tests.
 POINTERS_TO_MODE = [
     list_program(
         "pointer to mode changes it",
@@ -2324,7 +2326,8 @@ OUTSIDE_CODE = [
 ]
 
 
-# The ways of changing a tested variable that #153 lists.
+# The ways of changing a tested variable that #153 lists, but for VOLATILE,
+# which no program can show.
 HOLES_OF_153 = [
     list_settings_program(
         "internal function changes mode",
@@ -2415,6 +2418,7 @@ ROUTINES_READING_MODE = [
 """,
         must_specialize=True,
     ),
+    # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
         "routine of another module reads mode",
         "k = get_mode()",
@@ -2470,8 +2474,9 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             program.conditions,
             collect_integer_constants(program.sources),
         )
-    except ValueError:
-        assert not program.must_specialize
+    except ValueError as refusal:
+        if program.must_specialize:
+            pytest.fail(f"specialize refuses the routine: {refusal}")
         return
 
     specialized = run_program(
