@@ -2,26 +2,108 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
+from typing import NamedTuple
 
 from fparser.two.utils import Base
 
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import Declared, Resolver, map_held_modules
 from compiler.frontend.syntax import (
     find_part,
     get_assignment_target,
     get_reference_name,
     kind_of,
     list_children,
+    parse_fortran,
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
 from compiler.resident.procedures import (
     Procedure,
     find_local_candidate,
+    list_procedures,
+    may_declare_routine,
     read_chain_scope_name,
     read_routine_name,
 )
+
+
+class ModuleDefinition[Source: Hashable](NamedTuple):
+    """
+    Where a module routine is defined: its source, the routine and the
+    lower-case name of its module.
+    """
+
+    source: Source
+    routine: Procedure
+    module: str
+
+
+class ModuleRoutines[Source: Hashable]:
+    """
+    The module routines of a project's sources, each source read as its text
+    stands when one of its routines is asked for.
+    """
+
+    def __init__(self, texts: Mapping[Source, str]) -> None:
+        self.texts = texts
+
+        # The source that holds each module: one, as a preparation checks.
+        self.module_sources = {
+            module: sources[0]
+            for module, sources in map_held_modules(texts).items()
+        }
+
+        # The routines of each text read so far, by the text: a changed text is
+        # read anew.
+        self._routines: dict[str, dict[str, Procedure]] = {}
+
+    def list_routines(self, source: Source) -> dict[str, Procedure]:
+        """List the routines of a source by **Routine key**."""
+        text = self.texts[source]
+        if text not in self._routines:
+            self._routines[text] = {
+                routine.qualified: routine
+                for routine in list_procedures(parse_fortran(text))
+            }
+        return self._routines[text]
+
+    def find_definition(
+        self, scope: Procedure, call: Base, name: str, resolver: Resolver
+    ) -> ModuleDefinition[Source] | None:
+        """
+        Find the module routine that ``name`` means at ``call``, with the
+        source that defines it and its module.
+
+        For ``call flat_stress(u)`` in a routine under
+        ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
+        source that holds ``module walls``.
+
+        Returns None where the name means no routine of a module (see
+        ``resolver.Resolver.find_meaning``): the scope or one of its hosts
+        names it, or their USE statements bring something else, or what the
+        sources do not show.
+        """
+        found = resolver.find_declared(scope.list_scopes_at(call), name)
+        if found is None or found.module is None:
+            return None
+
+        # Most names that a module may bring are variables: a source is parsed
+        # for one it declares a routine of.
+        source = self.module_sources.get(found.module)
+        if source is None or not may_declare_routine(
+            self.texts[source], found.name
+        ):
+            return None
+
+        routine = self.list_routines(source).get(
+            f"{found.module}::{found.name}"
+        )
+        return (
+            None
+            if routine is None
+            else ModuleDefinition(source, routine, found.module)
+        )
 
 
 def find_called(

@@ -12,6 +12,18 @@ from compiler.resident.list_gathers import gather_lists
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
+
+def _gather_one(text, routines, others=()):
+    """
+    Gather lists in the source ``text`` of a project with the sources
+    ``others``, and return its new text and the records.
+    """
+    texts, records = gather_lists(
+        {0: text, **dict(enumerate(others, 1))}, routines
+    )
+    return texts[0], [record for _source, record in records]
+
+
 # Each point interpolates from the points of its own list.
 WALLS = dedent("""\
     module walls
@@ -471,7 +483,7 @@ def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
         assert text.count(old) == 1
         text = text.replace(old, new)
     text = text.replace("end module", CALLED + "end module")
-    changed, records = gather_lists(
+    changed, records = _gather_one(
         text, ["walls::interpolate", "walls::outer::interpolate"]
     )
     assert changed == text
@@ -520,7 +532,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
         )
         + WALLS[WALLS.index("type(point), allocatable") :]
     )
-    changed, records = gather_lists(using, ["walls::interpolate"], [types])
+    changed, records = _gather_one(using, ["walls::interpolate"], [types])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert (
         f"{type_spec}, allocatable, save :: fort_gath1_1_coef(:)\n" in changed
@@ -539,7 +551,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
             integer, parameter :: wp = 4
             """),
     )
-    changed, records = gather_lists(shadowing, ["walls::interpolate"], [types])
+    changed, records = _gather_one(shadowing, ["walls::interpolate"], [types])
     assert changed == shadowing
     assert [record.get("reason") for record in records] == [
         "the kind wp of the field coef is another constant in "
@@ -568,7 +580,7 @@ def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
     # An intrinsic function or module gives the kind.
     text = WALLS.replace("implicit none\n", brought + "implicit none\n")
     text = text.replace(declaration, replacement)
-    changed, records = gather_lists(text, ["walls::interpolate"])
+    changed, records = _gather_one(text, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
 
 
@@ -593,7 +605,7 @@ def test_a_field_whose_kind_an_enumerator_of_the_routine_hides_is_left_alone():
                 """),
         )
     )
-    changed, records = gather_lists(hiding, ["walls::interpolate"])
+    changed, records = _gather_one(hiding, ["walls::interpolate"])
     assert changed == hiding
     assert [record.get("reason") for record in records] == [
         "the kind wp of the field coef is another constant in "
@@ -615,7 +627,7 @@ def test_a_character_constant_holds_no_read():
             note = 'points(i)%ip(j)%coef'
             """),
     )
-    changed, records = gather_lists(named, ["walls::interpolate"])
+    changed, records = _gather_one(named, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "note = 'points(i)%ip(j)%coef'\n" in changed
 
@@ -629,7 +641,7 @@ def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
               integer, intent(in) :: m
             """),
     ).replace("points(i)%ip(j)", "points(m)%ip(j)")
-    assert gather_lists(fixed, ["walls::interpolate"]) == (fixed, [])
+    assert _gather_one(fixed, ["walls::interpolate"]) == (fixed, [])
 
 
 def test_a_list_that_a_pointer_component_holds_is_left_alone():
@@ -639,7 +651,7 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
         "type(stencil_point), allocatable :: ip(:)",
         "type(stencil_point), pointer :: ip(:) => null()",
     )
-    assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])
+    assert _gather_one(pointed, ["walls::interpolate"]) == (pointed, [])
 
 
 def test_a_table_of_assumed_size_is_left_alone():
@@ -652,12 +664,12 @@ def test_a_table_of_assumed_size_is_left_alone():
               integer, intent(in) :: m
             """),
     ).replace("do i = 1, size(points)", "do i = 1, m")
-    assert gather_lists(assumed, ["walls::interpolate"]) == (assumed, [])
+    assert _gather_one(assumed, ["walls::interpolate"]) == (assumed, [])
 
 
 def test_lists_are_counted_in_wide_kind():
     # A default INTEGER counts 2**31 elements as fewer than none.
-    changed, _ = gather_lists(WALLS, ["walls::interpolate"])
+    changed, _ = _gather_one(WALLS, ["walls::interpolate"])
     assert (
         "subroutine interpolate()\n"
         "  use, intrinsic :: iso_c_binding, only: c_size_t\n"
@@ -686,7 +698,7 @@ def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
             program.replace(old, new),
         )
     original = original.replace("real(8) :: start", "double precision :: start")
-    gathered, records = gather_lists(original, ["walls::interpolate"])
+    gathered, records = _gather_one(original, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["e%ip"]]
 
     fortran = require_fortran()
@@ -735,7 +747,7 @@ def test_use_hides_pure_function_of_host(function):
             subroutine interpolate()
               use other, only: {function}"""),
     ).replace("w(i) = s", f"w(i) = {function}(s)")
-    text, records = gather_lists(source, ["walls::interpolate"])
+    text, records = _gather_one(source, ["walls::interpolate"])
     assert text == source
     assert "reason" in records[0]
     assert records[0]["reason"].endswith(
@@ -760,7 +772,7 @@ def test_imported_index_kind_hides_default_kind_of_host():
             subroutine interpolate()
               use types, only: wp"""),
     )
-    text, records = gather_lists(source, ["walls::interpolate"], [types])
+    text, records = _gather_one(source, ["walls::interpolate"], [types])
     assert text == source
     assert "reason" in records[0]
     assert "of a kind that an entry does not bind" in records[0]["reason"]
@@ -837,7 +849,7 @@ INTERPOLATING_RANK_TWO = dedent("""\
 
 
 def test_gathers_rank_two_table_with_column_major_loops():
-    changed, records = gather_lists(WALLS_RANK_TWO, ["walls::interpolate"])
+    changed, records = _gather_one(WALLS_RANK_TWO, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "integer, allocatable, save :: fort_gath1_start1(:, :)\n" in changed
     assert (
@@ -868,7 +880,7 @@ def test_gathers_list_reference_split_over_lines_with_comments():
                 ip(j)%xi)
         """),
     )
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert (
         "fort_gath1_1_coef( &! first comment\n"
@@ -889,7 +901,7 @@ def test_gathered_reads_across_several_lines_match_the_original(
               xi)
         """),
     )
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "! the index" in changed
     fortran = require_fortran()
@@ -1012,7 +1024,7 @@ def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
 
 
 def _check_helper_compiles(tmp_path, source):
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     module = tmp_path / "walls.f90"
     module.write_text(changed)
@@ -1051,7 +1063,7 @@ def test_long_helper_name_leaves_room_for_the_version(tmp_path):
 
 
 def test_gathers_lists_read_inside_helper():
-    changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
+    changed, records = _gather_one(WALLS_HELPER, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "interp_fort_gath1(" in changed
     assert "fort_gath1_start1" in changed
@@ -1070,7 +1082,7 @@ def test_gathers_lists_read_in_direct_and_nested_helpers():
             "subroutine interpolate()",
             CALLED + "subroutine interpolate()",
         )
-        changed, records = gather_lists(source, ["walls::interpolate"])
+        changed, records = _gather_one(source, ["walls::interpolate"])
         assert [record.get("lists") for record in records] == [["points%ip"]]
         assert "first_coef_fort_gath1(" in changed
         if "twice_" in call:
@@ -1082,7 +1094,7 @@ def test_refuses_helper_whose_table_is_shadowed_in_caller():
         "  integer :: i\n",
         "  integer :: i\n  type(point), allocatable :: points(:)\n",
     )
-    changed, records = gather_lists(shadowed, ["walls::interpolate"])
+    changed, records = _gather_one(shadowed, ["walls::interpolate"])
     assert changed == shadowed
     assert "not visible in walls::interpolate" in records[0].get("reason", "")
 
@@ -1120,7 +1132,7 @@ def test_gathers_rank_two_table_read_inside_helper():
         end subroutine
         end module
         """)
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert "lbound(fort_gath1_start1, 1)" in changed
     assert "lbound(fort_gath1_start1, 2)" in changed
@@ -1317,7 +1329,7 @@ DUMMY_TABLE = dedent("""\
 def test_guard_list_gathers_handles_dummy_and_skips_local_table():
     from compiler.resident.list_gathers import guard_list_gathers
 
-    changed, records = gather_lists(DUMMY_TABLE, ["walls::interpolate"])
+    changed, records = _gather_one(DUMMY_TABLE, ["walls::interpolate"])
     guarded = guard_list_gathers(changed, records)
     assert "fort_gath1_key" in guarded
     assert "fort_gath1_cacheable" in guarded
@@ -1331,7 +1343,7 @@ def test_guard_list_gathers_handles_dummy_and_skips_local_table():
         "  type(point), allocatable, intent(in) :: points(:)",
         "subroutine interpolate()\n  type(point), allocatable :: points(:)",
     )
-    changed_local, records_local = gather_lists(
+    changed_local, records_local = _gather_one(
         local_source, ["walls::interpolate"]
     )
     assert guard_list_gathers(changed_local, records_local) == changed_local
@@ -1388,7 +1400,7 @@ def test_change_of_unallocated_table_moves_key_of_gathered_copies(tmp_path):
 def test_guard_list_gathers_does_not_cache_unallocated_module_table():
     from compiler.resident.list_gathers import guard_list_gathers
 
-    changed, records = gather_lists(WALLS, ["walls::interpolate"])
+    changed, records = _gather_one(WALLS, ["walls::interpolate"])
     guarded = guard_list_gathers(changed, records)
     assert "if (.not. allocated(points)) fort_gath1_cacheable = .false." in (
         guarded
@@ -1413,7 +1425,7 @@ def test_forwarding_helper_must_see_the_same_field_kind():
         )
         .replace("w(i) = interp(i)", "w(i) = outer(i)")
     )
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert "another constant in walls::outer" in records[0].get("reason", "")
     assert changed == source
 
@@ -1457,7 +1469,7 @@ def test_refuses_helper_whose_field_kind_differs_from_defining_module():
         end subroutine
         end module
         """)
-    changed, records = gather_lists(source, ["walls::interpolate"], [types])
+    changed, records = _gather_one(source, ["walls::interpolate"], [types])
     assert changed == source
     assert "another constant in walls::interp than in types" in records[0].get(
         "reason", ""
@@ -1500,9 +1512,439 @@ def test_gathers_helper_whose_table_is_use_renamed():
         end subroutine
         end module
         """)
-    changed, records = gather_lists(source, ["walls::interpolate"])
+    changed, records = _gather_one(source, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
     assert (
         "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
         " + (j))"
     ) in changed
+
+
+# The Helper of WALLS_HELPER, with the table, in a source of its own.
+SPLIT_WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp(p) result(s)
+      integer, intent(in) :: p
+      integer :: j
+      s = 0
+      do j = 1, points(p)%n
+        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+      end do
+    end function
+    end module
+    """)
+
+# The selected routine of WALLS_HELPER, in another source.
+SPLIT_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine interpolate()
+      use walls, only: points, w, interp
+      integer :: i
+      do i = 1, size(points)
+        w(i) = interp(i)
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def _run_split(directory, texts):
+    """
+    Build the sources ``texts`` with INTERPOLATING, which also uses the module
+    ``driver``, run it, and return what it prints.
+    """
+    directory.mkdir()
+    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    files = []
+    for name, text in [*texts.items(), ("interpolating", program)]:
+        (directory / f"{name}.f90").write_text(text)
+        files.append(f"{name}.f90")
+    subprocess.run(
+        [require_fortran(), "-O0", "-fcheck=all", *files, "-o", "run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _check_same_output(tmp_path, texts, gathered):
+    """Gathered sources print what the original ones do."""
+    original = _run_split(tmp_path / "original", texts)
+    assert _run_split(tmp_path / "gathered", gathered) == original
+    assert len(original.splitlines()) == 3
+
+
+def _list_gathered(records):
+    """List the source, the lists and the Versions of each gathering."""
+    return [
+        (source, record.get("lists"), record.get("versions"))
+        for source, record in records
+    ]
+
+
+def test_gathers_lists_that_helper_of_another_source_reads(tmp_path):
+    texts = {"walls": SPLIT_WALLS, "driver": SPLIT_DRIVER}
+    gathered, records = gather_lists(texts, ["driver::interpolate"])
+    assert _list_gathered(records) == [
+        ("driver", ["points%ip"], ["walls::interp_fort_gath1"])
+    ]
+
+    # The Version stands beside the Helper, and the selected routine uses it.
+    assert "  public :: interp_fort_gath1\n" in gathered["walls"]
+    assert (
+        "function interp_fort_gath1(p, fort_gath1_start1" in gathered["walls"]
+    )
+    assert "use walls, only: interp_fort_gath1\n" in gathered["driver"]
+    assert "w(i) = interp_fort_gath1(i, fort_gath1_start1" in gathered["driver"]
+    _check_same_output(tmp_path, texts, gathered)
+
+
+# A Helper that reads no list but calls interp, which does.
+TWICE = dedent("""\
+    pure real(8) function twice(p) result(s)
+      integer, intent(in) :: p
+      s = 2 * interp(p)
+    end function
+    """)
+
+
+def test_gathers_lists_that_nested_helper_of_another_source_reads(tmp_path):
+    texts = {
+        "walls": SPLIT_WALLS.replace("end module", TWICE + "end module"),
+        "driver": SPLIT_DRIVER.replace("w, interp", "w, twice").replace(
+            "interp(i)", "twice(i)"
+        ),
+    }
+    gathered, records = gather_lists(texts, ["driver::interpolate"])
+    assert _list_gathered(records) == [
+        ("driver", ["points%ip"], ["walls::twice_fort_gath1"])
+    ]
+    assert "s = 2 * interp_fort_gath1(p, fort_gath1_start1" in gathered["walls"]
+    assert "public :: interp_fort_gath1" not in gathered["walls"]
+    _check_same_output(tmp_path, texts, gathered)
+
+
+# The table of SPLIT_WALLS without its Helper.
+TABLE_WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    end module
+    """)
+
+# The Helper that reads the lists of walls.
+STENCILS = dedent("""\
+    module stencils
+    use walls, only: points, u
+    implicit none
+    contains
+    pure real(8) function interp(p) result(s)
+      integer, intent(in) :: p
+      integer :: j
+      s = 0
+      do j = 1, points(p)%n
+        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+      end do
+    end function
+    end module
+    """)
+
+# The Helper that the selected routine calls.
+OUTER = dedent("""\
+    module outer
+    use stencils, only: interp
+    implicit none
+    contains
+    pure real(8) function twice(p) result(s)
+      integer, intent(in) :: p
+      s = 2 * interp(p)
+    end function
+    end module
+    """)
+
+OUTER_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine interpolate()
+      use walls, only: points, w
+      use outer, only: twice
+      integer :: i
+      do i = 1, size(points)
+        w(i) = twice(i)
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_gathers_lists_that_helper_of_third_module_reads(tmp_path):
+    texts = {
+        "walls": TABLE_WALLS,
+        "stencils": STENCILS,
+        "outer": OUTER,
+        "driver": OUTER_DRIVER,
+    }
+    gathered, records = gather_lists(texts, ["driver::interpolate"])
+    assert _list_gathered(records) == [
+        (
+            "driver",
+            ["points%ip"],
+            ["outer::twice_fort_gath1", "stencils::interp_fort_gath1"],
+        )
+    ]
+    assert "  public :: interp_fort_gath1\n" in gathered["stencils"]
+    assert "  use stencils, only: interp_fort_gath1\n" in gathered["outer"]
+    assert "use outer, only: twice_fort_gath1\n" in gathered["driver"]
+    _check_same_output(tmp_path, texts, gathered)
+
+
+# The kind of the field coef, which walls names wp.
+KIND_WALLS = SPLIT_WALLS.replace(
+    "implicit none\n", "implicit none\ninteger, parameter :: wp = 8\n", 1
+).replace("real(8) :: coef", "real(wp) :: coef")
+
+
+@pytest.mark.parametrize(
+    ("walls", "driver", "reason"),
+    [
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace(
+                "use walls, only: points, w, interp",
+                "use walls, only: point, w, interp\n"
+                "  type(point), allocatable :: points(:)",
+            ),
+            "the table points read in walls::interp is not visible in "
+            "driver::interpolate",
+        ),
+        (
+            KIND_WALLS,
+            SPLIT_DRIVER.replace(
+                "implicit none\n",
+                "implicit none\ninteger, parameter :: wp = 4\n",
+            ),
+            "the kind wp of the field coef is another constant in "
+            "driver::interpolate than in walls",
+        ),
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace(
+                "w(i) = interp(i)",
+                "w(i) = interp(i)\n    points(i)%ip(1)%coef = 0",
+            ),
+            "the nest assigns the table of the lists: points",
+        ),
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace("  integer :: i\n", "  integer :: i, walls\n"),
+            "driver::interpolate names walls otherwise, and could not use the "
+            "module of a version",
+        ),
+    ],
+    ids=[
+        "shadowed table",
+        "kind",
+        "assigned list",
+        "module named",
+    ],
+)
+def test_nest_calling_helper_of_another_source_keeps_reason(
+    walls, driver, reason
+):
+    texts = {"walls": walls, "driver": driver}
+    gathered, records = gather_lists(texts, ["driver::interpolate"])
+    assert gathered == texts
+    assert [record.get("reason") for _source, record in records] == [reason]
+
+
+def test_nest_calling_writing_helper_of_another_source_is_left_alone():
+    # Only a PURE Helper gets a Version that reads copies.
+    texts = {
+        "walls": SPLIT_WALLS.replace(
+            "pure real(8) function interp", "real(8) function interp"
+        ).replace("  s = 0\n", "  points(p)%ip(1)%coef = 0\n  s = 0\n"),
+        "driver": SPLIT_DRIVER,
+    }
+    assert gather_lists(texts, ["driver::interpolate"]) == (texts, [])
+
+
+# The Helper takes the point itself and stands in another source than the
+# selected routine, which knows it, and the table, by other names.
+ELEMENT_WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      integer :: j
+      s = 0
+      do j = 1, p%n
+        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
+      end do
+    end function
+    end module
+    """)
+
+ELEMENT_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine interpolate(uu)
+      use walls, only: pp => points, w, interpolate_one => interp_point
+      real(8), intent(in) :: uu(:)
+      integer :: i
+      !$omp parallel do
+      do i = 1, size(pp)
+        w(i) = interpolate_one(pp(i), uu)
+      end do
+      !$omp end parallel do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "pure real(8) function interp_point(p, f) result(s)",
+        "pure function interp_point(p, f) result(s)\n  real(8) :: s",
+    ],
+    ids=["typed header", "typed result"],
+)
+def test_nest_calling_element_helper_of_another_source_becomes_entry(
+    tmp_path, header
+):
+    texts = {
+        "walls": ELEMENT_WALLS.replace(
+            "pure real(8) function interp_point(p, f) result(s)", header
+        ),
+        "driver": ELEMENT_DRIVER,
+    }
+    for name, text in texts.items():
+        (tmp_path / f"{name}.f90").write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            (tmp_path / "walls.f90", tmp_path / "driver.f90"),
+            Selection(("driver::interpolate",), minimum_nests=0),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["rejected"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert [
+        (record["procedure"], record["lists"], record["compiled"])
+        for record in prepared["gathered_lists"]
+    ] == [("driver::interpolate", ["pp%ip"], True)]
+
+    # The element Version of the Helper has the gathering Version beside it.
+    sources = tmp_path / "prepared/sources"
+    version = "interp_point_fort_1_fort_gath1"
+    assert f"public :: {version}\n" in (sources / "walls.f90").read_text()
+    assert (
+        f"use walls, only: {version}\n" in (sources / "driver.f90").read_text()
+    )
+
+
+# The point's Helper hands it on to the Helper beside it that reads its list,
+# as ELMM's TIBPoint_Viscosity does to TIBPoint_Interpolate.
+NESTED_ELEMENT_WALLS = ELEMENT_WALLS.replace(
+    "end module",
+    dedent("""\
+        pure real(8) function scaled_point(p, f) result(s)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:)
+          s = 2 * interp_point(p, f)
+        end function
+        end module
+        """),
+)
+
+
+def test_nest_calling_nested_element_helper_of_another_source_becomes_entry(
+    tmp_path,
+):
+    texts = {
+        "walls": NESTED_ELEMENT_WALLS,
+        "driver": ELEMENT_DRIVER.replace(
+            "interpolate_one => interp_point", "interpolate_one => scaled_point"
+        ),
+    }
+    for name, text in texts.items():
+        (tmp_path / f"{name}.f90").write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            (tmp_path / "walls.f90", tmp_path / "driver.f90"),
+            Selection(("driver::interpolate",), minimum_nests=0),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["rejected"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert [
+        (record["lists"], record["compiled"], record["versions"])
+        for record in prepared["gathered_lists"]
+    ] == [(["pp%ip"], True, ["walls::scaled_point_fort_1_fort_gath1"])]
+
+
+def test_nest_after_statement_and_directive_is_gathered(tmp_path):
+    # The directive's line goes to the switch around the nest when the parser
+    # reads the gathered text.
+    source = tmp_path / "walls.f90"
+    source.write_text(
+        WALLS_HELPER.replace(
+            "  do i = 1, size(points)\n",
+            "  w = 0\n  !$omp parallel do\n  do i = 1, size(points)\n",
+        )
+    )
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("walls::interpolate",), minimum_nests=0)
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [
+        (record["lists"], record["compiled"])
+        for record in prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]

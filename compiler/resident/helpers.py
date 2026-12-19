@@ -102,11 +102,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.resolver import (
-    Resolver,
-    map_held_modules,
-    read_imports,
-)
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -161,7 +157,12 @@ from compiler.resident.procedures import (
 )
 
 from .associations import write_out_association
-from .calls import find_called, find_reason_in_caller
+from .calls import (
+    ModuleDefinition,
+    ModuleRoutines,
+    find_called,
+    find_reason_in_caller,
+)
 from .element_versions import (
     ElementVersionRecord,
     HandedElement,
@@ -177,6 +178,9 @@ from .names import (
 )
 from .specialize import Decider, Folder
 from .versions import (
+    add_use,
+    check_module_usable,
+    declare_public,
     find_reason_against_version,
     rename_in_copy,
 )
@@ -2648,17 +2652,6 @@ def prepare_helpers(
     return text, records
 
 
-class _Definition[Source: Hashable](NamedTuple):
-    """
-    Where a module routine is defined: its source, the routine and the
-    lower-case name of its module.
-    """
-
-    source: Source
-    procedure: Procedure
-    module: str
-
-
 class _Resolved(NamedTuple):
     """The resolver of texts, and the texts as they were when it was made."""
 
@@ -2676,23 +2669,14 @@ class _Elsewhere[Source: Hashable]:
     """
 
     def __init__(self, texts: Mapping[Source, str]) -> None:
-        self.texts = texts
-
-        # The source that holds each module: one, as a preparation checks.
-        self.modules = {
-            module: sources[0]
-            for module, sources in map_held_modules(texts).items()
-        }
-
-        self._procedures: dict[str, dict[str, Procedure]] = {}
-        self._declared: dict[tuple[str, str], bool] = {}
+        self.routines = ModuleRoutines(texts)
         self._resolved: _Resolved | None = None
 
     def read_resolver(self) -> Resolver:
         """
         Read the resolver of the texts as they are: anew where a text changed.
         """
-        texts = list(self.texts.values())
+        texts = list(self.routines.texts.values())
         if self._resolved is None or any(
             text is not kept
             for text, kept in zip(texts, self._resolved.texts, strict=True)
@@ -2700,66 +2684,15 @@ class _Elsewhere[Source: Hashable]:
             self._resolved = _Resolved(texts, Resolver.read(texts))
         return self._resolved.resolver
 
-    def _find_procedure(
-        self, source: Source, qualified: str
-    ) -> Procedure | None:
-        """
-        Find the routine of a source by its qualified name, such as
-        ``walls::flat_stress``; None where the source has none.
-        """
-        text = self.texts[source]
-        name = qualified.rsplit("::", 1)[-1]
-
-        # Most names that a module may bring are variables: a source is parsed
-        # for one it declares a routine of.
-        if (text, name) not in self._declared:
-            self._declared[text, name] = (
-                re.search(
-                    rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(name)}\b",
-                    text,
-                )
-                is not None
-            )
-        if not self._declared[text, name]:
-            return None
-
-        if text not in self._procedures:
-            self._procedures[text] = {
-                item.qualified: item
-                for item in list_procedures(parse_fortran(text))
-            }
-        return self._procedures[text].get(qualified)
-
     def find_definition(
         self, scope: Procedure, call: Base, name: str
-    ) -> _Definition[Source] | None:
+    ) -> ModuleDefinition[Source] | None:
         """
-        Find the module routine that ``name`` means at ``call``, with the
-        source that defines it and its module.
-
-        For ``call flat_stress(u)`` in a routine under
-        ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
-        source that holds ``module walls``.
-
-        Returns None where the name means no routine of a module (see
-        ``resolver.Resolver.find_meaning``): the scope or one of its hosts
-        names it, or their USE statements bring something else, or what the
-        sources do not show.
+        Find the module routine that ``name`` means at ``call`` in the texts
+        as they are (see ``ModuleRoutines.find_definition``).
         """
-        found = self.read_resolver().find_declared(
-            scope.list_scopes_at(call), name
-        )
-        if found is None or found.module is None:
-            return None
-
-        source = self.modules[found.module]
-        procedure = self._find_procedure(
-            source, f"{found.module}::{found.name}"
-        )
-        return (
-            None
-            if procedure is None
-            else _Definition(source, procedure, found.module)
+        return self.routines.find_definition(
+            scope, call, name, self.read_resolver()
         )
 
 
@@ -2816,18 +2749,18 @@ def _make_element_versions_elsewhere[Source: Hashable](
     In the same source only field versions are made across modules. Their
     edits wait with the caller's so both use the same line numbers.
     A call stays where ``scope`` names the module of the version otherwise
-    (see ``_names_outside_use_statements``).
+    (see ``versions.check_module_usable``).
     """
     lines = texts[source].splitlines(keepends=True)
-    defined: dict[str, _Definition[Source]] = {}
+    defined: dict[str, ModuleDefinition[Source]] = {}
 
     def find(call: Base, name: str) -> Procedure | None:
         definition = elsewhere.find_definition(scope, call, name)
         if definition is None:
             return None
 
-        defined[definition.procedure.qualified] = definition
-        return definition.procedure
+        defined[definition.routine.qualified] = definition
+        return definition.routine
 
     known: dict[int, Names] = {}
 
@@ -2850,11 +2783,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
         )
         if reason is not None:
             raise Unchanged(reason)
-        if _names_outside_use_statements(scope, definition.module):
-            raise Unchanged(
-                f"{scope.qualified} names {definition.module} otherwise, and "
-                "could not use the module of a version"
-            )
+        check_module_usable(scope, definition.module)
 
         other = definition.source
         if other != source:
@@ -2871,7 +2800,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             changed = bool(versioning.edits)
             if changed:
                 result.edits.extend(versioning.edits)
-                result.edits.append(_declare_public(lines, callee, version))
+                result.edits.append(declare_public(lines, callee, version))
         else:
             published = versioning.write_published(callee, version)
             changed = published != texts[other]
@@ -2881,7 +2810,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             result.changed.append(
                 _VersionElsewhere(other, f"{definition.module}::{version}")
             )
-        _add_use(result.used, scope, definition.module, version)
+        add_use(result.used, scope, definition.module, version)
         return version
 
     edits = version_element_calls(
@@ -2906,21 +2835,7 @@ def _publish_version(text: str, callee: Procedure, version: str) -> str:
         return text
 
     lines = text.splitlines(keepends=True)
-    return "".join(
-        apply_edits(lines, [_declare_public(lines, callee, version)])
-    )
-
-
-def _declare_public(
-    lines: Sequence[str], callee: Procedure, version: str
-) -> Edit:
-    """Declare the version PUBLIC before the module's CONTAINS."""
-    first = read_line_span(
-        list_children(find_part(callee.hosts[-1], "Module_Subprogram_Part"))[0]
-    )[0]
-    return Edit.insert_before(
-        first, [f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"]
-    )
+    return "".join(apply_edits(lines, [declare_public(lines, callee, version)]))
 
 
 def _list_other_texts[Source: Hashable](
@@ -2931,7 +2846,7 @@ def _list_other_texts[Source: Hashable](
 
 
 def _find_reason_for_no_version[Source: Hashable](
-    definition: _Definition[Source],
+    definition: ModuleDefinition[Source],
     source: Source,
     selected: Selected,
     *,
@@ -2945,7 +2860,7 @@ def _find_reason_for_no_version[Source: Hashable](
     """
     if definition.source == source and not fields:
         return "the routine is of another module of the same source"
-    if definition.procedure.qualified in selected:
+    if definition.routine.qualified in selected:
         return (
             "the routine is selected, in another source: the edits of a "
             "description name it there"
@@ -2964,42 +2879,6 @@ def _make_versioning_of[Source: Hashable](
         versions[source],
         _list_other_texts(texts, source),
     )
-
-
-def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
-    """
-    Tell whether a routine names ``name``, in lower case, anywhere but in its
-    USE statements.
-
-    A routine that has a variable ``walls`` cannot use a module ``walls``.
-    """
-    in_use_statements = {
-        id(item)
-        for statement in walk(scope.node, Fortran2003.Use_Stmt)
-        for item in walk(statement, Fortran2003.Name)
-    }
-    return any(
-        str(item).lower() == name and id(item) not in in_use_statements
-        for item in walk(scope.node, Fortran2003.Name)
-    )
-
-
-def _add_use(
-    used: list[str], scope: Procedure, module: str, version: str
-) -> None:
-    """
-    Add to ``used`` the USE statement that brings ``version`` from ``module``.
-
-    ``used`` holds the USE statements that ``scope`` needs, such as
-    ``use walls, only: weighted_fort_1``.
-    A scope whose own USE statements bring the version needs none.
-    """
-    use = f"use {module}, only: {version}"
-    if use not in used and not any(
-        item.module == module and version in item.names
-        for item in read_imports(scope.node)
-    ):
-        used.append(use)
 
 
 def prepare_helpers_across[Source: Hashable](
@@ -3183,7 +3062,7 @@ def prepare_helpers_across[Source: Hashable](
                         )
                     )
 
-                    _add_use(used, scope, module, version)
+                    add_use(used, scope, module, version)
                     keep(source, [{**record, "version": version}])
 
                 if used:

@@ -382,23 +382,58 @@ def collect_unit_names(text: str) -> set[str]:
 # The characters that make a pattern a glob.
 _GLOB = "*?["
 
-# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one.
+# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one,
+# also on a line that continues the keyword's, past comment and blank lines.
 _DECLARED = re.compile(
-    r"(?i)\b(?:subroutine|function|program)[ \t]+([a-z_]\w*)"
+    r"(?i)\b(?:subroutine|function|program)"
+    r"(?:[ \t]|&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&?)+"
+    r"([a-z_]\w*)"
 )
 
 
-@lru_cache(maxsize=1024)
-def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
-    """
-    Collect the units of a text and the names it declares.
+# A word that goes on on the next line, which begins with ``&``: ``func&``
+# then ``&tion``.
+_SPLIT_WORD = re.compile(
+    r"\w&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&\w"
+)
 
-    The units are those of ``collect_unit_names``; the names are those of its
-    routines and programs, in lower case.
-    """
-    return frozenset(collect_unit_names(text)), frozenset(
-        name.lower() for name in _DECLARED.findall(text)
+
+class _Declared(NamedTuple):
+    """The units of a text and the names it declares."""
+
+    # The units, as ``collect_unit_names`` gives them.
+    units: frozenset[str]
+
+    # The names of its routines and programs, in lower case.
+    names: frozenset[str]
+
+    # Whether a word goes on on another line, which hides what it declares.
+    split: bool
+
+
+@lru_cache(maxsize=1024)
+def _collect_declared(text: str) -> _Declared:
+    """Collect the units of a text and the names it declares."""
+    return _Declared(
+        frozenset(collect_unit_names(text)),
+        frozenset(name.lower() for name in _DECLARED.findall(text)),
+        _SPLIT_WORD.search(text) is not None,
     )
+
+
+def may_declare_routine(text: str, name: str) -> bool:
+    """
+    Tell whether a text may declare a routine of the lower-case ``name``,
+    without parsing it.
+
+    It may wherever SUBROUTINE, FUNCTION or PROGRAM stands before the name,
+    whatever the **Header** names before them:
+    ``pure real(8) function weighted(p)`` and
+    ``real*8 pure function weighted(p)`` may declare ``weighted``.
+    A text that goes on with a word on another line may declare any name.
+    """
+    declared = _collect_declared(text)
+    return declared.split or name in declared.names
 
 
 @dataclass(frozen=True)
@@ -456,14 +491,15 @@ class Selected:
         Check whether ``text`` may hold a selected routine, without parsing.
 
         A pattern's first part matches a unit of the text and, where a plain
-        name follows it, the text declares a routine or program of that name.
+        name follows it, the text may declare a routine or program of that
+        name (see ``may_declare_routine``).
         That keeps a pattern for a routine of whichever module, ``*::name``,
         from holding in every text.
         """
-        units, declared = _collect_declared(text)
+        declared = _collect_declared(text)
         return any(
-            (name is None or name in declared)
-            and any(fnmatchcase(item, unit) for item in units)
+            (name is None or may_declare_routine(text, name))
+            and any(fnmatchcase(item, unit) for item in declared.units)
             for unit, name in self._parts
         )
 

@@ -23,6 +23,8 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.test_resident_list_gathers import (
     DUMMY_TABLE,
+    ELEMENT_DRIVER,
+    ELEMENT_WALLS,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
     WALLS,
@@ -49,19 +51,35 @@ class _Run(NamedTuple):
 
 
 def _run_interpolating(
-    tmp_path, build_cache, walls, program_text=INTERPOLATING, *, also_select=()
+    tmp_path,
+    build_cache,
+    walls,
+    program_text=INTERPOLATING,
+    *,
+    also_select=(),
+    driver=None,
 ):
     """
     Prepare, build and run the program that interpolates with the module
     ``walls``, beside its native build.
+
+    A ``driver``, the source of a module ``driver``, holds the selected
+    ``interpolate`` in place of ``walls``.
     """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
     module.write_text(walls)
     program.write_text(program_text)
+    modules, selected = (module,), "walls::interpolate"
+    if driver is not None:
+        (tmp_path / "driver.f90").write_text(driver)
+        modules, selected = (
+            (module, tmp_path / "driver.f90"),
+            "driver::interpolate",
+        )
     prepared = prepare(
         ResidentProject(
-            (module, program), Selection(("walls::interpolate", *also_select))
+            (*modules, program), Selection((selected, *also_select))
         ),
         tmp_path / "prepared",
         fortran=fortran,
@@ -232,6 +250,26 @@ def test_nested_element_version_helper_lists_are_the_native_ones(
         (record["lists"], record["compiled"])
         for record in run.prepared["gathered_lists"]
     ] == [(["points%ip"], True)]
+    assert run.values == run.native_values
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+
+
+def test_element_helper_of_another_source_interpolations_are_native(
+    tmp_path, build_cache
+):
+    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    run = _run_interpolating(
+        tmp_path,
+        build_cache,
+        ELEMENT_WALLS,
+        program.replace("call interpolate()", "call interpolate(u)"),
+        driver=ELEMENT_DRIVER,
+    )
+    assert not run.prepared["selection"]["rejected"]
+    assert [
+        (record["lists"], record["compiled"])
+        for record in run.prepared["gathered_lists"]
+    ] == [(["pp%ip"], True)]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
