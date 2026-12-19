@@ -13,7 +13,7 @@ import re
 from collections.abc import Iterator
 from typing import NamedTuple
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, list_children
 
@@ -40,6 +40,10 @@ _TOKEN = re.compile(
 
 # A name: ``num_threads`` of ``num_threads(4)``.
 NAME = re.compile(r"(?i)[a-z_]\w*")
+
+# The start of a THREADPRIVATE directive, its lines joined (see
+# ``read_directive``).
+_THREADPRIVATE = re.compile(r"(?i)\s*threadprivate\b")
 
 
 class DirectivePart(NamedTuple):
@@ -176,3 +180,24 @@ def split_directive(tokens: list[str]) -> list[DirectivePart] | None:
         else:
             return None
     return parts
+
+
+def list_threadprivate_names(node: Base | None) -> set[str]:
+    """
+    List the lower-case names that the THREADPRIVATE directives among the
+    comments of ``node`` name: ``{"mode"}`` for ``!$omp threadprivate(mode)``.
+
+    The names of COMMON blocks, ``work`` of ``/work/``, are among them.
+    """
+    found: set[str] = set()
+    for comment in walk(node):
+        if kind_of(comment) != "Comment":
+            continue
+
+        directive = read_directive(comment)
+        if directive and _THREADPRIVATE.match(directive):
+            found.update(
+                name.lower()
+                for name in NAME.findall(_THREADPRIVATE.sub("", directive, 1))
+            )
+    return found

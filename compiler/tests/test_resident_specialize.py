@@ -3003,6 +3003,30 @@ REGION_ADDING_BY_MODE = dedent("""\
     end if
     """)
 
+# `mode` is THREADPRIVATE, and `scatter` gives each thread's copy its own
+# value: 1 on the first thread, 2 on the second.
+THREADPRIVATE_MODE = dedent("""\
+    integer :: mode = 1
+    !$omp threadprivate(mode)
+    """)
+SCATTER = dedent("""\
+    subroutine scatter()
+      !$omp parallel
+      mode = 1 + omp_get_thread_num()
+      !$omp end parallel
+    end subroutine
+    """)
+CALL_SCATTER_AND_STEP = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: v
+      call scatter()
+      call step(v)
+      print *, v
+    end program
+    """)
+
 # Clauses and directives that change their list items with no statement
 # doing it (#209), on two threads.
 # Where the IF is inside the construct, its name names the private copy.
@@ -3120,6 +3144,16 @@ OPENMP_CLAUSES = [
                 integer(omp_depend_kind) :: o = 0
                 integer :: x = 0
                 """),
+    ),
+    list_openmp_program(
+        "THREADPRIVATE mode differs between threads",
+        "!$omp parallel reduction(+:s)\n"
+        + REGION_ADDING_BY_MODE
+        + "!$omp end parallel\nv = s\n",
+        prints="11",
+        routines=SCATTER,
+        main=CALL_SCATTER_AND_STEP,
+        declarations=THREADPRIVATE_MODE,
     ),
     list_openmp_program(
         "firstprivate copies mode",
@@ -3268,6 +3302,18 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             "integer :: mode = 1\n  bind(c) :: mode", "", id="BIND statement"
         ),
         pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
+        pytest.param(
+            "integer :: mode = 1\n  !$omp threadprivate(mode)",
+            "",
+            id="THREADPRIVATE",
+        ),
+        pytest.param(
+            "integer :: mode = 1, other = 1\n"
+            "  !$omp threadprivate(other, &\n"
+            "  !$omp& mode)",
+            "",
+            id="THREADPRIVATE continued",
+        ),
     ],
 )
 def test_tested_variable_reached_unnamed_is_refused(declarations, use):
