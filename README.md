@@ -62,6 +62,15 @@ It exits with 1 when it finds a new error, and with 2 when it cannot compare, su
 The base may be older than the script.
 GitHub runs it on every pull request.
 
+To compare a rebased branch with the old tip it replaced, pass the old tip:
+```bash
+python scripts/check_rebase.py <old-tip>
+```
+It reports merge edits dropped by the rebase and any difference between `HEAD` and the plain merge of `<old-tip>` with the base.
+Pass `--base <rev>` to compare against another base instead of `main`, and `--each` to run the pre-commit checks and changed test modules on each rebased commit.
+It exits with 1 when a merge edit is missing or a commit check fails, and with 2 when it cannot run.
+When a push replaces commits on the remote, the pre-push hook runs this check as a warning without `--each` and lets the push go on.
+
 Run all tests with
 ```bash
 python -m pytest -n auto

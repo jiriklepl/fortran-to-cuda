@@ -632,7 +632,19 @@ def test_routine_declared_external_resolves_to_its_body():
     assert summary.variables == {Variable("m", "mode")}
 
 
-def test_line_that_only_openmp_compiles_gives_reason():
+# ``caller`` changes nothing.
+NO_CHANGE = dedent("""\
+    module m
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine caller()
+      end subroutine
+    end module
+    """)
+
+
+def test_line_that_only_openmp_compiles_changes_only_with_openmp():
     source = dedent("""\
         module m
           implicit none
@@ -644,10 +656,67 @@ def test_line_that_only_openmp_compiles_gives_reason():
         end module
         """)
 
-    summary = summarize_changes([source])["m::caller"]
+    summaries = summarize_changes([source])
 
-    assert {reason.kind for reason in summary.reasons} == {
-        ReasonKind.UNRECOGNIZED_STATEMENT
+    assert summaries["m::caller"] == summarize_changes([NO_CHANGE])["m::caller"]
+    with_openmp = summaries.with_openmp["m::caller"]
+    assert with_openmp.is_known()
+    assert with_openmp.variables == {Variable("m", "mode")}
+
+
+def test_summaries_without_lines_that_only_openmp_compiles_read_same_with_openmp():
+    summaries = summarize_changes([NO_CHANGE])
+
+    assert summaries.with_openmp is summaries
+
+
+def test_declaration_that_only_openmp_compiles_gives_own_variable():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            !$ integer :: mode
+            !$ mode = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source]).with_openmp["m::caller"]
+
+    assert summary.is_known()
+    assert not summary.variables
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("!$ mode = = 2", id="no statement"),
+        pytest.param("!$ mode = 2 + &", id="continued into nothing"),
+    ],
+)
+def test_line_that_only_openmp_compiles_and_cannot_be_read_gives_reason(line):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            {line}
+          end subroutine
+        end module
+        """).format(line=line)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["m::caller"].is_known()
+    assert summaries.with_openmp["m::caller"].reasons == {
+        Reason(
+            "m::caller",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has a line that only OpenMP compiles: " + line,
+        )
     }
 
 
@@ -830,7 +899,7 @@ def test_target_changed_as_actual_argument_stores_aliased():
     assert summary.may_change(Variable("m", "p"), aliased=True)
 
 
-def test_line_that_only_openmp_compiles_in_module_gives_reason():
+def test_use_statement_that_only_openmp_compiles_brings_name_with_openmp():
     source = dedent("""\
         module n
           implicit none
@@ -845,11 +914,12 @@ def test_line_that_only_openmp_compiles_in_module_gives_reason():
         end module
         """)
 
-    summary = summarize_changes([source])["m::s"]
+    summaries = summarize_changes([source])
 
-    assert {reason.kind for reason in summary.reasons} == {
-        ReasonKind.UNRECOGNIZED_STATEMENT
-    }
+    # Without OpenMP, `k` is an implicit variable of `s`.
+    assert summaries["m::s"].is_known()
+    assert not summaries["m::s"].variables
+    assert summaries.with_openmp["m::s"].variables == {Variable("n", "k")}
 
 
 # ``step`` sets ``v`` by what ``mode`` is after the OpenMP directive
@@ -1362,6 +1432,51 @@ def test_openmp_directive_that_does_not_end_gives_reason():
     }
 
 
+@pytest.mark.parametrize(
+    "directive",
+    [
+        pytest.param("!$acc parallel loop", id="OpenACC construct"),
+        # It changes `mode` to the device's copy with no statement doing it.
+        pytest.param("!$acc update self(mode)", id="OpenACC update"),
+        pytest.param("!$ACC KERNELS", id="upper case"),
+        pytest.param("!$dir ivdep", id="other sentinel"),
+    ],
+)
+def test_directive_of_other_sentinel_than_openmp_gives_reason(directive):
+    source = STEP_AFTER_DIRECTIVE.format(
+        directive="    " + directive + "\n    !$omp parallel"
+    )
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "config::step",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has a directive that is not OpenMP's: " + directive,
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        pytest.param("    !$OMP PARALLEL", id="upper case"),
+        pytest.param(
+            "    !$omp parallel &\n    !$omp& shared(n)", id="continued"
+        ),
+        # `configure` leaves these in the sources that `specialize` reads.
+        pytest.param(
+            "    !$fort private(n)\n    !$omp parallel", id="own directive"
+        ),
+    ],
+)
+def test_openmp_or_own_directive_is_no_directive_of_other_sentinel(directive):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    assert summarize_changes([source])["config::step"].is_known()
+
+
 def test_operator_of_generic_interface_in_clause_gives_reason():
     source = dedent("""\
         module config
@@ -1502,6 +1617,7 @@ def test_elmm_assumed_routines_have_known_summaries():
         reason
         for qualified in assumed
         for reason in summaries[qualified].reasons
+        | summaries.with_openmp[qualified].reasons
     }
     assert not reasons
 

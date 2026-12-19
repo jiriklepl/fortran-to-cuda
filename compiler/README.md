@@ -946,26 +946,33 @@ routine tests the conditions once at entry, in every call, and runs the
 specialization where they hold and its body as written otherwise: a run in
 which they do not hold is still right, and slower. The nests that end up next
 to each other share an entry, and those that write different sections of one
-array, such as the ghost layers of opposite faces, share a launch. A routine
-is specialized only where nothing that it runs may change a variable that the
-conditions test: neither its own statements nor any routine that they may
-call, its internal routines and the routines of other sources among them.
-The change summaries of all sources tell, by variable and not by name, so a
-USE rename or a host's variable counts as what it is, and an OpenMP clause
-that changes its list items, such as `linear(k)` or `reduction(+: s)`, counts
-as a change of them. A routine is refused where a summary shows such a change,
-where a summary is unknown, as for a call of a routine that no source defines,
-and where a tested variable is one that **Outside code** may keep; the error
-names the calls on the way to the change. Refused as well are a routine that
-uses a tested name for an index or for an associate name of another variable,
+array, such as the ghost layers of opposite faces, share a launch. A routine is
+specialized only where nothing that it runs may change a variable that the
+conditions test: neither its own statements nor any routine that they may call,
+its internal routines and the routines of other sources among them. The change
+summaries of all sources tell, by variable and not by name, so a USE rename or
+a host's variable counts as what it is, and an OpenMP clause that changes its
+list items, such as `linear(k)` or `reduction(+: s)`, counts as a change of
+them. A line that only OpenMP compiles, such as `!$ tid = 0`, is a comment to a
+compiler without OpenMP and the statement it holds to one with OpenMP: the
+routine is checked as each reads it, and is refused where either check refuses
+it or where the conditions fold its body otherwise with OpenMP, as where a `!$
+use` gives a named constant another value or a line `!$ else` opens a branch. A
+routine is refused where a summary shows such a change, where a summary is
+unknown, as for a call of a routine that no source defines or a directive of
+another sentinel than OpenMP's, such as `!$acc`, and where a tested variable is
+one that **Outside code** may keep; the error names the calls on the way to the
+change. Refused as well are a routine that uses a tested name for an index or
+for an associate name of another variable, a routine that opens an OpenMP task
+(`!$omp task`, `!$omp taskloop`), whose body may run after the call returns,
 conditions that decide no branch of a routine, conditions that call a function
-other than an intrinsic one, and tested variables that the routine's
-statements cannot speak for: one whose declaration no source shows, and one
-that is VOLATILE, ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in
-COMMON or EQUIVALENCE. The check assumes what the Fortran standard lets a
-compiler assume: the program keeps the rules for **Actual arguments** that
-share storage, and no other thread changes a tested variable during the call.
-It assumes too that the bodies of the sources are the ones linked, and that
+other than an intrinsic one, and tested variables that the routine's statements
+cannot speak for: one whose declaration no source shows, and one that is
+VOLATILE, ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in COMMON or
+EQUIVALENCE. The check assumes what the Fortran standard lets a compiler
+assume: the program keeps the rules for **Actual arguments** that share
+storage, and no other thread changes a tested variable during the call. It
+assumes too that the bodies of the sources are the ones linked, and that
 **Outside code** reaches only what the program hands it, and COMMON blocks and
 BIND(C) variables by their names. A module that no source holds, such as
 `mpi`, is taken to bring only names that the description's `outside_code`

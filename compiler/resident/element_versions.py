@@ -192,8 +192,9 @@ _SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
 # serialized OpenMP directive leaves: ``!$fort`` of ``!$fort private(t)``.
 _DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
 
-# The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``.
-OPENMP_ONLY_LINE = re.compile(r"\s*!\$(?:\s|$)")
+# The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``, and
+# of a line that continues one, as ``!$& + 1`` does.
+OPENMP_ONLY_LINE = re.compile(r"\s*!\$(?:\s|&|$)")
 
 # The start of a line of either kind, which a compiler may read as more than a
 # comment.
