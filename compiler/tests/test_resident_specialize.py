@@ -940,42 +940,56 @@ def test_prepare_specializes_test_of_array_of_another_source(
     assert "if ((bc(west) == PERIODIC)) then" in text
 
 
-# Soundness of Specialization: each program below changes, or only reads, the
-# variable that the condition of its routine `config::step` tests.
-# `specialize` must refuse the routine, or keep what the program prints. A newly
-# found hole becomes one more entry; one that `main` still gets wrong carries
-# `open_until(<issue>)`, the sub-issue of #153 that fixes it.
+# Soundness of **Specialization**: each program below changes, or only reads,
+# a variable that the conditions of its routine test.
+# `specialize` must refuse the routine, or keep what the program prints.
+# A newly found hole becomes one more case of `PROGRAMS`.
+# A case that `specialize` still gets wrong carries `fail_until(<issue>)`, which
+# names the sub-issue of #153 that fixes it.
 
 
 @dataclass(frozen=True)
 class Program:
     """
-    A program whose routine `config::step`, in the last of `sources`, tests
-    `condition`; `main` calls it, and the original prints `prints`.
+    A program whose routine `routine`, in the last of `sources`, tests
+    `conditions`.
+
+    `main` calls the routine, and the original prints `prints`. The build
+    links the modules of `outside` before `sources`, but they are code that no
+    source holds: `specialize` does not see them.
 
     Where `must_specialize` is set, `specialize` must keep the routine: the
-    program only reads what the condition tests, and a check that refused it
+    program only reads what the conditions test, and a check that refused it
     would refuse too much.
     """
 
     sources: tuple[str, ...]
     prints: str
     main: str = CALL_STEP
-    condition: str = "mode == 1"
+    routine: str = "config::step"
+    conditions: tuple[str, ...] = ("mode == 1",)
+    outside: tuple[str, ...] = ()
     must_specialize: bool = False
 
 
-def program(name, *sources, prints, marks=(), **options):
+def list_program(name, *sources, prints, marks=(), **options):
     """List `Program(sources, prints, **options)` as the case `name`."""
     return pytest.param(
         Program(sources, prints, **options), id=name, marks=marks
     )
 
 
-def open_until(issue):
-    """Mark a program that `specialize` gets wrong until `issue` lands."""
+def fail_until(issue):
+    """
+    Mark a case that `specialize` gets wrong until `issue` lands.
+
+    Only a failed assertion counts: a program that gfortran cannot build fails
+    the test.
+    """
     return pytest.mark.xfail(
-        strict=True, reason=f"specialize keeps the routine until #{issue}"
+        raises=AssertionError,
+        strict=True,
+        reason=f"specialize keeps the routine until #{issue}",
     )
 
 
@@ -988,9 +1002,11 @@ def write_namelist_step(statement, buffer):
         buffer=buffer, statement=statement
     ).replace(
         "    integer :: k, w(2)\n",
-        "    integer :: k, w(2)\n"
-        "    namelist /settings/ mode\n"
-        "    namelist /others/ k\n",
+        """\
+    integer :: k, w(2)
+    namelist /settings/ mode
+    namelist /others/ k
+""",
     )
 
 
@@ -1499,14 +1515,14 @@ CALL_STEP_WITH_SELECT_TYPE = dedent("""\
     """)
 
 
-def select_type_program(name, attribute, body):
+def list_select_type_program(name, attribute, body):
     """List `STEP_WITH_SELECT_TYPE` with `attribute` on `cfg`."""
-    return program(
+    return list_program(
         name,
         STEP_WITH_SELECT_TYPE.format(attribute=attribute, body=body),
         prints="2",
         main=CALL_STEP_WITH_SELECT_TYPE.format(attribute=attribute),
-        condition="cfg%mode == 1",
+        conditions=("cfg%mode == 1",),
     )
 
 
@@ -1575,14 +1591,16 @@ CALL_STEP_WITH_TARGETS = dedent("""\
 # `q` may point elsewhere.
 STEP_WITH_TARGETS_AND_POINTER = STEP_WITH_TARGETS.replace(
     "    integer, intent(out) :: v\n",
-    "    integer, intent(out) :: v\n"
-    "    integer, pointer :: q\n"
-    "    integer, target :: other\n",
+    """\
+    integer, intent(out) :: v
+    integer, pointer :: q
+    integer, target :: other
+""",
 )
 
 
-# A module variable that `config::step` tests, and procedures that change or
-# only read it.
+# A module variable that `config::step` tests, and routines that change or only
+# read it.
 SETTINGS = dedent("""\
     module settings
       implicit none
@@ -1599,18 +1617,12 @@ SETTINGS = dedent("""\
     """)
 
 
-def write_settings_step(
-    statement,
-    use="use settings",
-    condition="mode == 1",
-    internal="",
-    procedures="",
-):
+def write_settings_step(statement, condition, use, internal, routines):
     """
     Write `config::step`, which sets `v` by `condition` after `statement`.
 
     `use` is the USE statement of `config`, `internal` holds the internal
-    routines of `step`, and `procedures` the module procedures after it.
+    routines of `step`, and `routines` the routines of `config` after it.
     """
     return dedent("""\
         module config
@@ -1627,13 +1639,13 @@ def write_settings_step(
               v = 2
             end if
         {internal}  end subroutine
-        {procedures}end module
+        {routines}end module
         """).format(
         statement=statement,
-        use=use,
         condition=condition,
+        use=use,
         internal=internal,
-        procedures=procedures,
+        routines=routines,
     )
 
 
@@ -1648,15 +1660,29 @@ CALL_STEP_OF_SETTINGS = dedent("""\
     """)
 
 
-def settings_program(name, prints, marks=(), must_specialize=False, **parts):
-    """List the program of `SETTINGS` and `write_settings_step(**parts)`."""
-    return program(
+def list_settings_program(
+    name,
+    statement,
+    *,
+    prints,
+    condition="mode == 1",
+    use="use settings",
+    internal="",
+    routines="",
+    marks=(),
+    must_specialize=False,
+):
+    """
+    List the program of `SETTINGS` and `config::step` of
+    `write_settings_step`.
+    """
+    return list_program(
         name,
         SETTINGS,
-        write_settings_step(**parts),
+        write_settings_step(statement, condition, use, internal, routines),
         prints=prints,
         main=CALL_STEP_OF_SETTINGS,
-        condition=parts.get("condition", "mode == 1"),
+        conditions=(condition,),
         must_specialize=must_specialize,
         marks=marks,
     )
@@ -1665,7 +1691,7 @@ def settings_program(name, prints, marks=(), must_specialize=False, **parts):
 PROGRAMS = [
     # Statements that change `mode` without assigning its name.
     *(
-        program(
+        list_program(
             name,
             STEP_AFTER_STATEMENT.format(buffer=buffer, statement=statement),
             prints="2",
@@ -1691,7 +1717,7 @@ PROGRAMS = [
     ),
     # Statements that only read `mode`.
     *(
-        program(
+        list_program(
             name,
             STEP_AFTER_STATEMENT.format(buffer="2", statement=statement),
             prints="1",
@@ -1727,32 +1753,32 @@ PROGRAMS = [
         ]
     ),
     # A NAMELIST read changes the objects of its group, which it does not name.
-    program(
+    list_program(
         "NAMELIST read with NML=",
         write_namelist_step("read (buf, nml=settings)", "&settings mode=2 /"),
         prints="2",
     ),
-    program(
+    list_program(
         "NAMELIST read",
         write_namelist_step("read (buf, settings)", "&settings mode=2 /"),
         prints="2",
     ),
-    program(
+    list_program(
         "NAMELIST read of another group",
         write_namelist_step("read (buf, nml=others)", "&others k=2 /"),
         prints="1",
         must_specialize=True,
     ),
-    program(
+    list_program(
         "NAMELIST read of a module's group",
         NAMELIST_OF_MODULE,
         prints="2",
         main=CALL_STEP_OF_SETTINGS,
-        condition="chosen == 1",
+        conditions=("chosen == 1",),
     ),
     # Function references that change `mode`.
     *(
-        program(
+        list_program(
             name, STEP_WITH_FUNCTION.format(statement=statement), prints="2"
         )
         for name, statement in [
@@ -1776,24 +1802,24 @@ PROGRAMS = [
             ),
         ]
     ),
-    program(
+    list_program(
         "defined operation",
         DEFINED_OPERATION,
         prints="2",
         main=SET_MODE_AND_CALL_STEP,
     ),
-    program("shadowed intrinsic", SHADOWED_INTRINSIC, prints="2"),
-    program(
+    list_program("shadowed intrinsic", SHADOWED_INTRINSIC, prints="2"),
+    list_program(
         "array of another source",
         TABLES,
         STEP_READING_TABLE,
         prints="10",
         must_specialize=True,
     ),
-    # Pointers to the TARGET `mode`. A pointer that only reads it is refused
-    # too.
+    # Pointers to the TARGET `mode`.
+    # A pointer that only reads it is refused too.
     *(
-        program(
+        list_program(
             name, STEP_WITH_POINTER.format(statement=statement), prints=prints
         )
         for name, statement, prints in [
@@ -1823,7 +1849,7 @@ PROGRAMS = [
         ]
     ),
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_HOLDER.format(statement=statement),
             prints="2",
@@ -1841,21 +1867,26 @@ PROGRAMS = [
             ),
         ]
     ),
-    program(
+    list_program(
         "pointer dummy with TARGET statement",
         STEP_WITH_HOLDER.replace(
             "    integer, intent(inout), target :: mode\n",
-            "    integer, intent(inout) :: mode\n    target :: mode\n",
+            """\
+    integer, intent(inout) :: mode
+    target :: mode
+""",
         ).format(statement="p = 2"),
         prints="2",
         main=CALL_STEP_WITH_HOLDER,
     ),
-    program(
+    list_program(
         "allocatable and component beside a TARGET",
         STEP_WITH_HOLDER.replace(
             "    integer, intent(out) :: v\n",
-            "    integer, intent(out) :: v\n"
-            "    integer, allocatable :: work(:)\n",
+            """\
+    integer, intent(out) :: v
+    integer, allocatable :: work(:)
+""",
         ).format(
             statement=dedent("""\
                 allocate (work(2))
@@ -1867,7 +1898,7 @@ PROGRAMS = [
         must_specialize=True,
     ),
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_POINTER_RESULT.format(statement=statement),
             prints="2",
@@ -1883,7 +1914,7 @@ PROGRAMS = [
         ]
     ),
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_TYPE_BOUND.format(statement=statement),
             prints="2",
@@ -1896,28 +1927,28 @@ PROGRAMS = [
             ("type-bound function of element", "k = objs(1)%mutate(k)"),
         ]
     ),
-    program(
+    list_program(
         "pointer component with ALLOCATABLE statement",
         POINTER_COMPONENT,
         prints="2",
         main=CALL_STEP_WITH_POINTER_COMPONENT,
-        condition="cfg%p == 1",
+        conditions=("cfg%p == 1",),
     ),
-    program(
+    list_program(
         "pointer to TARGET of another source",
         STATE,
         STEP_CHANGING_STATE,
         prints="2",
         main=CALL_STEP_WITH_STATE,
     ),
-    program(
+    list_program(
         "pointer to substring subscripted by mode",
         SUBSTRING_POINTER,
         prints="2",
         must_specialize=True,
     ),
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_POINTER_DUMMY.format(statement=statement),
             prints="2",
@@ -1928,43 +1959,43 @@ PROGRAMS = [
             ("TARGET beside tested pointer", "t = 2"),
         ]
     ),
-    program(
+    list_program(
         "tested pointer left alone",
         STEP_WITH_POINTER_DUMMY.format(statement="v = 0"),
         prints="1",
         main=CALL_STEP_WITH_POINTER_DUMMY,
         must_specialize=True,
     ),
-    program(
+    list_program(
         "EQUIVALENCE changes mode",
         STEP_WITH_EQUIVALENCE.format(statement="alias = 2"),
         prints="2",
         main=SET_MODE_AND_CALL_STEP,
     ),
-    program(
+    list_program(
         "EQUIVALENCE left alone",
         STEP_WITH_EQUIVALENCE.format(statement="v = 0"),
         prints="1",
         main=SET_MODE_AND_CALL_STEP,
         must_specialize=True,
     ),
-    select_type_program("SELECT TYPE name changes mode", "", "m%mode = 2"),
-    select_type_program("SELECT TYPE name to function", "", "k = bump(m)"),
-    select_type_program(
+    list_select_type_program("SELECT TYPE name changes mode", "", "m%mode = 2"),
+    list_select_type_program("SELECT TYPE name to function", "", "k = bump(m)"),
+    list_select_type_program(
         "pointer to SELECT TYPE name",
         ", target",
         dedent("""\
             p => m%mode
                   p = 2"""),
     ),
-    program(
+    list_program(
         "index hides mode",
         INDEX_HIDING,
         prints="10 20",
         main=CALL_STEP_WITH_INDEX,
     ),
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_TARGETS.format(statement=statement),
             prints="2",
@@ -1981,7 +2012,7 @@ PROGRAMS = [
     ),
     # Pointing a pointer elsewhere changes no target's value.
     *(
-        program(
+        list_program(
             name,
             STEP_WITH_TARGETS_AND_POINTER.format(statement=statement),
             prints="1",
@@ -1999,11 +2030,11 @@ PROGRAMS = [
             ),
         ]
     ),
-    # Ways of #153 that `main` does not refuse.
-    settings_program(
+    # Holes of #153.
+    list_settings_program(
         "internal function changes mode",
-        "2",
-        statement="k = inner()",
+        "k = inner()",
+        prints="2",
         internal="""\
   contains
     integer function inner()
@@ -2011,69 +2042,69 @@ PROGRAMS = [
       inner = 0
     end function
 """,
-        marks=open_until(157),
+        marks=fail_until(157),
     ),
-    settings_program(
+    list_settings_program(
         "internal subroutine changes mode",
-        "2",
-        statement="call inner()",
+        "call inner()",
+        prints="2",
         internal="""\
   contains
     subroutine inner()
       mode = 2
     end subroutine
 """,
-        marks=open_until(157),
+        marks=fail_until(157),
     ),
-    settings_program(
+    list_settings_program(
         "USE rename changes mode",
-        "2",
-        statement="m2 = 2",
+        "m2 = 2",
+        prints="2",
         use="use settings, only: mode, m2 => mode",
-        marks=open_until(154),
+        marks=fail_until(154),
     ),
-    settings_program(
+    # #157 has to give `specialize` the text of `SETTINGS` too.
+    list_settings_program(
         "module procedure of another source changes mode",
-        "2",
-        statement="call set()",
-        marks=open_until(157),
+        "call set()",
+        prints="2",
+        marks=fail_until(157),
     ),
-    settings_program(
+    list_settings_program(
         "module procedure of the same module changes mode",
-        "2",
-        statement="call set_here()",
-        procedures="""\
+        "call set_here()",
+        prints="2",
+        routines="""\
   subroutine set_here()
     mode = 2
   end subroutine
 """,
-        marks=open_until(157),
+        marks=fail_until(157),
     ),
-    settings_program(
+    list_settings_program(
         "condition calls a function",
-        "2",
-        statement="mode = 2",
+        "mode = 2",
+        prints="2",
         condition="get_mode() == 1",
-        marks=open_until(154),
+        marks=fail_until(154),
     ),
-    # Procedures that only read mode, or change another variable.
-    settings_program(
+    # Routines that only read mode, or change another variable.
+    list_settings_program(
         "internal function reads mode",
-        "1",
-        must_specialize=True,
-        statement="k = inner()",
+        "k = inner()",
+        prints="1",
         internal="""\
   contains
     integer function inner()
       inner = mode
     end function
 """,
-    ),
-    settings_program(
-        "internal function changes its own mode",
-        "1",
         must_specialize=True,
-        statement="k = inner()",
+    ),
+    list_settings_program(
+        "internal function changes its own mode",
+        "k = inner()",
+        prints="1",
         internal="""\
   contains
     integer function inner()
@@ -2082,24 +2113,25 @@ PROGRAMS = [
       inner = mode
     end function
 """,
+        must_specialize=True,
     ),
-    settings_program(
+    list_settings_program(
         "module procedure reads mode",
-        "1",
+        "k = get_mode()",
+        prints="1",
         must_specialize=True,
-        statement="k = get_mode()",
     ),
-    settings_program(
+    list_settings_program(
         "store through pointer to another variable",
-        "1",
+        dedent("""\
+            block
+                  integer, target :: other
+                  integer, pointer :: p
+                  p => other
+                  p = 2
+                end block"""),
+        prints="1",
         must_specialize=True,
-        statement="""\
-block
-      integer, target :: other
-      integer, pointer :: p
-      p => other
-      p = 2
-    end block""",
     ),
 ]
 
@@ -2109,20 +2141,28 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, example
 ):
     original = run_program(
-        tmp_path / "original", *example.sources, example.main
+        tmp_path / "original", *example.outside, *example.sources, example.main
     )
     assert original == example.prints.split()
+
+    # As `prepare` does, give `specialize` the text of the routine's source
+    # alone.
     try:
         text = specialize(
             example.sources[-1],
-            ["config::step"],
-            (example.condition,),
+            [example.routine],
+            example.conditions,
             collect_integer_constants(example.sources),
         )
     except ValueError:
         assert not example.must_specialize
         return
+
     specialized = run_program(
-        tmp_path / "specialized", *example.sources[:-1], text, example.main
+        tmp_path / "specialized",
+        *example.outside,
+        *example.sources[:-1],
+        text,
+        example.main,
     )
     assert specialized == original
