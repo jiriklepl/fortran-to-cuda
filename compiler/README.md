@@ -236,7 +236,7 @@ calls. The application is described, not adapted by hand:
 
 ```python
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.resident.build import build
+from compiler.resident.build import Toolchain, build
 
 project = ResidentProject(
     sources=(
@@ -258,10 +258,9 @@ build(
     out / "built",
     name="box",
     programs={"box": src / "main.f90"},
-    fortran="gfortran",
-    cxx="g++-14",
-    nvcc="nvcc",
-    architecture="86",
+    toolchain=Toolchain.resolve(
+        fortran="gfortran", cxx="g++-14", nvcc="nvcc", architecture="86"
+    ),
 )
 ```
 

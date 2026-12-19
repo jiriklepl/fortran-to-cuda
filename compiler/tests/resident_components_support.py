@@ -6,7 +6,7 @@ sources of their tests.
 from textwrap import dedent
 
 # The sums of a field over its planes go into the arrays of one object.
-# A running mean takes them through a procedure bound to its type, which is
+# A running mean takes them through a routine bound to its type, which is
 # handed the object; a function is handed the object too and cannot be looked
 # into; and a list of runs holds objects of the same type.
 PROFILING = dedent("""\

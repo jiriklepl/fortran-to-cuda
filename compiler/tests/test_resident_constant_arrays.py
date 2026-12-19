@@ -83,7 +83,7 @@ def test_reads_become_constant_and_what_made_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
-def test_folded_procedure_computes_what_original_did(tmp_path):
+def test_folded_routine_computes_same_result_as_original(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)
     (tmp_path / "masks.f90").write_text(MASKS)
@@ -307,7 +307,7 @@ def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     )
 
     # The version with the argument keeps its mask; the one without names none.
-    before, _heading, version = text.partition("subroutine " + name)
+    before, _header, version = text.partition("subroutine " + name)
     version = version[: version.index("end subroutine")]
     assert "el(" in before
     assert "el(" not in version

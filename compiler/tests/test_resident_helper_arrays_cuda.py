@@ -8,12 +8,7 @@ import subprocess
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.resident_helper_arrays_support import (
     GRADS,
     MAIN,
@@ -32,29 +27,22 @@ pytestmark = pytest.mark.cuda
     ],
 )
 def test_helper_reads_elements_of_array_it_is_handed(
-    tmp_path, routines, program, selected, build_cache
+    tmp_path, routines, program, selected, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "grads.f90", tmp_path / "graded.f90"
     module.write_text(routines)
     source.write_text(program)
     prepared = prepare(
         ResidentProject((module, source), Selection((selected,))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="graded",
         programs={"graded": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

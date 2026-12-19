@@ -138,7 +138,7 @@ def test_nest_that_only_accumulates_gets_partial_results_fold_and_its_original()
         text.index("subroutine limits") : text.index("end subroutine limits")
     ]
 
-    # The procedure declares what the rewritten nests need after its own
+    # The routine declares what the rewritten nests need after its own
     # declarations, and asks a directive whether the values are on the device:
     # nothing else in it names the domain.
     assert body.index("real(knd) :: p\n") < body.index(
@@ -257,7 +257,7 @@ def test_single_loop_and_function_result_take_short_form():
     assert "fort_red1_a1 = fort_red1_a1 + mass(fort_red1_v_q)\n" in body
     assert "amount = amount + fort_red1_q1(fort_red1_slot)\n" in body
 
-    # The line that stated the order is used up, and other procedures are left
+    # The line that stated the order is used up, and other routines are left
     # alone.
     assert "!$fort reduction" not in text
     assert (
@@ -522,7 +522,7 @@ def test_sum_of_reals_is_rewritten_only_where_order_is_free():
     # A nest that accumulates nothing is not mentioned at all.
     assert lower_reductions(UNLICENSED, ["measures::plain"]) == (UNLICENSED, [])
 
-    # The description may leave the order of a procedure's sums free.
+    # The description may leave the order of a routine's sums free.
     text, records = lower_reductions(
         UNLICENSED, ["measures::total"], unordered=["measures::total"]
     )
@@ -579,7 +579,7 @@ class Change(NamedTuple):
         ),
     ],
 )
-def test_temporary_that_one_path_after_nest_reads_first_stays_procedures(
+def test_temporary_stays_with_routine_if_one_path_reads_it_first_after_nest(
     old, new, reason
 ):
     text, records = lower_reductions(
@@ -650,8 +650,8 @@ def test_what_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     assert reason in record["reason"]
 
 
-def test_private_clause_stands_in_for_what_procedure_cannot_show():
-    # The temporaries of an internal procedure's nest belong to its host; only a
+def test_private_clause_supplies_information_missing_from_routine():
+    # The temporaries of an internal routine's nest belong to its host; only a
     # clause says they are free.
     hosted = UNLICENSED.replace(
         """    integer :: i, j, k
@@ -694,7 +694,7 @@ def test_private_clause_stands_in_for_what_procedure_cannot_show():
     assert "tag" in records[0]
     assert records[0]["variables"] == ["cells", "fastest", "nan"]
 
-    # The internal procedure declares the copies with the types its host gave
+    # The internal routine declares the copies with the types its host gave
     # the variables.
     search = text[
         text.index("subroutine search") : text.index("end subroutine search")

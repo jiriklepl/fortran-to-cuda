@@ -33,7 +33,7 @@ from compiler.frontend.syntax import (
 from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.editing import normalize_line_ends, separate_statements
 from compiler.resident.files import Identity, make_distinct_name, read_identity
-from compiler.resident.procedures import RoutinePatterns, Selected, read_heading
+from compiler.resident.procedures import RoutinePatterns, Selected, read_header
 from compiler.scopes.segments import (
     parse_license,
     read_collapse,
@@ -219,7 +219,7 @@ def configure_sources(
         if selected.may_hold(text):
             for scope in selected.select_from(parse_fortran(text)):
                 first, last = (
-                    get_item_span(read_heading(scope.node))[0],
+                    get_item_span(read_header(scope.node))[0],
                     get_item_span(scope.node.content[-1])[1],
                 )
                 ends = _find_loop_ends(scope.node) if promising else None

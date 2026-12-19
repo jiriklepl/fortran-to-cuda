@@ -1,5 +1,5 @@
 """
-A solver in one main program and one external procedure runs resident and writes
+A solver in one main program and one external routine runs resident and writes
 what its native build writes.
 """
 
@@ -9,13 +9,10 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import prepare
 from compiler.tests.resident_application_support import (
     RELAX,
-    count_build_jobs,
     make_relax_project,
-    require_cuda_toolchain,
 )
 
 pytestmark = pytest.mark.cuda
@@ -37,23 +34,18 @@ class RunResult(NamedTuple):
 
 
 def test_time_loop_of_main_program_runs_its_nests_on_device(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     prepared = prepare(
-        make_relax_project(), tmp_path / "prepared", fortran=fortran
+        make_relax_project(),
+        tmp_path / "prepared",
+        fortran=resident_builder.get_fortran(),
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="relax",
         programs={"relax": RELAX},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

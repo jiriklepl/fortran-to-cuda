@@ -35,9 +35,9 @@ from compiler.resident.application import (
     snapshot_inputs,
 )
 from compiler.resident.build import (
-    ObjectLibrary,
+    Library,
+    Toolchain,
     configure_and_compile,
-    find_compiler_path,
     write_cmake_lists,
 )
 from compiler.resident.project import Assumption, Selection, _qualify
@@ -69,8 +69,8 @@ def apply_edit_to_source(**fields):
     return apply_edit(SOURCE, Edit(file="m.f90", **fields))
 
 
-def test_edit_inserts_before_or_after_anchor_found_once_in_its_procedure():
-    # "a = a + 1" occurs in both procedures: confined to one, it is found once.
+def test_edit_inserts_around_unique_anchor_in_routine():
+    # "a = a + 1" occurs in both routines: confined to one, it is found once.
     text = apply_edit_to_source(
         procedure="second",
         at="    a = a + 1\n",
@@ -116,7 +116,7 @@ def test_replacement_keeps_what_it_replaces_where_it_says_original():
     assert "    ! gone\n  end subroutine first" in text
 
 
-def test_edit_can_add_procedure_before_another_or_at_end_of_module():
+def test_edit_adds_routine_before_another_or_at_module_end():
     text = apply_edit_to_source(
         procedure="second",
         action="before",
@@ -194,7 +194,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
         in text
     )
 
-    # The END statement of a procedure is a place.
+    # The END statement of a routine is a place.
     text = apply_edit_to_source(
         procedure_end="first", action="before", lines=("!$fort end stay",)
     )
@@ -207,7 +207,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
     )
 
     # A CALL statement is found in a function as in a subroutine, and only in
-    # the procedure the edit names.
+    # the routine the edit names.
     function = dedent("""\
         module m
         contains
@@ -297,7 +297,7 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
         action = "before"
         """)
 
-    # A stay that an edit opens in a procedure ends with it, unless an edit ends
+    # A stay that an edit opens in a routine ends with it, unless an edit ends
     # it there.
     opened = load_description(
         place
@@ -672,10 +672,10 @@ def test_native_build_has_options_of_release_build_where_build_is_not_strict(
     text = write_cmake_lists(
         "a",
         [
-            ObjectLibrary(
+            Library(
                 "native", sources, **make_native_options(build, strict_fp=False)
             ),
-            ObjectLibrary("resident", sources),
+            Library("resident", sources),
         ],
         [
             resident_build.Executable(
@@ -1100,7 +1100,7 @@ def test_module_that_application_build_generates_goes_with_calls_of_what_it_impo
         end program
         """)
 
-    # An imported procedure is called by the name the USE statement gives it.
+    # An imported routine is called by the name the USE statement gives it.
     renamed = dedent("""\
         program p
         use BuildInfo, only: show => PrintBuildInfo
@@ -1207,7 +1207,7 @@ def test_description_is_checked_where_it_is_read(tmp_path):
             )
         )
 
-    # The procedures of assumed conditions are selected like those that are only
+    # The routines of assumed conditions are selected like those that are only
     # named.
     described = load(
         write(
@@ -1460,7 +1460,7 @@ def test_archive_input_is_checked_against_its_digest_and_unpacked_without_its_to
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_procedure_inside_main_program_is_selected_by_itself_with_its_header_from_include_directory(
+def test_routine_in_main_program_is_selected_alone_with_header_from_include_directory(
     tmp_path, capsys
 ):
     (tmp_path / "include").mkdir()
@@ -1512,7 +1512,7 @@ minimum_nests = 1
         fortran=require_fortran(),
     )
 
-    # A procedure is also named by its name alone, or after the procedure it
+    # A routine is also named by its name alone, or after the routine it
     # stands in.
     for number, name in enumerate(("twice", "scale::twice")):
         prepared = prepare(
@@ -1585,7 +1585,7 @@ minimum_nests = 1
     )
 
 
-def test_name_stands_for_qualified_names_of_its_procedure():
+def test_name_matches_qualified_names_of_routine():
     units = {"$program", "$external", "walls"}
     programs = {
         "box": dedent("""\
@@ -1606,7 +1606,7 @@ def test_name_stands_for_qualified_names_of_its_procedure():
     def qualify_name(name):
         return _qualify(name, units, programs, elsewhere)
 
-    # Whichever module holds it, and whichever procedure holds its host.
+    # Whichever module holds it, and whichever routine holds its host.
     assert (qualify_name("Stress"), qualify_name("stress::face")) == (
         "*::Stress",
         "*::stress::face",
@@ -1623,7 +1623,7 @@ def test_name_stands_for_qualified_names_of_its_procedure():
     ):
         assert qualify_name(name) == name
 
-    # The main program itself, and a procedure that only the main program holds.
+    # The main program itself, and a routine that only the main program holds.
     assert (qualify_name("box"), qualify_name("report")) == (
         "$program::box",
         "$program::box::report",
@@ -1724,19 +1724,21 @@ def test_compiler_is_path_or_name_looked_up_on_path_as_shell_would(
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.chdir(work)
 
-    # A bare name is found on PATH, even where the working directory has a file
-    # of that name.
-    assert find_compiler_path("cxx") == tools / "cxx"
+    def resolve(cxx):
+        return Toolchain.resolve(
+            fortran="fc", cxx=cxx, nvcc="nvcc", architecture="86"
+        )
 
-    # A name with a directory is a path, relative to the working directory.
-    assert find_compiler_path("bin/cxx") == Path.cwd() / "bin/cxx"
-    assert find_compiler_path("./cxx") == Path.cwd() / "cxx"
-
-    # A symbolic link stays the name it is called by, as a wrapper such as
-    # ccache needs.
-    assert find_compiler_path("wrapper") == tools / "wrapper"
+    # Only a bare name searches PATH.
+    assert resolve("cxx").cxx == tools / "cxx"
+    assert resolve("bin/cxx").cxx == work / "bin/cxx"
+    assert resolve("./cxx").cxx == work / "cxx"
     with pytest.raises(FileNotFoundError, match="No such compiler: missing"):
-        find_compiler_path("missing")
+        resolve("missing")
+
+    # Keep a wrapper's name for ccache, even when PATH changes before the build.
+    toolchain = resolve("wrapper")
+    monkeypatch.setenv("PATH", "")
 
     # CMake, which runs in the build directory, is given each compiler's path.
     commands = []
@@ -1745,13 +1747,7 @@ def test_compiler_is_path_or_name_looked_up_on_path_as_shell_would(
         "run_logged",
         lambda argv, *rest, **options: commands.append(argv),
     )
-    configure_and_compile(
-        tmp_path / "project",
-        fortran="fc",
-        cxx="wrapper",
-        nvcc="nvcc",
-        architecture="86",
-    )
+    configure_and_compile(tmp_path / "project", toolchain=toolchain)
     assert {
         f"-DCMAKE_Fortran_COMPILER={tools / 'fc'}",
         f"-DCMAKE_CXX_COMPILER={tools / 'wrapper'}",

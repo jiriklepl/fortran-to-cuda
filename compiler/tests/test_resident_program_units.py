@@ -1,4 +1,4 @@
-"""Procedures outside modules are selected under prefixes of their own."""
+"""Routines outside modules are selected under prefixes of their own."""
 
 from textwrap import dedent
 
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_external_procedure_is_prepared_like_module_procedure(tmp_path):
+def test_external_routine_is_prepared_like_module_routine(tmp_path):
     source = tmp_path / "legacy.f90"
     source.write_text(
         dedent("""\
@@ -61,7 +61,7 @@ def test_external_procedure_is_prepared_like_module_procedure(tmp_path):
     ] == [("$external::relax", True)]
 
 
-def test_passes_find_external_procedures_and_named_main_programs():
+def test_passes_find_external_routines_and_named_main_programs():
     source = dedent("""\
         program drive
           implicit none
@@ -112,7 +112,7 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     )
 
     # Three initial assignments in one entry, the sweep, the three nests of each
-    # maximum (in the program and in the external procedure), the copy and the
+    # maximum (in the program and in the external routine), the copy and the
     # scaling.
     assert prepared["selection"] == {"entries": 8, "nests": 12, "rejected": []}
     assert [
@@ -156,14 +156,14 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     )
     assert "call damp(u, n, top)" in sweeps
 
-    # An external procedure's dummies get no TARGET: its callers have no
+    # An external routine's dummies get no TARGET: its callers have no
     # interface to learn it from.
     damp = text[text.index("subroutine damp") :]
     assert "TARGET" not in damp.split("integer :: i, j")[0]
     assert "ALLOCATABLE, TARGET :: u" in text
 
 
-def test_call_in_main_program_finds_its_procedure(tmp_path):
+def test_call_in_main_program_finds_its_routine(tmp_path):
     source = tmp_path / "drive.f90"
     source.write_text(
         dedent("""\
@@ -204,8 +204,8 @@ def test_call_in_main_program_finds_its_procedure(tmp_path):
         if item["kind"] == "Call_Stmt"
     )
 
-    # The procedure only reads its array, so the call needs no more of it than a
-    # call in a procedure would.
+    # The routine only reads its array, so the call needs no more of it than a
+    # call in a routine would.
     assert call["calls"] == ["helpers::show"]
     assert [(row["name"], row["access"]) for row in call["arrays"]] == [
         ("b", "read")

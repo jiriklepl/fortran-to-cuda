@@ -1,12 +1,12 @@
 """
-Procedures of a nest that are handed arrays declared with their own lower
+Routines of a nest that are handed arrays declared with their own lower
 bounds: the sources of their tests.
 """
 
 from textwrap import dedent
 
 # The sum over a line calls a function at every point, which hands its array on
-# to a procedure that reads it.
+# to a routine that reads it.
 # Both declare the array from -1; the nest has an array of the same name that
 # starts at 3, and hands them another one.
 GRADS = dedent("""\

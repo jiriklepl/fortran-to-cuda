@@ -59,7 +59,7 @@ from compiler.resident.procedures import (
     normalize,
     read_chain_scope_name,
     read_declarations,
-    read_heading,
+    read_header,
 )
 
 # Intrinsic functions whose result for arrays is the function of each element.
@@ -995,10 +995,10 @@ class Names:
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
         self.own = read_declarations(scope.node)
-        heading = read_heading(scope.node)
+        header = read_header(scope.node)
 
         # The arrays of a main program live as long as the run, like a module's.
-        self.program = kind_of(heading) == "Program_Stmt"
+        self.program = kind_of(header) == "Program_Stmt"
 
         # A main program has no arguments.
         self.dummies = set(list_dummy_names(scope.node))

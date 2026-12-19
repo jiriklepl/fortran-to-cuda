@@ -19,12 +19,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 
 pytestmark = pytest.mark.cuda
 
@@ -163,9 +158,8 @@ CASES = {
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_host_code_between_entries_takes_what_it_touches(
-    tmp_path, case, build_cache
+    tmp_path, case, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     work, setup, report = CASES[case]
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(work)
@@ -175,24 +169,18 @@ def test_host_code_between_entries_takes_what_it_touches(
     prepared = prepare(
         ResidentProject((module, source), Selection(("work::step",))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not any(
         "publish" in Path(row["resident"]).read_text()
         for row in prepared["sources"]
         if row["changed"]
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, steps, **variables):

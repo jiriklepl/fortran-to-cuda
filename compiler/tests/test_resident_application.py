@@ -61,7 +61,7 @@ def test_box_is_prepared_from_its_description(box):
         for row in prepared["array_statements"]
     ] == [("stepper.f90", "stepper::store", True)]
 
-    # Its selected procedures hold nothing but nests.
+    # Its selected routines hold nothing but nests.
     # The main program runs in the stay it enters, and its time loop hands the
     # field to a report that the host makes.
     # The report reads an element field of a module array, which an entry
@@ -139,7 +139,7 @@ def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
         < store.rindex("      endif\n")
     )
 
-    # The selected procedures run from one serial caller, so their directives
+    # The selected routines run from one serial caller, so their directives
     # are gone; the precision is fixed.
     assert "!$omp" not in stepper
     assert "#ifdef" not in (directory / "sources/fields.f90").read_text()
@@ -562,7 +562,7 @@ def list_audit_findings(tmp_path, procedures, *, before="", **options):
     source.write_text(AUDITED.format(before=before))
 
     # The tests that use this are about calls that are judged where they stand,
-    # as those of a procedure that cannot be followed.
+    # as those of a routine that cannot be followed.
     project = ResidentProject(
         (source,), Selection(procedures), **{"follow": False, **options}
     )
@@ -579,7 +579,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
 
     # The element copy reads a on the host right after an entry updated it on
     # the device.
-    # No entry of this procedure uses b, but b is a dummy argument: its array
+    # No entry of this routine uses b, but b is a dummy argument: its array
     # may be one that an entry elsewhere keeps there.
     assert (
         first["procedure"],
@@ -593,7 +593,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
         "arrays",
     )
 
-    # The array then goes to a procedure that is not selected and so runs on the
+    # The array then goes to a routine that is not selected and so runs on the
     # host.
     assert (second["arrays"], second["calls"], second["text"]) == (
         ["a"],
@@ -611,7 +611,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
     assert first["id"] != second["id"]
 
     # Statements that name no array are not reported.
-    # A selected procedure without a nest of its own still answers for what it
+    # A selected routine without a nest of its own still answers for what it
     # does to the arrays it is handed: its callers hand them over as they are.
     everything = list_audit_findings(tmp_path / "all", ("audited::*",))
     assert not any("n = n + 1" in item["text"] for item in everything)
@@ -668,7 +668,7 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
         ]
 
     # The wrapper is host code, but everything it does with the array is done by
-    # a selected procedure.
+    # a selected routine.
     assert list_finding_texts(
         tmp_path / "selected", ("audited::step", "audited::finish"), wrapped
     ) == ["b(1) = a(n)"]
@@ -991,7 +991,7 @@ def test_call_into_host_code_that_reaches_entries_ends_stay_on_device(
     )
 
     # both is host code that touches the array itself and also calls a selected
-    # procedure with it: giving it the array would take it from the entry
+    # routine with it: giving it the array would take it from the entry
     # inside.
     # The values come home before the call instead.
     (finding,) = prepared["audit"]
@@ -1648,7 +1648,7 @@ FRAMES = dedent("""\
     """)
 
 
-def test_call_through_type_bound_procedure_is_what_bound_procedures_are(
+def test_type_bound_call_takes_host_access_from_reachable_bindings(
     tmp_path,
 ):
     source = tmp_path / "frames.f90"
@@ -1665,9 +1665,9 @@ def test_call_through_type_bound_procedure_is_what_bound_procedures_are(
         fortran=require_fortran(),
     )
 
-    # save is bound to a selected procedure: the calls through it hand nothing
+    # save is bound to a selected routine: the calls through it hand nothing
     # over, in every step.
-    # fill is deferred; the one procedure an extending type binds under that
+    # fill is deferred; the one routine an extending type binds under that
     # name reads the array and is host code.
     # What an unrelated type binds under the same names, which would change the
     # array, is not reached.
@@ -1685,7 +1685,7 @@ def test_call_through_type_bound_procedure_is_what_bound_procedures_are(
     )
 
     # The array comes back where a frame is due and stays on the device: the
-    # bound procedure only reads it.
+    # bound routine only reads it.
     text = (tmp_path / "prepared/sources/frames.f90").read_text()
     save = text[
         text.index("subroutine frame_save") : text.index(
@@ -1699,7 +1699,7 @@ def test_call_through_type_bound_procedure_is_what_bound_procedures_are(
     )
     assert "host_modify" not in text
 
-    # The loop over the frames only hands the array on, to a selected procedure:
+    # The loop over the frames only hands the array on, to a selected routine:
     # nothing happens there.
     # That it names the list of frames, an array no entry keeps, is no use of an
     # array that needs anything.
@@ -1772,7 +1772,7 @@ def test_call_through_component_is_bound_in_type_component_is_declared_with(
     )
 
     # The object is two components deep in the dummy argument: its type is the
-    # one the declarations lead to, and the procedure another type binds under
+    # one the declarations lead to, and the routine another type binds under
     # the same name, which is selected and would change the array, is not what
     # the call may reach.
     (finding,) = prepared["audit"]
@@ -1844,7 +1844,7 @@ def test_nests_left_to_host_together_get_their_arrays_only_where_one_of_them_run
     assert "counts(1)) >=" not in text
 
 
-def test_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
+def test_routine_gets_arrays_even_if_only_nest_is_rejected(
     tmp_path,
 ):
     source = tmp_path / "apart.f90"
@@ -1877,7 +1877,7 @@ def test_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
     )
     text = Path(prepared["sources"][0]["resident"]).read_text()
 
-    # The array may be the one the other procedure's entry keeps on the device,
+    # The array may be the one the other routine's entry keeps on the device,
     # whatever it is called here.
     nest = text[text.index("subroutine accumulate") :]
     assert (
@@ -1947,10 +1947,10 @@ def test_loop_around_calls_is_run_by_host_and_what_it_calls_is_followed(
     )
     text = Path(prepared["sources"][0]["resident"]).read_text()
 
-    # The loop calls a host procedure that changes the array and then reaches an
+    # The loop calls a host routine that changes the array and then reaches an
     # entry.
     # The host runs the loop as it is; the statement that changes the array has
-    # it for itself where it stands, in the procedure that is followed, and the
+    # it for itself where it stands, in the routine that is followed, and the
     # entry after it finds the array on the device again.
     assert prepared["followed"] == ["reach::helper"]
     outer = text[
@@ -1976,7 +1976,7 @@ def test_loop_around_calls_is_run_by_host_and_what_it_calls_is_followed(
     )
     assert "end_epoch" not in text
 
-    # A loop that only hands arrays to a selected procedure needs nothing: the
+    # A loop that only hands arrays to a selected routine needs nothing: the
     # entries see to it.
     both = text[text.index("subroutine both") :]
     assert "resident" not in both
@@ -2161,7 +2161,7 @@ GIVEN = dedent("""\
     """)
 
 
-def test_call_through_dummy_procedure_is_what_calls_of_its_procedure_give_it(
+def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
     tmp_path,
 ):
     def list_findings(name, more):
@@ -2187,17 +2187,17 @@ def test_call_through_dummy_procedure_is_what_calls_of_its_procedure_give_it(
             )["audit"]
         ]
 
-    # Every call of smooth gives it halo, a selected procedure: the call through
+    # Every call of smooth gives it halo, a selected routine: the call through
     # the dummy hands the array on.
     assert list_findings("one", "") == []
 
-    # Another call gives it a procedure that is host code: the array may end up
+    # Another call gives it a routine that is host code: the array may end up
     # there, or in an entry.
     assert list_findings("two", "call smooth(a, fixed)\n") == [
         ("CALL boundary(a)", ["sweeps::fixed", "sweeps::halo"], "leave")
     ]
 
-    # smooth itself is given to a procedure, which may call it with anything.
+    # smooth itself is given to a routine, which may call it with anything.
     ((text, calls, _access),) = list_findings(
         "handed", "call apply(a, smooth)\n"
     )[-1:]
@@ -2233,7 +2233,7 @@ WEIGHTED = dedent("""\
     """)
 
 
-def test_version_of_selected_procedure_without_its_optional_arguments_is_selected_too(
+def test_pruned_copy_of_selected_routine_is_also_selected(
     tmp_path,
 ):
     def prepare_weighted(name, more):
@@ -2250,7 +2250,7 @@ def test_version_of_selected_procedure_without_its_optional_arguments_is_selecte
         return result, (directory / "prepared/sources/sweeps.f90").read_text()
 
     # The call leaves the weights out and calls the version without them.
-    # The version is selected like the procedure it is a copy of: its one nest
+    # The version is selected like the routine it is a copy of: its one nest
     # is an entry, and nothing ends the stay on the device at the call.
     result, text = prepare_weighted("absent", "")
     assert [
@@ -2263,7 +2263,7 @@ def test_version_of_selected_procedure_without_its_optional_arguments_is_selecte
     assert "fort_device_run" in text[text.index("subroutine smooth_fort_1") :]
     assert "end_epoch" not in text
 
-    # The procedure itself reads the weights in a nest that runs only where they
+    # The routine itself reads the weights in a nest that runs only where they
     # are there: an entry as well.
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (3, [])
@@ -2323,7 +2323,7 @@ FOLLOWED = dedent("""\
     """)
 
 
-def test_what_selected_procedures_call_is_followed_and_given_access_where_it_stands(
+def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     tmp_path,
 ):
     def prepare_followed(name, **options):
@@ -2341,9 +2341,9 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
 
     result, text = prepare_followed("followed")
 
-    # The procedure between the step and its work, with a loop and a branch
+    # The routine between the step and its work, with a loop and a branch
     # around its calls, and what it calls in turn.
-    # A procedure that has nothing to do with arrays is none of them.
+    # A routine that has nothing to do with arrays is none of them.
     assert result["followed"] == [
         "sweeps::ends",
         "sweeps::old",
@@ -2351,7 +2351,7 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
     ]
 
     # Nothing ends the stay on the device, at the call or in the loop over the
-    # directions: each statement of the followed procedures that touches the
+    # directions: each statement of the followed routines that touches the
     # array gets it where it stands, a nest like any other.
     assert "end_epoch" not in text
     assert [
@@ -2368,7 +2368,7 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
     sweep = text[text.index("subroutine sweep") : text.index("subroutine ends")]
     assert "resident" not in sweep
 
-    # The nest of the followed procedure stays on the host with the array
+    # The nest of the followed routine stays on the host with the array
     # brought to it.
     # Its OpenMP construct is whole inside the block, so the threads run the
     # loop and not what asks the domain.
@@ -2436,7 +2436,7 @@ CALLED = dedent("""\
 
 
 @pytest.mark.parametrize("threads", [False, True])
-def test_procedure_that_loop_over_points_or_threads_call_is_not_followed(
+def test_routine_called_in_loop_over_points_or_threads_is_not_followed(
     tmp_path, threads
 ):
     source = tmp_path / "sweeps.f90"
@@ -2472,7 +2472,7 @@ def test_procedure_that_loop_over_points_or_threads_call_is_not_followed(
 
     # The section is the host's for the call, which reaches no entry: nothing
     # ends the stay on the device.
-    # The procedure asks for what it is handed where its statements stand, and
+    # The routine asks for what it is handed where its statements stand, and
     # no array is held across the call: the host takes it before the call.
     assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
     assert "end_epoch" not in text
@@ -2482,7 +2482,7 @@ def test_procedure_that_loop_over_points_or_threads_call_is_not_followed(
     )
     assert "host_modify" not in text
 
-    # The statement of the followed procedure gets its array and the one that
+    # The statement of the followed routine gets its array and the one that
     # the function it calls reads.
     assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (
         ["a", "weights"],
@@ -2491,7 +2491,7 @@ def test_procedure_that_loop_over_points_or_threads_call_is_not_followed(
     assert not any(procedure == "sweeps::weight" for procedure, _text in found)
 
 
-def test_nest_of_followed_procedure_gets_its_arrays_once_around_all_its_loops(
+def test_followed_routine_gets_arrays_once_around_all_loops_of_nest(
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
@@ -2548,7 +2548,7 @@ def test_nest_of_followed_procedure_gets_its_arrays_once_around_all_its_loops(
     )
 
 
-def test_construct_of_followed_procedure_whose_loops_do_not_run_takes_no_array(
+def test_followed_routine_takes_no_array_when_construct_loops_do_not_run(
     tmp_path,
 ):
     source = tmp_path / "fills.f90"
@@ -2755,7 +2755,7 @@ def test_branch_that_only_host_can_run_is_left_out_of_entry_and_guards_its_call(
         )
     ]
 
-    # The call that stops the program, the procedure that calls itself and the
+    # The call that stops the program, the routine that calls itself and the
     # output each stand in a branch that scalars decide which the nest leaves
     # alone: the entry is not called where one holds.
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
@@ -2825,7 +2825,7 @@ def test_nests_that_cannot_be_exported_are_tried_without_each_branch_that_scalar
     assert prepared["selection"]["rejected"] == []
     text = (tmp_path / "prepared/sources/laws.f90").read_text()
 
-    # The procedure that the second branch calls holds a loop no entry can take
+    # The routine that the second branch calls holds a loop no entry can take
     # in, which nothing says before the nest is looked at as a whole.
     # The nest is an entry without that branch, and without it only.
     assert (
@@ -3003,7 +3003,7 @@ def test_only_loop_in_which_entries_run_is_entered(tmp_path):
         < step.index("end block")
     )
 
-    # Neither does one run in the loop of the followed procedure that goes
+    # Neither does one run in the loop of the followed routine that goes
     # around a nest and a statement.
     smooth = text[
         text.index("subroutine smooth") : text.index("subroutine around")
@@ -3202,7 +3202,7 @@ def test_loop_through_table_or_through_fields_it_hands_on_is_run_by_host(
     text = (tmp_path / "prepared/sources/stages.f90").read_text()
 
     # The stages pick their coefficient from a table of three, and the inner
-    # loop picks the field that the procedures get: neither works on points.
+    # loop picks the field that the routines get: neither works on points.
     # Both are loops that the host runs around the entries in relax, so what
     # they call is followed and nothing ends the stay on the device.
     assert result["followed"] == ["stages::start"]

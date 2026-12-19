@@ -18,9 +18,14 @@ import traceback
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import NamedTuple
+
+if __package__:
+    from . import check_glossary
+else:
+    import check_glossary
 
 OTHER_TEST_DIRS = ("scripts/tests/", "containers/tests/")
 TEST_DIRS = ("compiler/tests/", *OTHER_TEST_DIRS)
@@ -40,8 +45,9 @@ LENGTH = "comment and docstring length"
 READS = "positional fparser reads"
 PARENTS = "fparser parent reads"
 DEDENT = "Fortran built without dedent"
+GLOSSARY = "glossary terms"
 ARTICLES = "articles in test names"
-RULES = (LENGTH, READS, PARENTS, DEDENT, ARTICLES)
+RULES = (LENGTH, READS, PARENTS, DEDENT, GLOSSARY, ARTICLES)
 
 # The module whose parent readers are the only allowed fparser `.parent` reads.
 SYNTAX_MODULE = "compiler/frontend/syntax.py"
@@ -108,6 +114,13 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
         for token in tokenize.generate_tokens(io.StringIO(source).readline)
         if token.type == tokenize.COMMENT
     }
+    for doc in iter_docstrings(tree):
+        prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+    return reported & prose
+
+
+def iter_docstrings(tree: ast.Module) -> Iterator[ast.expr]:
+    """Yield the string expressions Python uses as docstrings."""
     for node in ast.walk(tree):
         if (
             isinstance(
@@ -120,8 +133,8 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
             and ast.get_docstring(node, clean=False) is not None
         ):
             doc = node.body[0]
-            prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
-    return reported & prose
+            assert isinstance(doc, ast.Expr)
+            yield doc.value
 
 
 # Only suggest getters that return the field itself.
@@ -814,6 +827,157 @@ def find_parent_reads(
     yield from find_parent_reads_in_body(tree.body, set(), imports)
 
 
+class Vocabulary(NamedTuple):
+    """Match phrases with their preferred terms, longest first."""
+
+    avoided: re.Pattern[str]
+    preferred: re.Pattern[str]
+    replacements: dict[str, str]
+
+
+def read_vocabulary(
+    *, whole_folder: bool, commit: str | None
+) -> Vocabulary | None:
+    """Read the glossary from the same snapshot as the compiler modules."""
+    # Older commits checked during a rebase may predate the glossary.
+    path = "GLOSSARY.md"
+    if whole_folder:
+        if not Path(path).exists():
+            return None
+        source = Path(path).read_text()
+    else:
+        listed = (
+            run_git("ls-tree", commit, "--", path)
+            if commit
+            else run_git("ls-files", "--", path)
+        )
+        if not listed:
+            return None
+        source = read_git("show", f"{commit or ''}:{path}").decode()
+
+    text = check_glossary.blank_code(source)
+    entries = check_glossary.read_entries(text)
+    replacements = {}
+    qualified = set()
+    for item in check_glossary.read_avoided_words(text, entries):
+        word = item.word.lower()
+        for form in (word, check_glossary.pluralize(word)):
+            if item.has_note:
+                qualified.add(form)
+            replacements.setdefault(form, item.term)
+
+    for word in qualified:
+        replacements.pop(word, None)
+
+    return Vocabulary(
+        compile_phrases(replacements),
+        compile_phrases(check_glossary.collect_names(entries)),
+        replacements,
+    )
+
+
+def compile_phrases(phrases: dict[str, str]) -> re.Pattern[str]:
+    """Match the longest phrase at each word boundary."""
+    pattern = "|".join(
+        re.escape(phrase).replace(r"\ ", r"\s+")
+        for phrase in sorted(phrases, key=len, reverse=True)
+    )
+    return re.compile(rf"\b(?:{pattern})\b" if pattern else r"(?!)", re.I)
+
+
+def find_glossary_terms(
+    text: str,
+    line: int,
+    vocabulary: Vocabulary,
+    *,
+    locations: list[int] | None = None,
+) -> Iterator[Finding]:
+    """Report each avoided phrase in a name or prose."""
+    words = text.replace("_", " ")
+    for match in vocabulary.avoided.finditer(words):
+        # "Runtime library" protects "library", but "Embedded helper"
+        # does not protect "helper version" in "embedded helper version".
+        if any(
+            term.start() <= match.start() and match.end() <= term.end()
+            for term in vocabulary.preferred.finditer(words)
+        ):
+            continue
+
+        phrase = " ".join(match[0].lower().split())
+
+        # re.I also equates dotted İ with i, unlike str.lower.
+        term = vocabulary.replacements.get(phrase)
+        if term is None:
+            continue
+
+        wording = " ".join(text[match.start() : match.end()].split())
+        offset = text.count("\n", 0, match.start())
+        yield Finding(
+            locations[match.start()] if locations else line + offset,
+            f'use {term} instead of "{wording}"',
+            text.split("\n")[offset],
+            GLOSSARY,
+        )
+
+
+def map_literal_lines(token: tokenize.TokenInfo) -> Iterator[int]:
+    """Give the source line of each decoded character in a docstring literal."""
+    # Split the literal into one literal per physical line before decoding.
+    # A backslash can hide a line break, and an escape can introduce one.
+    opening = re.match(r"""(?i)[ur]?("{3}|'{3}|'|")""", token.string)
+    assert opening is not None
+    separate = token.string.replace("\n", f"\n{opening[1]}, {opening[0]}")
+    parts = ast.literal_eval(f"({separate},)")
+    for line, part in enumerate(parts, token.start[0]):
+        yield from [line] * len(part)
+
+
+def check_vocabulary(
+    source: str, tree: ast.Module, vocabulary: Vocabulary
+) -> Iterator[Finding]:
+    """Check names, consecutive comment lines and docstrings."""
+    docs = {(doc.lineno, doc.col_offset): doc for doc in iter_docstrings(tree)}
+    doc = None
+    locations: list[int] = []
+    comments: list[str] = []
+    first = 0
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        line, column = token.start
+        if comments and (
+            line > first + len(comments)
+            or token.type
+            not in (tokenize.NL, tokenize.COMMENT, tokenize.NEWLINE)
+        ):
+            yield from find_glossary_terms(
+                "\n".join(comments), first, vocabulary
+            )
+            comments.clear()
+
+        if token.type == tokenize.COMMENT:
+            if not comments:
+                first = line
+            comments.append(token.string[1:])
+        elif token.type == tokenize.NAME:
+            yield from find_glossary_terms(token.string, line, vocabulary)
+        elif token.type == tokenize.STRING:
+            # AST columns count UTF-8 bytes, tokenize counts characters.
+            if doc is None:
+                doc = docs.get((line, len(token.line[:column].encode())))
+            if doc is None:
+                continue
+
+            # Python joins adjacent literals, even across a comment.
+            # Map their decoded characters back to the lines of the literals.
+            locations.extend(map_literal_lines(token))
+            text = read_text(doc)
+            if len(locations) == len(text):
+                yield from find_glossary_terms(
+                    text, doc.lineno, vocabulary, locations=locations
+                )
+                doc = None
+                locations.clear()
+
+
 def find_articles(tree: ast.Module) -> Iterator[Finding]:
     """Report each test whose name contains an article as a whole word."""
     for node in ast.walk(tree):
@@ -828,7 +992,11 @@ def find_articles(tree: ast.Module) -> Iterator[Finding]:
 
 
 def check_source(
-    source: str, filename: str, *, path: str | None = None
+    source: str,
+    filename: str,
+    *,
+    path: str | None = None,
+    vocabulary: Vocabulary | None = None,
 ) -> Iterator[Finding]:
     tree = ast.parse(source, filename)
     module = Path(path or filename).as_posix()
@@ -850,6 +1018,9 @@ def check_source(
         imports = collect_fparser_imports(tree)
         yield from find_parent_reads(tree, imports)
     yield from find_fortran(tree)
+    if vocabulary:
+        yield from check_vocabulary(source, tree, vocabulary)
+
     lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):
         yield Finding(
@@ -950,9 +1121,13 @@ def read_working_folder() -> Iterator[Module]:
             yield Module(path, Path(path).read_bytes(), b"")
 
 
-def find_new(module: Module) -> Iterator[Finding]:
+def find_new(
+    module: Module, vocabulary: Vocabulary | None = None
+) -> Iterator[Finding]:
     """Report each finding that has no counterpart in the previous text."""
-    current = sorted(check_source(module.source.decode(), module.path))
+    current = sorted(
+        check_source(module.source.decode(), module.path, vocabulary=vocabulary)
+    )
     if not current:
         return
 
@@ -963,6 +1138,7 @@ def find_new(module: Module) -> Iterator[Finding]:
                 module.previous.decode(),
                 f"{module.path} (before the change)",
                 path=module.previous_path or module.path,
+                vocabulary=vocabulary,
             )
         )
         if module.previous
@@ -976,10 +1152,12 @@ def find_new(module: Module) -> Iterator[Finding]:
             yield finding
 
 
-def try_find_new(module: Module) -> list[Finding] | str:
+def try_find_new(
+    module: Module, *, vocabulary: Vocabulary | None
+) -> list[Finding] | str:
     """Report new findings, or why a text cannot be read."""
     try:
-        return list(find_new(module))
+        return list(find_new(module, vocabulary))
     except SyntaxError as error:
         return f"{error.filename}:{error.lineno}: cannot parse: {error.msg}"
     except UnicodeDecodeError as error:
@@ -1001,9 +1179,13 @@ def check(
         read_working_folder() if whole_folder else read_changes(base, commit)
     )
 
+    vocabulary = read_vocabulary(whole_folder=whole_folder, commit=commit)
+
     # Threads overlap the Ruff process each module starts.
     with ThreadPoolExecutor() as pool:
-        outcomes = list(pool.map(try_find_new, modules))
+        outcomes = list(
+            pool.map(partial(try_find_new, vocabulary=vocabulary), modules)
+        )
 
     violations = Counter[str]()
     affected = {rule: set[str]() for rule in RULES}

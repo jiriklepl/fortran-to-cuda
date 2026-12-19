@@ -22,10 +22,10 @@ Run every command from the repository root, in the virtual environment of the [R
 
 The CUDA tools are those that the README's [Setup](../README.md#setup) lists for building an application.
 Tests that run CUDA programs also need a device.
-`FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
+`FORT_TEST_CUDA_ARCH=sm_86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
 Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
-It reads the committed modules from Git without modifying the working folder or index, using the current checkout's checker and settings.
+It reads the committed modules from Git without modifying the working folder or index, using the current checkout’s checker and Ruff settings and the pushed commit’s glossary.
 The pre-push hook tests the commit of each pushed ref, not the working folder.
 It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
 Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
@@ -35,7 +35,7 @@ The README's [Development setup](../README.md#development-setup) says more, and 
 ## Coding standards
 
 [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) holds the rules.
-`scripts/check_standards.py` checks four of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on fparser nodes outside `compiler/frontend/syntax.py`, and Fortran built without `dedent`.
+`scripts/check_standards.py` checks five of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on fparser nodes outside `compiler/frontend/syntax.py`, Fortran built without `dedent` and [glossary terms](../CODING_STANDARDS.md#glossary-terms).
 It also checks test names under `compiler/tests/`, `scripts/tests/` and `containers/tests/`.
 Each `test_` function or method with `a`, `an` or `the` as a whole word between underscores or at the end counts once.
 
@@ -59,6 +59,7 @@ comment and docstring length           3      2
 positional fparser reads               0      0
 fparser parent reads                   0      0
 Fortran built without dedent           1      1
+glossary terms                         0      0
 articles in test names                 0      0
 total                                  4      2
 files scanned: 284

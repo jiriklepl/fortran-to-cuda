@@ -16,14 +16,11 @@ from compiler.resident.array_statements import (
     _Section,
     lower_section_operations,
 )
-from compiler.resident.build import build
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
     find_fortran_compiler,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -229,7 +226,7 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     assert "  r = r + " + new + " * dz(k)\n" in find_rate_body(text)
 
 
-def test_loop_that_calls_procedure_is_host_code_and_keeps_its_statements():
+def test_loop_calling_routine_keeps_its_statements_on_host():
     called = FLOWS.replace(
         "  r = r + sum(a(:,k)) * dz(k)\n",
         """\
@@ -560,26 +557,21 @@ def test_flow_rate_through_planes_is_entry(tmp_path):
 
 
 @pytest.mark.cuda
-def test_device_gives_flow_rate_host_gives(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_device_gives_flow_rate_host_gives(tmp_path, resident_builder):
     module, source = tmp_path / "plane.f90", tmp_path / "main.f90"
     module.write_text(PLANE)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("plane::flow",), reorder_sums=("*",))
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

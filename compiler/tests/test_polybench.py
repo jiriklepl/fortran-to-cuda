@@ -18,11 +18,9 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.application import build, load, prepare
+from compiler.resident.application import load, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
     find_fortran_compiler,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -173,25 +171,22 @@ def test_every_benchmark_prepares_what_compiler_takes_of_its_kernel(
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", sorted(COVERAGE))
 def test_every_benchmark_prints_its_native_checksums_from_device(
-    name, archive, descriptions, tmp_path, build_cache
+    name, archive, descriptions, tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     application = load(descriptions[name])
     given = {"polybench": archive}
     prepared = prepare(
-        application, given, tmp_path / "build", variant=SIZE, fortran=fortran
+        application,
+        given,
+        tmp_path / "build",
+        variant=SIZE,
+        fortran=resident_builder.get_fortran(),
     )
-    built = build(
+    built = resident_builder.build_application(
         application,
         prepared,
         given,
         tmp_path / "build",
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(executable, **variables):

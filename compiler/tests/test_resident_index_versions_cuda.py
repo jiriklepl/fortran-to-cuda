@@ -8,12 +8,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_index_reads_cuda import (
     Run,
     build_and_run,
@@ -75,14 +70,13 @@ BETWEEN = {
 }
 
 
-def build_calling(tmp_path, build_cache, programs, *, native=True):
+def build_calling(tmp_path, resident_builder, programs, *, native=True):
     """
     Build the programs of ``CALLING`` named in ``programs``, each with what
     stands between its calls, with ``m::step`` and ``m::change`` selected.
 
     Returns the paths of the executables by name.
     """
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module = tmp_path / "module.f90"
     module.write_text(STEPPING)
     sources = {}
@@ -93,19 +87,13 @@ def build_calling(tmp_path, build_cache, programs, *, native=True):
     prepared = prepare(
         ResidentProject((module, *sources.values()), Selection(("m::*",))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
-    return build(
+    return resident_builder(
         prepared,
         tmp_path / "built",
         name="calling",
         programs=sources,
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
         native=native,
     )
 
@@ -132,9 +120,9 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 
 
 @pytest.fixture(scope="module")
-def calling(tmp_path_factory, build_cache):
+def calling(tmp_path_factory, resident_builder):
     tmp_path = tmp_path_factory.mktemp("calling")
-    return build_calling(tmp_path, build_cache, {**BETWEEN, "nothing": ""})
+    return build_calling(tmp_path, resident_builder, {**BETWEEN, "nothing": ""})
 
 
 # The native values: the second call adds 4 to the first element.
@@ -212,10 +200,10 @@ THROUGH_DEVICE = dedent("""\
 
 
 def test_write_through_device_access_between_calls_is_noticed(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     built = build_calling(
-        tmp_path, build_cache, {"accessing": THROUGH_DEVICE}, native=False
+        tmp_path, resident_builder, {"accessing": THROUGH_DEVICE}, native=False
     )
     device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
 
@@ -276,11 +264,11 @@ READ_BETWEEN = {
 
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
 def test_write_to_read_index_array_between_calls_is_noticed(
-    tmp_path, between, build_cache
+    tmp_path, between, resident_builder
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         READING,
         READ_CALLING.format(between=READ_BETWEEN[between]),
         "m::step",

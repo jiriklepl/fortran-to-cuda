@@ -22,7 +22,7 @@ def read_reason(tmp_path, module: str, local: str, body: str) -> str:
     """
     Read why the nests of ``body`` are no entry.
 
-    ``body`` stands in a procedure with these declarations: ``module`` those
+    ``body`` stands in a routine with these declarations: ``module`` those
     of its module, ``local`` its own.
     """
     source = tmp_path / "input.f90"
@@ -210,7 +210,7 @@ def test_do_while_around_nest_asks_its_condition_again(tmp_path):
     ] == [(9, 16)]
 
 
-# A nest that keeps two arrays of the procedure, tmp and perm, to itself: what
+# A nest that keeps two arrays of the routine, tmp and perm, to itself: what
 # follows must not read them.
 PRIVATE_ARRAYS = dedent("""\
     module m
@@ -245,7 +245,7 @@ PRIVATE_ARRAYS = dedent("""\
     [
         # perm in the subscript of an element that is assigned.
         ("", "", "a(perm(1)) = 0"),
-        # tmp in a procedure of the host that a statement calls.
+        # tmp in a routine of the host that a statement calls.
         (
             "",
             "",
@@ -256,11 +256,11 @@ PRIVATE_ARRAYS = dedent("""\
                 first = tmp(1)
                 end function"""),
         ),
-        # Any variable of the procedure in a procedure that a call hands on.
+        # Any variable of the routine in a routine that a call hands on.
         (", callback", "external :: callback", "call apply(callback)"),
     ],
 )
-def test_array_of_procedure_that_what_follows_may_read_is_live(
+def test_routine_array_that_may_be_read_later_is_live(
     tmp_path, dummies, declarations, after
 ):
     source = tmp_path / "input.f90"

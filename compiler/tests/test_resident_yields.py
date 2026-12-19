@@ -63,7 +63,7 @@ def make_rejection(procedure, reason, **flags):
     return {"procedure": procedure, "reason": reason, **flags}
 
 
-def test_yield_counts_nests_by_procedure_and_names_statements_that_leave_device():
+def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
     summary = {
         "rejected": [
             make_rejection(
@@ -96,7 +96,7 @@ def test_yield_counts_nests_by_procedure_and_names_statements_that_leave_device(
         "publishes": ["walls: CALL peek"],
     }
 
-    # A procedure goes by its name within its module, which it may leave for
+    # A routine goes by its name within its module, which it may leave for
     # another.
     assert (
         compute_yield(
@@ -141,8 +141,8 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         {"m::step": ["CALL show(a)", "IF (kinds(1) == 3) THEN"]},
     )
 
-    # The nests of a procedure that entries no longer cover are no loss by
-    # themselves: they may have moved to another procedure.
+    # The nests of a routine that entries no longer cover are no loss by
+    # themselves: they may have moved to another routine.
     # Where they ended up on the host, or behind a host statement, that shows.
     assert comparison.worse == [
         "m::step: 2 loop nests stay on the host, 1 before (unsupported inline numerical statement: Exit_Stmt)",

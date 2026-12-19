@@ -8,39 +8,29 @@ import subprocess
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.resident_parts_support import MAIN, PROCEDURES, TRACERS
 
 pytestmark = pytest.mark.cuda
 
 
-def test_tracers_kept_by_their_parts_are_native_ones(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_tracers_kept_by_their_parts_are_native_ones(
+    tmp_path, resident_builder
+):
     module, source = tmp_path / "tracers.f90", tmp_path / "tracing.f90"
     module.write_text(TRACERS)
     source.write_text(MAIN)
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="tracing",
         programs={"tracing": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -77,7 +67,7 @@ def test_tracers_kept_by_their_parts_are_native_ones(tmp_path, build_cache):
         > 0
     )
 
-    # The internal procedure binds the parts the step's procedures keep, and so
+    # The internal routine binds the parts the step's routines keep, and so
     # does what the step records, which goes from tracer to tracer on the host:
     # only the mean, taken of the whole array once a step, has the domain keep
     # the tracers anew, and the next step their parts.

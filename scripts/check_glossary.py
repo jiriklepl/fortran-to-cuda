@@ -90,6 +90,9 @@ def blank_code(text: str) -> str:
 def read_entries(text: str) -> list[Entry]:
     """Read the entries of the glossary `text`, in their order."""
     headings = list(HEADING.finditer(text))
+    if not headings:
+        return []
+
     entries = []
     for heading, following in zip(headings, [*headings[1:], None], strict=True):
         if heading["term"] is not None:
@@ -154,21 +157,46 @@ def find_unknown_references(
                 yield Mistake(line, f"**{name}** names no entry")
 
 
-def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
-    """Find the avoided words that are terms, with no parenthesis after them."""
-    names = collect_names(entries)
+class AvoidedWord(NamedTuple):
+    """One word or phrase an entry lists under _Avoid_."""
+
+    word: str
+    term: str
+
+    # Character offset of the word in the glossary text.
+    offset: int
+
+    # Whether a parenthetical note follows the word.
+    has_note: bool
+
+
+def read_avoided_words(
+    text: str, entries: list[Entry]
+) -> Iterator[AvoidedWord]:
+    """Read each _Avoid_ list, keeping which words have a note."""
     for entry in entries:
         for avoid_list in AVOID_LIST.finditer(text, entry.start, entry.end):
             start, end = avoid_list.span("words")
             for avoided in AVOIDED_WORD.finditer(text, start, end):
-                word = " ".join(avoided["word"].split())
-                term = names.get(word.lower())
-                if term is not None and avoided["parenthesis"] is None:
-                    yield Mistake(
-                        find_line_number(text, avoided.start()),
-                        f'_Avoid_ word "{word}" is the term **{term}**,'
-                        " with no parenthesis that says how they differ",
-                    )
+                yield AvoidedWord(
+                    " ".join(avoided["word"].split()),
+                    entry.term,
+                    avoided.start(),
+                    avoided["parenthesis"] is not None,
+                )
+
+
+def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
+    """Find the avoided words that are terms, with no parenthesis after them."""
+    names = collect_names(entries)
+    for avoided in read_avoided_words(text, entries):
+        term = names.get(avoided.word.lower())
+        if term is not None and not avoided.has_note:
+            yield Mistake(
+                find_line_number(text, avoided.offset),
+                f'_Avoid_ word "{avoided.word}" is the term **{term}**,'
+                " with no parenthesis that says how they differ",
+            )
 
 
 def find_mistakes(text: str) -> list[Mistake]:

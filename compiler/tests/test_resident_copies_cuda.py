@@ -2,7 +2,7 @@
 Arrays that calls would hand through copies, at run time: the resident build
 gives the native build's results.
 
-Each step doubles an allocatable array through a procedure that hands its
+Each step doubles an allocatable array through a routine that hands its
 dummy on to a CONTIGUOUS one (gfortran 11 copies it there even though it is
 contiguous: the call finds it contiguous and hands it over through a
 CONTIGUOUS pointer), doubles the columns of a section with a stride the same
@@ -19,12 +19,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 
 pytestmark = pytest.mark.cuda
 
@@ -97,13 +92,13 @@ MAIN = dedent("""\
     "compiler_name", [None, "gfortran-11"], ids=["default", "gfortran-11"]
 )
 def test_arrays_handed_through_copies_get_native_results(
-    tmp_path, compiler_name, build_cache
+    tmp_path, compiler_name, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     if compiler_name is not None:
         fortran = shutil.which(compiler_name)
         if fortran is None:
             pytest.skip(f"{compiler_name} unavailable")
+        resident_builder = resident_builder.replace_fortran(fortran)
 
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
@@ -111,7 +106,9 @@ def test_arrays_handed_through_copies_get_native_results(
     project = ResidentProject(
         (module, source), Selection(("work::*",), minimum_nests=2)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
     assert [
         (row["procedure"], row["text"], row.get("tested"))
         for row in prepared["copies"]
@@ -120,17 +117,11 @@ def test_arrays_handed_through_copies_get_native_results(
         ("work::step", "CALL spread(a(- 1 : 10 : 2, :), c)", None),
         ("work::strided", "CALL scale(y)", "is_contiguous(y)"),
     ]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

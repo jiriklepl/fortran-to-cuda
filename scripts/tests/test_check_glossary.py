@@ -283,3 +283,10 @@ def test_parenthesis_holding_parenthesis_passes(tmp_path):
     result = run_check(glossary)
 
     assert result.returncode == 0, result.stdout
+
+
+def test_empty_glossary_reports_missing_entry(tmp_path):
+    glossary = write_glossary(tmp_path, "")
+    result = run_check(glossary)
+    assert result.returncode == 1
+    assert "no entry" in result.stdout

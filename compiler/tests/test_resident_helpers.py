@@ -1,5 +1,5 @@
 """
-Procedures that a nest calls are written in a form the nest can take in,
+Routines that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 # A wall law in the style of an application's: a point loop over a list, and
-# procedures that are not declared PURE, leave out optional results, return
+# routines that are not declared PURE, leave out optional results, return
 # early and iterate to convergence with a cap.
 WALLS = dedent("""\
     module walls
@@ -180,7 +180,7 @@ def test_version_keeps_undecided_if_that_shares_line_and_says_why_it_cannot_fold
     )
 
 
-def test_procedures_nest_calls_are_written_so_that_they_can_be_inlined():
+def test_helpers_called_by_nest_allow_inlining():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
 
     # The call that leaves out tan_vect calls a version without it, in which
@@ -225,7 +225,7 @@ def test_procedures_nest_calls_are_written_so_that_they_can_be_inlined():
         == "walls::flat_ustar"
     )
 
-    # The selected procedure and what it does not reach keep their statements.
+    # The selected routine and what it does not reach keep their statements.
     assert (
         text[: text.index("subroutine flat_visc(")]
         == WALLS[: WALLS.index("subroutine flat_visc(")]
@@ -264,7 +264,7 @@ def test_point_loop_that_calls_them_is_entry(tmp_path):
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
-def test_procedure_that_changes_module_variable_is_not_inlined(tmp_path):
+def test_routine_changing_module_variable_is_not_inlined(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(
         WALLS.replace(
@@ -534,8 +534,8 @@ def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
 
 
 # The same wall law over points that keep a mean velocity: a vector field that a
-# called procedure relaxes, and a LOGICAL field that says whether it has one
-# yet, which the procedure sets.
+# called routine relaxes, and a LOGICAL field that says whether it has one
+# yet, which the routine sets.
 VECTORS = (
     WALLS.replace(
         "  real(knd) :: distx, disty, distz, ustar\n",
@@ -581,7 +581,7 @@ assert (
 ) == (2, 3, 3)
 
 
-def test_vector_field_of_points_is_array_of_two_axes_that_called_procedure_may_change(
+def test_called_routine_can_change_vector_field_as_two_dimensional_array(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -722,7 +722,7 @@ def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
         in model
     )
 
-    # Outside loops, an array assignment of a selected procedure becomes a nest
+    # Outside loops, an array assignment of a selected routine becomes a nest
     # elsewhere.
     assert (
         dedent("""\
@@ -769,7 +769,7 @@ def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
     text, _records = prepare_helpers(outside, ["sgs::model"])
     assert "gr = real(grads, wide) * scale\n" in text
 
-    # The nest that calls the procedure is an entry with the matrices as
+    # The nest that calls the routine is an entry with the matrices as
     # scalars.
     source = tmp_path / "sgs.f90"
     source.write_text(
@@ -1831,7 +1831,7 @@ def test_call_into_another_source_is_followed_and_calls_version_without_its_abse
         {"law": LAW, "forces": FORCES}, ["forces::force"]
     )
 
-    # The law's procedures are rewritten as those of a source's own helpers are,
+    # The law's routines are rewritten as those of a source's own helpers are,
     # and the version with them.
     assert [
         (source, {key: value for key, value in record.items() if key != "line"})
@@ -1879,7 +1879,7 @@ def test_call_into_another_source_is_followed_and_calls_version_without_its_abse
     # One source alone follows no call out of it.
     assert prepare_helpers(FORCES, ["forces::force"]) == (FORCES, [])
 
-    # A procedure that is selected itself keeps its one name for the callers of
+    # A routine that is selected itself keeps its one name for the callers of
     # other sources.
     kept, found = prepare_helpers_across(
         {"law": LAW, "forces": FORCES}, ["forces::force", "law::stress"]

@@ -448,9 +448,9 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     ):
         return False
 
-    heading = next(
+    header = next(
         item
         for item in list_children(routine.scope.node)
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
-    return not list_prefix_specs(heading) & {"pure", "elemental"}
+    return not list_prefix_specs(header) & {"pure", "elemental"}

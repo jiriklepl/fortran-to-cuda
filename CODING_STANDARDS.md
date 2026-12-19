@@ -19,7 +19,7 @@ Comments and docstrings wrap at 80 columns.
 The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/`, including tests.
 It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
 It also flags some positional reads of known fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on
-fparser nodes outside `compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
+fparser nodes outside `compiler/frontend/syntax.py`, multiline Fortran built without `dedent` and the glossary words described below.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
 The pre-push hook runs it on each pushed commit against the remote's `main`.
@@ -209,6 +209,13 @@ routines = dedent(f"""\
 
 Docstrings, comments and names use the terms of `GLOSSARY.md`, for example **Entry** and **Helper**, and not the
 words it lists under _Avoid_. If no term fits, introduce one in `GLOSSARY.md`.
+
+The standards check reads the glossary from the same revision as the Python code.
+It matches whole words and phrases without regard to case, including regular plurals and words joined by underscores.
+It leaves ordinary strings, including Fortran source, alone.
+A preferred term such as **Runtime library** can contain a word on an _Avoid_ list.
+If any entry gives a word or phrase a note in parentheses, a reviewer decides whether it fits.
+This exception applies to the whole phrase. For example, `version` needs review but `helper_versions` fails the check.
 
 Why: one word for one idea lets a reader trust that two places with the same word mean the same thing.
 

@@ -365,9 +365,9 @@ def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
     assert result["selection"]["entries"] == 0
 
 
-def test_call_of_procedure_that_runs_no_openmp_keeps_promise(tmp_path):
+def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
     # The same callee without its CRITICAL construct, reached through another
-    # procedure that holds none either.
+    # routine that holds none either.
     source = (
         write_fill_source()
         .replace(
@@ -402,7 +402,7 @@ def test_call_of_procedure_that_runs_no_openmp_keeps_promise(tmp_path):
     assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
 
 
-def test_procedures_that_run_no_openmp_are_those_that_hold_and_call_none():
+def test_routines_without_openmp_neither_contain_nor_call_openmp():
     text = """module m
 contains
 subroutine plain(x)
