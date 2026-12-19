@@ -568,173 +568,6 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
         )
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "bc(west) = WALL",
-        "call reset(bc)",
-        "mode = 2",
-        dedent("""\
-            do mode = 1, 2
-                    u(mode) = 0
-                  end do"""),
-        "forall (mode = 1:2) u(mode) = 0",
-        dedent("""\
-            associate (mode => n)
-                    u(mode) = 0
-                  end associate"""),
-        dedent("""\
-            associate (mode => mode + 1)
-                    u(mode) = 0
-                  end associate"""),
-    ],
-)
-def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
-    changing = SOURCE.replace(
-        "      u(0) = 1\n", "      u(0) = 1\n      " + statement + "\n"
-    )
-    conditions = (
-        ("mode == 1",) if "mode" in statement else ("bc(west) == PERIODIC",)
-    )
-    with pytest.raises(
-        ValueError, match="may change what an assumed condition tests"
-    ):
-        specialize(
-            changing,
-            ["faces::apply"],
-            conditions,
-            collect_integer_constants([CONSTANTS]),
-        )
-
-
-# `step` sets `v` by what `mode` is after `{statement}`, with `buf` holding
-# `{buffer}`.
-STEP_AFTER_STATEMENT = dedent("""\
-    module config
-      implicit none
-    contains
-      subroutine step(mode, v)
-        integer, intent(inout) :: mode
-        integer, intent(out) :: v
-        character(len=64) :: buf
-        integer :: k, w(2)
-        integer, allocatable :: a(:)
-        w = 0
-        buf = '{buffer}'
-        {statement}
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-    end module
-    """)
-
-CALL_STEP = dedent("""\
-    program check
-      use config
-      implicit none
-      integer :: mode, v
-      mode = 1
-      call step(mode, v)
-      print *, v
-    end program
-    """)
-
-
-def run_program(directory, *texts):
-    """Build and run the program with gfortran and return its output words."""
-    directory.mkdir()
-    (directory / "all.f90").write_text("".join(texts))
-    built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
-        cwd=directory,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
-    ).stdout.split()
-
-
-def test_namelist_read_of_group_sources_do_not_show_is_refused():
-    source = STEP_AFTER_STATEMENT.format(
-        buffer="", statement="read (buf, nml=settings)"
-    ).replace("  implicit none\n", "  use outside\n  implicit none\n", 1)
-    with pytest.raises(
-        ValueError,
-        match="reads the namelist group settings, whose objects the sources do not show",
-    ):
-        specialize_step(source)
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    [
-        "integer, intent(inout), target :: mode",
-        "integer, pointer, intent(inout) :: mode",
-    ],
-)
-def test_tested_target_or_pointer_refused_when_undeclared_variable_changes(
-    declaration,
-):
-    # `ext`, of a module that no source holds, may point at `mode` or be its
-    # target.
-    source = dedent(f"""\
-        module config
-          use outside
-          implicit none
-        contains
-          subroutine step(mode, v)
-            {declaration}
-            integer, intent(out) :: v
-            ext = 2
-            if (mode == 1) then
-              v = 1
-            else
-              v = 2
-            end if
-          end subroutine
-        end module
-        """)
-    with pytest.raises(
-        ValueError, match="may change what an assumed condition tests"
-    ):
-        specialize_step(source)
-
-
-def test_undeclared_tested_variable_without_sources_stays_allowed():
-    source = dedent("""\
-        module config
-          use outside
-          implicit none
-        contains
-          subroutine step(p, v)
-            integer, pointer, intent(inout) :: p
-            integer, intent(out) :: v
-            p = 2
-            if (mode == 1) then
-              v = 1
-            else
-              v = 2
-            end if
-          end subroutine
-        end module
-        """)
-    text = specialize_step(source)
-    assert "if ((mode == 1)) then" in text
-
-    # Targeting an undeclared tested variable with => is still refused.
-    targeting = source.replace("p = 2", "p => mode")
-    with pytest.raises(
-        ValueError, match="may change what an assumed condition tests"
-    ):
-        specialize_step(targeting)
-
-
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
     source = dedent("""\
         module walls
@@ -946,6 +779,59 @@ def test_prepare_specializes_test_of_array_of_another_source(
 # A newly found hole becomes one more case of `PROGRAMS`.
 # A case that `specialize` still gets wrong carries `fail_until(<issue>)`, which
 # names the sub-issue of #153 that fixes it.
+
+
+# `step` sets `v` by what `mode` is after `{statement}`, with `buf` holding
+# `{buffer}`.
+STEP_AFTER_STATEMENT = dedent("""\
+    module config
+      implicit none
+    contains
+      subroutine step(mode, v)
+        integer, intent(inout) :: mode
+        integer, intent(out) :: v
+        character(len=64) :: buf
+        integer :: k, w(2)
+        integer, allocatable :: a(:)
+        w = 0
+        buf = '{buffer}'
+        {statement}
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+CALL_STEP = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: mode, v
+      mode = 1
+      call step(mode, v)
+      print *, v
+    end program
+    """)
+
+
+def run_program(directory, *texts):
+    """Build and run the program with gfortran and return its output words."""
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join(texts))
+    built = subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout.split()
 
 
 @dataclass(frozen=True)
@@ -1599,6 +1485,155 @@ STEP_WITH_TARGETS_AND_POINTER = STEP_WITH_TARGETS.replace(
 )
 
 
+# `apply` of `SOURCE` runs its first branch, where `list_apply_program` puts its
+# statement.
+# `reset` makes `bc(west)` periodic.
+CALL_APPLY = dedent("""\
+    program check
+      use kinds
+      use faces
+      implicit none
+      real :: u(0:4)
+      bc = (/ INLET, WALL /)
+      mode = 1
+      u = 5
+      call apply(u, 3)
+      print *, nint(u)
+    end program
+
+    subroutine reset(b)
+      use kinds
+      implicit none
+      integer, intent(inout) :: b(2)
+      b(west) = PERIODIC
+    end subroutine
+    """)
+
+
+def list_apply_program(name, statement, condition, prints):
+    """List `faces::apply` of `SOURCE` with `statement` in its first branch."""
+    return list_program(
+        name,
+        CONSTANTS,
+        SOURCE.replace(
+            "      u(0) = 1\n", f"      u(0) = 1\n      {statement}\n"
+        ),
+        prints=prints,
+        main=CALL_APPLY,
+        routine="faces::apply",
+        conditions=(condition,),
+    )
+
+
+# Modules that no source holds.
+OUTSIDE_GROUP = dedent("""\
+    module outside
+      implicit none
+      integer :: other = 0
+      namelist /settings/ other
+    end module
+    """)
+
+OUTSIDE_POINTER = dedent("""\
+    module outside
+      implicit none
+      integer, pointer :: ext => null()
+    end module
+    """)
+
+OUTSIDE_TARGET = dedent("""\
+    module outside
+      implicit none
+      integer, target :: ext = 1
+    end module
+    """)
+
+OUTSIDE_MODE = dedent("""\
+    module outside
+      implicit none
+      integer, target :: mode = 1
+    end module
+    """)
+
+# `ext` of `outside` may point at `mode` or be its target.
+STEP_CHANGING_OUTSIDE = dedent("""\
+    module config
+      use outside
+      implicit none
+    contains
+      subroutine step(mode, v)
+        {declaration}
+        integer, intent(out) :: v
+        ext = 2
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+CALL_STEP_WITH_EXT_TO_MODE = dedent("""\
+    program check
+      use outside
+      use config
+      implicit none
+      integer, target :: mode
+      integer :: v
+      mode = 1
+      ext => mode
+      call step(mode, v)
+      print *, v
+    end program
+    """)
+
+CALL_STEP_WITH_MODE_TO_EXT = dedent("""\
+    program check
+      use outside
+      use config
+      implicit none
+      integer, pointer :: mode
+      integer :: v
+      mode => ext
+      call step(mode, v)
+      print *, v
+    end program
+    """)
+
+# The tested `mode` is a variable of `outside`.
+STEP_WITH_OUTSIDE_MODE = dedent("""\
+    module config
+      use outside
+      implicit none
+    contains
+      subroutine step(p, v)
+        integer, pointer, intent(inout) :: p
+        integer, intent(out) :: v
+        {statement}
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+CALL_STEP_WITH_POINTER_TO_MODE = dedent("""\
+    program check
+      use outside
+      use config
+      implicit none
+      integer, pointer :: p
+      integer :: v
+      p => mode
+      call step(p, v)
+      print *, v
+    end program
+    """)
+
+
 # A module variable that `config::step` tests, and routines that change or only
 # read it.
 SETTINGS = dedent("""\
@@ -1689,6 +1724,55 @@ def list_settings_program(
 
 
 PROGRAMS = [
+    # Statements of `faces::apply` that change what a condition tests, or hide
+    # it under its name.
+    # Each condition holds in the first branch, so the statement runs.
+    *(
+        list_apply_program(name, statement, condition, prints)
+        for name, statement, condition, prints in [
+            ("bc changes", "bc(west) = WALL", "bc(west) == INLET", "1 2 0 5 5"),
+            (
+                "bc as actual",
+                "call reset(bc)",
+                "bc(west) == INLET",
+                "1 3 5 5 5",
+            ),
+            ("mode changes", "mode = 2", "mode == 1", "1 0 0 5 5"),
+            (
+                "DO over mode",
+                dedent("""\
+                    do mode = 1, 2
+                            u(mode) = 0
+                          end do"""),
+                "mode == 1",
+                "1 2 0 5 5",
+            ),
+            (
+                "FORALL over mode",
+                "forall (mode = 1:2) u(mode) = 0",
+                "mode == 1",
+                "1 2 0 5 5",
+            ),
+            (
+                "associate name mode",
+                dedent("""\
+                    associate (mode => n)
+                            u(mode) = 0
+                          end associate"""),
+                "mode == 1",
+                "1 2 0 0 5",
+            ),
+            (
+                "associate name mode of mode",
+                dedent("""\
+                    associate (mode => mode + 1)
+                            u(mode) = 0
+                          end associate"""),
+                "mode == 1",
+                "1 2 0 5 5",
+            ),
+        ]
+    ),
     # Statements that change `mode` without assigning its name.
     *(
         list_program(
@@ -2029,6 +2113,48 @@ PROGRAMS = [
                         deallocate (q)"""),
             ),
         ]
+    ),
+    # Code that no source holds.
+    list_program(
+        "NAMELIST read of a group of outside code",
+        STEP_AFTER_STATEMENT.format(
+            buffer="&settings other=2 /", statement="read (buf, nml=settings)"
+        ).replace("  implicit none\n", "  use outside\n  implicit none\n", 1),
+        prints="1",
+        outside=(OUTSIDE_GROUP,),
+    ),
+    list_program(
+        "outside pointer to TARGET mode",
+        STEP_CHANGING_OUTSIDE.format(
+            declaration="integer, intent(inout), target :: mode"
+        ),
+        prints="2",
+        main=CALL_STEP_WITH_EXT_TO_MODE,
+        outside=(OUTSIDE_POINTER,),
+    ),
+    list_program(
+        "outside target of pointer mode",
+        STEP_CHANGING_OUTSIDE.format(
+            declaration="integer, pointer, intent(inout) :: mode"
+        ),
+        prints="2",
+        main=CALL_STEP_WITH_MODE_TO_EXT,
+        outside=(OUTSIDE_TARGET,),
+    ),
+    list_program(
+        "pointer to mode of outside code",
+        STEP_WITH_OUTSIDE_MODE.format(statement="p => mode"),
+        prints="1",
+        main=CALL_STEP_WITH_POINTER_TO_MODE,
+        outside=(OUTSIDE_MODE,),
+    ),
+    list_program(
+        "store through pointer to mode of outside code",
+        STEP_WITH_OUTSIDE_MODE.format(statement="p = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_TO_MODE,
+        outside=(OUTSIDE_MODE,),
+        marks=fail_until(154),
     ),
     # Holes of #153.
     list_settings_program(
