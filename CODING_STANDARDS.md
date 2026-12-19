@@ -206,6 +206,7 @@ For example, a Fortran type as written is a **Type spec**, so a variable that ho
 
 Names, comments and docstrings leave out words the meaning does not need, such as most articles ("a", "the") and
 phrases like "Check that". Keep a word where the meaning would change without it.
+A test's name leaves out every article: "a", "an" and "the".
 
 Why: the fact comes first and takes fewer words to read.
 
