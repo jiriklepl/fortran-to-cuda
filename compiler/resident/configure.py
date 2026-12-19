@@ -542,14 +542,20 @@ def serialize_openmp(
             lines[item] = "\n"
 
         words = directive.words.split()
-        if not words or words[0] == "end" or "do" not in words:
+        if not words or words[0] == "end":
+            continue
+
+        stated = write_license_line(text)
+        if "do" not in words:
+            # A region can reduce across several nested loops.
+            if stated is not None:
+                lines[index] = indent + stated + "\n"
             continue
 
         loop = _find_associated_loop(lines, group[-1] + 1, last)
         if loop is None:
             continue
 
-        stated = write_license_line(text)
         if stated is not None:
             lines[index] = indent + stated + "\n"
             continue
