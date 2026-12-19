@@ -757,7 +757,7 @@ class Resolver:
 
         # The patterns of the names that a module that no source holds may
         # bring by a USE statement that lists none, in lower case: ``mpi_*``.
-        # Where there are none, such a module may bring any name.
+        # Where there are none, such a module brings no name.
         self._outside_patterns = tuple(
             pattern.lower() for pattern in outside_patterns
         )
@@ -786,7 +786,7 @@ class Resolver:
 
         ``outside_patterns`` are the patterns of the only names that a module
         that no source holds brings, for ``find_origins``: ``MPI_*``.
-        Without them, such a module may bring any name.
+        Without them, such a module brings no name.
         """
         holding = map_held_modules({text: text for text in texts})
 
@@ -1057,7 +1057,7 @@ class Resolver:
         Tell whether a USE statement that lists no names may bring ``name``
         from a module that no source holds (see ``__init__``).
         """
-        return not self._outside_patterns or any(
+        return any(
             fnmatchcase(name, pattern) for pattern in self._outside_patterns
         )
 

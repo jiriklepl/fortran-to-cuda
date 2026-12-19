@@ -801,9 +801,10 @@ def summarize_changes(
 
     ``outside_code`` names routines that are **Outside code** where the
     sources give them no body, by name or pattern: ``MPI_*``.
-    Where it names any, a module that no source holds brings only names
-    that it matches: no other name of such a module hides one of the
-    sources.
+    A module that no source holds brings only names that it matches, and
+    none where it names none: no other name of such a module hides one of
+    the sources, and a call of a name that no source declares, beside such
+    a module, calls a routine that no source defines.
     """
     return ChangeSummaries(texts, outside_code)
 
@@ -861,6 +862,19 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
 
     for statement in list_own_statements(routine):
         direct.add(_read_statement(statement, scopes, routines))
+
+    # The file of an INCLUDE line in the specification part may hold
+    # executable statements, which then start the execution part.
+    for line in walk(find_part(routine.node, "Specification_Part")):
+        if kind_of(line) == "Include_Stmt":
+            direct.reasons.add(
+                Reason(
+                    routine.qualified,
+                    ReasonKind.UNRECOGNIZED_STATEMENT,
+                    "has an INCLUDE line in its specification part: "
+                    + collapse_blanks(line),
+                )
+            )
     return direct
 
 
