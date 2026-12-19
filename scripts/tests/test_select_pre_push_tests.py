@@ -1,5 +1,5 @@
 """
-Select compiler test modules to run for changed `compiler/tests/test_*.py` files.
+Tests for `scripts/select_pre_push_tests.py`.
 """
 
 from pathlib import Path
@@ -12,7 +12,7 @@ def write_file(folder: Path, name: str, content: str) -> None:
     (folder / name).write_text(content, encoding="utf-8")
 
 
-def test_single_changed_module_without_importers(tmp_path: Path):
+def test_selects_single_changed_module_without_importers(tmp_path: Path):
     write_file(tmp_path, "test_a.py", "def test_one(): pass\n")
     write_file(tmp_path, "test_b.py", "def test_two(): pass\n")
 
@@ -69,7 +69,7 @@ def test_detects_all_import_forms_including_nested(tmp_path: Path):
     )
 
 
-def test_transitive_chains_and_cycles(tmp_path: Path):
+def test_follows_transitive_chains_and_cycles(tmp_path: Path):
     write_file(tmp_path, "test_a.py", "from compiler.tests import test_c\n")
     write_file(tmp_path, "test_b.py", "from compiler.tests import test_a\n")
     write_file(tmp_path, "test_c.py", "from compiler.tests import test_b\n")
@@ -89,7 +89,7 @@ def test_transitive_chains_and_cycles(tmp_path: Path):
     )
 
 
-def test_deleted_module_omitted_but_importer_selected(tmp_path: Path):
+def test_omits_deleted_module_but_selects_importer(tmp_path: Path):
     write_file(
         tmp_path,
         "test_importer.py",
@@ -105,7 +105,7 @@ def test_deleted_module_omitted_but_importer_selected(tmp_path: Path):
     )
 
 
-def test_pure_deletion_without_importers_returns_empty(tmp_path: Path):
+def test_returns_empty_for_pure_deletion_without_importers(tmp_path: Path):
     write_file(tmp_path, "test_other.py", "def test_other(): pass\n")
 
     selection = select_compiler_tests(
@@ -115,7 +115,7 @@ def test_pure_deletion_without_importers_returns_empty(tmp_path: Path):
     assert selection == Selection(full_suite=False, targets=())
 
 
-def test_dynamic_imports_ignored(tmp_path: Path):
+def test_ignores_dynamic_imports(tmp_path: Path):
     write_file(
         tmp_path,
         "test_a.py",
@@ -133,7 +133,7 @@ def test_dynamic_imports_ignored(tmp_path: Path):
     )
 
 
-def test_subdirectory_py_files_not_scanned(tmp_path: Path):
+def test_skips_subdirectory_py_files(tmp_path: Path):
     write_file(tmp_path, "test_a.py", "def test_a(): pass\n")
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
@@ -158,6 +158,15 @@ def test_syntax_error_falls_back_to_full_suite(tmp_path: Path):
 def test_invalid_utf8_falls_back_to_full_suite(tmp_path: Path):
     write_file(tmp_path, "test_a.py", "def test_a(): pass\n")
     (tmp_path / "test_bad_bytes.py").write_bytes(b"\xff\xfe\x00")
+
+    selection = select_compiler_tests(tmp_path, ["compiler/tests/test_a.py"])
+
+    assert selection == Selection(full_suite=True, targets=())
+
+
+def test_broken_symlink_falls_back_to_full_suite(tmp_path: Path):
+    write_file(tmp_path, "test_a.py", "def test_a(): pass\n")
+    (tmp_path / "test_dangling.py").symlink_to(tmp_path / "missing.py")
 
     selection = select_compiler_tests(tmp_path, ["compiler/tests/test_a.py"])
 

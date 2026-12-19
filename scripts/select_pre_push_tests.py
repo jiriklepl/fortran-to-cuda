@@ -1,9 +1,8 @@
 """
-Select compiler test modules to run for changed `compiler/tests/test_*.py` files.
+Select compiler test modules to run for changed `compiler/tests/test_*.py`.
 
 The pre-push hook calls this script on the exported commit's `compiler/tests`
-directory. It exits with 0 and prints sorted test paths when narrowing succeeds,
-or exits with 2 when the hook should run the full suite instead.
+directory.
 """
 
 import ast
@@ -19,11 +18,22 @@ PACKAGE_PREFIX = "compiler.tests."
 class Selection(NamedTuple):
     """Result of narrowing changed compiler test modules."""
 
+    # True when the hook must run the full suite instead of `targets`.
     full_suite: bool
+
+    # Sorted repo-relative paths such as `compiler/tests/test_a.py`.
+    # Empty when `full_suite` is True or a pure deletion has no importers.
     targets: tuple[str, ...]
 
 
-def read_imported_modules(tree: ast.AST) -> set[str] | None:
+def extract_child_stem(module_name: str) -> str | None:
+    """Return direct child stem under `compiler.tests`, or None otherwise."""
+    if not module_name.startswith(PACKAGE_PREFIX):
+        return None
+    return module_name.removeprefix(PACKAGE_PREFIX).split(".", 1)[0]
+
+
+def read_imported_stems(tree: ast.AST) -> set[str] | None:
     """
     Read sibling module stems under `compiler/tests` imported by `tree`.
 
@@ -34,27 +44,25 @@ def read_imported_modules(tree: ast.AST) -> set[str] | None:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith(PACKAGE_PREFIX):
-                    rest = alias.name.removeprefix(PACKAGE_PREFIX)
-                    imported.add(rest.split(".", 1)[0])
+                stem = extract_child_stem(alias.name)
+                if stem is not None:
+                    imported.add(stem)
         elif isinstance(node, ast.ImportFrom):
-            if node.level == 0:
-                if node.module == "compiler.tests":
-                    for alias in node.names:
-                        if alias.name == "*":
-                            return None
-                        imported.add(alias.name)
-                elif node.module and node.module.startswith(PACKAGE_PREFIX):
-                    rest = node.module.removeprefix(PACKAGE_PREFIX)
-                    imported.add(rest.split(".", 1)[0])
-            elif node.level == 1:
-                if node.module is None:
-                    for alias in node.names:
-                        if alias.name == "*":
-                            return None
-                        imported.add(alias.name)
-                else:
-                    imported.add(node.module.split(".", 1)[0])
+            is_package_import = (
+                node.level == 0 and node.module == "compiler.tests"
+            ) or (node.level == 1 and node.module is None)
+
+            if is_package_import:
+                for alias in node.names:
+                    if alias.name == "*":
+                        return None
+                    imported.add(alias.name)
+            elif node.level == 0 and node.module is not None:
+                stem = extract_child_stem(node.module)
+                if stem is not None:
+                    imported.add(stem)
+            elif node.level == 1 and node.module is not None:
+                imported.add(node.module.split(".", 1)[0])
 
     return imported
 
@@ -71,25 +79,30 @@ def select_compiler_tests(
     importers: dict[str, set[str]] = defaultdict(set)
 
     for entry in tests_dir.iterdir():
-        if not (entry.is_file() and entry.suffix == ".py"):
+        if entry.suffix != ".py" or entry.is_dir():
             continue
+
         if entry.name.startswith("test_"):
             existing_test_stems.add(entry.stem)
         else:
             non_test_stems.add(entry.stem)
+
         try:
             source = entry.read_text(encoding="utf-8")
             tree = ast.parse(source)
         except (OSError, UnicodeDecodeError, SyntaxError):
             return Selection(full_suite=True, targets=())
-        imported = read_imported_modules(tree)
+
+        imported = read_imported_stems(tree)
         if imported is None:
             return Selection(full_suite=True, targets=())
+
         for target in imported:
             importers[target].add(entry.stem)
 
     visited = {Path(path).stem for path in changed_paths}
     queue = list(visited)
+
     while queue:
         stem = queue.pop()
         for importer in importers[stem]:

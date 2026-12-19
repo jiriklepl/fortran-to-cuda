@@ -161,7 +161,7 @@ while read -r local_ref local_object _remote_ref remote_object; do
         while IFS= read -r path; do
             [ -n "$path" ] || continue
             case $path in
-            compiler/tests/*/*)
+            compiler/tests/*/* | *[!A-Za-z0-9_./-]*)
                 only_compiler_tests=0
                 break
                 ;;
@@ -238,14 +238,18 @@ for commit in $commits; do
     if [ ! -f "$exports/$commit.full" ]; then
         full_suite=0
         : >"$exports/$commit.targets"
+
         if [ -f "$exports/$commit.scripts" ]; then
             printf '%s\n' "$script_tests" >>"$exports/$commit.targets"
         fi
+
         if [ -f "$exports/$commit.tests" ]; then
+            # Paths were restricted to `[A-Za-z0-9_./-]` above, so splitting is safe.
             # shellcheck disable=SC2046
             selected=$("$python" "$scripts_dir/select_pre_push_tests.py" \
-                "$folder/compiler/tests" $(sort -u "$exports/$commit.tests"))
+                "$folder/compiler/tests" $(LC_ALL=C sort -u "$exports/$commit.tests"))
             select_status=$?
+
             if [ "$select_status" -eq 2 ]; then
                 full_suite=1
             elif [ "$select_status" -ne 0 ]; then
@@ -255,8 +259,9 @@ for commit in $commits; do
                 printf '%s\n' "$selected" >>"$exports/$commit.targets"
             fi
         fi
+
         if [ "$full_suite" -eq 0 ]; then
-            tests=$(sort -u "$exports/$commit.targets" | tr '\n' ' ' | sed 's/ $//')
+            tests=$(LC_ALL=C sort -u "$exports/$commit.targets" | tr '\n' ' ' | sed 's/ $//')
             if [ -z "$tests" ]; then
                 say "pre-push: $commit deletes only unimported tests; skipping its tests."
                 rm -rf "$folder" "$folder.tar"

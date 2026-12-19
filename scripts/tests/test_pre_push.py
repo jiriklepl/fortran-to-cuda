@@ -27,7 +27,7 @@ WORKERS_LINE = re.compile(
 )
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
-# Passes `check_rebase.py` invocations through to the real script.
+# Passes `check_rebase.py` and `select_pre_push_tests.py` invocations through.
 STAND_IN = """\
 #!{python}
 import json
@@ -1088,7 +1088,9 @@ def test_two_refs_same_commit_ignores_untested_ref(repository):
     assert "compiler/tests/test_b.py" not in run.arguments
 
 
-def test_two_refs_same_commit_full_suite_if_either_ref_needs_it(repository):
+def test_two_refs_same_commit_runs_full_suite_if_either_ref_needs_it(
+    repository,
+):
     start = repository.run_git("rev-parse", "HEAD")
     after_src = repository.commit("compiler/other.py", "changed\n")
     pushed = repository.commit(
@@ -1098,6 +1100,46 @@ def test_two_refs_same_commit_full_suite_if_either_ref_needs_it(repository):
     result = repository.push(
         f"refs/heads/topic {pushed} refs/heads/topic {start}",
         f"refs/heads/main {pushed} refs/heads/main {after_src}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-1] == "-rfE"
+
+
+def test_narrowed_targets_sorted_by_codepoint(repository):
+    repository.commit("compiler/tests/test_a.py", "def test_a(): pass\n")
+    repository.commit("compiler/tests/test_a2.py", "def test_a2(): pass\n")
+    remote = repository.commit(
+        "compiler/tests/test_a_b.py", "def test_ab(): pass\n"
+    )
+    repository.commit("compiler/tests/test_a2.py", "def test_a2(): return 1\n")
+    repository.commit("compiler/tests/test_a_b.py", "def test_ab(): return 1\n")
+    pushed = repository.commit(
+        "compiler/tests/test_a.py", "def test_a(): return 1\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.arguments[-3:] == [
+        "compiler/tests/test_a.py",
+        "compiler/tests/test_a2.py",
+        "compiler/tests/test_a_b.py",
+    ]
+
+
+def test_compiler_test_path_with_space_runs_full_suite(repository):
+    remote = repository.run_git("rev-parse", "HEAD")
+    pushed = repository.commit(
+        "compiler/tests/test_a b.py", "def test_ab(): pass\n"
+    )
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {remote}"
     )
 
     assert result.returncode == 0, result.stderr
