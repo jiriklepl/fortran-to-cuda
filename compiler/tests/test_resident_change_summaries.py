@@ -989,9 +989,13 @@ def test_directive_of_other_sentinel_than_openmp_gives_reason(directive):
         pytest.param(
             "    !$omp parallel &\n    !$omp& shared(n)", id="continued"
         ),
+        # `configure` leaves these in the sources that `specialize` reads.
+        pytest.param(
+            "    !$fort private(n)\n    !$omp parallel", id="own directive"
+        ),
     ],
 )
-def test_openmp_directive_is_no_directive_of_other_sentinel(directive):
+def test_openmp_or_own_directive_is_no_directive_of_other_sentinel(directive):
     source = STEP_AFTER_DIRECTIVE.format(directive=directive)
 
     assert summarize_changes([source])["config::step"].is_known()

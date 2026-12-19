@@ -237,8 +237,9 @@ _OPENMP_DIRECTIVES = frozenset(
     }
 )
 
-# A line of a directive whose sentinel is not OpenMP's: ``!$acc kernels``.
-_OTHER_DIRECTIVE = re.compile(r"(?i)\s*!\$(?!omp\b)[a-z]")
+# A line of a directive whose sentinel is neither OpenMP's nor that of this
+# compiler's own directives, ``!$fort``: ``!$acc kernels``.
+_OTHER_DIRECTIVE = re.compile(r"(?i)\s*!\$(?!omp\b|fort\b)[a-z]")
 
 # The directives whose names take an argument: ``critical (update)``.
 # ``depobj(o)`` changes ``o``.
