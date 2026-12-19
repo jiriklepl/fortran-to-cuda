@@ -1782,6 +1782,9 @@ class _CertifiedTuples(NamedTuple):
     # Those of ``tuples`` that the region only reads through.
     read_only: frozenset[tuple[Expr, ...]]
 
+    # How many coordinates of a frame identify one writing iteration.
+    depth: int
+
 
 def _collect_certified_tuples(
     accesses: Sequence[_Access],
@@ -1797,14 +1800,15 @@ def _collect_certified_tuples(
     array is written through address a different element in every iteration, and
     different elements from one another, and that those it is only read through
     address no element that another iteration writes.
-    When every access to that array in the region goes through such a tuple at
-    the same loop depth, two writes touch the same element exactly when they use
-    the same tuple in the same iteration, and a read meets a write of its own
-    iteration only, whatever the index values are.
+    When every write to that array in the region goes through such a tuple at
+    one loop depth and every read through such a tuple inside those same loops,
+    two writes touch the same element exactly when they use the same tuple in
+    the same iteration, and a read meets a write of its own outer iteration
+    only, whatever the index values are.
 
-    The check covers the region's own statements, as the source writes them: an
-    array that the statements of an inlined helper access is not certified.
-    Nor is one that the region also only reads through a tuple, unless the
+    The check covers the region's own statements and reads inside inlined
+    helpers: a write inside an inlined helper is not certified.
+    Nor is an array that the region also only reads through a tuple, unless the
     caller checks its reads too: a region may join a nest that writes the array
     to one that only reads it.
 
@@ -1817,40 +1821,46 @@ def _collect_certified_tuples(
 
     certified: dict[Symbol, _CertifiedTuples] = {}
     for symbol, symbol_accesses in by_symbol.items():
-        # The tuples are certified where each access stands in the region's own
-        # statements, has a subscript that the model cannot decide and one
-        # that reads index values, and stands at the first one's loop depth.
-        coordinates = events[symbol_accesses[0].event].frame.coordinates
-        if (
-            symbol.name.lower() in checked.arrays
-            and coordinates
-            and all(
-                not events[access.event].origin.location.inlined_through_chain
-                and any(value is None for value in access.values)
-                and any(
-                    isinstance(node, ArrayAccess)
-                    for expression in access.subscripts
-                    for node in walk_expr(expression)
-                )
-                and events[access.event].frame.coordinates == coordinates
-                for access in symbol_accesses
+        writes = [
+            access for access in symbol_accesses if access.kind == "write"
+        ]
+        if not writes or symbol.name.lower() not in checked.arrays:
+            continue
+
+        # Writes must share one frame coordinate tuple; reads may stand inside
+        # deeper loops around those same coordinates.
+        write_coordinates = events[writes[0].event].frame.coordinates
+        depth = len(write_coordinates)
+        if write_coordinates and all(
+            (
+                access.kind == "read"
+                or not events[
+                    access.event
+                ].origin.location.inlined_through_chain
             )
+            and any(value is None for value in access.values)
+            and any(
+                isinstance(node, ArrayAccess)
+                for expression in access.subscripts
+                for node in walk_expr(expression)
+            )
+            and (
+                events[access.event].frame.coordinates == write_coordinates
+                if access.kind == "write"
+                else events[access.event].frame.coordinates[:depth]
+                == write_coordinates
+            )
+            for access in symbol_accesses
         ):
             tuples: list[tuple[Expr, ...]] = []
             for access in symbol_accesses:
                 if access.subscripts not in tuples:
                     tuples.append(access.subscripts)
 
-            written = {
-                access.subscripts
-                for access in symbol_accesses
-                if access.kind == "write"
-            }
+            written = {access.subscripts for access in writes}
             read_only = frozenset(tuples) - written
-            if written and (
-                not read_only or symbol.name.lower() in checked.reads
-            ):
-                certified[symbol] = _CertifiedTuples(tuples, read_only)
+            if not read_only or symbol.name.lower() in checked.reads:
+                certified[symbol] = _CertifiedTuples(tuples, read_only, depth)
     return certified
 
 
@@ -1986,14 +1996,15 @@ def _build_access_relation(
         event, symbol = space.events[access.event], access.symbol
         unknown = False
         if symbol in certified:
-            # The coordinates and the tuple stand for the element; they are not
-            # its physical position.
+            # The write-loop coordinates and the tuple stand for the element;
+            # they are not its physical position.
             # A tuple that is only read may name the element of any write of its
-            # iteration.
+            # outer iteration.
             conservative = True
+            depth = certified[symbol].depth
             outputs = [
-                *event.frame.coordinates,
-                f"{_ANY}{len(event.frame.coordinates)}"
+                *event.frame.coordinates[:depth],
+                f"{_ANY}{depth}"
                 if access.subscripts in certified[symbol].read_only
                 else str(certified[symbol].tuples.index(access.subscripts)),
             ]

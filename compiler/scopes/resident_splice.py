@@ -282,16 +282,19 @@ def _write_tuple_check(
     checked_tuple: Mapping[str, Any],
     counting: Sequence[str],
     branches: Sequence[str],
+    *,
+    count_level: int | None = None,
 ) -> list[str]:
     """
     Write the loops around one subscript tuple of a check, with the test that
     the tuple names an element of the array and the ``branches`` after it.
 
-    ``counting`` stands first in the innermost loop. Only the iterations that
-    reach the tuple are checked: each condition of its ``guards`` is tested in
-    its own loop, inside the one before, and where the nest reaches the tuple
-    on several ``ways``, ``reached`` says whether those of one held. For
-    ``q(cell(j))`` in ``DO i = 1, n`` and ``DO j = 1, m`` under ``i <= k``:
+    ``counting`` stands first in loop ``count_level`` (the innermost loop by
+    default). Only the iterations that reach the tuple are checked: each
+    condition of its ``guards`` is tested in its own loop, inside the one
+    before, and where the nest reaches the tuple on several ``ways``,
+    ``reached`` says whether those of one held. For ``q(cell(j))`` in
+    ``DO i = 1, n`` and ``DO j = 1, m`` under ``i <= k``:
 
         DO i = 1, n
         if (i <= k) then
@@ -312,10 +315,11 @@ def _write_tuple_check(
         if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
           {_ANSWER} = .false.""").split("\n")
 
+    target = len(loops) - 1 if count_level is None else count_level
     lines: list[str] = []
     for level, loop in enumerate(loops):
         lines.append(loop)
-        if level == len(loops) - 1:
+        if level == target:
             lines += counting
         lines += [f"if ({condition}) then" for condition in guards[level]]
 
@@ -345,14 +349,16 @@ def _read_guards(checked_tuple: Mapping[str, Any]) -> list[list[str]]:
     return checked_tuple.get("guards", [[] for _ in checked_tuple["loops"]])
 
 
-def _list_loops_and_guards(checked_tuple: Mapping[str, Any]) -> tuple[str, ...]:
+def _list_loops_and_guards(
+    checked_tuple: Mapping[str, Any], depth: int | None = None
+) -> tuple[str, ...]:
     """
-    List what decides which iterations of the innermost loop of a check run.
+    List what decides which iterations of a check's loop at ``depth`` run.
 
-    They are the check's loops, with the conditions of its ``guards`` between
-    them.
+    They are the first ``depth`` loops (all of them by default), with the
+    conditions of its ``guards`` between them.
     """
-    loops = checked_tuple["loops"]
+    loops = checked_tuple["loops"][:depth]
     guards = _read_guards(checked_tuple)
     return tuple(
         line
@@ -452,6 +458,9 @@ def _write_numbered_index_check(
     clears ``answer``.
     Loops with other conditions between them (see ``_list_loops_and_guards``)
     run other iterations, which are counted apart.
+    A read in loops inside a write's loops is numbered by the deepest enclosing
+    write loops around it, so that a read of the element its own outer iteration
+    writes stays allowed.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
 
@@ -507,17 +516,31 @@ def _write_numbered_index_check(
 
     for checked_tuple in split.reads:
         element = _write_mask_element(seen, checked_tuple)
-        place = places.get(_list_loops_and_guards(checked_tuple))
+        enclosing_write = next(
+            (
+                (places[prefix], depth - 1)
+                for depth in range(len(checked_tuple["loops"]), 0, -1)
+                if (prefix := _list_loops_and_guards(checked_tuple, depth))
+                in places
+            ),
+            None,
+        )
         by_another_iteration = ""
-        if place is not None:
+        if enclosing_write is not None:
+            place, count_level = enclosing_write
             lines.append(f"{_COUNT} = {starts}({place})")
             by_another_iteration = f" .and. {element} /= {_COUNT}"
+            tuple_counting: Sequence[str] = counting
+        else:
+            count_level = None
+            tuple_counting = ()
         lines += _write_tuple_check(
             checked_tuple,
-            counting,
+            tuple_counting,
             dedent(f"""\
                 else if ({element} /= 0{by_another_iteration}) then
                   {_ANSWER} = .false.""").split("\n"),
+            count_level=count_level,
         )
     lines.append(f"deallocate({seen})")
     return _write_with_mask(seen, split.reads[0], lines)
@@ -1057,6 +1080,12 @@ def _write_index_check_block(
         if (split := _split_checked_tuples(group)).reads
     }
 
+    # Loop variables declared for loops inside helpers.
+    iterators: dict[str, int | None] = {}
+    for check in checks:
+        for iterator in check.get("iterators", ()):
+            iterators.setdefault(iterator["name"], iterator.get("kind"))
+
     declarations = [
         f"      logical, save :: {_DISTINCT} = .false.",
         f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices) + len(values)}) = -1_c_int64_t",
@@ -1065,6 +1094,12 @@ def _write_index_check_block(
             for number, group in enumerate(checked_arrays.values(), 1)
         ),
         *([f"      integer :: {_COUNT}"] if numbered else []),
+        *(
+            f"      integer({kind}) :: {name}"
+            if kind is not None
+            else f"      integer :: {name}"
+            for name, kind in iterators.items()
+        ),
         *(
             [f"      logical :: {_REACHED}"]
             if any(check.get("ways") for check in checks)
