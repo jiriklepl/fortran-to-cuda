@@ -55,7 +55,8 @@ A **Routine** that the application's sources do not hold and that cannot name th
 module that no source holds, such as `mpi`, one with a BIND(C) interface and no body in the sources, or one that the
 application's description lists, such as an MPI routine that a source declares by an interface of its own. It
 changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
-call, as `MPI_Wait` completes an `MPI_Irecv`.
+call, as `MPI_Wait` completes an `MPI_Irecv`. Where the description lists routines by name or pattern, such as `MPI_*`,
+a module that no source holds is taken to bring only names that they match.
 _Avoid_: external routine (a routine outside any module, which the sources may hold), library
 
 **Routine key**:
