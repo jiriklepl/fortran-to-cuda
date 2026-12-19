@@ -18,7 +18,8 @@ Comments and docstrings wrap at 80 columns.
 
 The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/`, including tests.
 It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
-It also flags some positional reads of known fparser fields and multiline Fortran built without `dedent`.
+It also flags some positional reads of known fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on
+fparser nodes outside `compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
 `python scripts/check_standards.py --all` checks every module in the working folder.
@@ -31,6 +32,9 @@ Give a value a name where the reader would have to know what its position means:
 - Use a `NamedTuple` or a frozen `@dataclass` where a tuple, or a dict of tuples of functions, would hold values whose
   meaning depends on their position.
 - Read a part of an fparser node through a getter instead of indexing into its `items`.
+- Read an fparser node's parent through a syntax parent reader (`get_parent`, `find_parent_of_kind`, `find_parent_past`,
+  `find_parent_begun_by`, `walk_ancestors`) instead of `.parent` or `getattr(..., "parent", ...)` outside
+  `compiler/frontend/syntax.py`.
 
 Why: a name says what a value is, while a position has to be looked up every time the value is read.
 
@@ -58,6 +62,18 @@ suffix = statement.items[3]
 
 # This:
 suffix = get_header_suffix(statement)
+```
+
+```python
+# Not this: open-codes parent narrowing.
+parent = node.parent
+if parent is not None and kind_of(parent) == "If_Stmt":
+    ...
+
+# This:
+parent = find_parent_of_kind(node, "If_Stmt")
+if parent is not None:
+    ...
 ```
 
 ## Docstrings: a brief description and an example

@@ -5,6 +5,7 @@ Each repository has this repository's `pyproject.toml`, so the check uses the
 tracked line limit.
 """
 
+import ast
 import os
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from scripts import check_standards
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SCRIPT = ROOT / "scripts" / "check_standards.py"
@@ -28,6 +31,17 @@ def inspect(call: Base):
 FORTRAN = """\
 SOURCE = "\\n".join(["subroutine f(a)", "end subroutine f"])
 """
+PARENT_READ = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base):
+    return node.parent
+"""
+PARENT_CORRECTION = (
+    "use a syntax parent reader (get_parent, find_parent_of_kind, "
+    "find_parent_past, find_parent_begun_by, walk_ancestors)"
+)
 SUMMARY_HEADER = "rule                          violations  files\n"
 
 
@@ -152,6 +166,7 @@ def test_summary_counts_violations_and_files(
     repository.stage(
         "compiler/two_rules.py", POSITIONAL_READ + LONG_COMMENT + LONG_COMMENT
     )
+    repository.stage("compiler/parent.py", PARENT_READ)
     repository.stage("compiler/fortran.py", FORTRAN)
     repository.stage("compiler/tests/long.py", LONG_COMMENT)
     repository.stage("compiler/clean.py", "answer = 42\n")
@@ -162,9 +177,10 @@ def test_summary_counts_violations_and_files(
     assert result.stdout == (
         SUMMARY_HEADER + "comment and docstring length           3      2\n"
         "positional fparser reads               1      1\n"
+        "fparser parent reads                   1      1\n"
         "Fortran built without dedent           1      1\n"
-        "total                                  5      3\n"
-        "files scanned: 4\n"
+        "total                                  6      4\n"
+        "files scanned: 5\n"
     )
 
 
@@ -186,6 +202,7 @@ def test_clean_scan_passes(
         assert result.stdout == (
             SUMMARY_HEADER + "comment and docstring length           0      0\n"
             "positional fparser reads               0      0\n"
+            "fparser parent reads                   0      0\n"
             "Fortran built without dedent           0      0\n"
             "total                                  0      0\n"
             f"files scanned: {modules}\n"
@@ -287,3 +304,481 @@ def test_links_are_not_modules(repository: Repository, arguments: list[str]):
 
     assert result.returncode == 1, result.stderr
     assert result.stdout.endswith("files scanned: 1\n")
+
+
+def find_parent_findings(
+    source: str,
+    filename: str = "compiler/example.py",
+    *,
+    path: str | None = None,
+) -> list[check_standards.Finding]:
+    """Return parent-read findings from `check_source`."""
+    return [
+        finding
+        for finding in check_standards.check_source(source, filename, path=path)
+        if finding.rule == "fparser parent reads"
+    ]
+
+
+def test_flags_parent_read_on_base_parameter():
+    findings = find_parent_findings(PARENT_READ)
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.line == 5
+    assert finding.rule == "fparser parent reads"
+    assert finding.correction == PARENT_CORRECTION
+    assert finding.evidence == ast.dump(
+        ast.parse("node.parent", mode="eval").body
+    )
+
+
+def test_tracks_fparser_imports_and_type_annotations():
+    source = """\
+from pathlib import Path
+from typing import Optional, TYPE_CHECKING, Union
+
+if TYPE_CHECKING:
+    from fparser.two.utils import Base as FBase
+    from fparser.two.Fortran2003 import Call_Stmt as Call
+    from fparser.two import Fortran2008 as f08
+    import fparser.two.Fortran2003 as f03
+    import fparser.two.utils as fp_utils
+    from fparser.two.Fortran2003 import Part_Ref
+
+
+def inspect(
+    a: FBase,
+    b: Call | None,
+    c: None | f08.Do_Construct,
+    d: Optional[f03.Name],
+    e: Union[fp_utils.Base, None],
+    f: "Part_Ref | None",
+    g: list[FBase],
+    h: FBase | Path,
+):
+    local: FBase | None = None
+    return (
+        a.parent,
+        b.parent,
+        c.parent,
+        d.parent,
+        e.parent,
+        f.parent,
+        local.parent,
+        g.parent,
+        h.parent,
+    )
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+    ]
+
+
+def test_tracks_qualified_fparser_module_and_ignores_local_base():
+    source = """\
+import fparser.two.Fortran2003
+from fparser.two import utils as u
+from fparser.two.Fortran2008 import Block_Construct
+
+
+def inspect(a: fparser.two.Fortran2003.Expr, b: u.Base, c: Block_Construct):
+    return a.parent, b.parent, c.parent
+
+
+def local_only():
+    class Base:
+        parent = None
+
+    x: Base = Base()
+    return x.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [7, 7, 7]
+
+
+def test_tracks_local_annotation_and_clears_on_non_fparser_annotation():
+    source = """\
+from pathlib import Path
+from fparser.two.utils import Base
+
+
+def inspect(node: Base):
+    other: Base = node
+    node: Path = Path("a")
+    return other.parent, node.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.evidence for finding in findings] == [
+        ast.dump(ast.parse("other.parent", mode="eval").body)
+    ]
+
+
+def test_flags_getattr_and_direct_reader_and_chained_parent_reads():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, other: object):
+    a = getattr(node, "parent")
+    b = getattr(node, "parent", None)
+    c = find_statement_of(other).parent
+    d = syntax.find_statement_of(other).parent
+    e = getattr(get_designator(other), "parent", None)
+    f = node.parent.parent
+    g = getattr(getattr(node, "parent", None), "parent", None)
+    h = getattr(node.parent, "parent", None)
+    i = getattr(node, "parent", None).parent
+    j = getattr(node, "name", None)
+    k = getattr(node, "parent", default=None)
+    l = getattr(other, "parent", None)
+    return a, b, c, d, e, f, g, h, i, j, k, l
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        10,
+        11,
+        11,
+        12,
+        12,
+        13,
+        13,
+    ]
+    chained = ast.parse("node.parent.parent", mode="eval").body
+    assert ast.dump(chained) in [finding.evidence for finding in findings]
+    assert ast.dump(ast.parse("node.parent", mode="eval").body) in [
+        finding.evidence for finding in findings
+    ]
+
+
+def test_tracks_loops_and_comprehensions_over_fparser_iterators():
+    source = """\
+def inspect(tree, node, paths):
+    for a in walk(tree):
+        _ = a.parent
+    for b in walk(tree, Call_Stmt):
+        _ = b.parent
+    for c in syntax.list_children(node):
+        _ = c.parent
+    for d in walk_ancestors(node):
+        _ = d.parent
+    _ = [e.parent for e in walk(tree)]
+    _ = {f.parent for f in list_children(node)}
+    _ = {g: g.parent for g in walk_ancestors(node)}
+    _ = list(h.parent for h in walk(tree, Name))
+    _ = e.parent
+    for x in paths:
+        _ = x.parent
+    return [p.parent for p in paths]
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        3,
+        5,
+        7,
+        9,
+        10,
+        11,
+        12,
+        13,
+    ]
+
+
+def test_loop_rebind_clears_tracked_name_and_nested_comprehension_is_scoped():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, paths):
+    _ = [node.parent for node in paths]
+    first = node.parent
+    for node in paths:
+        _ = node.parent
+    second = node.parent
+    return first, second
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [6]
+
+
+def test_tracks_assignments_unpacking_walrus_and_clears_on_rebind():
+    source = """\
+from pathlib import Path
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, other: object):
+    alias = node
+    a = alias.parent
+    stmt = find_statement_of(other)
+    b = stmt.parent
+    picked = stmt if stmt is not None else node
+    c = picked.parent
+    fallback = find_parent_of_kind(other, "If_Stmt") or node
+    d = fallback.parent
+    node = node.parent
+    e = node.parent
+    below, above = node, getattr(node, "parent", None)
+    f = above.parent
+    while (parent := getattr(above, "parent", None)) is not None:
+        above = parent
+        g = parent.parent
+    node = Path("file.f90")
+    h = node.parent
+    return a, b, c, d, e, f, g, h
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        7,
+        9,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        20,
+    ]
+
+
+def test_tracks_branches_and_scopes_cleanly():
+    source = """\
+from pathlib import Path
+from fparser.two.utils import Base
+
+
+def with_branches(node: Base, flag: bool):
+    if flag:
+        stmt = find_statement_of(node)
+        return stmt.parent
+    if flag:
+        node = Path("a")
+        return node.parent
+    after_early = node.parent
+    if flag:
+        target = Path("a")
+    else:
+        target = find_statement_of(node)
+    in_one = target.parent
+    if flag:
+        node = Path("a")
+    else:
+        node = Path("b")
+    cleared = node.parent
+    return after_early, in_one, cleared
+
+
+def separate_scope(node):
+    return node.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [8, 12, 17]
+
+
+def test_ignores_parent_writes_and_non_fparser_parent_reads():
+    source = """\
+from pathlib import Path
+from fparser.two.utils import Base
+
+
+def write_and_delete(node: Base, parent: Base):
+    node.parent = parent
+    node.parent: Base | None = parent
+    del node.parent
+
+
+def non_fparser(
+    path: Path,
+    scope: Scope,
+    frame: Frame,
+    routine: Routine,
+    kinds: KindScope,
+    schema: DerivedTypeSchema,
+    table: SymbolTable,
+):
+    return (
+        path.parent,
+        scope.parent,
+        frame.parent,
+        routine.parent,
+        kinds.parent,
+        schema.parent,
+        table.parent,
+        __spec__.parent,
+    )
+"""
+    assert find_parent_findings(source) == []
+
+
+def test_syntax_module_is_exempt_for_current_and_previous_text():
+    assert (
+        find_parent_findings(PARENT_READ, "compiler/frontend/syntax.py") == []
+    )
+    assert (
+        find_parent_findings(
+            PARENT_READ,
+            "compiler/frontend/syntax.py (before the change)",
+            path="compiler/frontend/syntax.py",
+        )
+        == []
+    )
+    module = check_standards.Module(
+        "compiler/frontend/syntax.py",
+        (PARENT_READ + LONG_COMMENT).encode(),
+        PARENT_READ.encode(),
+    )
+    assert [finding.rule for finding in check_standards.find_new(module)] == [
+        "comment and docstring length"
+    ]
+
+
+def test_syntax_module_exempt_in_cli_while_tests_are_checked(
+    repository: Repository,
+):
+    repository.stage("compiler/frontend/syntax.py", PARENT_READ)
+    repository.stage("compiler/tests/example.py", PARENT_READ)
+    repository.commit()
+    repository.stage(
+        "compiler/frontend/syntax.py", PARENT_READ + "\n" + LONG_COMMENT
+    )
+    repository.stage("compiler/tests/example.py", PARENT_READ)
+
+    incremental = repository.run_check()
+    assert incremental.returncode == 1, incremental.stderr
+    assert incremental.stdout == (
+        "compiler/frontend/syntax.py:7: wrap at 80 columns\n"
+    )
+
+    whole = repository.run_check("--all")
+    assert whole.returncode == 1, whole.stderr
+    assert whole.stdout.splitlines() == [
+        "compiler/frontend/syntax.py:7: wrap at 80 columns",
+        f"compiler/tests/example.py:5: {PARENT_CORRECTION}",
+    ]
+
+
+def test_incremental_mode_allows_moved_parent_read_and_flags_new_one(
+    repository: Repository,
+):
+    repository.stage("compiler/example.py", PARENT_READ)
+    repository.commit()
+
+    moved = "\n\n" + PARENT_READ
+    repository.stage("compiler/example.py", moved)
+    result = repository.run_check()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+    added = moved + "\n\ndef extra(other: Base):\n    return other.parent\n"
+    repository.stage("compiler/example.py", added)
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == (f"compiler/example.py:11: {PARENT_CORRECTION}\n")
+
+
+def test_attribute_and_subscript_writes_keep_node_tracked():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, parent: Base, mapping: dict):
+    node.parent = parent
+    mapping[node] = 1
+    return node.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [7]
+
+
+def test_lambda_shadows_tracked_name_and_augassign_clears_it():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, other: object):
+    fn = lambda node: node.parent
+    checked = (lambda x=node.parent: x)()
+    node += 1
+    return fn, checked, node.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [6]
+
+
+def test_mixed_ifexp_and_or_are_not_tracked_as_fparser_nodes():
+    source = """\
+from pathlib import Path
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, flag: bool):
+    mixed_if = node if flag else Path("a")
+    mixed_or = node or Path("a")
+    nullable = node if flag else None
+    return mixed_if.parent, mixed_or.parent, nullable.parent
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.evidence for finding in findings] == [
+        ast.dump(ast.parse("nullable.parent", mode="eval").body)
+    ]
+
+
+def test_flags_parent_reads_in_call_keywords_and_headers():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, helper, ctx, xs, targets):
+    helper(parent=node.parent)
+    helper(**node.parent)
+    helper(p=(q := node.parent))
+    after_kw = q.parent
+    for targets[node.parent] in xs:
+        pass
+    with ctx as targets[node.parent]:
+        pass
+
+    @helper(node.parent)
+    class Inner(node.parent, meta=node.parent):
+        pass
+
+    return after_kw, Inner
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        5,
+        6,
+        7,
+        8,
+        9,
+        11,
+        14,
+        15,
+        15,
+    ]
