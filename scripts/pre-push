@@ -1,10 +1,12 @@
 #!/bin/sh
-# Stops a push when a test fails,
+# Stops a push when compiler coding standards fail against the remote's main
+# or when a test fails,
 # warns about a pushed branch that does not contain the remote's main,
 # and warns when a push replaces commits on the remote.
 #
-# The tests run on an export of the commit of each pushed ref,
-# not on the working folder.
+# Each pushed commit's compiler coding standards are checked against its merge
+# base with the remote's main before any tests run.
+# The checks and tests run on committed trees, not on the working folder.
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
 # A ref whose push changes no file that the tests check is not tested.
@@ -73,6 +75,9 @@ trap 'rm -rf "$exports"' EXIT
 # which removes the exports.
 trap 'exit 1' HUP INT TERM
 
+# Unique commits pushed by any ref, excluding deletions.
+pushed_commits=
+
 commits=
 
 # Git writes one line per pushed ref to standard input.
@@ -84,6 +89,12 @@ while read -r local_ref local_object _remote_ref remote_object; do
 
     # An annotated tag is an object of its own; `^{commit}` follows it.
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
+
+    # A commit that two refs push has its standards checked once.
+    case " $pushed_commits " in
+    *" $commit "*) ;;
+    *) pushed_commits="$pushed_commits $commit" ;;
+    esac
 
     # The commit on the remote that the push changes:
     # the ref's commit there,
@@ -185,14 +196,39 @@ EOF
     fi
 done
 
+# Exits with an error when the virtual environment's Python is missing.
+require_python() {
+    if [ ! -x "$python" ]; then
+        say "pre-push: $python not found; create the virtual environment as README.md describes."
+        exit 1
+    fi
+}
+
+# Check compiler coding standards against the remote's main before tests run.
+# Each commit is compared with its merge base with the remote's main,
+# using the current checkout's checker and settings.
+if [ -n "$remote_main" ] && [ -n "$pushed_commits" ]; then
+    for commit in $pushed_commits; do
+        standards_base=$(git merge-base "$remote_main" "$commit" 2>/dev/null) || continue
+        require_python
+        report=$("$python" "$scripts_dir/check_standards.py" \
+            --base "$standards_base" --commit "$commit" 2>&1)
+        check_status=$?
+        if [ "$check_status" -ne 0 ]; then
+            if [ -n "$report" ]; then
+                say "$report"
+            fi
+            say "pre-push: compiler coding standards check of $commit failed, nothing was pushed."
+            exit 1
+        fi
+    done
+fi
+
 if [ -z "$commits" ]; then
     exit 0
 fi
 
-if [ ! -x "$python" ]; then
-    say "pre-push: $python not found; create the virtual environment as README.md describes."
-    exit 1
-fi
+require_python
 
 # `-n auto` starts one test worker per CPU,
 # or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.

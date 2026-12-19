@@ -22,6 +22,7 @@ It also flags some positional reads of known fparser fields, `.parent` and `geta
 fparser nodes outside `compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
+The pre-push hook runs it on each pushed commit against the remote's `main`.
 `python scripts/check_standards.py --all` checks every module in the working folder.
 `--summary` counts the violations of each rule; see [verification](docs/verification.md#coding-standards).
 

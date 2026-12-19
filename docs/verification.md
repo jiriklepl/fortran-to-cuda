@@ -18,12 +18,14 @@ Run every command from the repository root, in the virtual environment of the [R
 | What the compiler does with PolyBench | `python -m pytest compiler/tests/test_polybench.py -n auto` | The PolyBench archive and the CUDA tools, see [Supplying inputs](#supplying-inputs) |
 | What the compiler does with ELMM | `python scripts/check_elmm.py`, which prepares but builds nothing, see [ELMM](#elmm-preparation-versus-builds) | ELMM's pinned inputs |
 | An ELMM run on the GPU | `python -m compiler.resident` or `./run_on_node.sh` | ELMM's pinned inputs and the CUDA tools |
-| Any push | The pre-push hook runs the tests | As for the tests |
+| Any push | The pre-push hook checks compiler coding standards against the remote's `main` and runs the tests | As for the tests |
 
 The CUDA tools are those that the README's [Setup](../README.md#setup) lists for building an application.
 Tests that run CUDA programs also need a device.
 `FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
+Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
+It reads the committed modules from Git without modifying the working folder or index, using the current checkout's checker and settings.
 The pre-push hook tests the commit of each pushed ref, not the working folder.
 It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
 Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
@@ -41,8 +43,10 @@ The README's [Development setup](../README.md#development-setup) says more, and 
 | `python scripts/check_standards.py --summary` | New findings in staged modules | A summary |
 | `python scripts/check_standards.py --all` | Every finding in the working folder | Each finding |
 | `python scripts/check_standards.py --all --summary` | Every finding in the working folder | A summary |
+| `python scripts/check_standards.py --base <rev> --commit <rev>` | New findings between two revisions | Each finding |
 
-Without `--all` it compares the staged modules with `HEAD`, as the pre-commit hook does, and a finding that only moved does not count.
+Without `--all` or `--commit` it compares the staged modules with `HEAD` (or `STANDARDS_BASE`, or `--base`), as the pre-commit hook does, and a finding that only moved does not count.
+With `--base` and `--commit` it reads both revisions from Git without touching the working folder or index; the pre-push hook runs this on each pushed commit against its merge base with the remote's `main`.
 With `--all` it reads every module in the working folder that Git does not ignore, including changes not staged and files not added.
 A finding prints as `compiler/module.py:12: wrap at 80 columns`: its file, line and correction.
 The summary counts the violations and the files that have them for each rule, then in total:

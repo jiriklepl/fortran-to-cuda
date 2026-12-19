@@ -782,3 +782,186 @@ def inspect(node: Base, helper, ctx, xs, targets):
         15,
         15,
     ]
+
+
+def test_commit_checks_revision_without_reading_index_or_working_folder(
+    repository: Repository,
+):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    base = repository.commit()
+    repository.stage("compiler/code.py", LONG_COMMENT)
+    topic = repository.commit()
+
+    # Stage a clean fix and write another violation to the working folder.
+    repository.stage("compiler/code.py", "answer = 2\n")
+    repository.write("compiler/code.py", POSITIONAL_READ)
+    cached_before = repository.run_git("diff", "--cached")
+    working_before = (repository.folder / "compiler/code.py").read_text()
+
+    result = repository.run_check("--base", base, "--commit", topic)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == "compiler/code.py:1: wrap at 80 columns\n"
+    assert repository.run_git("diff", "--cached") == cached_before
+    assert (repository.folder / "compiler/code.py").read_text() == (
+        working_before
+    )
+
+
+def test_clean_commit_ignores_staged_and_working_folder_violations(
+    repository: Repository,
+):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    base = repository.commit()
+    repository.stage("compiler/code.py", "answer = 2\n")
+    topic = repository.commit()
+
+    repository.stage("compiler/code.py", LONG_COMMENT)
+    repository.write("compiler/code.py", POSITIONAL_READ)
+
+    result = repository.run_check("--base", base, "--commit", topic)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
+def test_commit_ignores_moved_and_renamed_existing_findings(
+    repository: Repository,
+):
+    repository.stage("compiler/old.py", LONG_COMMENT + "answer = 1\n")
+    base = repository.commit()
+    repository.run_git("rm", "-q", "compiler/old.py")
+    repository.stage("compiler/new.py", "answer = 1\n" + LONG_COMMENT)
+    moved = repository.commit()
+
+    clean = repository.run_check("--base", base, "--commit", moved)
+    assert clean.returncode == 0, clean.stderr
+    assert clean.stdout == ""
+
+    repository.stage("compiler/new.py", "answer = 1\n" + LONG_COMMENT * 2)
+    added = repository.commit()
+    failing = repository.run_check("--base", base, "--commit", added)
+    assert failing.returncode == 1, failing.stderr
+    assert failing.stdout == "compiler/new.py:3: wrap at 80 columns\n"
+
+
+def test_commit_summarizes_and_skips_links(repository: Repository):
+    repository.stage("compiler/base.py", "answer = 1\n")
+    base = repository.commit()
+    repository.write("scripts/outside.py", LONG_COMMENT)
+    repository.run_git("add", "scripts/outside.py")
+    (repository.folder / "compiler/link.py").symlink_to("../scripts/outside.py")
+    repository.run_git("add", "compiler/link.py")
+    repository.stage("compiler/long.py", LONG_COMMENT)
+    topic = repository.commit()
+
+    result = repository.run_check(
+        "--base", base, "--commit", topic, "--summary"
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == (
+        SUMMARY_HEADER + "comment and docstring length           1      1\n"
+        "positional fparser reads               0      0\n"
+        "fparser parent reads                   0      0\n"
+        "Fortran built without dedent           0      0\n"
+        "total                                  1      1\n"
+        "files scanned: 1\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("base_text", "commit_text"),
+    [
+        ("answer = 1\n", "def f(:\n"),
+        ("def f(:\n", LONG_COMMENT),
+        ("answer = 1\n", "# \xe9\n".encode("latin-1")),
+    ],
+)
+def test_commit_errors_exit_2(
+    repository: Repository,
+    base_text: str | bytes,
+    commit_text: str | bytes,
+):
+    repository.stage("compiler/code.py", base_text)
+    base = repository.commit()
+    repository.stage("compiler/code.py", commit_text)
+    topic = repository.commit()
+
+    result = repository.run_check("--base", base, "--commit", topic)
+
+    assert result.returncode == 2, result.stderr
+    assert "compiler/code.py" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("base_arg", "commit_arg"),
+    [("no-such-base", "HEAD"), ("HEAD", "no-such-commit")],
+)
+def test_commit_unknown_revision_exits_2(
+    repository: Repository, base_arg: str, commit_arg: str
+):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    repository.commit()
+
+    result = repository.run_check("--base", base_arg, "--commit", commit_arg)
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_base_flag_checks_staged_and_overrides_env(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch
+):
+    repository.stage("compiler/code.py", LONG_COMMENT)
+    with_violation = repository.commit()
+    repository.stage("compiler/code.py", "answer = 1\n")
+    clean_base = repository.commit()
+    repository.stage("compiler/code.py", LONG_COMMENT)
+
+    # STANDARDS_BASE already contains the violation, --base does not.
+    monkeypatch.setenv("STANDARDS_BASE", with_violation)
+    result = repository.run_check("--base", clean_base)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == "compiler/code.py:1: wrap at 80 columns\n"
+
+
+def test_commit_uses_standards_base_env(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch
+):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    base = repository.commit()
+    repository.stage("compiler/code.py", LONG_COMMENT)
+    topic = repository.commit()
+    monkeypatch.setenv("STANDARDS_BASE", base)
+
+    result = repository.run_check("--commit", topic)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == "compiler/code.py:1: wrap at 80 columns\n"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--commit", "HEAD"],
+        ["--all", "--base", "HEAD"],
+        ["--all", "--commit", "HEAD"],
+        ["--base", ""],
+        ["--commit", ""],
+        ["--ba", "HEAD"],
+        ["--co", "HEAD"],
+    ],
+)
+def test_invalid_revision_arguments_exit_2(
+    repository: Repository, arguments: list[str]
+):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    repository.commit()
+
+    result = repository.run_check(*arguments)
+
+    assert result.returncode == 2, result.stderr
+    assert result.stdout == ""

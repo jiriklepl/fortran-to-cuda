@@ -8,6 +8,7 @@ and how the hook ran them, and the code it found there.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +17,11 @@ from typing import NamedTuple
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[1] / "pre-push"
+ROOT = Path(__file__).resolve().parents[2]
+HOOK = ROOT / "scripts" / "pre-push"
+
+# A compiler module violating the 80-column comment rule.
+LONG_COMMENT = "# " + "x" * 79 + "\n"
 
 # The object of a ref that the remote does not have, in git's push lines.
 ABSENT = "0" * 40
@@ -27,7 +32,8 @@ WORKERS_LINE = re.compile(
 )
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
-# Passes `check_rebase.py` and `select_pre_push_tests.py` invocations through.
+# Passes `check_rebase.py`, `check_standards.py`, and
+# `select_pre_push_tests.py` invocations through to the real scripts.
 STAND_IN = """\
 #!{python}
 import json
@@ -36,7 +42,7 @@ import sys
 from pathlib import Path
 
 if len(sys.argv) > 1 and sys.argv[1].endswith(
-    ("check_rebase.py", "select_pre_push_tests.py")
+    ("check_rebase.py", "check_standards.py", "select_pre_push_tests.py")
 ):
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 
@@ -168,7 +174,7 @@ def read_environment() -> dict[str, str]:
         name: value
         for name, value in os.environ.items()
         if not name.startswith("GIT_")
-        and name != "PYTEST_XDIST_AUTO_NUM_WORKERS"
+        and name not in {"PYTEST_XDIST_AUTO_NUM_WORKERS", "STANDARDS_BASE"}
     }
 
 
@@ -185,6 +191,8 @@ def repository(tmp_path: Path) -> Repository:
     repository = Repository(folder, tmp_path / "runs.jsonl")
     repository.set_identity()
     repository.write_stand_in(status=0)
+    shutil.copy(ROOT / "pyproject.toml", folder / "pyproject.toml")
+    repository.run_git("add", "pyproject.toml")
     repository.commit("compiler/code.py", "first")
     return repository
 
@@ -1145,3 +1153,234 @@ def test_compiler_test_path_with_space_runs_full_suite(repository):
     assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert run.arguments[-1] == "-rfE"
+
+
+def test_earlier_commit_standards_violation_stops_push_before_tests(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    repository.commit("compiler/bad.py", LONG_COMMENT)
+    pushed = repository.commit("compiler/good.py", "answer = 1\n")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode != 0
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert "compiler/bad.py:1: wrap at 80 columns" in output
+        assert (
+            f"pre-push: compiler coding standards check of {pushed} failed"
+            in output
+        )
+    assert repository.read_runs() == []
+
+
+def test_standards_check_ignores_and_keeps_index_and_working_folder(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "clean", start)
+    clean_pushed = repository.commit("compiler/good.py", "answer = 1\n")
+
+    # Clean commit passes despite staged and unstaged violations.
+    (repository.folder / "compiler/good.py").write_text(LONG_COMMENT)
+    repository.run_git("add", "compiler/good.py")
+    (repository.folder / "compiler/good.py").write_text(
+        LONG_COMMENT + "bad = (\n"
+    )
+    cached_before = repository.run_git("diff", "--cached")
+    working_before = (repository.folder / "compiler/good.py").read_text()
+
+    clean_result = repository.push(
+        f"refs/heads/clean {clean_pushed} refs/heads/clean {ABSENT}"
+    )
+
+    assert clean_result.returncode == 0, clean_result.stderr
+    assert len(repository.read_runs()) == 1
+    assert repository.run_git("diff", "--cached") == cached_before
+    assert (repository.folder / "compiler/good.py").read_text() == (
+        working_before
+    )
+
+    # Violating commit fails despite staged fix and clean working folder.
+    repository.run_git("reset", "--hard", "-q", start)
+    repository.run_git("switch", "-q", "-c", "bad", start)
+    bad_pushed = repository.commit("compiler/bad.py", LONG_COMMENT)
+    (repository.folder / "compiler/bad.py").write_text("answer = 1\n")
+    repository.run_git("add", "compiler/bad.py")
+    (repository.folder / "compiler/bad.py").write_text("answer = 2\n")
+    cached_before = repository.run_git("diff", "--cached")
+    working_before = (repository.folder / "compiler/bad.py").read_text()
+
+    bad_result = repository.push(
+        f"refs/heads/bad {bad_pushed} refs/heads/bad {ABSENT}"
+    )
+
+    assert bad_result.returncode != 0
+    assert "compiler/bad.py:1: wrap at 80 columns" in bad_result.stderr
+    assert len(repository.read_runs()) == 1
+    assert repository.run_git("diff", "--cached") == cached_before
+    assert (repository.folder / "compiler/bad.py").read_text() == working_before
+
+
+def test_behind_main_branch_checks_against_merge_base(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/on_main.py", LONG_COMMENT)
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    clean_pushed = repository.commit("compiler/topic.py", "answer = 1\n")
+
+    clean_result = repository.push(
+        f"refs/heads/topic {clean_pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert clean_result.returncode == 0, clean_result.stderr
+    assert "compiler/on_main.py" not in clean_result.stderr
+    assert "does not contain origin/main" in clean_result.stderr
+    assert len(repository.read_runs()) == 1
+
+    bad_pushed = repository.commit("compiler/topic.py", LONG_COMMENT)
+
+    bad_result = repository.push(
+        f"refs/heads/topic {bad_pushed} refs/heads/topic {clean_pushed}"
+    )
+
+    assert bad_result.returncode != 0
+    assert "compiler/topic.py:1: wrap at 80 columns" in bad_result.stderr
+    assert "compiler/on_main.py" not in bad_result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_docs_only_top_commit_still_catches_branch_violation(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    bad_base = repository.commit("compiler/bad.py", LONG_COMMENT)
+    bad_docs = repository.commit("README.md", "updated\n")
+
+    bad_result = repository.push(
+        f"refs/heads/topic {bad_docs} refs/heads/topic {bad_base}"
+    )
+
+    assert bad_result.returncode != 0
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (bad_result.stderr, hook_log):
+        assert "compiler/bad.py:1: wrap at 80 columns" in output
+    assert repository.read_runs() == []
+
+    repository.run_git("switch", "-q", "-c", "clean", start)
+    clean_base = repository.commit("compiler/good.py", "answer = 1\n")
+    clean_docs = repository.commit("README.md", "updated\n")
+
+    clean_result = repository.push(
+        f"refs/heads/clean {clean_docs} refs/heads/clean {clean_base}"
+    )
+
+    assert clean_result.returncode == 0, clean_result.stderr
+    assert "pre-push: refs/heads/clean changes none of" in clean_result.stderr
+    assert repository.read_runs() == []
+
+
+def test_skips_standards_check_when_base_or_remote_missing_or_deleting(
+    repository,
+):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    bad_pushed = repository.commit("compiler/bad.py", LONG_COMMENT)
+
+    # Deleting a ref skips the check even when origin/main is known.
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    deleted = repository.push(f"(delete) {ABSENT} refs/heads/old {bad_pushed}")
+    assert deleted.returncode == 0, deleted.stderr
+    assert repository.read_runs() == []
+
+    # Without a remote (CI invocation), the check is skipped.
+    no_remote = repository.push(
+        f"refs/heads/topic {bad_pushed} refs/heads/topic {ABSENT}", remote=None
+    )
+    assert no_remote.returncode == 0, no_remote.stderr
+    assert len(repository.read_runs()) == 1
+
+    # When origin/main is unknown, the check is skipped.
+    repository.run_git("update-ref", "-d", "refs/remotes/origin/main")
+    unknown_main = repository.push(
+        f"refs/heads/topic {bad_pushed} refs/heads/topic {ABSENT}"
+    )
+    assert unknown_main.returncode == 0, unknown_main.stderr
+    assert len(repository.read_runs()) == 2
+
+
+def test_skips_standards_check_for_orphan_branch(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "--orphan", "orphan")
+    repository.commit("compiler/code.py", LONG_COMMENT)
+    orphan = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/orphan {orphan} refs/heads/orphan {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+# Logs each `check_standards.py` invocation before delegating to the real one.
+RECORDING_STAND_IN = """\
+#!{python}
+import os
+import sys
+
+if len(sys.argv) > 1 and sys.argv[1].endswith("check_standards.py"):
+    with open({checks_log!r}, "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\\n")
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+"""
+
+
+def test_checks_standards_once_for_commit_of_two_refs(repository, tmp_path):
+    checks_log = tmp_path / "checks.log"
+    python = repository.folder / ".venv/bin/python"
+    python.write_text(
+        RECORDING_STAND_IN.format(
+            python=sys.executable, checks_log=str(checks_log)
+        )
+    )
+    python.chmod(0o755)
+
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/good.py", "answer = 1\n")
+    repository.run_git("tag", "-a", "-m", "Release", "release")
+    tag = repository.run_git("rev-parse", "release")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}",
+        f"refs/tags/release {tag} refs/tags/release {ABSENT}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(checks_log.read_text().splitlines()) == 1
+
+
+def test_standards_checker_error_stops_push_before_tests(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/broken.py", "def f(:\n")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode != 0
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert "compiler/broken.py:1:" in output
+        assert (
+            f"pre-push: compiler coding standards check of {pushed} failed"
+            in output
+        )
+    assert repository.read_runs() == []
