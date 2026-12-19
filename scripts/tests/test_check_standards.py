@@ -273,3 +273,17 @@ def test_module_not_utf8_exits_2(repository: Repository, arguments: list[str]):
     assert "compiler/latin.py" in result.stderr
     assert "Traceback" not in result.stderr
     assert result.stdout == "compiler/long.py:1: wrap at 80 columns\n"
+
+
+@pytest.mark.parametrize("arguments", [[], ["--all"]])
+def test_links_are_not_modules(repository: Repository, arguments: list[str]):
+    repository.write("scripts/outside.py", LONG_COMMENT)
+    (repository.folder / "compiler").mkdir()
+    (repository.folder / "compiler/link.py").symlink_to("../scripts/outside.py")
+    repository.run_git("add", "compiler/link.py")
+    repository.stage("compiler/long.py", LONG_COMMENT)
+
+    result = repository.run_check(*arguments, "--summary")
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.endswith("files scanned: 1\n")

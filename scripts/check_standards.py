@@ -25,6 +25,10 @@ from typing import NamedTuple
 # The modules checked, as a Git pathspec, whose `*` also matches `/`.
 MODULES = "compiler/*.py"
 
+# Git's mode of a symbolic link.
+# A link is not a module, as Git stores only its target's path.
+LINK = "120000"
+
 # The exit status when the check cannot run or cannot read a module.
 FAILURE = 2
 
@@ -311,10 +315,12 @@ def list_changes() -> Iterator[tuple[str, str]]:
     for header in fields:
         if not header:
             break
-        _, _, before, _, status = header.split()
+        _, mode, before, _, status = header.split()
         if status.startswith("R"):
             next(fields)
-        yield next(fields), before
+        path = next(fields)
+        if mode != LINK:
+            yield path, before
 
 
 class Module(NamedTuple):
@@ -349,7 +355,7 @@ def read_working_folder() -> Iterator[Module]:
     )
     for path in sorted(set(listed.split("\0")) - {""}):
         # Git still lists a tracked module deleted from the working folder.
-        # A link is not a module, as Git stores only its target's path.
+        # It also lists links, see LINK.
         if os.path.isfile(path) and not os.path.islink(path):
             yield Module(path, Path(path).read_bytes(), b"")
 
