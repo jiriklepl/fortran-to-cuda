@@ -2500,6 +2500,35 @@ OTHER_NAMES_OF_MODE = [
 ]
 
 
+# `step`, whose call of `inspect` calls `poke_global` beside `use outside`.
+STEP_BESIDE_POKE_GLOBAL = write_settings_step(
+    "call inspect()",
+    "mode == 1",
+    "use settings",
+    "",
+    dedent("""\
+        subroutine inspect()
+          use outside
+          call poke_global()
+        end subroutine
+        """),
+)
+
+# `step` of `settings` after an external routine that no source holds, which
+# changes `mode` by its own USE statement: `main` holds it, since it uses
+# `settings`.
+CALL_STEP_AFTER_POKE_GLOBAL = (
+    dedent("""\
+        subroutine poke_global()
+          use settings
+          implicit none
+          mode = 2
+        end subroutine
+        """)
+    + CALL_STEP_OF_SETTINGS
+)
+
+
 # Code that no source holds.
 OUTSIDE_CODE = [
     list_program(
@@ -2613,6 +2642,16 @@ OUTSIDE_CODE = [
             """),
         outside=(OUTSIDE_TARGET, POKE_MODE),
         outside_code=("ext",),
+    ),
+    # Without patterns, `outside` brings no name, so `poke_global` is an
+    # external routine that no source holds, which may change `mode`.
+    list_program(
+        "external routine beside a module of outside code without patterns",
+        SETTINGS,
+        STEP_BESIDE_POKE_GLOBAL,
+        prints="2",
+        main=CALL_STEP_AFTER_POKE_GLOBAL,
+        outside=(OUTSIDE_TARGET,),
     ),
     # `put_int` takes the arguments of `put`: no routine of `outside` that
     # extends `put` may take them too.
@@ -2755,6 +2794,46 @@ HOLES_OF_153 = [
         prints="2",
         main=CALL_INCLUDING_STEP,
         included={"shared.inc": "common /shared/ mode\n"},
+    ),
+]
+
+
+# A routine that `step` calls includes `body.inc`, which changes `mode`: the
+# file's statements start the routine's execution part.
+CONFIG_OF_INCLUDING_POKE = write_settings_step(
+    "call poke()",
+    "mode == 1",
+    "use settings",
+    "",
+    dedent("""\
+        subroutine poke()
+          include 'body.inc'
+        end subroutine
+        """),
+)
+
+INCLUDED_STATEMENTS = [
+    list_program(
+        "INCLUDE line in specification part of module procedure",
+        SETTINGS,
+        CONFIG_OF_INCLUDING_POKE,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
+    ),
+    list_program(
+        "INCLUDE line in specification part of external routine",
+        SETTINGS,
+        dedent("""\
+            subroutine poke()
+              use settings
+              include 'body.inc'
+            end subroutine
+            """),
+        write_settings_step("call poke()", "mode == 1", "use settings", "", ""),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
     ),
 ]
 
@@ -3538,6 +3617,7 @@ PROGRAMS = [
     *OUTSIDE_CODE,
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
+    *INCLUDED_STATEMENTS,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
     *OPENMP_DEFAULTS_AND_DECLARATIONS,
@@ -3788,6 +3868,39 @@ def test_refusal_names_each_call_to_change():
             ("mode == 1",),
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
+        )
+
+
+def test_refusal_names_include_line_of_callee():
+    sources = [SETTINGS, CONFIG_OF_INCLUDING_POKE]
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "CALL poke, where config::poke has an INCLUDE line in its"
+            " specification part: INCLUDE 'body.inc'"
+        ),
+    ):
+        specialize(
+            CONFIG_OF_INCLUDING_POKE,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants(sources),
+            summarize_changes(sources),
+        )
+
+
+def test_refusal_names_external_routine_beside_outside_code_without_patterns():
+    # Without patterns, `outside` brings no name: `poke_global` is a routine
+    # that no source defines, not outside code.
+    with pytest.raises(
+        ValueError, match="calls poke_global, which no source defines"
+    ):
+        specialize(
+            STEP_BESIDE_POKE_GLOBAL,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, STEP_BESIDE_POKE_GLOBAL]),
+            summarize_changes([SETTINGS, STEP_BESIDE_POKE_GLOBAL]),
         )
 
 

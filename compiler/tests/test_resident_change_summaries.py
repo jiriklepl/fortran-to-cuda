@@ -281,6 +281,101 @@ def test_unrecognized_statement_gives_reason():
     }
 
 
+# The file of an INCLUDE line in a routine's specification part may hold
+# executable statements, which then start its execution part.
+# Any such line counts, also one that declarations follow.
+@pytest.mark.parametrize(
+    ("source", "qualified"),
+    [
+        pytest.param(
+            dedent("""\
+            module config
+              implicit none
+              integer :: mode = 1
+            contains
+              subroutine poke()
+                include 'body.inc'
+                integer :: k
+                k = 1
+              end subroutine
+            end module
+            """),
+            "config::poke",
+            id="module procedure",
+        ),
+        pytest.param(
+            dedent("""\
+            module config
+              implicit none
+              integer :: mode = 1
+            contains
+              subroutine run()
+                call poke()
+              contains
+                subroutine poke()
+                  include 'body.inc'
+                end subroutine
+              end subroutine
+            end module
+            """),
+            "config::run::poke",
+            id="internal routine",
+        ),
+        pytest.param(
+            dedent("""\
+            subroutine poke()
+              use settings
+              include 'body.inc'
+            end subroutine
+            """),
+            "$external::poke",
+            id="external routine",
+        ),
+        pytest.param(
+            dedent("""\
+            program check
+              use settings
+              implicit none
+              include 'body.inc'
+            end program
+            """),
+            "$program::check",
+            id="main program",
+        ),
+    ],
+)
+def test_include_line_in_specification_part_gives_reason(source, qualified):
+    summary = summarize_changes([SETTINGS, source])[qualified]
+
+    assert summary.reasons == {
+        Reason(
+            qualified,
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has an INCLUDE line in its specification part: INCLUDE 'body.inc'",
+        )
+    }
+
+
+def test_routine_of_host_that_includes_file_keeps_its_summary():
+    # The host's file may only declare: its routines follow its CONTAINS.
+    source = dedent("""\
+        module config
+          use settings
+          implicit none
+          include 'names.inc'
+        contains
+          subroutine poke()
+            call set()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS, source])["config::poke"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
 def test_statements_that_change_nothing_give_no_reason():
     source = dedent("""\
         module report
@@ -1697,21 +1792,23 @@ def test_interface_without_body_gives_reason():
     }
 
 
-def test_routine_of_module_that_no_source_holds_changes_its_arguments():
-    source = dedent("""\
-        module exchange
-          use mpi
-          implicit none
-          integer :: buffer(8) = 0, count = 8, mode = 1
-        contains
-          subroutine s()
-            integer :: ierr
-            call mpi_bcast(buffer, count, mpi_integer, 0, mpi_comm_world, ierr)
-          end subroutine
-        end module
-        """)
+# A call of an MPI routine beside `use mpi`, which no source holds.
+BROADCAST = dedent("""\
+    module exchange
+      use mpi
+      implicit none
+      integer :: buffer(8) = 0, count = 8, mode = 1
+    contains
+      subroutine s()
+        integer :: ierr
+        call mpi_bcast(buffer, count, mpi_integer, 0, mpi_comm_world, ierr)
+      end subroutine
+    end module
+    """)
 
-    summaries = summarize_changes([source])
+
+def test_routine_of_module_that_no_source_holds_changes_its_arguments():
+    summaries = summarize_changes([BROADCAST], ("MPI_*",))
 
     assert summaries["exchange::s"].is_known()
     assert summaries["exchange::s"].variables == {
@@ -1720,6 +1817,51 @@ def test_routine_of_module_that_no_source_holds_changes_its_arguments():
     }
     assert summaries.handed.may_keep(Variable("exchange", "buffer"), False)
     assert not summaries.handed.may_keep(Variable("exchange", "mode"), False)
+
+
+def test_module_that_no_source_holds_brings_no_name_without_patterns():
+    summary = summarize_changes([BROADCAST])["exchange::s"]
+
+    assert not summary.is_known()
+    assert summary.reasons == {
+        Reason(
+            "exchange::s",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls mpi_bcast, which no source defines",
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("use", "outside_code"),
+    [
+        pytest.param("use lib", (), id="no patterns"),
+        pytest.param("use lib", ("lib_*",), id="patterns match neither"),
+        pytest.param("", (), id="no module"),
+    ],
+)
+def test_intrinsic_function_beside_module_that_brings_no_such_name(
+    use, outside_code
+):
+    # `lib` brings neither `size` nor `max`: they are intrinsics, which change
+    # and keep none of their arguments.
+    source = dedent("""\
+        module user
+          {use}
+          implicit none
+          integer :: a(4) = 0, n = 0, y = 1, z = 2
+        contains
+          subroutine s()
+            n = size(a) + max(y, z)
+          end subroutine
+        end module
+        """).format(use=use)
+
+    summaries = summarize_changes([source], outside_code)
+
+    assert summaries["user::s"].is_known()
+    assert summaries["user::s"].variables == {Variable("user", "n")}
+    assert summaries.handed.variables == set()
 
 
 C_SORT = dedent("""\
@@ -1797,7 +1939,7 @@ def test_variable_handed_through_dummy_argument_is_kept():
         end module
         """)
 
-    summaries = summarize_changes([source])
+    summaries = summarize_changes([source], ("MPI_*",))
 
     assert summaries.handed.may_keep(Variable("exchange", "field"), False)
 
@@ -2270,6 +2412,7 @@ def test_generic_call_that_routine_of_sources_matches_runs_no_outside_code(
     # Routines of one generic interface must differ in the type, kind or
     # rank of an argument: where `set_1d` takes the call's arguments, no
     # routine of `lib` that extends `set` takes them too.
+    # `lib` may bring any name, as the pattern says.
     source = dedent("""\
         module app
           use kinds
@@ -2284,7 +2427,7 @@ def test_generic_call_that_routine_of_sources_matches_runs_no_outside_code(
         end module
         """).format(declarations=declarations)
 
-    summaries = summarize_changes([ARRAYS_WITH_SET, source])
+    summaries = summarize_changes([ARRAYS_WITH_SET, source], ("*",))
 
     assert summaries.handed.may_keep(Variable("app", "value"), False) == kept
 
@@ -2676,7 +2819,7 @@ def test_name_of_outside_module_in_internal_routine_is_outside_code():
         end module
         """)
 
-    summary = summarize_changes([source])["exchange::send::post"]
+    summary = summarize_changes([source], ("MPI_*",))["exchange::send::post"]
 
     assert summary.is_known()
 
@@ -2701,6 +2844,6 @@ def test_name_of_outside_module_beside_host_reference_is_outside_code():
         end module
         """)
 
-    summary = summarize_changes([source])["exchange::send::post"]
+    summary = summarize_changes([source], ("MPI_*",))["exchange::send::post"]
 
     assert summary.is_known()
