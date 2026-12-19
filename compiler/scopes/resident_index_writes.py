@@ -185,10 +185,13 @@ def list_indirect_writes(
     - reads a scalar that the nests set, other than a forwarded scalar in a
       subscript or in a condition after its assignment (see
       ``_find_forwarded_scalars``);
-    - reads a scalar variable while the nests stand in a loop, or while a
-      selected or followed routine calls their routine inside a loop (see
-      ``called_in_loop``): the loop may set it, and the check would run again
-      at each of its iterations.
+    - reads a scalar variable while the nests stand in a loop of their own
+      routine: the loop may set it, and the check would run again at each of
+      its iterations.
+    - reads a scalar variable, or shares a nest with an array whose check does,
+      while a selected or followed routine calls their routine inside a loop
+      (see ``called_in_loop``) and the array has checked reads: write-only
+      checks in a caller's loop are kept.
 
     A nest that reads an array through one of its checked tuples runs only by
     the check, so the array gets none either where the check of another array
@@ -252,9 +255,9 @@ def list_indirect_writes(
     # Next number for generated loop variables of helper loops.
     next_iterator = [0]
 
-    # Whether the nests stand in a loop, or a selected or followed routine
-    # calls their routine inside one, which the host runs around them.
-    in_loop = called_in_loop or any(
+    # Whether the nests stand in a loop of their own routine, which the host
+    # runs around them.
+    in_loop = any(
         kind_of(node) == DO_CONSTRUCT
         for loop in loops
         for node in walk_ancestors(loop)
@@ -584,10 +587,26 @@ def list_indirect_writes(
                 )
             )
         }
-        if not failed:
+        caller_loop_scalars = (
+            {
+                root
+                for root in checked
+                if any(
+                    not _is_constant(analysis, routine, name)
+                    for item in found[root]
+                    for name in item["values"]
+                )
+            }
+            if called_in_loop
+            else set()
+        )
+        dropped = failed | (
+            with_reads & list_sharing_a_nest(failed | caller_loop_scalars)
+        )
+        if not dropped:
             break
 
-        refused |= failed | (with_reads & list_sharing_a_nest(failed))
+        refused |= dropped
 
     # Host code outside the selected routines that changes an index array
     # through a pointer makes no host access.

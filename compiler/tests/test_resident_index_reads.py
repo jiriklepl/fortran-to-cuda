@@ -1619,13 +1619,11 @@ CALLER_LOOP_WRITE_ONLY = dedent("""\
         (CALLER_LOOP, ("walls::inner", "walls::fill")),
         (FOLLOWED_CALLER_LOOP, ("walls::outer", "walls::inner")),
         (TRANSITIVE_CALLER_LOOP, ("walls::inner", "walls::fill")),
-        (CALLER_LOOP_WRITE_ONLY, ("walls::inner", "walls::fill")),
     ],
     ids=[
         "selected caller loop",
         "followed caller loop",
         "transitive caller loop",
-        "write-only check in caller loop",
     ],
 )
 def test_check_reading_scalar_in_caller_loop_stays_on_host(
@@ -1639,6 +1637,19 @@ def test_check_reading_scalar_in_caller_loop_stays_on_host(
         if item["procedure"] == "walls::inner"
     ]
     assert "possible loop-carried conflict" in rejected["reason"]
+
+
+def test_write_only_check_in_caller_loop_is_kept(tmp_path):
+    prepared = prepare_source(
+        tmp_path, CALLER_LOOP_WRITE_ONLY, "walls::inner", "walls::fill"
+    )
+    assert prepared["selection"]["entries"] == 1
+    (entry,) = read_entries(tmp_path)
+    assert entry["entry_nests"]["procedure"] == "walls::inner"
+    assert [
+        (item["indices"], item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [(["cells(k) + j"], False)]
 
 
 def test_nest_in_caller_loop_reading_no_scalar_is_checked(tmp_path):
