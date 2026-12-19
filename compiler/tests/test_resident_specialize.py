@@ -6,7 +6,7 @@ folded away.
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -1667,6 +1667,7 @@ def write_settings_step(statement, condition, use, internal, routines):
 
     `use` is the USE statement of `config`, `internal` holds the internal
     routines of `step`, and `routines` the routines of `config` after it.
+    Both start at the first column; `step` indents them.
     """
     return dedent("""\
         module config
@@ -1688,8 +1689,8 @@ def write_settings_step(statement, condition, use, internal, routines):
         statement=statement,
         condition=condition,
         use=use,
-        internal=internal,
-        routines=routines,
+        internal=indent(internal, "  "),
+        routines=indent(routines, "  "),
     )
 
 
@@ -2333,25 +2334,25 @@ HOLES_OF_153 = [
         "internal function changes mode",
         "k = inner()",
         prints="2",
-        internal="""\
-  contains
-    integer function inner()
-      mode = 2
-      inner = 0
-    end function
-""",
+        internal=dedent("""\
+            contains
+              integer function inner()
+                mode = 2
+                inner = 0
+              end function
+            """),
         marks=fail_until(157),
     ),
     list_settings_program(
         "internal subroutine changes mode",
         "call inner()",
         prints="2",
-        internal="""\
-  contains
-    subroutine inner()
-      mode = 2
-    end subroutine
-""",
+        internal=dedent("""\
+            contains
+              subroutine inner()
+                mode = 2
+              end subroutine
+            """),
         marks=fail_until(157),
     ),
     list_settings_program(
@@ -2372,11 +2373,11 @@ HOLES_OF_153 = [
         "routine of the same module changes mode",
         "call set_here()",
         prints="2",
-        routines="""\
-  subroutine set_here()
-    mode = 2
-  end subroutine
-""",
+        routines=dedent("""\
+            subroutine set_here()
+              mode = 2
+            end subroutine
+            """),
         marks=fail_until(157),
     ),
     list_settings_program(
@@ -2396,26 +2397,26 @@ ROUTINES_READING_MODE = [
         "internal function reads mode",
         "k = inner()",
         prints="1",
-        internal="""\
-  contains
-    integer function inner()
-      inner = mode
-    end function
-""",
+        internal=dedent("""\
+            contains
+              integer function inner()
+                inner = mode
+              end function
+            """),
         must_specialize=True,
     ),
     list_settings_program(
         "internal function changes its own mode",
         "k = inner()",
         prints="1",
-        internal="""\
-  contains
-    integer function inner()
-      integer :: mode
-      mode = 2
-      inner = mode
-    end function
-""",
+        internal=dedent("""\
+            contains
+              integer function inner()
+                integer :: mode
+                mode = 2
+                inner = mode
+              end function
+            """),
         must_specialize=True,
     ),
     # #157 has to give `specialize` the text of `SETTINGS` too.
