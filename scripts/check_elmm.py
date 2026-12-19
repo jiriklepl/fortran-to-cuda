@@ -8,7 +8,8 @@ python scripts/check_elmm.py --base main \\
     --input elmm=PATH --input PoisFFT=PATH \\
     --input VkFFT=PATH --input solver=PATH
 
-It compares the base with HEAD, the commit checked out.
+It compares the base with the commit that --head names (HEAD by default).
+To pin it before waiting for a lock, pass --head "$(git rev-parse HEAD)".
 Changes that are not committed do not count, and the working folder stays as
 it is: each revision is exported to a folder of the report.
 
@@ -16,25 +17,25 @@ The description is `benchmarks/elmm/master.toml` and the variant `dp` unless
 `--description` and `--variant` name others.
 The description's path is relative to the repository, and each revision
 prepares its own file at that path.
-The inputs are checked against HEAD's description before anything is
+The inputs are checked against the head's description before anything is
 prepared; the base's preparation checks those it needs against its own.
-The input check and the comparison run with the compiler beside this script.
-Then the base is prepared and then HEAD, one after the other, with the same
+The input check and the comparison use the head's committed compiler.
+Then the base is prepared and then the head, one after the other, with the same
 inputs, variant and `--jobs`.
 Only the preparation runs: nothing is built.
 
 It prints the two commits, the report's folder, the totals of **Entries** and
 of the **Nests** they cover on each revision, then:
-- what HEAD yields better and worse than the base, as `--compare` of
+- what the head yields better and worse than the base, as `--compare` of
   `python -m compiler.resident` says it;
-- the **Entries** that HEAD has and the base has not, and the reverse, each
+- the **Entries** that the head has and the base has not, and the reverse, each
   by the **Routine key** of its routine and the lines of its **Nests**.
 
 Each revision's export, preparation and log stay in the report's folder.
 
 It exits with:
-- 0 when HEAD has the same **Entries** and yields nothing worse;
-- 1 when HEAD yields something worse, whether or not its **Entries** changed;
+- 0 when the head has the same **Entries** and yields nothing worse;
+- 1 when the head yields something worse, whether or not its **Entries** changed;
 - 2 when **Entries** were added or removed, but nothing yields worse;
 - 3 when the comparison could not run: a revision that cannot be resolved or
   exported, an input that is missing or not what the description pins, or a
@@ -55,7 +56,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-# HEAD's compiler reads the description and compares, from HEAD's export, so
+# The head's compiler reads the description and compares, from the head's export, so
 # that uncommitted changes do not count (see `use_compiler_of`).
 # The functions that need it import it where they run.
 if TYPE_CHECKING:
@@ -433,7 +434,7 @@ def compare_sides(base: Side, head: Side) -> int:
 
 
 def check(arguments: argparse.Namespace) -> int:
-    """Compare the base with HEAD; return the exit status."""
+    """Compare the base with the chosen head; return the exit status."""
     root = find_root()
     given = read_inputs(arguments.input)
     description: Path = arguments.description
@@ -446,14 +447,15 @@ def check(arguments: argparse.Namespace) -> int:
             ) from None
 
     base_commit = resolve_revision(root, arguments.base)
-    head_commit = resolve_revision(root, "HEAD")
+    head_commit = resolve_revision(root, arguments.head)
+    label = "HEAD" if arguments.head == "HEAD" else f"Head {arguments.head}"
     print(f"Base {arguments.base}: {base_commit}")
-    print(f"HEAD: {head_commit}")
+    print(f"{label}: {head_commit}")
 
     report = make_report_folder(arguments.report)
     print(f"Report: {report}", flush=True)
     base = Side(f"base {arguments.base}", base_commit, report / "base")
-    head = Side("HEAD", head_commit, report / "head")
+    head = Side(label, head_commit, report / "head")
     export_revision(root, head)
     use_compiler_of(head)
     inputs = check_description(head, description, arguments.variant, given)
@@ -488,7 +490,16 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
-        "--base", required=True, help="such as main or a commit id"
+        "--base",
+        required=True,
+        metavar="REV",
+        help="such as main or a commit id",
+    )
+    parser.add_argument(
+        "--head",
+        default="HEAD",
+        metavar="REV",
+        help="commit to compare with the base (default HEAD)",
     )
     parser.add_argument(
         "--description",

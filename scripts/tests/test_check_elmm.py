@@ -532,15 +532,31 @@ def test_commit_with_itself_exits_0_and_working_folder_stays(
 
 
 @needs_fortran
-def test_moved_nests_exit_2_with_entries_listed(repository, tmp_path):
+def test_selected_head_with_moved_nests_exits_2_with_entries_listed(
+    repository, tmp_path
+):
     repository.replace(
         "benchmarks/cdu/src/cdu.f90", "\n", "\n! One line more.\n"
     )
-    repository.commit("Move the nests one line down")
+    base = repository.run_git("rev-parse", "HEAD")
+    head = repository.commit("Move the nests one line down")
+
+    # Neither the later commit nor local compiler changes may participate.
+    repository.replace(
+        "compiler/resident/application.py",
+        "def load(",
+        "raise RuntimeError()\n\ndef load(",
+    )
+    repository.commit("Break input validation")
+    (repository.folder / "compiler/resident/yields.py").write_text(
+        "raise RuntimeError()\n"
+    )
 
     result = repository.run_check(
         "--base",
-        "HEAD~1",
+        base,
+        "--head",
+        head,
         "--description",
         CDU,
         "--variant",
@@ -550,6 +566,7 @@ def test_moved_nests_exit_2_with_entries_listed(repository, tmp_path):
     )
 
     assert result.returncode == OTHER_ENTRIES, result.stdout + result.stderr
+    assert f"Base {base}: {base}\nHead {head}: {head}\n" in result.stdout
     assert "Entries added (4):\n" in result.stdout
     assert "\n  momentumadvection::set, lines 22-28\n" in result.stdout
     assert "Entries removed (4):\n" in result.stdout
@@ -656,8 +673,10 @@ def test_wrong_command_line_exits_3(repository):
     assert "--base" in result.stderr
 
 
-def test_unknown_base_exits_3(repository):
-    result = repository.run_check("--base", "no-such-branch")
+@pytest.mark.parametrize("option", ["--base", "--head"])
+def test_unknown_revision_exits_3_before_preparing(repository, option):
+    result = repository.run_check("--base", "main", option, "no-such-branch")
+    assert "Preparing" not in result.stdout
 
     assert result.returncode == CANNOT_COMPARE
     assert "this repository has no commit `no-such-branch`" in result.stderr
