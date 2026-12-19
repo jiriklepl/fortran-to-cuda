@@ -516,7 +516,7 @@ def _write_numbered_index_check(
 
     for checked_tuple in split.reads:
         element = _write_mask_element(seen, checked_tuple)
-        match = next(
+        enclosing_write = next(
             (
                 (places[prefix], depth - 1)
                 for depth in range(len(checked_tuple["loops"]), 0, -1)
@@ -526,8 +526,8 @@ def _write_numbered_index_check(
             None,
         )
         by_another_iteration = ""
-        if match is not None:
-            place, count_level = match
+        if enclosing_write is not None:
+            place, count_level = enclosing_write
             lines.append(f"{_COUNT} = {starts}({place})")
             by_another_iteration = f" .and. {element} /= {_COUNT}"
             tuple_counting: Sequence[str] = counting

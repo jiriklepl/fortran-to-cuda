@@ -112,7 +112,7 @@ class CheckedTuple(TypedDict):
     # Where one is not, the nest runs on the host.
     there: NotRequired[list[str]]
 
-    # Loop variables declared in the check block for loops inside helpers.
+    # Loop variables declared in the **Index check** for loops inside helpers.
     iterators: NotRequired[list[CheckedIterator]]
 
 

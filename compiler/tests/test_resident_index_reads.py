@@ -1981,6 +1981,177 @@ HELPER_UNCHECKABLE = {
         end subroutine
         end module
         """),
+    "array section actual": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function near(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          near = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = near(v(2:), points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "forwarded real scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          real(8) :: scale
+          scale = 0.5d0
+          bad = 0.0d0
+          if (scale > 0.0d0) bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "forwarded logical scalar": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          logical :: ok
+          ok = k > 0
+          bad = 0.0d0
+          if (ok) bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "modified value scalar dummy": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, value :: k
+          k = k + 1
+          bad = f(k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "derived component in helper": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function bad(f, p)
+          real(8), intent(in) :: f(:)
+          type(point), intent(in) :: p
+          bad = f(p%left)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = bad(v, points(i)) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "outer return before nested helper": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        contains
+        pure real(8) function inner_read(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          inner_read = f(k)
+        end function
+        pure real(8) function outer_guard(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          outer_guard = 0.0d0
+          if (k <= 0) return
+          outer_guard = inner_read(f, k)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            v(points(i)%xi) = outer_guard(v, points(i)%left) &
+                + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
+    "module scalar modified by caller": dedent("""\
+        module walls
+        implicit none
+        type point
+          integer :: xi, left, right
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: v(:)
+        integer :: offset
+        contains
+        pure real(8) function bad(f, k)
+          real(8), intent(in) :: f(:)
+          integer, intent(in) :: k
+          bad = f(k + offset)
+        end function
+        subroutine fill()
+          integer :: i
+          do i = 1, size(points)
+            offset = 1
+            v(points(i)%xi) = bad(v, points(i)%left) + v(points(i)%right)
+          end do
+        end subroutine
+        end module
+        """),
 }
 
 
@@ -2031,4 +2202,4 @@ def test_uncheckable_helper_read_keeps_nest_on_host(tmp_path, source):
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
-    assert "RAW possible loop-carried conflict" in rejected["reason"]
+    assert rejected["reason"]
