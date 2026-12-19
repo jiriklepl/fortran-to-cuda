@@ -1,5 +1,5 @@
 """
-ASSOCIATE constructs in the loops of selected procedures are written out as the
+ASSOCIATE constructs in the loops of selected routines are written out as the
 variables they name.
 """
 
@@ -2396,7 +2396,7 @@ def test_construct_whose_selector_goes_through_whole_array_stays(
     ]
 
 
-def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
+def test_construct_outside_loops_and_other_routines_stay_unchanged():
     body = """    associate(p => points(1))
       p%k = 0
     end associate

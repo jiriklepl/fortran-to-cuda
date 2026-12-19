@@ -1,5 +1,5 @@
 """
-A point loop that calls rewritten procedures runs on the device and writes what
+A point loop that calls rewritten routines runs on the device and writes what
 its native build writes.
 """
 

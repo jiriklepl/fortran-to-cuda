@@ -2,7 +2,7 @@
 Arrays that calls would hand through copies, at run time: the resident build
 gives the native build's results.
 
-Each step doubles an allocatable array through a procedure that hands its
+Each step doubles an allocatable array through a routine that hands its
 dummy on to a CONTIGUOUS one (gfortran 11 copies it there even though it is
 contiguous: the call finds it contiguous and hands it over through a
 CONTIGUOUS pointer), doubles the columns of a section with a stride the same

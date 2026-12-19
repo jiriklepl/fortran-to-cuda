@@ -1,5 +1,5 @@
 """
-A solver in one main program and one external procedure runs resident and writes
+A solver in one main program and one external routine runs resident and writes
 what its native build writes.
 """
 

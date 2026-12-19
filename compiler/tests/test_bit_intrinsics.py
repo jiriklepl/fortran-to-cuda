@@ -385,7 +385,7 @@ def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     assert sum("numeric::ibset(" in entry for entry in entries) == 1
 
     # The loop that asks which boundaries are open stays: its LOGICAL arrays are
-    # the procedure's, which the host reads after it.
+    # the routine's, which the host reads after it.
     assert [
         (item["procedure"], item["reason"])
         for item in prepared["selection"]["rejected"]

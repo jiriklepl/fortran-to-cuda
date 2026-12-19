@@ -378,7 +378,7 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
     )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
 
-    # Each procedure is one entry: no loop of it is left on the host.
+    # Each routine is one entry: no loop of it is left on the host.
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
@@ -421,7 +421,7 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
     # bit.
     assert outputs[0].stdout == outputs[1].stdout
 
-    # Two launches a procedure: the loops over the rows run in one, those over
+    # Two launches a routine: the loops over the rows run in one, those over
     # the columns in the other.
     launches = sum(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))

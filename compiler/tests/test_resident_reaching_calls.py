@@ -1,7 +1,7 @@
 """
 A host statement whose calls come to entries keeps the values on the device
 where all it does with the arrays entries keep is read them, or hand them whole
-to procedures that see to their own.
+to routines that see to their own.
 """
 
 import os
@@ -284,7 +284,7 @@ HELD_MAIN = dedent("""\
     """)
 
 
-def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
+def test_array_component_passed_whole_belongs_to_routine(tmp_path):
     source = tmp_path / "held.f90"
     source.write_text(HELD)
     prepared = prepare(

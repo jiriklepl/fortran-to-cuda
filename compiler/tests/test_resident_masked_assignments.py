@@ -1,5 +1,5 @@
 """
-A WHERE statement in a selected procedure is a nest like an array
+A WHERE statement in a selected routine is a nest like an array
 assignment, and a nest may set the scalars of the BLOCK construct it stands in:
 the device runs both.
 """
@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
+def test_where_statement_in_selected_routine_is_nest(tmp_path):
     source = tmp_path / "masked.f90"
     source.write_text(MASKED)
     result = prepare(
@@ -166,7 +166,7 @@ def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
         fortran=require_fortran(),
     )
 
-    # The block's own scalars are private to the nest, as the procedure's own
+    # The block's own scalars are private to the nest, as the routine's own
     # would be.
     assert (
         result["selection"]["entries"],

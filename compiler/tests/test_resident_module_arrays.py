@@ -1,6 +1,6 @@
 """
-Host procedures that use module arrays without being handed them, called from
-selected procedures.
+Host routines that use module arrays without being handed them, called from
+selected routines.
 """
 
 from pathlib import Path
@@ -97,7 +97,7 @@ def prepared(tmp_path_factory):
     source = directory / "state.f90"
     source.write_text(SOURCE)
 
-    # The calls are judged where they stand, as those of host procedures that
+    # The calls are judged where they stand, as those of host routines that
     # cannot be followed.
     project = ResidentProject(
         (source,),
@@ -115,11 +115,11 @@ def prepared(tmp_path_factory):
     record = prepare(project, directory / "prepared", fortran=require_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
 
-    # The procedures of the second module, where the calls are.
+    # The routines of the second module, where the calls are.
     return record, text[text.index("module work") :]
 
 
-def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
+def test_call_gets_module_arrays_used_by_host_routine(prepared):
     record, text = prepared
     found = {
         item["text"]: (item["arrays"], item["access"])
@@ -143,13 +143,13 @@ def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
     )
     assert "host_modify" not in show
 
-    # A library procedure sees no array it is not handed, and a selected
-    # procedure sees to its own.
+    # A library routine sees no array it is not handed, and a selected
+    # routine sees to its own.
     assert "CALL cpu_time(total)" not in found
     assert "CALL relax" not in found
 
 
-def test_a_module_array_the_host_procedure_changes_belongs_to_the_host_for_the_call(
+def test_host_owns_module_array_during_call_to_routine_that_changes_it(
     prepared,
 ):
     record, text = prepared
@@ -181,7 +181,7 @@ def test_an_array_that_cannot_be_named_at_the_call_brings_every_value_back(
     assert "if (resident%active) call resident%publish()" in peek
 
 
-def test_a_host_procedure_that_deallocates_a_module_array_ends_the_stay_on_the_device(
+def test_host_routine_deallocating_module_array_ends_device_stay(
     prepared,
 ):
     record, text = prepared
@@ -278,7 +278,7 @@ def test_host_code_that_reads_a_field_of_a_list_gets_that_field_and_one_that_cha
         fortran=require_fortran(),
     )
 
-    # The statement of the procedure itself, and the one of the procedure it
+    # The statement of the routine itself, and the one of the routine it
     # calls, which is followed.
     assert [
         (item["procedure"], item["text"], item["arrays"])
@@ -451,7 +451,7 @@ def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_
     assert f"schedule fastest-first [{loops}]" in report["execution_plan"]
 
 
-# A procedure that the nest calls reads an array of its own module, which the
+# A routine that the nest calls reads an array of its own module, which the
 # calling module does not use.
 CELLS = dedent("""\
     module cells
@@ -480,7 +480,7 @@ CELLS = dedent("""\
     """)
 
 
-def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blocks_own(
+def test_block_uses_own_name_for_module_array_of_called_routine(
     tmp_path,
 ):
     def prepare_cells(name, public):
@@ -563,7 +563,7 @@ OBJECT = dedent("""\
     """)
 
 
-def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_handed_to_the_host(
+def test_host_gets_module_component_changed_by_called_routine(
     tmp_path,
 ):
     # bump, of another module, changes state%total, which the entry of init

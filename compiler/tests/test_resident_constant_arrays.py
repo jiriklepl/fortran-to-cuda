@@ -83,7 +83,7 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
-def test_the_folded_procedure_computes_what_the_original_did(tmp_path):
+def test_folded_routine_computes_same_result_as_original(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)
     (tmp_path / "masks.f90").write_text(MASKS)

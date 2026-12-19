@@ -16,7 +16,7 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-# A procedure as the preparation leaves it: the loop's OpenMP directive is the
+# A routine as the preparation leaves it: the loop's OpenMP directive is the
 # comment at the end of its DO statement.
 LINE = dedent("""\
     module lines
@@ -67,7 +67,7 @@ def write_line_source(
     )
 
 
-def test_renamed_unit_step_allows_expansion():
+def test_renamed_unit_step_allows_private_arrays_to_expand():
     constants = dedent("""\
         module sizes
           integer, parameter :: stride = 1
@@ -133,7 +133,7 @@ deallocate(line)
     assert text.count("allocate(line(") == 1
     assert idle in text
 
-    # Nothing of it for a procedure that is not selected, nor for an array of
+    # Nothing of it for a routine that is not selected, nor for an array of
     # constant size.
     assert expand_private_arrays(write_line_source(), ["lines::other"]) == (
         write_line_source(),
@@ -372,7 +372,7 @@ def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
     assert "REAL, allocatable :: line(:, :)\n" in text
 
 
-def test_bounds_that_may_change_are_taken_when_the_procedure_starts():
+def test_changing_bounds_are_taken_at_routine_start():
     text, _records = expand_private_arrays(
         write_line_source(bounds="0:nmod", first="call resize()\n"),
         ["lines::smooth"],
@@ -422,7 +422,7 @@ def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_lea
     )
     assert text.count("do j = 1, m  !$fort private(i, j)") == 1
 
-    # A procedure may do anything.
+    # A routine may do anything.
     body = """  line = u(:, j)
   call other(u, j)"""
     text, _records = expand_private_arrays(
@@ -683,7 +683,7 @@ def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once
         )
 
 
-# The same work with the line handed to an internal procedure, and with a
+# The same work with the line handed to an internal routine, and with a
 # LOGICAL buffer beside the REAL one.
 EXCHANGE = dedent("""\
     module exchange
@@ -752,7 +752,7 @@ EXCHANGE = dedent("""\
     """)
 
 
-def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(
+def test_entries_filter_line_passed_to_internal_routine(
     tmp_path,
 ):
     source = tmp_path / "exchange.f90"

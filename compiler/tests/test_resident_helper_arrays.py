@@ -1,5 +1,5 @@
 """
-A procedure that a nest takes in addresses the arrays it is handed by the bounds
+A routine that a nest takes in addresses the arrays it is handed by the bounds
 it declares for them.
 """
 
@@ -35,7 +35,7 @@ def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
 
     # The function names its dummy argument like the nest names an array of its
     # own: the element it reads is the one its declaration says, and the array
-    # goes on to the procedure it calls as it came.
+    # goes on to the routine it calls as it came.
     function = entry_source[
         entry_source.index("PURE FUNCTION fort_helper_0") : entry_source.index(
             "PURE SUBROUTINE fort_helper_1"

@@ -1,5 +1,5 @@
 """
-Host code that selected procedures call, at run time: it finds its arrays where
+Host code that selected routines call, at run time: it finds its arrays where
 its statements stand.
 """
 
@@ -83,10 +83,10 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
 
     # The main program runs in the stay it enters, and is looked at like a
-    # followed procedure.
+    # followed routine.
     assert prepared["followed"] == ["$program::sweeping", "sweeps::clear"]
 
-    # The procedure asks for the array it is handed where its statements stand,
+    # The routine asks for the array it is handed where its statements stand,
     # so nothing can be held for the host across the call that gives it a part:
     # the array comes up to date before the call and is the host's after it.
     # All of the array, written as a section, is handed on like the array.
@@ -144,7 +144,7 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     )
 
 
-# A field of several components: one procedure takes a component at a time,
+# A field of several components: one routine takes a component at a time,
 # another all of them, and host code reads all of them where only some may be
 # kept.
 COMPONENTS = dedent("""\

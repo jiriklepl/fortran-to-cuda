@@ -44,7 +44,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
         )
         assert f"          lbound(current%{name},1), &\n" in planes
 
-    # The procedure bound to the type of the mean is handed the object.
+    # The routine bound to the type of the mean is handed the object.
     # It asks for the array it reads by the name it has there, and for the one
     # it changes through its polymorphic dummy.
     assert prepared["followed"] == ["profiling::add"]

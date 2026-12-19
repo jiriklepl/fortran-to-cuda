@@ -1,11 +1,11 @@
 """
-A call that would hand a procedure that sees to its arrays a copy hands it the
+A call that would hand a routine that sees to its arrays a copy hands it the
 array itself, or a copy it manages.
 
 A CONTIGUOUS dummy, or one of explicit shape, takes an array that is not
 known to be contiguous through a copy that the caller makes and unpacks
 again; gfortran 11 makes it for a CONTIGUOUS dummy even where the array is
-contiguous. A selected procedure handed the copy keeps the copy's values on
+contiguous. A selected routine handed the copy keeps the copy's values on
 the device, where they are lost when the copy is unpacked. The call asks
 whether the array is contiguous when it runs: if it is, a CONTIGUOUS pointer
 hands it over as it stands.
@@ -184,7 +184,7 @@ def dump_compiled_tree(result, tmp_path, name):
 
 
 def find_body(tree, name):
-    """Find what the compiler makes of one procedure in its tree."""
+    """Find what the compiler makes of one routine in its tree."""
     found = tree[tree.index(f"void {name} (") :]
     return found[: found.index("\n}\n")]
 
@@ -433,14 +433,14 @@ def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
     dump_compiled_tree(result, tmp_path, "work.f90")
 
 
-def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_released(
+def test_section_only_read_by_routine_with_entries_is_copied_and_released(
     tmp_path,
 ):
     # The copy of a section stands at an address the domain would keep a
     # registration of after it is freed, and the next copy of another section
     # may stand there again.
     # One the callee may change makes the stay end before the call already, one
-    # handed to a procedure without entries is not bound at all, and a section
+    # handed to a routine without entries is not bound at all, and a section
     # that is simply contiguous is handed over as it stands.
     # A section asks nothing when the call runs.
     more = indent(
@@ -625,11 +625,11 @@ def test_a_statement_with_two_references_that_hand_copies_is_not_tested(
     assert "is_contiguous" not in two
 
 
-def test_calls_that_hand_contiguous_arrays_or_procedures_on_the_host_are_left_as_they_are(
+def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
     tmp_path,
 ):
     # An allocatable array is handed over as it is, a CONTIGUOUS dummy too, and
-    # a procedure that is not selected runs on the host: the audit gives the
+    # a routine that is not selected runs on the host: the audit gives the
     # array to the host around its call.
     more = indent(
         dedent("""\

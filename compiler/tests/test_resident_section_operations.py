@@ -229,7 +229,7 @@ def test_what_the_loops_could_not_compute_as_the_statement_does_stays_with_its_r
     assert "  r = r + " + new + " * dz(k)\n" in find_rate_body(text)
 
 
-def test_a_loop_that_calls_a_procedure_is_host_code_and_keeps_its_statements():
+def test_loop_calling_routine_keeps_its_statements_on_host():
     called = FLOWS.replace(
         "  r = r + sum(a(:,k)) * dz(k)\n",
         """\

@@ -1,5 +1,5 @@
 """
-A procedure's temporary arrays get storage the domain lends, instead of an
+A routine's temporary arrays get storage the domain lends, instead of an
 allocation in every call.
 """
 

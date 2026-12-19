@@ -84,7 +84,7 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
     ) == (2, 8)
 
 
-def test_procedures_and_calls_are_located_through_the_parse():
+def test_parse_locates_routines_and_calls():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
@@ -94,8 +94,8 @@ def test_procedures_and_calls_are_located_through_the_parse():
     assert len(find_all_calls(STEP, "finish")) == 1
 
     # A call without arguments ends with its name, whatever follows on the line;
-    # a call of a procedure bound to an object of the name is none of the
-    # procedure.
+    # a call of a routine bound to an object of the name is none of the
+    # routine.
     text = """\
   call start ! now
   call start%run(1)
@@ -105,7 +105,7 @@ def test_procedures_and_calls_are_located_through_the_parse():
         "  call start"
     ]
 
-    # A procedure that an element of an array binds is no call of the array.
+    # A routine that an element of an array binds is no call of the array.
     bound = dedent("""\
         call cells(i)%update(x)
         call cells(n)
@@ -119,7 +119,7 @@ def test_procedures_and_calls_are_located_through_the_parse():
         find_routine_span(STEP, "absent")
 
 
-def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
+def test_routine_is_found_among_preprocessor_lines():
     source = dedent("""\
         module exchange
         contains
@@ -142,7 +142,7 @@ def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
     start, end = find_routine_span(source, "halo")
     assert source[start:end].lstrip().startswith("subroutine halo(a)")
 
-    # Where the branches do not parse together, the procedure is found by its
+    # Where the branches do not parse together, the routine is found by its
     # first and last lines.
     unbalanced = source.replace(
         "exchange_with_neighbours(a)", "exchange_with_neighbours(a"
@@ -152,7 +152,7 @@ def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
     assert unbalanced[start:end].endswith("end subroutine halo")
 
 
-def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
+def test_source_must_declare_selected_routine_by_name():
     text = """module walls
 contains
 subroutine stress(a)
@@ -167,13 +167,13 @@ end program
     assert Selected.make(["$program::driver"]).may_hold(text)
 
     # A pattern for whichever module does not hold in a text without the
-    # procedure, nor one for another module.
+    # routine, nor one for another module.
     assert not Selected.make(["*::viscosity"]).may_hold(text)
     assert not Selected.make(["flow::stress", "walls::viscosity"]).may_hold(
         text
     )
 
-    # The procedures themselves, by their qualified names in whatever case the
+    # The routines themselves, by their qualified names in whatever case the
     # patterns were written.
     selected = Selected.make(["Walls::*", "$program::driver"])
     assert "walls::stress" in selected
@@ -210,7 +210,7 @@ CONFIGURED = dedent("""\
     """)
 
 
-def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_directives(
+def test_only_selected_routines_lose_directives_after_preprocessing(
     tmp_path,
 ):
     fortran = shutil.which("gfortran")
@@ -249,7 +249,7 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
         in text
     )
 
-    # Line numbers of the selected procedure are kept: its directives become
+    # Line numbers of the selected routine are kept: its directives become
     # empty lines.
     selected, other = text.split("subroutine other", 1)
     assert "!$omp" not in selected
@@ -378,7 +378,7 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
 
-    # The array that the procedure calls v is other's u: it gets a name of its
+    # The array that the routine calls v is other's u: it gets a name of its
     # own, and the nest reads it.
     assert "real(8), intent(in) :: fort_region_capture_2(:)\n" in text
     assert "u((i) - fort_region_lb_u_1 + 1) = fort_region_capture_2(" in text

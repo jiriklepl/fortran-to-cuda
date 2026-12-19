@@ -1,6 +1,6 @@
 """
 Host code that runs while a stay is open is looked at, wherever the stay was
-opened: in the source or by an edit, in the procedure that runs it or in one
+opened: in the source or by an edit, in the routine that runs it or in one
 that it calls.
 """
 
@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_the_procedures_that_open_a_stay_are_found_by_their_directives():
+def test_directives_identify_routines_opening_stay():
     stays = find_stay_holders(
         [
             WORK,
@@ -266,7 +266,7 @@ REACHED = dedent("""\
     """)
 
 
-def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
+def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
     source = tmp_path / "grid.f90"
     source.write_text(REACHED)
     named = prepare(
@@ -340,7 +340,7 @@ SUMS = dedent("""\
     end module
     """)
 
-# A procedure the selection does not reach, whose threads call add.
+# A routine the selection does not reach, whose threads call add.
 TALLY = """module tally
 use sums
 implicit none
@@ -534,7 +534,7 @@ PLANES = dedent("""\
     """)
 
 
-def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_arguments_choose(
+def test_component_arguments_select_specific_routine_for_generic_call(
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
@@ -749,7 +749,7 @@ def test_a_field_comes_back_only_for_the_frames_that_are_due(
 
 
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
-# procedure that C may call as well, on a thread of its own, and keeps the times
+# routine that C may call as well, on a thread of its own, and keeps the times
 # of what it wrote in a series that grows by a copy.
 WRITERS = dedent("""\
     module writers

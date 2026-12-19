@@ -78,7 +78,7 @@ def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
         "if (any([wall_i(p), wall_j(p), s] < lbound(change)) .or. " in sources
     )
 
-    # The procedures that are handed the parts bind their dummies, and a nest
+    # The routines that are handed the parts bind their dummies, and a nest
     # over all parts the array.
     assert "resident%bind_real64(c,lbound(c),.true." in find_procedure(
         text, "tendency(c, t)"
@@ -135,7 +135,7 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
 
 
 def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
-    # The same nests in a procedure that hands nothing on: no other code keeps
+    # The same nests in a routine that hands nothing on: no other code keeps
     # the part.
     alone = TRACERS.replace(
         "call tendency(change(:,:,s), tracer(:,:,s))\n", ""
