@@ -104,7 +104,6 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import (
     Resolver,
-    map_held_modules,
 )
 from compiler.frontend.syntax import (
     find_part,
@@ -151,7 +150,6 @@ from compiler.resident.procedures import (
     list_procedures,
     list_type_declarations,
     map_actual_arguments,
-    may_declare_routine,
     read_called_name,
     read_constant_bounds,
     read_declarations,
@@ -161,7 +159,12 @@ from compiler.resident.procedures import (
 )
 
 from .associations import write_out_association
-from .calls import find_called, find_reason_in_caller
+from .calls import (
+    ModuleDefinition,
+    ModuleRoutines,
+    find_called,
+    find_reason_in_caller,
+)
 from .element_versions import (
     ElementVersionRecord,
     HandedElement,
@@ -2651,17 +2654,6 @@ def prepare_helpers(
     return text, records
 
 
-class _Definition[Source: Hashable](NamedTuple):
-    """
-    Where a module routine is defined: its source, the routine and the
-    lower-case name of its module.
-    """
-
-    source: Source
-    procedure: Procedure
-    module: str
-
-
 class _Resolved(NamedTuple):
     """The resolver of texts, and the texts as they were when it was made."""
 
@@ -2680,14 +2672,7 @@ class _Elsewhere[Source: Hashable]:
 
     def __init__(self, texts: Mapping[Source, str]) -> None:
         self.texts = texts
-
-        # The source that holds each module: one, as a preparation checks.
-        self.modules = {
-            module: sources[0]
-            for module, sources in map_held_modules(texts).items()
-        }
-
-        self._procedures: dict[str, dict[str, Procedure]] = {}
+        self.routines = ModuleRoutines(texts)
         self._resolved: _Resolved | None = None
 
     def read_resolver(self) -> Resolver:
@@ -2702,57 +2687,15 @@ class _Elsewhere[Source: Hashable]:
             self._resolved = _Resolved(texts, Resolver.read(texts))
         return self._resolved.resolver
 
-    def _find_procedure(
-        self, source: Source, qualified: str
-    ) -> Procedure | None:
-        """
-        Find the routine of a source by its qualified name, such as
-        ``walls::flat_stress``; None where the source has none.
-        """
-        text = self.texts[source]
-
-        # Most names that a module may bring are variables: a source is parsed
-        # for one it declares a routine of.
-        if not may_declare_routine(text, qualified.rsplit("::", 1)[-1]):
-            return None
-
-        if text not in self._procedures:
-            self._procedures[text] = {
-                item.qualified: item
-                for item in list_procedures(parse_fortran(text))
-            }
-        return self._procedures[text].get(qualified)
-
     def find_definition(
         self, scope: Procedure, call: Base, name: str
-    ) -> _Definition[Source] | None:
+    ) -> ModuleDefinition[Source] | None:
         """
-        Find the module routine that ``name`` means at ``call``, with the
-        source that defines it and its module.
-
-        For ``call flat_stress(u)`` in a routine under
-        ``use walls, only: flat_stress``, it is ``walls::flat_stress`` of the
-        source that holds ``module walls``.
-
-        Returns None where the name means no routine of a module (see
-        ``resolver.Resolver.find_meaning``): the scope or one of its hosts
-        names it, or their USE statements bring something else, or what the
-        sources do not show.
+        Find the module routine that ``name`` means at ``call`` in the texts
+        as they are (see ``ModuleRoutines.find_definition``).
         """
-        found = self.read_resolver().find_declared(
-            scope.list_scopes_at(call), name
-        )
-        if found is None or found.module is None:
-            return None
-
-        source = self.modules[found.module]
-        procedure = self._find_procedure(
-            source, f"{found.module}::{found.name}"
-        )
-        return (
-            None
-            if procedure is None
-            else _Definition(source, procedure, found.module)
+        return self.routines.find_definition(
+            scope, call, name, self.read_resolver()
         )
 
 
@@ -2812,7 +2755,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
     (see ``versions.names_outside_use_statements``).
     """
     lines = texts[source].splitlines(keepends=True)
-    defined: dict[str, _Definition[Source]] = {}
+    defined: dict[str, ModuleDefinition[Source]] = {}
 
     def find(call: Base, name: str) -> Procedure | None:
         definition = elsewhere.find_definition(scope, call, name)
@@ -2910,7 +2853,7 @@ def _list_other_texts[Source: Hashable](
 
 
 def _find_reason_for_no_version[Source: Hashable](
-    definition: _Definition[Source],
+    definition: ModuleDefinition[Source],
     source: Source,
     selected: Selected,
     *,
