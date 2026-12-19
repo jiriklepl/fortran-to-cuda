@@ -260,3 +260,65 @@ end subroutine first
     result = run_hook(module_path, old.replace("first", "second"))
     assert result.returncode == 1, result.stdout
     assert f"{MODULE}:1: use a multiline dedent(" in result.stdout
+
+
+def test_glossary_phrases_in_names(module_path: Path):
+    allowed = """\
+runtime_libraries = []
+cuda_kernel = parameter = version = subheading = 1
+example = "procedure"
+"""
+    clean = run_hook(module_path, allowed)
+    assert clean.returncode == 0, clean.stdout
+
+    result = run_hook(
+        module_path,
+        allowed
+        + "\n\nclass ModuleDefinition:\n    helper_VERSIONS: list[str]\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert (
+        f'{MODULE}:7: use Pruned copy instead of "helper_VERSIONS"'
+        in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "line", "word", "term"),
+    [
+        ('"""Read\nthe Heading.\n"""\n', 2, "Heading", "Header"),
+        ("# Read the headings.\n", 1, "headings", "Header"),
+        ("def test_heading(): ...\n", 1, "heading", "Header"),
+        (
+            "class ModuleDefinition:\n    procedure: str\n",
+            2,
+            "procedure",
+            "Routine",
+        ),
+        ("helper_versions = []\n", 1, "helper_versions", "Pruned copy"),
+    ],
+)
+def test_glossary_in_staged_changes_and_ci(
+    module_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    line: int,
+    word: str,
+    term: str,
+):
+    clean = run_hook(
+        module_path, '"""Parallel region, CUDA kernel and Runtime library."""\n'
+    )
+    assert clean.returncode == 0, clean.stdout
+    base = commit()
+
+    expected = f'{MODULE}:{line}: use {term} instead of "{word}"'
+    staged = run_hook(module_path, source)
+    assert staged.returncode == 1, staged.stdout
+    assert expected in staged.stdout
+
+    commit()
+    monkeypatch.setenv("STANDARDS_BASE", base)
+    ci = run_hook(module_path, source)
+    assert ci.returncode == 1, ci.stdout
+    assert expected in ci.stdout

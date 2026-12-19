@@ -22,6 +22,11 @@ from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
+if __package__:
+    from . import check_glossary
+else:
+    import check_glossary
+
 # The modules checked, as a Git pathspec, whose `*` also matches `/`.
 MODULES = "compiler/*.py"
 
@@ -37,7 +42,8 @@ LENGTH = "comment and docstring length"
 READS = "positional fparser reads"
 PARENTS = "fparser parent reads"
 DEDENT = "Fortran built without dedent"
-RULES = (LENGTH, READS, PARENTS, DEDENT)
+GLOSSARY = "glossary terms"
+RULES = (LENGTH, READS, PARENTS, DEDENT, GLOSSARY)
 
 # The module whose parent readers are the only allowed fparser `.parent` reads.
 SYNTAX_MODULE = "compiler/frontend/syntax.py"
@@ -104,6 +110,13 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
         for token in tokenize.generate_tokens(io.StringIO(source).readline)
         if token.type == tokenize.COMMENT
     }
+    for doc in iter_docstrings(tree):
+        prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+    return reported & prose
+
+
+def iter_docstrings(tree: ast.Module) -> Iterator[ast.expr]:
+    """Yield the string expressions Python uses as docstrings."""
     for node in ast.walk(tree):
         if (
             isinstance(
@@ -116,8 +129,8 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
             and ast.get_docstring(node, clean=False) is not None
         ):
             doc = node.body[0]
-            prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
-    return reported & prose
+            assert isinstance(doc, ast.Expr)
+            yield doc.value
 
 
 # Only suggest getters that return the field itself.
@@ -810,6 +823,59 @@ def find_parent_reads(
     yield from find_parent_reads_in_body(tree.body, set(), imports)
 
 
+class Vocabulary(NamedTuple):
+    """Match phrases with their preferred terms, longest first."""
+
+    phrases: re.Pattern[str]
+    replacements: dict[str, str]
+
+
+@cache
+def read_vocabulary() -> Vocabulary:
+    """Leave a phrase to review if any entry qualifies it."""
+    path = Path("GLOSSARY.md")
+    # Older commits checked during a rebase may predate the glossary.
+    text = check_glossary.blank_code(path.read_text()) if path.exists() else ""
+    entries = check_glossary.read_entries(text)
+    replacements = {}
+    qualified = set()
+    for item in check_glossary.read_avoided_words(text, entries):
+        word = item.word.lower()
+        for form in (word, check_glossary.pluralize(word)):
+            if item.qualified:
+                qualified.add(form)
+            replacements.setdefault(form, item.term)
+
+    for word in qualified:
+        replacements.pop(word, None)
+
+    # Consume preferred phrases such as "runtime library" as a whole,
+    # so "library" inside them does not trigger a finding.
+    preferred = check_glossary.collect_names(entries)
+    phrases = sorted(
+        replacements.keys() | preferred.keys(), key=len, reverse=True
+    )
+    pattern = "|".join(
+        re.escape(phrase).replace(r"\ ", r"\s+") for phrase in phrases
+    )
+    return Vocabulary(re.compile(rf"\b(?:{pattern})\b", re.I), replacements)
+
+
+def find_glossary_terms(text: str, line: int) -> Iterator[Finding]:
+    """Report each avoided phrase in a name or prose."""
+    vocabulary = read_vocabulary()
+    for match in vocabulary.phrases.finditer(text.replace("_", " ")):
+        phrase = " ".join(match[0].lower().split())
+        if term := vocabulary.replacements.get(phrase):
+            wording = " ".join(text[match.start() : match.end()].split())
+            yield Finding(
+                line + text.count("\n", 0, match.start()),
+                f'use {term} instead of "{wording}"',
+                text,
+                GLOSSARY,
+            )
+
+
 def check_source(
     source: str, filename: str, *, path: str | None = None
 ) -> Iterator[Finding]:
@@ -827,6 +893,15 @@ def check_source(
         imports = collect_fparser_imports(tree)
         yield from find_parent_reads(tree, imports)
     yield from find_fortran(tree)
+    for doc in iter_docstrings(tree):
+        text = ast.get_source_segment(source, doc)
+        if text:
+            yield from find_glossary_terms(text, doc.lineno)
+
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in (tokenize.NAME, tokenize.COMMENT):
+            yield from find_glossary_terms(token.string, token.start[0])
+
     lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):
         yield Finding(

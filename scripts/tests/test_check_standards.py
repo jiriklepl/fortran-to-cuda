@@ -179,6 +179,7 @@ def test_summary_counts_violations_and_files(
         "positional fparser reads               1      1\n"
         "fparser parent reads                   1      1\n"
         "Fortran built without dedent           1      1\n"
+        "glossary terms                         0      0\n"
         "total                                  6      4\n"
         "files scanned: 5\n"
     )
@@ -204,6 +205,7 @@ def test_clean_scan_passes(
             "positional fparser reads               0      0\n"
             "fparser parent reads                   0      0\n"
             "Fortran built without dedent           0      0\n"
+            "glossary terms                         0      0\n"
             "total                                  0      0\n"
             f"files scanned: {modules}\n"
         )
@@ -865,6 +867,7 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
         "positional fparser reads               0      0\n"
         "fparser parent reads                   0      0\n"
         "Fortran built without dedent           0      0\n"
+        "glossary terms                         0      0\n"
         "total                                  1      1\n"
         "files scanned: 1\n"
     )
@@ -964,4 +967,20 @@ def test_invalid_revision_arguments_exit_2(
     result = repository.run_check(*arguments)
 
     assert result.returncode == 2, result.stderr
+    assert result.stdout == ""
+
+
+def test_glossary_controls_avoided_names(repository: Repository):
+    repository.stage("compiler/code.py", "read_heading = 1\n")
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
+
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert (
+        result.stdout == 'compiler/code.py:1: use Header instead of "heading"\n'
+    )
+
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: title\n")
+    result = repository.run_check()
+    assert result.returncode == 0, result.stderr
     assert result.stdout == ""
