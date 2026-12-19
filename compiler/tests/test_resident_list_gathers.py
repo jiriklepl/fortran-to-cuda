@@ -8,7 +8,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.list_gathers import gather_lists
+from compiler.resident.list_gathers import gather_lists, gather_lists_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
@@ -1506,3 +1506,92 @@ def test_gathers_helper_whose_table_is_use_renamed():
         "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
         " + (j))"
     ) in changed
+
+
+# The Helper of WALLS_HELPER, with the table, in a source of its own.
+SPLIT_WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp(p) result(s)
+      integer, intent(in) :: p
+      integer :: j
+      s = 0
+      do j = 1, points(p)%n
+        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+      end do
+    end function
+    end module
+    """)
+
+# The selected routine of WALLS_HELPER, in another source.
+SPLIT_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine interpolate()
+      use walls, only: points, w, interp
+      integer :: i
+      do i = 1, size(points)
+        w(i) = interp(i)
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def _run_split(directory, texts):
+    """
+    Build the sources ``texts`` with INTERPOLATING, which also uses the module
+    ``driver``, run it, and return what it prints.
+    """
+    directory.mkdir()
+    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    files = []
+    for name, text in [*texts.items(), ("interpolating", program)]:
+        (directory / f"{name}.f90").write_text(text)
+        files.append(f"{name}.f90")
+    subprocess.run(
+        [require_fortran(), "-O0", "-fcheck=all", *files, "-o", "run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_gathers_lists_that_helper_of_another_source_reads(tmp_path):
+    texts = {"walls": SPLIT_WALLS, "driver": SPLIT_DRIVER}
+    gathered, records = gather_lists_across(texts, ["driver::interpolate"])
+    assert [
+        (source, record.get("lists"), record.get("helper_versions"))
+        for source, record in records
+    ] == [("driver", ["points%ip"], ["walls::interp_fort_gath1"])]
+
+    # The Version stands beside the Helper, and the selected routine uses it.
+    assert "  public :: interp_fort_gath1\n" in gathered["walls"]
+    assert (
+        "function interp_fort_gath1(p, fort_gath1_start1" in gathered["walls"]
+    )
+    assert "use walls, only: interp_fort_gath1\n" in gathered["driver"]
+    assert "w(i) = interp_fort_gath1(i, fort_gath1_start1" in gathered["driver"]
+
+    printed = [
+        _run_split(tmp_path / "original", texts),
+        _run_split(tmp_path / "gathered", gathered),
+    ]
+    assert printed[0] == printed[1]
+    assert len(printed[0].splitlines()) == 3
