@@ -22,10 +22,11 @@ import operator
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from textwrap import dedent
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.syntax import (
@@ -37,6 +38,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_alone,
     parse_fortran,
+    parse_fortran_once,
 )
 from compiler.resident.associations import (
     Scopes,
@@ -57,6 +59,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
+from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
     Names,
@@ -64,8 +67,10 @@ from compiler.resident.names import (
     list_path_parts,
     read_path,
 )
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     collapse_blanks,
     list_procedures,
     normalize,
@@ -102,6 +107,27 @@ _SYMBOLS = {
 
 # Each relation as it reads once its sides are swapped: `a < b` is `b > a`.
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+# An OpenMP directive that only declares, as read by
+# ``openmp_directives.read_directive``: `` threadprivate(t)``.
+_DECLARATIVE_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
+    r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant|induction)"
+    r"|assumes)\b"
+    r"|\s*(?:threadprivate|groupprivate|requires)\b"
+)
+
+# An OpenMP directive that has a declarative and an executable form, or that
+# stands for one that the compiler chooses.
+_AMBIGUOUS_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:allocate|(?:begin[\s_]*)?metadirective|error)\b"
+)
+
+# The statements that may stand in the specification part as well as among
+# the executable ones.
+_STATEMENTS_OF_EITHER_PART = frozenset(
+    {"Entry_Stmt", "Format_Stmt", "Include_Stmt"}
+)
 
 
 class Decider(ABC):
@@ -646,8 +672,9 @@ def specialize(
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
     the message names the statements on the way, from the routine's own.
     Raises it as well when a statement gives a tested name to an index or to
-    an associate name of another variable, or when the body cannot be
-    written twice.
+    an associate name of another variable, when the body cannot be written
+    twice, or when an OpenMP line before it may belong to it or not (see
+    ``read_body_span``).
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
@@ -894,20 +921,23 @@ def _specialize_procedure(
             statement, scopes, summaries, tested, aliased, name
         )
 
-    first, last = read_statement_span(execution)
+    body = read_body_span(routine)
     folder = Folder(lines, known)
     folded = folder.fold(execution.content)
     if not folder.decided:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
 
-    original = list(lines[first - 1 : last])
-    indent = read_indent(original[0])
+    # The OpenMP lines that open the body come before its first statement.
+    folded[:0] = lines[body.first - 1 : body.statements - 1]
+
+    original = list(lines[body.first - 1 : body.last])
+    indent = read_indent(lines[body.statements - 1])
     test = (" .and. &\n" + indent + "    ").join(
         "(" + condition.strip() + ")" for condition in conditions
     )
     return Edit(
-        first,
-        last,
+        body.first,
+        body.last,
         [
             f"{indent}if ({test}) then\n",
             *folded,
@@ -916,3 +946,151 @@ def _specialize_procedure(
             f"{indent}end if\n",
         ],
     )
+
+
+class BodySpan(NamedTuple):
+    """The lines of the body of a routine that ``specialize`` writes twice."""
+
+    # The first line: that of the first statement, or of an OpenMP line before
+    # it that the routine's executable code starts with.
+    first: int
+
+    # The first line of the first executable statement.
+    statements: int
+
+    last: int
+
+
+def read_body_span(routine: Procedure) -> BodySpan:
+    """
+    Read the lines of the body of ``routine`` that ``specialize`` writes
+    twice: its execution part, from the OpenMP line before it that its
+    executable code starts with.
+
+    The parser puts the comments before the first executable statement in
+    the specification part, OpenMP lines among them. In
+
+        integer :: i
+        !$omp threadprivate(t)
+        !$omp parallel do
+        do i = 1, 4
+
+    the body starts at ``!$omp parallel do``. A directive that only
+    declares, or any other comment, stays before the IF that tests the
+    conditions.
+    Raises ValueError, naming the line, at a directive that may be either
+    or that does not end, and at a line that only OpenMP compiles whose text
+    is not one statement of either kind (see ``_is_executable``). Raises it
+    too where the routine has no executable statements.
+    """
+    execution = find_part(routine.node, "Execution_Part")
+    if execution is None:
+        raise ValueError(
+            f"Procedure {routine.qualified} has no executable statements"
+        )
+
+    statements, last = read_statement_span(execution)
+    items = [
+        node
+        for node in walk(find_part(routine.node, "Specification_Part"))
+        if getattr(node, "item", None) is not None
+    ]
+
+    # The comments after the last specification statement.
+    last_declared = max(
+        (
+            get_item_span(node)[1]
+            for node in items
+            if kind_of(node) != "Comment"
+        ),
+        default=0,
+    )
+    comments = [
+        node
+        for node in items
+        if kind_of(node) == "Comment" and get_item_span(node)[0] > last_declared
+    ]
+
+    for comment in comments:
+        if _opens_body(comment, routine.qualified):
+            return BodySpan(get_item_span(comment)[0], statements, last)
+
+    return BodySpan(statements, statements, last)
+
+
+def _opens_body(comment: Base, name: str) -> bool:
+    """
+    Tell whether a comment after the specification statements of the routine
+    ``name`` starts its executable code: an OpenMP directive that does not
+    only declare, or a line that only OpenMP compiles whose statement is
+    executable, as ``!$ tid = 0`` is.
+
+    Raises ValueError where it cannot tell (see ``read_body_span``).
+    """
+    text = str(comment)
+    sentinel = OPENMP_ONLY_LINE.match(text)
+    opens = (
+        _is_executable(text[sentinel.end() :])
+        if sentinel
+        else _is_executable_directive(comment)
+    )
+    if opens is None:
+        raise ValueError(
+            f"Procedure {name} has an OpenMP line that may come before or "
+            f"after the IF that tests the conditions: "
+            f"{collapse_blanks(comment)}"
+        )
+
+    return opens
+
+
+def _is_executable_directive(comment: Base) -> bool | None:
+    """
+    Tell whether a comment opens an OpenMP directive that does not only
+    declare: ``!$omp parallel do`` does, ``!$omp threadprivate(t)`` and a
+    line that continues a directive do not.
+
+    None for a directive that has both forms or that does not end.
+    """
+    directive = read_directive(comment)
+    if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
+        return None
+
+    return bool(directive) and not _DECLARATIVE_DIRECTIVE.match(directive)
+
+
+def _is_executable(statement: str) -> bool | None:
+    """
+    Tell whether a statement is executable, as the parser reads it in a
+    routine of its own: ``tid = 0`` is, ``integer :: tid`` is not.
+
+    None for text that is not one statement, or for one that may stand on
+    either side of the specification statements.
+    """
+    try:
+        unit = parse_fortran_once(
+            dedent(f"""\
+                subroutine s
+                {statement}
+                end subroutine
+                """)
+        )
+    except FortranSyntaxError:
+        return None
+
+    parts = [
+        kind_of(node)
+        for node in walk(unit)
+        if kind_of(node) in {"Specification_Part", "Execution_Part"}
+    ]
+    statements = [
+        kind_of(node)
+        for node in walk(unit)
+        if getattr(node, "item", None) is not None
+        and kind_of(node).endswith("_Stmt")
+        and kind_of(node) not in {"Subroutine_Stmt", "End_Subroutine_Stmt"}
+    ]
+    if len(statements) != 1 or statements[0] in _STATEMENTS_OF_EITHER_PART:
+        return None
+
+    return parts == ["Execution_Part"]
