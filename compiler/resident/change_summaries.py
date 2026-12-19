@@ -110,6 +110,7 @@ from compiler.resident.procedures import (
     Procedure,
     collapse_blanks,
     collect_escaping_names,
+    is_unit,
     list_dummy_names,
     list_names_in,
     list_procedures,
@@ -1766,7 +1767,7 @@ def _may_be_host_implicit(name: str, scopes: Scopes) -> bool:
     return any(
         name in list_names_in(find_part(host, part))
         for host in hosts
-        if kind_of(host) not in {"Module", "Submodule"}
+        if not is_unit(host)
         for part in ("Specification_Part", "Execution_Part")
     )
 

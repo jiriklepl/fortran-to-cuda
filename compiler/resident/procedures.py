@@ -213,8 +213,12 @@ def list_names_in(node: Any) -> list[str]:
     return [name for child in children for name in list_names_in(child)]
 
 
-# The kinds of the program units whose routines are no internal routines.
-_UNITS = frozenset({"Module", "Submodule"})
+def is_unit(node: Base) -> bool:
+    """
+    Tell whether a node is a module or a submodule: a unit whose routines are
+    no internal routines, and which ``read_unit_name`` names.
+    """
+    return kind_of(node) in {"Module", "Submodule"}
 
 
 def read_unit_name(node: Base) -> str:
@@ -238,7 +242,7 @@ def map_units(trees: Iterable[Base]) -> dict[str, Base]:
         read_unit_name(node): node
         for tree in trees
         for node in tree.content
-        if kind_of(node) in _UNITS
+        if is_unit(node)
     }
 
 
@@ -253,7 +257,7 @@ def read_chain_scope_name(
     the qualified name of the routine or of a host: ``config::step`` at place
     1 of ``config::step::inner``.
     """
-    if kind_of(chain[place]) in _UNITS:
+    if is_unit(chain[place]):
         return read_unit_name(chain[place])
 
     # Each host routine drops one part of the qualified name.
@@ -289,7 +293,7 @@ class Procedure:
         Tell whether the routine is written inside another routine or a main
         program, after its CONTAINS.
         """
-        return bool(self.hosts) and kind_of(self.hosts[0]) not in _UNITS
+        return bool(self.hosts) and not is_unit(self.hosts[0])
 
     def read_internal(self, node: Base) -> Procedure:
         """
