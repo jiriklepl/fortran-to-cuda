@@ -37,6 +37,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_alone,
     parse_fortran,
+    require_part,
 )
 from compiler.resident.associations import (
     Scopes,
@@ -49,6 +50,7 @@ from compiler.resident.change_summaries import (
     FollowedChanges,
     Handed,
     list_own_statements,
+    read_directive,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -66,6 +68,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     collapse_blanks,
     list_procedures,
     normalize,
@@ -102,6 +105,20 @@ _SYMBOLS = {
 
 # Each relation as it reads once its sides are swapped: `a < b` is `b > a`.
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+# An OpenMP directive that only declares, as read by
+# ``change_summaries.read_directive``: `` threadprivate(t)``.
+_DECLARATIVE_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
+    r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant)|assumes)\b"
+    r"|\s*(?:threadprivate|requires)\b"
+)
+
+# An OpenMP directive that has a declarative and an executable form, or that
+# stands for one that the compiler chooses.
+_AMBIGUOUS_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:allocate|(?:begin[\s_]*)?metadirective|error)\b"
+)
 
 
 class Decider(ABC):
@@ -643,8 +660,9 @@ def specialize(
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
     the message names the statements on the way, from the routine's own.
     Raises it as well when a statement gives a tested name to an index or to
-    an associate name of another variable, or when the body cannot be
-    written twice.
+    an associate name of another variable, when the body cannot be written
+    twice, or when an OpenMP line before it may belong to it or not (see
+    ``read_body_span``).
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
@@ -891,12 +909,14 @@ def _specialize_procedure(
             statement, scopes, summaries, tested, aliased, name
         )
 
-    first, last = read_statement_span(execution)
+    first, last = read_body_span(routine)
     folder = Folder(lines, known)
     folded = folder.fold(execution.content)
     if not folder.decided:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
 
+    # The OpenMP lines that open the body come before its first statement.
+    folded[:0] = lines[first - 1 : read_statement_span(execution)[0] - 1]
     original = list(lines[first - 1 : last])
     indent = read_indent(original[0])
     test = (" .and. &\n" + indent + "    ").join(
@@ -913,3 +933,65 @@ def _specialize_procedure(
             f"{indent}end if\n",
         ],
     )
+
+
+def read_body_span(routine: Procedure) -> tuple[int, int]:
+    """
+    Read the first and the last line of the body of ``routine`` that
+    ``specialize`` writes twice: its execution part, from the OpenMP line
+    before it that its executable code starts with.
+
+    The parser puts the comments before the first executable statement in
+    the specification part, OpenMP lines among them. In
+
+        integer :: i
+        !$omp threadprivate(t)
+        !$omp parallel do
+        do i = 1, 4
+
+    the body starts at ``!$omp parallel do``. A directive that only
+    declares, or any other comment, stays before the entry test.
+    Raises ValueError, naming the line, at a directive that may be either
+    or that does not end.
+    """
+    first, last = read_statement_span(
+        require_part(routine.node, "Execution_Part")
+    )
+    specification = find_part(routine.node, "Specification_Part")
+    lines = [
+        node
+        for node in walk(specification)
+        if getattr(node, "item", None) is not None
+    ]
+    declared = max(
+        (
+            get_item_span(node)[1]
+            for node in lines
+            if kind_of(node) != "Comment"
+        ),
+        default=0,
+    )
+    for comment in lines:
+        start = get_item_span(comment)[0]
+        if start > declared and _opens_body(comment, routine.qualified):
+            return start, last
+
+    return first, last
+
+
+def _opens_body(comment: Base, name: str) -> bool:
+    """
+    Tell whether a comment after the specification statements of the routine
+    ``name`` starts its executable code: an OpenMP directive that does not
+    only declare.
+
+    Raises ValueError where it cannot tell (see ``read_body_span``).
+    """
+    directive = read_directive(comment)
+    if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
+        raise ValueError(
+            f"Procedure {name} has an OpenMP line that may come before or "
+            f"after its entry test: {collapse_blanks(comment)}"
+        )
+
+    return bool(directive) and not _DECLARATIVE_DIRECTIVE.match(directive)

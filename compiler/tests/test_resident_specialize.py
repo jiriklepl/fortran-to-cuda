@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -3209,3 +3210,125 @@ def test_refusal_traces_argument_only_where_callee_changes_it(
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
         )
+
+
+# `step` loops in parallel over `i` before it tests `mode`; its specification
+# part ends with `{specification}`, and `{opening}` opens the loop.
+STEP_OPENING_WITH_DIRECTIVE = dedent("""\
+    module config
+      implicit none
+      integer :: mode = 1, i, v
+    contains
+      subroutine step()
+    {specification}
+    {opening}
+        do i = 1, 4
+        end do
+        !$omp end parallel do
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+CALL_STEP_OPENING_WITH_DIRECTIVE = dedent("""\
+    program check
+      use config
+      implicit none
+      call step()
+      print *, v
+    end program
+    """)
+
+
+def specialize_opening(tmp_path, specification, opening):
+    """
+    Specialize `step` of `STEP_OPENING_WITH_DIRECTIVE` for `mode == 1`, check
+    that the original and the specialized text print `1` when gfortran builds
+    them with OpenMP, and return what precedes the entry IF and what follows.
+    """
+    source = STEP_OPENING_WITH_DIRECTIVE.format(
+        specification=specification, opening=opening
+    )
+    text = specialize_step(source)
+    for name, version in (("original", source), ("specialized", text)):
+        printed = run_program(
+            tmp_path / name,
+            version,
+            CALL_STEP_OPENING_WITH_DIRECTIVE,
+            openmp=True,
+        )
+        assert printed == ["1"], name
+
+    head, rest = text.split("    if ((mode == 1)) then\n")
+    return head, rest
+
+
+@pytest.mark.parametrize(
+    ("specification", "opening"),
+    [
+        pytest.param(
+            "    integer :: k", "    !$omp parallel do", id="parallel do"
+        ),
+        pytest.param("", "    !$omp parallel do", id="no specification"),
+        pytest.param(
+            "    integer :: k",
+            "    !$omp parallel do &\n    !$omp& private(k)",
+            id="continued",
+        ),
+    ],
+)
+def test_entry_test_comes_before_directive_that_opens_body(
+    tmp_path, specification, opening
+):
+    head, rest = specialize_opening(tmp_path, specification, opening)
+
+    # Both bodies hold the directive, its continuation and its end.
+    assert "!$omp" not in head
+    folded, original = rest.split("    else\n", 1)
+    for body in (folded, original):
+        assert body.startswith(opening + "\n    do i = 1, 4\n")
+        assert "    !$omp end parallel do\n" in body
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param(
+            "    integer, save :: t\n    !$omp threadprivate(t)",
+            id="threadprivate",
+        ),
+        pytest.param("    !$omp declare simd", id="declare simd"),
+    ],
+)
+def test_declarative_directive_stays_before_entry_test(tmp_path, declaration):
+    head, rest = specialize_opening(
+        tmp_path, declaration, "    !$omp parallel do"
+    )
+
+    assert head.endswith(declaration + "\n")
+    assert "!$omp parallel do" not in head
+    assert rest.startswith("    !$omp parallel do\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("!$omp allocate(k)", id="allocate"),
+        pytest.param(
+            "!$omp metadirective default(nothing)",
+            id="metadirective",
+        ),
+    ],
+)
+def test_openmp_line_that_may_open_body_or_not_is_refused(line):
+    source = STEP_OPENING_WITH_DIRECTIVE.format(
+        specification="    integer :: k\n    " + line,
+        opening="    !$omp parallel do",
+    )
+    message = "config::step has an OpenMP line that may come before or after"
+    with pytest.raises(ValueError, match=message + ".*: " + re.escape(line)):
+        specialize_step(source)

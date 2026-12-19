@@ -988,7 +988,7 @@ def _find_comment_reason(
             comment
         )
 
-    directive = _read_directive(comment)
+    directive = read_directive(comment)
     if directive is None:
         return "has an OpenMP directive that does not end: " + collapse_blanks(
             comment
@@ -1006,7 +1006,7 @@ def _find_comment_reason(
     return None
 
 
-def _read_directive(comment: Base) -> str | None:
+def read_directive(comment: Base) -> str | None:
     """
     Read the OpenMP directive that a comment opens, its lines joined as the
     compiler joins them, without its sentinels and comments.
@@ -1079,7 +1079,7 @@ def _may_run_routine(
 ) -> bool:
     """
     Tell whether an OpenMP directive may run a routine, the text of its lines
-    joined (see ``_read_directive``).
+    joined (see ``read_directive``).
 
     It may not where the arguments of each of its clauses hold only the tokens
     of ``_TOKEN``, no operator that ``redefinitions`` give a routine of the
