@@ -1010,13 +1010,6 @@ def test_openmp_clause_changes_its_list_items(directive):
             "    !$omp declare reduction(join : integer : omp_out = omp_out)",
             id="declared",
         ),
-        pytest.param(
-            "    !$omp parallel default(private)", id="default private"
-        ),
-        pytest.param(
-            "    !$omp parallel default(firstprivate)",
-            id="default firstprivate",
-        ),
         pytest.param("    !$omp target map(from: mode)", id="target"),
         pytest.param("    !$omp parallel private(/work/)", id="common block"),
         pytest.param("    !$omp parallel copyout(mode)", id="clause"),
@@ -1025,6 +1018,255 @@ def test_openmp_clause_changes_its_list_items(directive):
 )
 def test_openmp_directive_that_summary_cannot_tell_gives_reason(directive):
     source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_default_firstprivate_changes_nothing():
+    source = dedent("""\
+        module config
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            v = 0
+            !$omp parallel default(firstprivate) shared(v)
+            k = mode
+            !$omp end parallel
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert not summary.variables
+    assert summary.changed_dummies == {"v"}
+
+
+# ``reset`` sets only its dummy, beside the OpenMP directives
+# ``{in_module}`` of its module and ``{in_routine}`` of its own.
+RESET_BESIDE_DIRECTIVES = dedent("""\
+    module kernels
+      implicit none
+      integer :: table(4) = 0
+    {in_module}
+    contains
+      subroutine reset(v)
+        integer, intent(out) :: v
+    {in_routine}
+        v = 0
+      end subroutine
+      subroutine other(v)
+        integer, intent(out) :: v
+        v = 1
+        table = 1
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("in_module", "in_routine"),
+    [
+        pytest.param("  !$omp declare target(table)", "", id="declare target"),
+        pytest.param(
+            "  !$omp declare target enter(table) device_type(host)",
+            "",
+            id="declare target clauses",
+        ),
+        pytest.param("", "    !$omp declare target", id="declare target own"),
+        pytest.param(
+            "", "    !$omp declare simd(reset) notinbranch", id="declare simd"
+        ),
+        pytest.param(
+            "  !$omp requires atomic_default_mem_order(seq_cst)",
+            "",
+            id="requires",
+        ),
+        pytest.param(
+            "  !$omp requires reverse_offload", "", id="requires flag"
+        ),
+    ],
+)
+def test_declaring_directive_changes_nothing(in_module, in_routine):
+    source = RESET_BESIDE_DIRECTIVES.format(
+        in_module=in_module, in_routine=in_routine
+    )
+
+    summary = summarize_changes([source])["kernels::reset"]
+
+    assert summary.is_known()
+    assert not summary.variables
+
+
+@pytest.mark.parametrize(
+    ("in_module", "in_routine"),
+    [
+        pytest.param(
+            "",
+            "    !$omp declare variant(other) match(construct={parallel})",
+            id="routine",
+        ),
+        pytest.param(
+            "  !$omp declare variant(reset: other) match(construct={parallel})",
+            "",
+            id="module",
+        ),
+    ],
+)
+def test_declare_variant_gives_reason(in_module, in_routine):
+    source = RESET_BESIDE_DIRECTIVES.format(
+        in_module=in_module, in_routine=in_routine
+    )
+
+    summary = summarize_changes([source])["kernels::reset"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+# ``step`` runs ``{body}``, where ``mode``, ``other`` and ``after`` are
+# module variables.
+STEP_OF_BODY = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1, other = 1, after = 1
+    end module
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        integer :: i, k
+    {body}
+        v = 0
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("body", "changed"),
+    [
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            k = mode
+            !$omp end parallel
+            k = other""",
+            {"mode"},
+            id="named",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private) shared(mode)
+            k = mode
+            !$omp end parallel""",
+            set(),
+            id="shared",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private) shared(mode, other)
+            mode = 2
+            k = other
+            !$omp end parallel""",
+            {"mode"},
+            id="shared but changed",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            do i = 1, 2
+              k = mode
+            end do
+            k = other""",
+            {"mode"},
+            id="do",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            do 10 i = 1, 2
+              k = mode
+            10 continue
+            k = other""",
+            {"mode"},
+            id="labeled do",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            do i = 1, 2
+              k = mode
+            end do
+            !$omp end parallel
+            k = other""",
+            {"mode"},
+            id="around do",
+        ),
+        pytest.param(
+            """\
+            if (k == 0) then
+              !$omp parallel default(private)
+              if (k == 0) k = mode
+              !$omp end parallel
+            end if
+            k = other""",
+            {"mode"},
+            id="in if",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            !$omp parallel
+            k = mode
+            !$omp end parallel
+            k = other
+            !$omp endparallel
+            k = after""",
+            {"mode", "other"},
+            id="nested",
+        ),
+    ],
+)
+def test_default_private_changes_what_construct_names(body, changed):
+    source = STEP_OF_BODY.format(body=indent(dedent(body), "    "))
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", name) for name in changed}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            """\
+            !$omp parallel default(private)
+            k = mode""",
+            id="no end",
+        ),
+        pytest.param(
+            """\
+            !$omp parallel do default(private)
+            k = mode""",
+            id="no loop",
+        ),
+    ],
+)
+def test_default_private_without_extent_gives_reason(body):
+    source = STEP_OF_BODY.format(body=indent(dedent(body), "    "))
 
     summary = summarize_changes([source])["config::step"]
 
