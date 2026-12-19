@@ -966,7 +966,7 @@ arguments** that share storage, and no other thread changes a tested variable
 during the call. It assumes too that the bodies of the sources are the ones
 linked, that **Outside code** reaches only what the program hands it, and
 COMMON blocks and BIND(C) variables by their names, and that the clauses of
-OpenMP directives call no routine. BIND(C) variables by their names. The conditions are for values that are set
+OpenMP directives call no routine. The conditions are for values that are set
 before the time step, such as a configuration.
 
 Calls keep nests apart as well: a small routine that is called once per

@@ -616,7 +616,7 @@ def specialize(
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a routine reads
-    those that it sees. ``summaries`` are the change summaries of all the
+    those that it sees. ``summaries`` are the change summaries of all
     sources, ``text`` among them (see ``change_summaries.summarize_changes``).
     An IF branch is folded when the conditions decide it.
 
@@ -797,7 +797,7 @@ def _refuse_changing_statement(
         steps = summaries.trace_statement_changes(
             statement, scopes, lambda found: reason in found.reasons
         )
-        raise _refuse_change(
+        raise _make_refusal(
             name,
             _write_steps(steps) + f", where {reason.routine} {reason.text}",
         )
@@ -811,10 +811,10 @@ def _refuse_changing_statement(
         steps = summaries.trace_statement_changes(
             statement, scopes, changes_tested
         )
-        raise _refuse_change(name, _write_steps(steps))
+        raise _make_refusal(name, _write_steps(steps))
 
 
-def _refuse_change(name: str, detail: str) -> ValueError:
+def _make_refusal(name: str, detail: str) -> ValueError:
     """
     Make the error that refuses the routine ``name`` for what ``detail``
     names: ``Procedure config::step may change what an assumed condition
@@ -828,7 +828,7 @@ def _refuse_change(name: str, detail: str) -> ValueError:
 def _write_steps(steps: Sequence[ChangeStep]) -> str:
     """
     Write the statements on the way to a change, each after the first with
-    its routine: ``call reset() -> settings::reset: call set() ->
+    its routine: ``CALL reset -> settings::reset: CALL set ->
     settings::set: mode = 2``.
     """
     return " -> ".join(
@@ -881,7 +881,7 @@ def _specialize_procedure(
             for item in list_given_names(node)
             if not item.whole
         ):
-            raise _refuse_change(name, collapse_blanks(node))
+            raise _make_refusal(name, collapse_blanks(node))
 
     # The conditions are tested once, at entry: nothing that the body runs
     # may change them.
