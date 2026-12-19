@@ -849,6 +849,7 @@ def test_openmp_directive_that_may_run_routine_gives_reason(directive, written):
         "    !$omp end do nowait",
         "    !$omp enddo",
         "    !$omp endparallel",
+        "    !$OMP END PARALLEL DO",
         "    !$omp end single",
         "    !$omp atomic update",
         "    !$omp section",

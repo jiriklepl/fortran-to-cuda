@@ -152,8 +152,13 @@ def split_directive(tokens: list[str]) -> list[DirectivePart] | None:
 
     ``parallel do private(k), schedule(static)`` gives ``parallel``, ``do``,
     ``private`` and ``schedule``.
+    ``enddo`` gives ``end`` and ``do``, as ``end do``.
     Returns None where a part is no name, or its parentheses do not match.
     """
+    first = tokens[0].lower() if tokens else ""
+    if first.startswith("end") and first != "end":
+        tokens = ["end", first.removeprefix("end"), *tokens[1:]]
+
     parts: list[DirectivePart] = []
     place = 0
     while place < len(tokens):

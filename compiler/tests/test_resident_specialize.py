@@ -947,8 +947,7 @@ class Program:
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
-    Where `openmp` is set, gfortran builds the program with `-fopenmp` and it
-    runs on two threads (see `run_program`).
+    `openmp` builds and runs it as `run_program` does with `openmp`.
     """
 
     sources: tuple[str, ...]
@@ -2959,48 +2958,27 @@ def list_openmp_program(
     prints,
     declarations="integer :: mode = 1",
     routines="",
+    main=CALL_STEP_OF_SETTINGS,
     **options,
 ):
     """
-    List the program of `config::step` of `write_openmp_step`, built with
-    `-fopenmp`.
+    List the program of `config::step` of `write_openmp_step`, which
+    `Program.openmp` builds.
     """
     return list_program(
         name,
         write_openmp_step(body, declarations, routines),
         prints=prints,
+        main=main,
         openmp=True,
-        **{"main": CALL_STEP_OF_SETTINGS, **options},
+        **options,
     )
 
 
-# The tail of `step` that sets `v` by `mode == 1`.
-SETTING_V = dedent("""\
-    if (mode == 1) then
-      v = 1
-    else
-      v = 2
-    end if
-    """)
-
-# A loop whose body adds to `s` by `mode == 1`.
-ADDING_BY_MODE = dedent("""\
-    do i = 1, 2
-      if (mode == 1) then
-        s = s + 1
-      else
-        s = s + 10
-      end if
-    end do
-    """)
-
-# A region whose body adds to `s` by `mode == 1`.
-REGION_ADDING_BY_MODE = dedent("""\
-    if (mode == 1) then
-      s = s + 1
-    else
-      s = s + 10
-    end if
+# `depobj` objects of `config`.
+DEPENDENCE_OBJECTS = dedent("""\
+    integer(omp_depend_kind) :: o = 0
+    integer :: x = 0
     """)
 
 # `mode` is THREADPRIVATE, and `scatter` gives each thread's copy its own
@@ -3028,7 +3006,7 @@ CALL_SCATTER_AND_STEP = dedent("""\
     """)
 
 # Clauses and directives that change their list items with no statement
-# doing it (#209), on two threads.
+# doing it (#209).
 # Where the IF is inside the construct, its name names the private copy.
 OPENMP_CLAUSES = [
     list_openmp_program(
@@ -3039,8 +3017,12 @@ OPENMP_CLAUSES = [
               s = s + mode
             end do
             !$omp end parallel do
-            """)
-        + SETTING_V,
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
         prints="2",
     ),
     list_openmp_program(
@@ -3061,7 +3043,14 @@ OPENMP_CLAUSES = [
     ),
     list_openmp_program(
         "linear in called routine changes mode",
-        "call advance()\n" + SETTING_V,
+        dedent("""\
+            call advance()
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
         prints="2",
         routines=dedent("""\
             subroutine advance()
@@ -3077,28 +3066,63 @@ OPENMP_CLAUSES = [
     ),
     list_openmp_program(
         "reduction of parallel starts mode at identity",
-        "!$omp parallel reduction(+:mode) reduction(+:s) num_threads(1)\n"
-        + REGION_ADDING_BY_MODE
-        + "!$omp end parallel\nv = s\n",
+        dedent("""\
+            !$omp parallel reduction(+:mode) reduction(+:s) num_threads(1)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
         prints="10",
     ),
     list_openmp_program(
         "max reduction of parallel do starts mode at identity",
-        "!$omp parallel do reduction(max:mode) reduction(+:s)\n"
-        + ADDING_BY_MODE
-        + "!$omp end parallel do\nv = s\n",
+        dedent("""\
+            !$omp parallel do reduction(max:mode) reduction(+:s)
+            do i = 1, 2
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            !$omp end parallel do
+            v = s
+            """),
         prints="20",
     ),
     list_openmp_program(
         "reduction of simd starts mode at identity",
-        "!$omp simd reduction(+:mode)\n" + ADDING_BY_MODE + "v = s\n",
+        dedent("""\
+            !$omp simd reduction(+:mode)
+            do i = 1, 2
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            v = s
+            """),
         prints="20",
     ),
     list_openmp_program(
         "reduction of scope starts mode at identity",
-        "!$omp parallel num_threads(1)\n!$omp scope reduction(+:mode)\n"
-        + REGION_ADDING_BY_MODE
-        + "!$omp end scope\n!$omp end parallel\nv = s\n",
+        dedent("""\
+            !$omp parallel num_threads(1)
+            !$omp scope reduction(+:mode)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end scope
+            !$omp end parallel
+            v = s
+            """),
         prints="10",
     ),
     list_openmp_program(
@@ -3108,9 +3132,11 @@ OPENMP_CLAUSES = [
             !$omp single
             !$omp taskgroup task_reduction(+:mode)
             !$omp task in_reduction(+:mode) shared(s)
-            """)
-        + REGION_ADDING_BY_MODE
-        + dedent("""\
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
             !$omp end task
             !$omp end taskgroup
             !$omp end single
@@ -3121,45 +3147,66 @@ OPENMP_CLAUSES = [
     ),
     list_openmp_program(
         "depobj changes its object",
-        "!$omp depobj(o) depend(inout: x)\n"
-        + SETTING_V.replace("mode == 1", "o == 0"),
+        dedent("""\
+            !$omp depobj(o) depend(inout: x)
+            if (o == 0) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
         prints="2",
         conditions=("o == 0",),
-        declarations=dedent("""\
-                integer(omp_depend_kind) :: o = 0
-                integer :: x = 0
-                """),
+        declarations=DEPENDENCE_OBJECTS,
     ),
     list_openmp_program(
         "depobj in called routine changes its object",
-        "call init()\n" + SETTING_V.replace("mode == 1", "o == 0"),
+        dedent("""\
+            call init()
+            if (o == 0) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
         prints="2",
         conditions=("o == 0",),
+        declarations=DEPENDENCE_OBJECTS,
         routines=dedent("""\
             subroutine init()
               !$omp depobj(o) depend(inout: x)
             end subroutine
             """),
-        declarations=dedent("""\
-                integer(omp_depend_kind) :: o = 0
-                integer :: x = 0
-                """),
     ),
     list_openmp_program(
         "THREADPRIVATE mode differs between threads",
-        "!$omp parallel reduction(+:s)\n"
-        + REGION_ADDING_BY_MODE
-        + "!$omp end parallel\nv = s\n",
+        dedent("""\
+            !$omp parallel reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
         prints="11",
+        declarations=THREADPRIVATE_MODE,
         routines=SCATTER,
         main=CALL_SCATTER_AND_STEP,
-        declarations=THREADPRIVATE_MODE,
     ),
     list_openmp_program(
         "firstprivate copies mode",
-        "!$omp parallel firstprivate(mode) reduction(+:s)\n"
-        + REGION_ADDING_BY_MODE
-        + "!$omp end parallel\nv = s\n",
+        dedent("""\
+            !$omp parallel firstprivate(mode) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
         prints="2",
         must_specialize=True,
     ),

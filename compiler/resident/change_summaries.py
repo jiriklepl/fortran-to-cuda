@@ -58,6 +58,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
 )
 from compiler.resident.associations import (
+    Change,
     Scopes,
     calls_function,
     list_changed_references,
@@ -242,31 +243,54 @@ _TAKING_ARGUMENT = frozenset(
     {"critical", "end critical", "flush", "depobj", "threadprivate"}
 )
 
-# The clauses that change nothing.
-# ``default`` changes nothing only as ``default(shared)`` or ``default(none)``.
-_INERT_CLAUSES = frozenset(
-    {
-        *("shared", "firstprivate", "copyin", "if", "num_threads"),
-        *("schedule", "collapse", "nowait", "depend", "proc_bind"),
-        *("ordered", "untied", "mergeable", "final", "priority"),
-        *("grainsize", "num_tasks", "nogroup", "safelen", "simdlen"),
-        *("aligned", "nontemporal", "order", "bind", "filter", "hint"),
-        *("allocate", "affinity", "inclusive", "exclusive", "destroy"),
-        *("read", "write", "update", "capture", "compare", "weak", "fail"),
-        *("seq_cst", "acq_rel", "release", "acquire", "relaxed"),
-        *("threads", "simd"),
-    }
-)
-_INERT_DEFAULTS = frozenset({"shared", "none"})
 
-# The clauses that change their list items, by where the list stands in
-# their arguments: after the ``:`` of ``reduction(+: s)``, before that of
-# ``linear(k: 2)``, after any of ``lastprivate(conditional: s)``, or all of
-# ``private(s)``.
-_LISTING_AFTER = frozenset({"reduction", "in_reduction", "task_reduction"})
-_LISTING_BEFORE = frozenset({"linear"})
-_LISTING_AFTER_ANY = frozenset({"lastprivate"})
-_LISTING_ALL = frozenset({"private", "copyprivate", "detach"})
+class _Listing(Enum):
+    """
+    Where the list items that a clause changes stand in its arguments, if it
+    changes any.
+    """
+
+    # It changes nothing: ``schedule(static)``.
+    NONE = "none"
+
+    # After the first ``:``: ``reduction(+: s)``.
+    AFTER_COLON = "after colon"
+
+    # Before the first ``:``, or all: ``linear(k: 2)``.
+    BEFORE_COLON = "before colon"
+
+    # After the first ``:``, or all: ``lastprivate(conditional: s)``.
+    AFTER_ANY_COLON = "after any colon"
+
+    # All of them: ``private(s)``.
+    ALL = "all"
+
+
+# The clauses that the summary knows, by where their list items stand.
+# ``default`` changes nothing only as ``default(shared)`` or ``default(none)``.
+_CLAUSES = {
+    **dict.fromkeys(
+        (
+            *("shared", "firstprivate", "copyin", "if", "num_threads"),
+            *("schedule", "collapse", "nowait", "depend", "proc_bind"),
+            *("ordered", "untied", "mergeable", "final", "priority"),
+            *("grainsize", "num_tasks", "nogroup", "safelen", "simdlen"),
+            *("aligned", "nontemporal", "order", "bind", "filter", "hint"),
+            *("allocate", "affinity", "inclusive", "exclusive", "destroy"),
+            *("read", "write", "update", "capture", "compare", "weak"),
+            *("fail", "seq_cst", "acq_rel", "release", "acquire", "relaxed"),
+            *("threads", "simd"),
+        ),
+        _Listing.NONE,
+    ),
+    **dict.fromkeys(
+        ("reduction", "in_reduction", "task_reduction"), _Listing.AFTER_COLON
+    ),
+    "linear": _Listing.BEFORE_COLON,
+    "lastprivate": _Listing.AFTER_ANY_COLON,
+    **dict.fromkeys(("private", "copyprivate", "detach"), _Listing.ALL),
+}
+_INERT_DEFAULTS = frozenset({"shared", "none"})
 
 
 class ReasonKind(Enum):
@@ -962,11 +986,7 @@ def _read_statement(
         *changed,
         *(scopes.find_standing_for(name, statement) for name in found.objects),
     ]:
-        variable = _find_variable_at(change.name, change.at, scopes)
-        if isinstance(variable, Reason):
-            changes.reasons.add(variable)
-        elif variable is not None:
-            changes.variables.add(variable)
+        _add_change(change, scopes, changes)
 
     # A namelist READ changes the objects of its group also where the
     # routine sees them by another name or by none.
@@ -1007,10 +1027,10 @@ def _read_comment(
     comment: Base, scopes: Scopes, routines: SourceRoutines
 ) -> _Changes:
     """
-    Read what a comment of the routine of ``scopes`` may change: the list
-    items that the clauses of an OpenMP directive change, with no statement
-    doing it (see ``_list_changed_items``).
+    Read what a comment of the routine of ``scopes`` may change.
 
+    An OpenMP directive changes the list items of its clauses with no
+    statement doing it (see ``_list_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
     The summary does not recognize a line that only OpenMP compiles, nor a
     directive that may run a routine (see ``_may_run_routine``), whose last
@@ -1057,13 +1077,7 @@ def _read_comment(
         )
 
     for item in items:
-        change = scopes.find_standing_for(item, comment)
-        variable = _find_variable_at(change.name, change.at, scopes)
-        if isinstance(variable, Reason):
-            changes.reasons.add(variable)
-        elif variable is not None:
-            changes.variables.add(variable)
-
+        _add_change(scopes.find_standing_for(item, comment), scopes, changes)
         reference = Fortran2003.Name(item)
         if scopes.may_designate_pointer(
             reference, comment
@@ -1074,34 +1088,26 @@ def _read_comment(
 
 def _list_changed_items(directive: str) -> list[str] | None:
     """
-    List the lower-case names of the list items that an OpenMP directive
-    changes with no statement doing it, the text of its lines joined (see
-    ``openmp_directives.read_directive``).
+    List the lower-case names that an OpenMP directive changes, its lines
+    joined (see ``openmp_directives.read_directive``).
 
     ``parallel do private(k) reduction(+: s) schedule(static)`` changes ``k``
     and ``s``: in the construct, they name copies that start undefined or at
     the identity of the reduction, and ``s`` gets its result after it.
     Returns None where the summary does not know the directive or one of its
-    clauses (see ``_OPENMP_DIRECTIVES``), and where a list item is no name.
+    clauses (see ``_OPENMP_DIRECTIVES`` and ``_CLAUSES``), and where a list
+    item is no name.
     """
     tokens = list_tokens(directive)
     parts = None if tokens is None else split_directive(tokens)
     if not parts:
         return None
 
-    # ``enddo`` is ``end do``.
-    first = parts[0]
-    if first.word.startswith("end") and first.word != "end":
-        parts[:1] = [
-            DirectivePart("end", None),
-            first._replace(word=first.word.removeprefix("end")),
-        ]
-
     length = next(
         (
             length
             for length in range(len(parts), 0, -1)
-            if _names_directive(parts[:length])
+            if _is_directive_name(parts[:length])
         ),
         None,
     )
@@ -1121,24 +1127,24 @@ def _list_changed_items(directive: str) -> list[str] | None:
             ]
             if len(arguments) != 1 or arguments[0] not in _INERT_DEFAULTS:
                 return None
-        elif clause.word not in _INERT_CLAUSES:
-            if clause.arguments is None:
-                return None
-            listed = _read_list(clause.word, clause.arguments)
-            if listed is None:
-                return None
-            items += listed
+            continue
+
+        listed = _read_list(clause)
+        if listed is None:
+            return None
+        items += listed
 
     if not all(NAME.fullmatch(item) for item in items):
         return None
     return [item.lower() for item in items]
 
 
-def _names_directive(parts: Sequence[DirectivePart]) -> bool:
+def _is_directive_name(parts: Sequence[DirectivePart]) -> bool:
     """
-    Tell whether the parts of a directive, the first ones, are the name of
-    one that ``_OPENMP_DIRECTIVES`` holds, the argument of its name among
-    them: ``critical``, ``(update)`` of ``critical (update)``.
+    Tell whether the first parts of a directive name one that
+    ``_OPENMP_DIRECTIVES`` holds.
+
+    The last part may hold the argument of the name: ``critical (update)``.
     """
     name = " ".join(part.word for part in parts)
     return (
@@ -1148,22 +1154,27 @@ def _names_directive(parts: Sequence[DirectivePart]) -> bool:
     )
 
 
-def _read_list(clause: str, arguments: Sequence[str]) -> list[str] | None:
+def _read_list(clause: DirectivePart) -> list[str] | None:
     """
-    Read the list items of a clause that changes them, one token each:
-    ``["s", "t"]`` of ``reduction(max: s, t)``.
+    Read the list items that a clause changes, one token each:
+    ``["s", "t"]`` of ``reduction(max: s, t)``, none of ``nowait``.
 
-    Returns None for a clause that ``_LISTING_ALL`` and the others do not
-    hold, and where an item is more than one token.
+    Returns None for a clause that ``_CLAUSES`` does not hold, and where an
+    item is more than one token.
     """
-    colons = [place for place, token in enumerate(arguments) if token == ":"]
-    if clause in _LISTING_AFTER and colons:
-        listed = arguments[colons[0] + 1 :]
-    elif clause in _LISTING_BEFORE:
-        listed = arguments[: colons[0]] if colons else arguments
-    elif clause in _LISTING_AFTER_ANY:
-        listed = arguments[colons[0] + 1 :] if colons else arguments
-    elif clause in _LISTING_ALL:
+    listing = _CLAUSES.get(clause.word)
+    if listing is _Listing.NONE:
+        return []
+
+    arguments = clause.arguments or ()
+    colon = arguments.index(":") if ":" in arguments else None
+    if listing is _Listing.AFTER_COLON and colon is not None:
+        listed = arguments[colon + 1 :]
+    elif listing is _Listing.BEFORE_COLON:
+        listed = arguments[:colon]
+    elif listing is _Listing.AFTER_ANY_COLON:
+        listed = arguments if colon is None else arguments[colon + 1 :]
+    elif listing is _Listing.ALL:
         listed = arguments
     else:
         return None
@@ -1463,6 +1474,18 @@ def _read_actual(
     if isinstance(variable, Reason):
         return _Actual(None, aliased, variable)
     return _Actual(variable, aliased)
+
+
+def _add_change(change: Change, scopes: Scopes, changes: _Changes) -> None:
+    """
+    Add the change of the variable that a name stands for (see
+    ``Scopes.find_standing_for``), or why the sources do not show it.
+    """
+    variable = _find_variable_at(change.name, change.at, scopes)
+    if isinstance(variable, Reason):
+        changes.reasons.add(variable)
+    elif variable is not None:
+        changes.variables.add(variable)
 
 
 def _find_variable_at(
