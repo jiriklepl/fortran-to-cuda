@@ -32,7 +32,7 @@ The README's [Development setup](../README.md#development-setup) says more, and 
 ## Coding standards
 
 [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) holds the rules.
-`scripts/check_standards.py` checks four of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, `.parent` reads on fparser nodes outside `compiler/frontend/syntax.py`, and Fortran built without `dedent`.
+`scripts/check_standards.py` checks four of them on the modules under `compiler/`, tests included: the length of comments and docstrings, positional reads of fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on fparser nodes outside `compiler/frontend/syntax.py`, and Fortran built without `dedent`.
 
 | Command | Checks | Prints |
 | --- | --- | --- |

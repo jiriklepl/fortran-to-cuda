@@ -359,6 +359,7 @@ def collect_imports_from_body(
         if isinstance(statement, ast.If) and is_type_checking_guard(statement):
             collect_imports_from_body(statement.body, imports)
             continue
+
         if isinstance(statement, ast.ImportFrom) and statement.module:
             module = statement.module
             if module == UTILS_MODULE:
@@ -392,9 +393,9 @@ def collect_fparser_imports(tree: ast.Module) -> FparserImports:
     return imports
 
 
-def is_none_annotation(annotation: ast.expr) -> bool:
-    """Tell whether `annotation` is the literal `None` type."""
-    return isinstance(annotation, ast.Constant) and annotation.value is None
+def is_none_literal(node: ast.expr) -> bool:
+    """Tell whether `node` is the literal `None`."""
+    return isinstance(node, ast.Constant) and node.value is None
 
 
 def is_single_fparser_type(
@@ -449,7 +450,7 @@ def is_fparser_annotation(
     if arms is not None:
         has_node = False
         for arm in arms:
-            if is_none_annotation(arm):
+            if is_none_literal(arm):
                 continue
             if not is_fparser_annotation(arm, imports):
                 return False
@@ -479,27 +480,32 @@ def read_parent_target(node: ast.expr) -> ast.expr | None:
     return None
 
 
+def is_optional_fparser_arms(
+    arms: tuple[ast.expr, ...] | list[ast.expr], tracked: set[str]
+) -> bool:
+    """Tell whether `arms` holds at least one fparser node and only `None`."""
+    return any(is_fparser_node(arm, tracked) for arm in arms) and all(
+        is_fparser_node(arm, tracked) or is_none_literal(arm) for arm in arms
+    )
+
+
 def is_fparser_node(node: ast.expr, tracked: set[str]) -> bool:
     """Tell whether `node` evaluates to a tracked fparser node."""
     if isinstance(node, ast.Name):
         return node.id in tracked
+
     if isinstance(node, ast.Call) and name_of(node.func) in NODE_READERS:
         return True
+
     if isinstance(node, ast.IfExp):
-        arms = (node.body, node.orelse)
-        return any(is_fparser_node(arm, tracked) for arm in arms) and all(
-            is_fparser_node(arm, tracked) or is_none_annotation(arm)
-            for arm in arms
-        )
+        return is_optional_fparser_arms((node.body, node.orelse), tracked)
+
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        return any(
-            is_fparser_node(arm, tracked) for arm in node.values
-        ) and all(
-            is_fparser_node(arm, tracked) or is_none_annotation(arm)
-            for arm in node.values
-        )
+        return is_optional_fparser_arms(node.values, tracked)
+
     if isinstance(node, ast.NamedExpr):
         return is_fparser_node(node.value, tracked)
+
     target = read_parent_target(node)
     return target is not None and is_fparser_node(target, tracked)
 
@@ -558,7 +564,7 @@ def assign_target_from_value(
         clear_target_names(target, after)
 
 
-def list_argument_names(arguments: ast.arguments) -> set[str]:
+def collect_argument_names(arguments: ast.arguments) -> set[str]:
     """Collect parameter names declared by a function or lambda."""
     names = {
         arg.arg
@@ -573,6 +579,32 @@ def list_argument_names(arguments: ast.arguments) -> set[str]:
     return names
 
 
+def find_parent_reads_in_defaults(
+    arguments: ast.arguments, tracked: set[str]
+) -> Iterator[Finding]:
+    """Find parent reads in default expressions of `arguments`."""
+    for default in arguments.defaults:
+        yield from find_parent_reads_in_expr(default, tracked)
+    for default in arguments.kw_defaults:
+        if default is not None:
+            yield from find_parent_reads_in_expr(default, tracked)
+
+
+def find_parent_reads_in_branches(
+    body: list[ast.stmt],
+    orelse: list[ast.stmt],
+    tracked: set[str],
+    imports: FparserImports,
+) -> Iterator[Finding]:
+    """Walk `body` and `orelse` on copies of `tracked` and merge results."""
+    body_tracked = set(tracked)
+    else_tracked = set(tracked)
+    yield from find_parent_reads_in_body(body, body_tracked, imports)
+    yield from find_parent_reads_in_body(orelse, else_tracked, imports)
+    tracked.clear()
+    tracked.update(body_tracked | else_tracked)
+
+
 def find_parent_reads_in_expr(
     node: ast.expr, tracked: set[str]
 ) -> Iterator[Finding]:
@@ -584,15 +616,13 @@ def find_parent_reads_in_expr(
         else:
             tracked.discard(node.target.id)
         return
+
     if isinstance(node, ast.Lambda):
-        for default in node.args.defaults:
-            yield from find_parent_reads_in_expr(default, tracked)
-        for default in node.args.kw_defaults:
-            if default is not None:
-                yield from find_parent_reads_in_expr(default, tracked)
-        inner = tracked - list_argument_names(node.args)
+        yield from find_parent_reads_in_defaults(node.args, tracked)
+        inner = tracked - collect_argument_names(node.args)
         yield from find_parent_reads_in_expr(node.body, inner)
         return
+
     if isinstance(
         node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
     ):
@@ -608,9 +638,19 @@ def find_parent_reads_in_expr(
         else:
             yield from find_parent_reads_in_expr(node.elt, inner)
         return
+
     target = read_parent_target(node)
     if target is not None and is_fparser_node(target, tracked):
         yield Finding(node.lineno, PARENT_CORRECTION, ast.dump(node), PARENTS)
+
+    if isinstance(node, ast.Call):
+        yield from find_parent_reads_in_expr(node.func, tracked)
+        for argument in node.args:
+            yield from find_parent_reads_in_expr(argument, tracked)
+        for keyword in node.keywords:
+            yield from find_parent_reads_in_expr(keyword.value, tracked)
+        return
+
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.expr):
             yield from find_parent_reads_in_expr(child, tracked)
@@ -625,11 +665,7 @@ def find_parent_reads_in_body(
             for decorator in statement.decorator_list:
                 yield from find_parent_reads_in_expr(decorator, tracked)
             args = statement.args
-            for default in args.defaults:
-                yield from find_parent_reads_in_expr(default, tracked)
-            for default in args.kw_defaults:
-                if default is not None:
-                    yield from find_parent_reads_in_expr(default, tracked)
+            yield from find_parent_reads_in_defaults(args, tracked)
             inner = {
                 arg.arg
                 for arg in args.posonlyargs + args.args + args.kwonlyargs
@@ -637,9 +673,17 @@ def find_parent_reads_in_body(
             }
             yield from find_parent_reads_in_body(statement.body, inner, imports)
             continue
+
         if isinstance(statement, ast.ClassDef):
+            for decorator in statement.decorator_list:
+                yield from find_parent_reads_in_expr(decorator, tracked)
+            for base in statement.bases:
+                yield from find_parent_reads_in_expr(base, tracked)
+            for keyword in statement.keywords:
+                yield from find_parent_reads_in_expr(keyword.value, tracked)
             yield from find_parent_reads_in_body(statement.body, set(), imports)
             continue
+
         if isinstance(statement, ast.Assign):
             yield from find_parent_reads_in_expr(statement.value, tracked)
             before = set(tracked)
@@ -650,6 +694,7 @@ def find_parent_reads_in_body(
                     target, statement.value, before, tracked
                 )
             continue
+
         if isinstance(statement, ast.AnnAssign):
             if statement.value is not None:
                 yield from find_parent_reads_in_expr(statement.value, tracked)
@@ -661,48 +706,43 @@ def find_parent_reads_in_body(
             else:
                 yield from find_parent_reads_in_expr(statement.target, tracked)
             continue
+
         if isinstance(statement, ast.AugAssign):
             yield from find_parent_reads_in_expr(statement.value, tracked)
             yield from find_parent_reads_in_expr(statement.target, tracked)
             if isinstance(statement.target, ast.Name):
                 tracked.discard(statement.target.id)
             continue
+
         if isinstance(statement, ast.For | ast.AsyncFor):
             yield from find_parent_reads_in_expr(statement.iter, tracked)
+            yield from find_parent_reads_in_expr(statement.target, tracked)
             update_loop_target(statement.target, statement.iter, tracked)
-            body_tracked = set(tracked)
-            yield from find_parent_reads_in_body(
-                statement.body, body_tracked, imports
+            yield from find_parent_reads_in_branches(
+                statement.body, statement.orelse, tracked, imports
             )
-            else_tracked = set(tracked)
-            yield from find_parent_reads_in_body(
-                statement.orelse, else_tracked, imports
-            )
-            tracked.clear()
-            tracked.update(body_tracked | else_tracked)
             continue
+
         if isinstance(statement, ast.If | ast.While):
             yield from find_parent_reads_in_expr(statement.test, tracked)
-            body_tracked = set(tracked)
-            else_tracked = set(tracked)
-            yield from find_parent_reads_in_body(
-                statement.body, body_tracked, imports
+            yield from find_parent_reads_in_branches(
+                statement.body, statement.orelse, tracked, imports
             )
-            yield from find_parent_reads_in_body(
-                statement.orelse, else_tracked, imports
-            )
-            tracked.clear()
-            tracked.update(body_tracked | else_tracked)
             continue
+
         if isinstance(statement, ast.With | ast.AsyncWith):
             for item in statement.items:
                 yield from find_parent_reads_in_expr(item.context_expr, tracked)
                 if item.optional_vars is not None:
+                    yield from find_parent_reads_in_expr(
+                        item.optional_vars, tracked
+                    )
                     clear_target_names(item.optional_vars, tracked)
             yield from find_parent_reads_in_body(
                 statement.body, tracked, imports
             )
             continue
+
         if isinstance(statement, ast.Try | ast.TryStar):
             body_tracked = set(tracked)
             yield from find_parent_reads_in_body(
@@ -730,6 +770,7 @@ def find_parent_reads_in_body(
             tracked.clear()
             tracked.update(merged)
             continue
+
         if isinstance(statement, ast.Match):
             yield from find_parent_reads_in_expr(statement.subject, tracked)
             merged = set()
@@ -747,6 +788,7 @@ def find_parent_reads_in_body(
             tracked.clear()
             tracked.update(merged)
             continue
+
         for child in ast.iter_child_nodes(statement):
             if isinstance(child, ast.expr):
                 yield from find_parent_reads_in_expr(child, tracked)

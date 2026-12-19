@@ -18,8 +18,8 @@ Comments and docstrings wrap at 80 columns.
 
 The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/`, including tests.
 It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
-It also flags some positional reads of known fparser fields, `.parent` reads on fparser nodes outside
-`compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
+It also flags some positional reads of known fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on
+fparser nodes outside `compiler/frontend/syntax.py`, and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
 `python scripts/check_standards.py --all` checks every module in the working folder.

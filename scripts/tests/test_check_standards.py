@@ -307,12 +307,15 @@ def test_links_are_not_modules(repository: Repository, arguments: list[str]):
 
 
 def find_parent_findings(
-    source: str, filename: str = "compiler/example.py"
+    source: str,
+    filename: str = "compiler/example.py",
+    *,
+    path: str | None = None,
 ) -> list[check_standards.Finding]:
     """Return parent-read findings from `check_source`."""
     return [
         finding
-        for finding in check_standards.check_source(source, filename)
+        for finding in check_standards.check_source(source, filename, path=path)
         if finding.rule == "fparser parent reads"
     ]
 
@@ -633,16 +636,14 @@ def test_syntax_module_is_exempt_for_current_and_previous_text():
     assert (
         find_parent_findings(PARENT_READ, "compiler/frontend/syntax.py") == []
     )
-    previous_findings = [
-        finding
-        for finding in check_standards.check_source(
+    assert (
+        find_parent_findings(
             PARENT_READ,
             "compiler/frontend/syntax.py (before the change)",
             path="compiler/frontend/syntax.py",
         )
-        if finding.rule == "fparser parent reads"
-    ]
-    assert previous_findings == []
+        == []
+    )
     module = check_standards.Module(
         "compiler/frontend/syntax.py",
         (PARENT_READ + LONG_COMMENT).encode(),
@@ -744,4 +745,40 @@ def inspect(node: Base, flag: bool):
 
     assert [finding.evidence for finding in findings] == [
         ast.dump(ast.parse("nullable.parent", mode="eval").body)
+    ]
+
+
+def test_flags_parent_reads_in_call_keywords_and_headers():
+    source = """\
+from fparser.two.utils import Base
+
+
+def inspect(node: Base, helper, ctx, xs, targets):
+    helper(parent=node.parent)
+    helper(**node.parent)
+    helper(p=(q := node.parent))
+    after_kw = q.parent
+    for targets[node.parent] in xs:
+        pass
+    with ctx as targets[node.parent]:
+        pass
+
+    @helper(node.parent)
+    class Inner(node.parent, meta=node.parent):
+        pass
+
+    return after_kw, Inner
+"""
+    findings = find_parent_findings(source)
+
+    assert [finding.line for finding in findings] == [
+        5,
+        6,
+        7,
+        8,
+        9,
+        11,
+        14,
+        15,
+        15,
     ]
