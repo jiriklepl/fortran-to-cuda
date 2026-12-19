@@ -174,6 +174,9 @@ def test_calls_without_write_between_observe_and_check_once(calling):
 
 # The program writes ``idx`` between the calls through the runtime's device
 # access, by a copy into the device copy that it gets.
+# The copy goes on the context stream, as the device access requires: on
+# another stream, the runtime could read ``idx`` back before the copy lands.
+# A copy is not a launch, so the program does not note one.
 # The block keeps the modules of the runtime out of the program's scope, whose
 # calls the preparation would take for host code that may change any array: it
 # would publish them all.
@@ -182,10 +185,10 @@ THROUGH_DEVICE = dedent("""\
       use fort_scoped_memory
       use fort_resident_application, only: resident, resident_require
       interface
-        integer(c_int) function copy(destination, source, bytes, kind) &
-            bind(C, name='cudaMemcpy')
+        integer(c_int) function copy(destination, source, bytes, kind, stream) &
+            bind(C, name='cudaMemcpyAsync')
           import :: c_int, c_ptr, c_size_t
-          type(c_ptr), value :: destination, source
+          type(c_ptr), value :: destination, source, stream
           integer(c_size_t), value :: bytes
           integer(c_int), value :: kind
         end function
@@ -193,15 +196,18 @@ THROUGH_DEVICE = dedent("""\
       integer(c_int), target :: ones(4)
       integer(c_int64_t), allocatable :: handles(:)
       type(fort_scope_access) :: access
-      type(c_ptr) :: device
+      type(c_ptr) :: device, stream
+      integer(c_int) :: previous
       ones = 1
       handles = resident%held(idx)
       access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
       call resident_require(fort_scope_wait(resident%context))
+      call resident_require(fort_scope_gpu_enter(resident%context, previous, stream))
       call resident_require(fort_scope_device_begin(resident%context, &
         handles(1), access, device))
-      if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
+      if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int, stream) /= 0) error stop 'copy'
       call resident_require(fort_scope_device_end(resident%context, handles(1)))
+      call resident_require(fort_scope_gpu_leave(resident%context, previous))
     end block""")
 
 
