@@ -1,5 +1,6 @@
 #!/bin/sh
-# Stops a push when a test fails.
+# Stops a push when a test fails,
+# and warns about a pushed branch that does not contain the remote's main.
 #
 # The tests run on an export of the commit of each pushed ref,
 # not on the working folder.
@@ -46,6 +47,19 @@ script_tests="scripts/tests"
 # was 1.3 GB on 2026-12-17.
 worker_memory=1500
 
+# The remote's main as it is now, which every pushed branch should contain:
+# the tests of a branch without it are not the tests of what it would merge.
+# Only a remote that this repository knows is fetched.
+# A failed fetch leaves the main of the last fetch.
+remote_main=
+if [ -n "$remote" ]; then
+    if git remote get-url "$remote" >/dev/null 2>&1 &&
+        ! git fetch --quiet "$remote" main 2>/dev/null; then
+        say "pre-push: could not fetch main of $remote; comparing with its last fetch."
+    fi
+    remote_main=$(git rev-parse --verify --quiet "refs/remotes/$remote/main^{commit}")
+fi
+
 commits=
 
 # The pushed commits that run every test, not only the scripts' tests.
@@ -74,6 +88,11 @@ while read -r local_ref local_object _remote_ref remote_object; do
         *[!0]*) base=$(git rev-parse --verify --quiet "$remote_object^{commit}") ;;
         *) base=$(git merge-base "refs/remotes/$remote/main" "$commit" 2>/dev/null) ;;
         esac
+    fi
+
+    # A warning only: the push goes on.
+    if [ -n "$remote_main" ] && ! git merge-base --is-ancestor "$remote_main" "$commit"; then
+        say "pre-push: $local_ref does not contain $remote/main $(printf '%.8s' "$remote_main"); rebase or merge it to test what it would merge."
     fi
 
     if [ -n "$base" ] && git diff --quiet "$base" "$commit" -- $tested_paths; then

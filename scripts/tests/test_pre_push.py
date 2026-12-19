@@ -398,6 +398,90 @@ def test_new_branch_compares_with_merge_base_of_remote_main(repository):
     assert repository.read_runs() == []
 
 
+def test_warns_about_branch_behind_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    # The warning does not stop the push.
+    assert result.returncode == 0, result.stderr
+    warning = f"pre-push: refs/heads/topic does not contain origin/main {remote_main[:8]}"
+    assert warning in result.stderr
+    assert warning in (repository.folder / ".git/pre-push.log").read_text()
+    (run,) = repository.read_runs()
+    assert run.code == "changed"
+
+
+def test_no_warning_for_branch_that_contains_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "does not contain" not in result.stderr
+
+
+def test_fetches_main_of_configured_remote(repository, tmp_path):
+    # The remote's main moves on in another clone after this one fetched.
+    remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(repository.folder), str(remote)],
+        check=True,
+        env=read_environment(),
+    )
+    repository.run_git("remote", "add", "origin", str(remote))
+    repository.run_git("fetch", "-q", "origin")
+    other = Repository(tmp_path / "other", tmp_path / "other-runs.jsonl")
+    subprocess.run(
+        ["git", "clone", "-q", str(remote), str(other.folder)],
+        check=True,
+        env=read_environment(),
+    )
+    other.run_git("config", "user.name", "Test")
+    other.run_git("config", "user.email", "test@example.com")
+    other.run_git("config", "commit.gpgsign", "false")
+    moved = other.commit("compiler/code.py", "later on main")
+    other.run_git("push", "-q", "--no-verify", "origin", "main")
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repository.run_git("rev-parse", "refs/remotes/origin/main") == moved
+    assert (
+        f"pre-push: refs/heads/topic does not contain origin/main {moved[:8]}"
+        in result.stderr
+    )
+
+
+def test_failed_fetch_does_not_stop_push(repository, tmp_path):
+    repository.run_git("remote", "add", "origin", str(tmp_path / "missing.git"))
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: could not fetch main of origin" in result.stderr
+    (run,) = repository.read_runs()
+    assert run.code == "first"
+
+
 @pytest.mark.parametrize("remote_is_parent", [False, True])
 def test_tests_every_commit_without_remote(repository, remote_is_parent):
     parent = repository.run_git("rev-parse", "HEAD")
