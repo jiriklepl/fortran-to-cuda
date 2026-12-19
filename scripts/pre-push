@@ -13,6 +13,7 @@
 # A ref whose push changes only scripts runs only the scripts' tests.
 # A ref whose push changes only `compiler/tests/test_*.py` modules runs those
 # modules and their direct and transitive test-module importers.
+# When both scripts and those modules change, the hook runs both sets of tests.
 
 # The name of the remote, such as `origin`.
 remote=$1
@@ -38,7 +39,7 @@ say() {
     printf '%s\n' "$1" | tee -a "$log" >&2
 }
 
-# The paths whose change runs every test.
+# These paths run every test unless only compiler test modules changed here.
 full_run_paths="compiler benchmarks containers run_on_node.sh pyproject.toml"
 
 # The paths that the tests check.
@@ -160,8 +161,7 @@ while read -r local_ref local_object _remote_ref remote_object; do
     esac
 
     # Without a base, every test runs.
-    # Otherwise narrow when only scripts or direct-child compiler test modules
-    # changed; a commit pushed by two refs combines their needs.
+    # Combine scripts and compiler test modules within and across refs.
     if [ -z "$base" ]; then
         : >"$exports/$commit.full"
     elif git diff --quiet "$base" "$commit" -- $full_run_paths; then
@@ -186,10 +186,14 @@ while read -r local_ref local_object _remote_ref remote_object; do
                 ;;
             esac
         done <<EOF
-$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$commit" -- $tested_paths)
+$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$commit" -- $full_run_paths)
 EOF
         if [ "$only_compiler_tests" -eq 1 ] && [ -n "$changed_tests" ]; then
             printf '%s' "$changed_tests" >>"$exports/$commit.tests"
+            # Only compiler module paths become individual pytest arguments.
+            if ! git diff --quiet "$base" "$commit" -- scripts; then
+                : >"$exports/$commit.scripts"
+            fi
         else
             : >"$exports/$commit.full"
         fi

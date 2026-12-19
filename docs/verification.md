@@ -27,8 +27,18 @@ Tests that run CUDA programs also need a device.
 Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
 It reads the committed modules from Git without modifying the working folder or index, using the current checkout’s checker and Ruff settings and the pushed commit’s glossary.
 The pre-push hook tests the commit of each pushed ref, not the working folder.
-It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
-Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
+It skips a ref whose push changes no tested file.
+When changes to tested files stay within either or both of these groups, the hook combines the selected tests in one pytest run.
+
+- Changes under `scripts/` select `scripts/tests`.
+- Changes to `test_*.py` modules directly under `compiler/tests/` select those modules and the test modules that import them directly or transitively.
+
+Deleting only unimported compiler test modules skips pytest.
+If scripts also change, the hook runs just `scripts/tests`.
+
+Any other tested change runs the full suite, including changes to compiler test support files or subdirectories, compiler code, `benchmarks/`, `containers/`, `run_on_node.sh` or `pyproject.toml`.
+The hook also runs the full suite if it lacks a comparison base or cannot narrow compiler tests safely, for example because of unparseable or non-UTF-8 files, package star imports or non-test modules importing a changed test.
+
 Before each run the hook reports the worker count and what set it.
 It subtracts the higher of the 1- and 5-minute load averages (rounded up) from the CPU count to allow for both spikes and sustained work.
 The CPU limit stays at or above a quarter of the CPUs (rounded down) so a busy host still makes progress.
