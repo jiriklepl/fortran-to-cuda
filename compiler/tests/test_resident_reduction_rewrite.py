@@ -70,7 +70,7 @@ LICENSED = SOURCE.replace("@LICENSE@", "!$fort reduction(+: amount)")
 UNLICENSED = SOURCE.replace("    @LICENSE@\n", "")
 
 
-def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
+def test_openmp_reduction_clause_becomes_statement_about_order():
     assert parse_license(
         "parallel do private(i, J) reduction(max:Top) reduction(+ : a,b) schedule(static)"
     ) == (
@@ -109,7 +109,7 @@ def test_reduction_marker_reaches_loop_across_ordinary_comments():
     assert "tag" in total
 
 
-def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():
+def test_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():
     assert rename_in_lines(
         [
             "  print *, 'i = ', i, \"i\", a%i ! i\n",
@@ -122,7 +122,7 @@ def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fi
     ]
 
 
-def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_original():
+def test_nest_that_only_accumulates_gets_partial_results_fold_and_its_original():
     text, records = lower_reductions(LICENSED, ["measures::*"])
     limits, total = records
     assert "tag" in limits
@@ -241,7 +241,7 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     assert "          fastest = max(fastest, p)\n" in rest
 
 
-def test_a_single_loop_and_a_function_result_take_the_short_form():
+def test_single_loop_and_function_result_take_short_form():
     text, records = lower_reductions(LICENSED, ["measures::total"])
     (record,) = records
     assert "tag" in record
@@ -323,7 +323,7 @@ LISTED = dedent("""\
     """)
 
 
-def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_back():
+def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     assert [
         (
@@ -506,7 +506,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
     assert body.index("    q = fort_red1_") < body.index("fort_red2_l1 = q - 1")
 
 
-def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
+def test_sum_of_reals_is_rewritten_only_where_order_is_free():
     text, records = lower_reductions(
         UNLICENSED, ["measures::total", "measures::plain"]
     )
@@ -538,7 +538,7 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     )
 
 
-def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_own():
+def test_temporary_that_what_follows_assigns_before_it_reads_it_is_nests_own():
     # p is named again after the nest, in a branch that assigns it first: no
     # value of the nest's reaches it.
     changed = UNLICENSED.replace(
@@ -579,7 +579,7 @@ class Change(NamedTuple):
         ),
     ],
 )
-def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedures(
+def test_temporary_that_one_path_after_nest_reads_first_stays_procedures(
     old, new, reason
 ):
     text, records = lower_reductions(
@@ -639,7 +639,7 @@ def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedur
         ),
     ],
 )
-def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
+def test_what_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     assert old in UNLICENSED
     changed = UNLICENSED.replace(old, new)
     text, records = lower_reductions(changed, ["measures::limits"])
@@ -650,7 +650,7 @@ def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     assert reason in record["reason"]
 
 
-def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
+def test_private_clause_stands_in_for_what_procedure_cannot_show():
     # The temporaries of an internal procedure's nest belong to its host; only a
     # clause says they are free.
     hosted = UNLICENSED.replace(
@@ -743,7 +743,7 @@ RESIDUAL = dedent("""\
     """)
 
 
-def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
+def test_nest_that_accumulates_beside_other_assignments_is_split_in_two():
     text, records = lower_reductions(RESIDUAL, ["solve::residual"])
     split, rewritten = records
     assert split == {
@@ -816,7 +816,7 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         ("          t = abs(b(i,j,k))", "          t = abs(b(i,j,k)) + tick()"),
     ],
 )
-def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
+def test_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
     assert old in RESIDUAL
     changed = RESIDUAL.replace(old, new)
     text, records = lower_reductions(changed, ["solve::residual"])
@@ -884,7 +884,7 @@ HALF = """\
 """
 
 
-def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
+def test_function_that_only_computes_its_result_may_be_called_where_nest_is_split():
     assert "subroutine residual(bnorm, r)" in INNER
     assert "allocatable :: r" not in INNER
     assert lower_reductions(INNER, ["solve::residual"])[1][0].get("split") == [
@@ -1143,7 +1143,7 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         ],
     ],
 )
-def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
+def test_function_that_does_more_than_compute_its_result_keeps_nest_whole(
     edits,
 ):
     changed = INNER
@@ -1156,7 +1156,7 @@ def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
     )
 
 
-def test_the_selected_routines_may_be_given_once_as_an_iterator():
+def test_selected_routines_may_be_given_once_as_iterator():
     text, records = lower_reductions(
         RESIDUAL, (name for name in ["solve::residual"])
     )
@@ -1378,7 +1378,7 @@ module solve
         ],
     ],
 )
-def test_a_nest_that_another_name_reaches_into_is_not_split(edits):
+def test_nest_that_another_name_reaches_into_is_not_split(edits):
     assert _is_split(RESIDUAL)
     assert not _is_split(_edit(RESIDUAL, edits))
 
@@ -1398,7 +1398,7 @@ COUNTERS = dedent("""\
     """)
 
 
-def test_a_routine_calls_the_function_its_own_use_statement_brings():
+def test_routine_calls_function_its_own_use_statement_brings():
     # The host's pick only computes its result; the routine's USE statement
     # brings the pick of counters, which hides it, and both nests would call
     # that one.
@@ -1436,7 +1436,7 @@ def test_a_routine_calls_the_function_its_own_use_statement_brings():
     )
 
 
-def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
+def test_function_that_plain_use_statement_brings_hides_hosts_array():
     # The routine's USE statement, without ONLY, brings the pick of
     # counters, which counts its calls, and it hides the host's array pick:
     # both nests would call it.
@@ -1514,7 +1514,7 @@ BOUND = dedent("""\
     """)
 
 
-def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
+def test_assignment_that_may_call_routine_keeps_nest_whole():
     # The assignment of t, which both nests would hold, calls assign.
     def write_using(listed: str) -> str:
         return _edit(
@@ -1598,7 +1598,7 @@ OPENMP = dedent("""\
     """)
 
 
-def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_what_compiled(
+def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     tmp_path,
 ):
     fortran = find_fortran_compiler()

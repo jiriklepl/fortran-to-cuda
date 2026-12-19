@@ -180,7 +180,7 @@ def test_observation_batches_partial_defined_resources(graphs):
 
 
 @pytest.mark.native
-def test_invalid_observation_does_not_publish_an_earlier_resource(graphs):
+def test_invalid_observation_does_not_publish_earlier_resource(graphs):
     scope = Scope(graphs)
     host = (c.c_double * 8)(*range(8))
     status, handle = scope.register(host, [8])

@@ -69,7 +69,7 @@ def apply_edit_to_source(**fields):
     return apply_edit(SOURCE, Edit(file="m.f90", **fields))
 
 
-def test_an_edit_inserts_before_or_after_an_anchor_found_once_in_its_procedure():
+def test_edit_inserts_before_or_after_anchor_found_once_in_its_procedure():
     # "a = a + 1" occurs in both procedures: confined to one, it is found once.
     text = apply_edit_to_source(
         procedure="second",
@@ -88,7 +88,7 @@ def test_an_edit_inserts_before_or_after_an_anchor_found_once_in_its_procedure()
         apply_edit_to_source(at="    a = a + 1\n", action="after", text="x")
 
 
-def test_a_replacement_keeps_what_it_replaces_where_it_says_original():
+def test_replacement_keeps_what_it_replaces_where_it_says_original():
     # A CALL statement is replaced from the start of its line.
     text = apply_edit_to_source(
         procedure="first",
@@ -116,7 +116,7 @@ def test_a_replacement_keeps_what_it_replaces_where_it_says_original():
     assert "    ! gone\n  end subroutine first" in text
 
 
-def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
+def test_edit_can_add_procedure_before_another_or_at_end_of_module():
     text = apply_edit_to_source(
         procedure="second",
         action="before",
@@ -162,7 +162,7 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     )
 
 
-def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_and_indented_like_it():
+def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indented_like_it():
     # Before the first line of the place, also where the place starts inside
     # that line.
     text = apply_edit_to_source(
@@ -277,7 +277,7 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
         )
 
 
-def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
+def test_description_names_what_compiler_writes_at_place(tmp_path):
     def load_description(text):
         (tmp_path / "app.toml").write_text(
             dedent("""\
@@ -398,7 +398,7 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
     ).clocked
 
 
-def test_an_edit_says_who_gets_it(tmp_path):
+def test_edit_says_who_gets_it(tmp_path):
     def load_description(text):
         (tmp_path / "app.toml").write_text(
             dedent("""\
@@ -496,7 +496,7 @@ def test_an_edit_says_who_gets_it(tmp_path):
             )
 
 
-def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_build_alone(
+def test_build_table_is_of_both_builds_and_its_gpu_table_adds_for_gpu_build_alone(
     tmp_path,
 ):
     def load_build(text):
@@ -587,7 +587,7 @@ def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_bu
             load_build(wrong)
 
 
-def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_not_strict(
+def test_native_build_has_options_of_release_build_where_build_is_not_strict(
     tmp_path,
 ):
     def load_build(text):
@@ -710,7 +710,7 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
     assert "target_link_options(app " not in text
 
 
-def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
+def test_edit_without_file_applies_to_source_its_place_is_in(tmp_path):
     texts = {
         tmp_path / "a.f90": dedent("""\
             subroutine work
@@ -766,7 +766,7 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
         )
 
 
-def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resident_executable(
+def test_directive_among_edits_of_main_program_becomes_code_in_resident_executable(
     tmp_path,
 ):
     (tmp_path / "main.f90").write_text(
@@ -860,7 +860,7 @@ def test_serial_reduction_reads_complete_directive():
     assert "!$omp&" not in text
 
 
-def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(
+def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
     tmp_path,
 ):
     source = dedent("""\
@@ -923,7 +923,7 @@ def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required to run the program",
 )
-def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
+def test_program_prints_time_of_phases_that_its_description_names(
     tmp_path,
 ):
     (tmp_path / "main.f90").write_text(
@@ -995,7 +995,7 @@ def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required to run the program",
 )
-def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
+def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     tmp_path,
 ):
     (tmp_path / "fields.f90").write_text(
@@ -1080,7 +1080,7 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
         load(tmp_path / "app.toml")
 
 
-def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_what_it_imports():
+def test_module_that_application_build_generates_goes_with_calls_of_what_it_imports():
     source = dedent("""\
         program p
           use BuildInfo, only: PrintBuildInfo
@@ -1148,7 +1148,7 @@ program p
             )
 
 
-def test_a_description_is_checked_where_it_is_read(tmp_path):
+def test_description_is_checked_where_it_is_read(tmp_path):
     def write(text):
         path = tmp_path / "app.toml"
         path.write_text(
@@ -1400,7 +1400,7 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         load(tmp_path / "bare.toml")
 
 
-def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its_top_directory(
+def test_archive_input_is_checked_against_its_digest_and_unpacked_without_its_top_directory(
     tmp_path,
 ):
     tree = tmp_path / "tree"
@@ -1460,7 +1460,7 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_procedure_inside_a_main_program_is_selected_by_itself_with_its_header_from_an_include_directory(
+def test_procedure_inside_main_program_is_selected_by_itself_with_its_header_from_include_directory(
     tmp_path, capsys
 ):
     (tmp_path / "include").mkdir()
@@ -1585,7 +1585,7 @@ minimum_nests = 1
     )
 
 
-def test_a_name_stands_for_the_qualified_names_of_its_procedure():
+def test_name_stands_for_qualified_names_of_its_procedure():
     units = {"$program", "$external", "walls"}
     programs = {
         "box": dedent("""\
@@ -1635,7 +1635,7 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
+def test_source_is_one_file_however_description_spells_its_path(tmp_path):
     for name, module in (
         ("app/one/util.f90", "one"),
         ("app/two/util.f90", "two"),
@@ -1705,7 +1705,7 @@ def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
     assert "resident%publish()" in changed["shared/grid.f90"]
 
 
-def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
+def test_compiler_is_path_or_name_looked_up_on_path_as_shell_would(
     tmp_path, monkeypatch
 ):
     tools, work = tmp_path / "tools", tmp_path / "work"
@@ -1760,7 +1760,7 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
     } <= set(commands[0])
 
 
-def test_a_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
+def test_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
     tmp_path,
 ):
     with pytest.raises(RuntimeError) as raised:
@@ -1787,7 +1787,7 @@ def test_a_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(
+def test_driver_refuses_compiler_it_cannot_find_before_it_prepares(
     tmp_path, capsys
 ):
     with pytest.raises(SystemExit):
@@ -1810,7 +1810,7 @@ def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(
     assert not (tmp_path / "cdu").exists()
 
 
-def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
+def test_input_is_checkout_of_its_revision_or_of_descendant(tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
 
@@ -1903,7 +1903,7 @@ def test_every_example_description_reads(description):
     assert application.variants
 
 
-def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
+def test_pattern_of_sources_stands_for_files_that_are_there(tmp_path):
     (tmp_path / "src").mkdir()
     for name in (
         "walls.f90",
@@ -1947,7 +1947,7 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
         _list_sources(load(tmp_path / "app.toml"), {})
 
 
-def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(
+def test_driver_refuses_to_build_inside_directory_of_description(
     tmp_path, capsys
 ):
     shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
@@ -1978,7 +1978,7 @@ def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_device(
+def test_kernel_example_prepares_its_entries_and_keeps_fields_on_device(
     tmp_path,
 ):
     application = load(ROOT / "benchmarks/cdu/cdu.toml")

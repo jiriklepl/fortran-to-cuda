@@ -34,7 +34,7 @@ def upstream(tmp_path):
     return repository
 
 
-def test_a_cached_revision_needs_no_upstream(tmp_path, upstream):
+def test_cached_revision_needs_no_upstream(tmp_path, upstream):
     revision = commit(upstream, "first\n")
     cache = tmp_path / "cache"
     source_cache.checkout(str(upstream), revision, tmp_path / "one", cache)
@@ -47,7 +47,7 @@ def test_a_cached_revision_needs_no_upstream(tmp_path, upstream):
     assert git("-C", tmp_path / "two", "status", "--porcelain") == ""
 
 
-def test_a_revision_the_cache_lacks_is_fetched(tmp_path, upstream):
+def test_revision_cache_lacks_is_fetched(tmp_path, upstream):
     cache = tmp_path / "cache"
     source_cache.checkout(str(upstream), commit(upstream, "first\n"), tmp_path / "one", cache)
     later = commit(upstream, "second\n")
@@ -55,7 +55,7 @@ def test_a_revision_the_cache_lacks_is_fetched(tmp_path, upstream):
     assert (tmp_path / "two/content").read_text() == "second\n"
 
 
-def test_a_commit_on_no_branch_is_fetched_by_name(tmp_path, upstream):
+def test_commit_on_no_branch_is_fetched_by_name(tmp_path, upstream):
     commit(upstream, "first\n")
     git("-C", upstream, "checkout", "-q", "--detach")
     loose = commit(upstream, "loose\n")
@@ -65,7 +65,7 @@ def test_a_commit_on_no_branch_is_fetched_by_name(tmp_path, upstream):
     assert (tmp_path / "one/content").read_text() == "loose\n"
 
 
-def test_an_unreachable_upstream_is_tried_again_then_refused(tmp_path, monkeypatch, capsys):
+def test_unreachable_upstream_is_tried_again_then_refused(tmp_path, monkeypatch, capsys):
     pauses = []
     monkeypatch.setattr(source_cache.time, "sleep", pauses.append)
     with pytest.raises(RuntimeError, match=f"failed {source_cache.ATTEMPTS} times"):
@@ -77,7 +77,7 @@ def test_an_unreachable_upstream_is_tried_again_then_refused(tmp_path, monkeypat
     assert not (tmp_path / "two").exists()
 
 
-def test_the_command_line_fills_the_cache_from_a_description(tmp_path, upstream):
+def test_command_line_fills_cache_from_description(tmp_path, upstream):
     revision = commit(upstream, "first\n")
     description = tmp_path / "application.toml"
     description.write_text(f'[inputs.app]\nurl = "{upstream}"\nrevision = "{revision}"\n')
@@ -89,7 +89,7 @@ def test_the_command_line_fills_the_cache_from_a_description(tmp_path, upstream)
     assert (tmp_path / "one/content").read_text() == "first\n"
 
 
-def test_a_branch_follows_upstream(tmp_path, upstream):
+def test_branch_follows_upstream(tmp_path, upstream):
     cache = tmp_path / "cache"
     first = commit(upstream, "first\n")
     branch = git("-C", upstream, "branch", "--show-current")
@@ -99,7 +99,7 @@ def test_a_branch_follows_upstream(tmp_path, upstream):
     assert (tmp_path / "two/content").read_text() == "second\n"
 
 
-def test_a_branch_upstream_no_longer_serves_is_taken_as_last_fetched(tmp_path, upstream, monkeypatch, capsys):
+def test_branch_upstream_no_longer_serves_is_taken_as_last_fetched(tmp_path, upstream, monkeypatch, capsys):
     monkeypatch.setattr(source_cache.time, "sleep", lambda _seconds: None)
     cache = tmp_path / "cache"
     first = commit(upstream, "first\n")
@@ -110,7 +110,7 @@ def test_a_branch_upstream_no_longer_serves_is_taken_as_last_fetched(tmp_path, u
     assert "could not be reached" in capsys.readouterr().out
 
 
-def test_a_commit_once_taken_outlives_a_rewritten_upstream(tmp_path, upstream, monkeypatch):
+def test_commit_once_taken_outlives_rewritten_upstream(tmp_path, upstream, monkeypatch):
     monkeypatch.setattr(source_cache.time, "sleep", lambda _seconds: None)
     cache = tmp_path / "cache"
     commit(upstream, "first\n")

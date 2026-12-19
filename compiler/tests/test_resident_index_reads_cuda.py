@@ -427,7 +427,7 @@ def list_launches(trace: list[str]) -> list[str]:
     ]
 
 
-def test_reads_beside_index_writes_are_the_native_ones(tmp_path, build_cache):
+def test_reads_beside_index_writes_are_native_ones(tmp_path, build_cache):
     device, native = build_and_run(
         tmp_path, build_cache, FILL, MAIN, "walls::fill"
     )
@@ -440,7 +440,7 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path, build_cache):
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
 
-def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
+def test_nest_that_only_reads_array_runs_after_one_that_writes_it(
     tmp_path,
     build_cache,
 ):
@@ -458,7 +458,7 @@ def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
     assert len(launches) == 2, "\n".join(device.trace[-40:])
 
 
-def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
+def test_read_that_its_iteration_skips_keeps_nest_on_device(
     tmp_path,
     build_cache,
 ):
@@ -477,7 +477,7 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     [*(CHANGING.format(body=body) for body in CHANGES.values()), PRIVATE_INDEX],
     ids=[*CHANGES, "a private array"],
 )
-def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
+def test_nest_that_changes_what_its_check_reads_keeps_native_values(
     tmp_path, source, build_cache
 ):
     device, native = build_and_run(
@@ -506,7 +506,7 @@ def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     ],
     ids=["in the routine", *MOVED_BY_DUMMY],
 )
-def test_reads_that_an_entry_moves_keep_the_native_values(
+def test_reads_that_entry_moves_keep_native_values(
     tmp_path, module, program, routines, build_cache
 ):
     device, native = build_and_run(
@@ -535,7 +535,7 @@ CHANGING_PROGRAMS = {OFFSET: OFFSETTING, REACH: REACHING, FLAGGED: FLAGGING}
     ],
     ids=[name for table in UNKEYED.values() for name in table],
 )
-def test_a_read_through_what_the_check_does_not_key_keeps_the_native_values(
+def test_read_through_what_check_does_not_key_keeps_native_values(
     tmp_path, module, unkeyed, build_cache
 ):
     device, native = build_and_run(
@@ -556,7 +556,7 @@ def test_a_read_through_what_the_check_does_not_key_keeps_the_native_values(
 
 
 @pytest.mark.parametrize("keyed", KEYED_FLAGS.values(), ids=list(KEYED_FLAGS))
-def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
+def test_read_under_condition_that_host_changes_keeps_native_values(
     tmp_path, keyed, build_cache
 ):
     device, native = build_and_run(
@@ -576,7 +576,7 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
 
-def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
+def test_writes_beside_read_that_host_moves_keep_native_values(
     tmp_path,
     build_cache,
 ):
@@ -598,7 +598,7 @@ def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
 
-def test_a_forwarded_scalar_that_drops_a_fraction_keeps_the_native_values(
+def test_forwarded_scalar_that_drops_fraction_keeps_native_values(
     tmp_path,
     build_cache,
 ):
@@ -613,7 +613,7 @@ def test_a_forwarded_scalar_that_drops_a_fraction_keeps_the_native_values(
     assert not launches, "\n".join(device.trace[-40:])
 
 
-def test_a_name_that_a_construct_declares_keeps_the_native_values(
+def test_name_that_construct_declares_keeps_native_values(
     tmp_path,
     build_cache,
 ):
@@ -645,7 +645,7 @@ POINTED_AT_RUN_TIME = {
 @pytest.mark.parametrize(
     "pointed", POINTED_AT_RUN_TIME.values(), ids=list(POINTED_AT_RUN_TIME)
 )
-def test_reads_that_a_pointer_moves_keep_the_native_values(
+def test_reads_that_pointer_moves_keep_native_values(
     tmp_path, pointed, build_cache
 ):
     device, native = build_and_run(

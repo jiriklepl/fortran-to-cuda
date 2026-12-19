@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
+def test_where_statement_of_selected_procedure_is_nest(tmp_path):
     source = tmp_path / "masked.f90"
     source.write_text(MASKED)
     result = prepare(
@@ -79,7 +79,7 @@ def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
 
 
 @pytest.mark.cuda
-def test_a_where_statement_runs_on_the_device(tmp_path, build_cache):
+def test_where_statement_runs_on_device(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "masked.f90", tmp_path / "main.f90"
     module.write_text(MASKED)
@@ -155,7 +155,7 @@ BLOCKS = dedent("""\
     """)
 
 
-def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
+def test_nest_that_sets_scalars_of_block_around_it_is_entry(
     tmp_path,
 ):
     source = tmp_path / "blocks.f90"
@@ -194,7 +194,7 @@ BLOCKS_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_a_nest_that_sets_the_scalars_of_the_block_around_it_runs_on_the_device(
+def test_nest_that_sets_scalars_of_block_around_it_runs_on_device(
     tmp_path,
     build_cache,
 ):

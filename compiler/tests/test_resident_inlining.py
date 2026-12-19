@@ -55,7 +55,7 @@ def inline_edge_calls(source=SOURCE, callers=("halos::both",)):
     return inline_calls(source, callers, ["halos::edge"])
 
 
-def test_each_call_becomes_the_statements_its_arguments_select():
+def test_each_call_becomes_statements_its_arguments_select():
     text, records = inline_edge_calls()
     assert records == [
         {
@@ -166,7 +166,7 @@ def test_each_call_becomes_the_statements_its_arguments_select():
         ),
     ],
 )
-def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(
+def test_call_that_text_substitution_would_not_reproduce_stays_call(
     old, new, reason
 ):
     assert old in SOURCE
@@ -199,7 +199,7 @@ CAPTURED = dedent("""\
     """)
 
 
-def test_the_bounds_of_an_array_dummy_are_read_in_the_callers_names():
+def test_bounds_of_array_dummy_are_read_in_callers_names():
     # a(lo:) with lo = 1 starts where y does: a(i) is y(i - 1 + lo), whatever lo
     # is in the caller.
     text, records = inline_calls(CAPTURED, ["m::caller"], ["m::callee"])
@@ -244,7 +244,7 @@ def write_assigned_once(value):
         ("size (a) - 1", None),
     ],
 )
-def test_a_local_assigned_once_from_integers_is_replaced_by_its_value(
+def test_local_assigned_once_from_integers_is_replaced_by_its_value(
     value, bound
 ):
     # Blanks do not matter; a call, as of `size`, keeps the local.
@@ -260,7 +260,7 @@ def test_a_local_assigned_once_from_integers_is_replaced_by_its_value(
         assert "fort_inl1_last" not in body
 
 
-def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_call():
+def test_name_of_callees_module_that_caller_declares_itself_stays_call():
     shadowed = CAPTURED.replace(
         "integer :: lo\nreal :: y", "integer :: lo, n\nreal :: y"
     )
@@ -785,7 +785,7 @@ def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
     ) == [["4.0", "4.0"], ["4.0", "4.0"]]
 
 
-def test_a_call_that_an_if_statement_guards_stays_a_call():
+def test_call_that_if_statement_guards_stays_call():
     guarded = SOURCE.replace(
         "    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n"
     )
@@ -796,7 +796,7 @@ def test_a_call_that_an_if_statement_guards_stays_a_call():
     assert "if (n > 0) call edge(u, 1)" in text
 
 
-def test_a_constant_argument_decides_no_branch_on_a_constant_of_another_module():
+def test_constant_argument_decides_no_branch_on_constant_of_another_module():
     # The callee's module gives `flag` a value that is no literal.
     source = dedent("""\
         module unrelated
@@ -842,7 +842,7 @@ def test_a_constant_argument_decides_no_branch_on_a_constant_of_another_module()
     )
 
 
-def test_a_constant_argument_decides_no_branch_on_a_name_its_host_may_bring():
+def test_constant_argument_decides_no_branch_on_name_its_host_may_bring():
     # The host of `step` uses a module that no source holds, which may bring
     # another `flag`.
     source = dedent("""\
@@ -907,7 +907,7 @@ LINES = dedent("""\
     """)
 
 
-def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_it_stands_for():
+def test_dummy_that_takes_its_shape_from_call_is_written_as_elements_it_stands_for():
     text, records = inline_calls(LINES, ["halos::sweep"], ["*::line"])
 
     # The internal procedure is the caller's own, and its CYCLE goes on in its
@@ -962,7 +962,7 @@ def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_i
     )
 
 
-def test_an_argument_the_statements_change_is_not_substituted():
+def test_argument_statements_change_is_not_substituted():
     # n is assigned in the callee; a caller variable of that name passed for a
     # scalar would change meaning.
     changed = SOURCE.replace(
@@ -998,7 +998,7 @@ def test_an_argument_the_statements_change_is_not_substituted():
     }
 
 
-def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
+def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
@@ -1098,7 +1098,7 @@ def inline_unasked_calls(source):
         ),
     ],
 )
-def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
+def test_call_in_loop_that_passes_what_entry_cannot_is_replaced_unasked(
     call, body
 ):
     source = ROWS.replace("call half(u(:, j))", call)
@@ -1140,7 +1140,7 @@ def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
         ),
     ],
 )
-def test_a_call_that_an_entry_can_make_stays_a_call_unless_its_procedure_is_named(
+def test_call_that_entry_can_make_stays_call_unless_its_procedure_is_named(
     old, new
 ):
     assert old in ROWS
@@ -1168,7 +1168,7 @@ def test_a_call_that_an_entry_can_make_stays_a_call_unless_its_procedure_is_name
         ),
     ],
 )
-def test_a_call_that_keeps_its_nest_on_the_host_and_does_not_fit_stays_with_its_reason(
+def test_call_that_keeps_its_nest_on_host_and_does_not_fit_stays_with_its_reason(
     old, new, reason
 ):
     assert old in ROWS
@@ -1251,7 +1251,7 @@ FILTERS = dedent("""\
     """)
 
 
-def test_a_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_compiles_unasked(
+def test_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_compiles_unasked(
     tmp_path,
 ):
     fortran = find_fortran_compiler()

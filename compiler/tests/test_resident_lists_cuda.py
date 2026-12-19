@@ -19,7 +19,7 @@ from compiler.tests.resident_lists_support import LISTS, MAIN
 pytestmark = pytest.mark.cuda
 
 
-def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path, build_cache):
+def test_fields_of_lists_are_kept_as_arrays_they_are(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "listing.f90"
     module.write_text(LISTS)

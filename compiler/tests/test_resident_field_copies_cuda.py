@@ -82,7 +82,7 @@ FORTRAN = dedent("""
     """)
 
 
-def test_field_copies_step_around_memory_a_freed_array_left_registered(
+def test_field_copies_step_around_memory_freed_array_left_registered(
     tmp_path,
 ):
     nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"

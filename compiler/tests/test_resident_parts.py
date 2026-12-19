@@ -39,7 +39,7 @@ def find_procedure(text, name):
     )[0]
 
 
-def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
+def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
     prepared, text = prepare_tracers(tmp_path, TRACERS)
     assert prepared["selection"]["nests"] == 9
     sources = find_procedure(text, "sources")
@@ -89,7 +89,7 @@ def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
     )
 
 
-def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
+def test_host_goes_from_part_to_part_where_parts_are_handed_on(
     tmp_path,
 ):
     _prepared, text = prepare_tracers(tmp_path, TRACERS)
@@ -134,7 +134,7 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
     )
 
 
-def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
+def test_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
     # The same nests in a procedure that hands nothing on: no other code keeps
     # the part.
     alone = TRACERS.replace(
@@ -148,7 +148,7 @@ def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
     assert "fort_part" not in sources
 
 
-def test_an_array_is_bound_whole_where_the_nests_name_more_than_the_part(
+def test_array_is_bound_whole_where_nests_name_more_than_part(
     tmp_path,
 ):
     # An element of another part, and the array's size: the entry needs the
@@ -171,7 +171,7 @@ def test_an_array_is_bound_whole_where_the_nests_name_more_than_the_part(
         assert "resident%bind_real64(change(:,:,s), &" in sources
 
 
-def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(
+def test_array_is_bound_whole_where_function_of_nests_names_it(
     tmp_path,
 ):
     # The entry takes in the function, which reads another part: one binding of
@@ -195,7 +195,7 @@ def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(
     assert "fort_part" not in sources
 
 
-def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_names(
+def test_part_handed_on_is_one_plane_and_not_planes_array_of_indices_names(
     tmp_path,
 ):
     from fparser.two.Fortran2003 import Call_Stmt, Part_Ref

@@ -100,7 +100,7 @@ def find_access_before(text, statement):
     return text[text.rindex("fort_host = resident%active", 0, end) : end]
 
 
-def test_nothing_publishes_where_what_the_code_reaches_is_known(objects):
+def test_nothing_publishes_where_what_code_reaches_is_known(objects):
     prepared, text = objects
     assert [(item["text"], item["access"]) for item in prepared["audit"]][
         :4
@@ -115,7 +115,7 @@ def test_nothing_publishes_where_what_the_code_reaches_is_known(objects):
     assert "host_done" not in text
 
 
-def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
+def test_entry_whose_statements_run_on_host_gives_them_its_arrays(
     objects,
 ):
     _prepared, text = objects
@@ -141,7 +141,7 @@ def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
     assert "call resident%host_objects(.true., c_loc(pts), &" in fields
 
 
-def test_the_opening_statement_of_a_construct_that_changes_an_array_takes_it_before_the_construct(
+def test_opening_statement_of_construct_that_changes_array_takes_it_before_construct(
     objects,
 ):
     _prepared, text = objects
@@ -156,7 +156,7 @@ def test_the_opening_statement_of_a_construct_that_changes_an_array_takes_it_bef
     )
 
 
-def test_a_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_present_first(
+def test_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_present_first(
     objects,
 ):
     _prepared, text = objects
@@ -170,7 +170,7 @@ def test_a_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_prese
     )
 
 
-def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgotten(
+def test_field_or_array_of_derived_type_that_changes_has_its_copies_forgotten(
     objects,
 ):
     _prepared, text = objects
@@ -189,14 +189,14 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
         assert "call resident%host_objects(.true.)\n" in access
 
 
-def test_a_released_array_of_any_type_is_let_go_by_itself(objects):
+def test_released_array_of_any_type_is_let_go_by_itself(objects):
     _prepared, text = objects
     assert "if (fort_host1) call resident%release(marks)" in find_access_before(
         text, "    deallocate(marks)"
     )
 
 
-def test_a_write_in_a_loop_that_control_leaves_takes_its_array_before_the_loop(
+def test_write_in_loop_that_control_leaves_takes_its_array_before_loop(
     objects,
 ):
     _prepared, text = objects
@@ -236,7 +236,7 @@ RENAMED = dedent("""\
     """)
 
 
-def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
+def test_field_is_named_as_procedure_names_its_array(tmp_path):
     for name, text in (
         ("points", RENAMED[: RENAMED.index("module mover")]),
         ("mover", RENAMED[RENAMED.index("module mover") :]),
@@ -268,7 +268,7 @@ def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
     assert "all_points" not in fallback
 
 
-def test_the_prepared_source_compiles(objects, tmp_path):
+def test_prepared_source_compiles(objects, tmp_path):
     import subprocess
 
     prepared, text = objects

@@ -84,7 +84,7 @@ def test_renamed_unit_step_allows_expansion():
     assert records[0].get("expanded")
 
 
-def test_the_array_gets_a_dimension_for_the_loop_and_its_statements_get_the_loop_each_for_itself():
+def test_array_gets_dimension_for_loop_and_its_statements_get_loop_each_for_itself():
     text, records = expand_private_arrays(
         write_line_source(), ["lines::smooth"]
     )
@@ -147,7 +147,7 @@ deallocate(line)
     )
 
 
-def test_two_loops_that_stand_directly_in_one_another_both_carry_the_array():
+def test_two_loops_that_stand_directly_in_one_another_both_carry_array():
     body = """  do i = 1, n - 1
     line(0) = u(i, j)
     u(i, j) = line(0) + size(line) + ubound(line, 1)
@@ -180,7 +180,7 @@ do j = 1, m  !$fort private(i, j)
     )
 
 
-def test_a_logical_array_is_kept_as_ones_and_zeros():
+def test_logical_array_is_kept_as_ones_and_zeros():
     body = """  on = u(:, j) > 0
   if (j == 1) on(0:1) = .false.
   do i = 1, n - 1
@@ -267,9 +267,7 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
         ),
     ],
 )
-def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
-    changes, reason
-):
+def test_array_that_is_more_than_iterations_own_stays_as_it_is(changes, reason):
     source = write_line_source(**changes)
     text, records = expand_private_arrays(source, ["lines::smooth"])
     if reason is None:
@@ -326,9 +324,7 @@ READING = dedent("""\
     ],
 )
 @pytest.mark.parametrize("group", ["nml=cfg", "cfg"])
-def test_a_namelist_read_changes_the_objects_of_its_group(
-    where, sources, group
-):
+def test_namelist_read_changes_objects_of_its_group(where, sources, group):
     source = READING.format(
         **{"used": "", "module": "", "routine": "", **where}, group=group
     )
@@ -342,7 +338,7 @@ def test_a_namelist_read_changes_the_objects_of_its_group(
     ]
 
 
-def test_a_namelist_read_leaves_what_its_group_does_not_hold_alone():
+def test_namelist_read_leaves_what_its_group_does_not_hold_alone():
     source = READING.format(
         used="",
         module="integer :: k = 4, w\nnamelist /cfg/ w\n",
@@ -353,7 +349,7 @@ def test_a_namelist_read_leaves_what_its_group_does_not_hold_alone():
     assert [record.get("expanded") for record in records] == [True]
 
 
-def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
+def test_logical_array_that_is_used_as_whole_stays_and_others_do_not():
     body = """  on = u(:, j) > 0
   line = u(:, j)
   if (any(on)) u(1, j) = line(1)"""
@@ -372,7 +368,7 @@ def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
     assert "REAL, allocatable :: line(:, :)\n" in text
 
 
-def test_bounds_that_may_change_are_taken_when_the_procedure_starts():
+def test_bounds_that_may_change_are_taken_when_procedure_starts():
     text, _records = expand_private_arrays(
         write_line_source(bounds="0:nmod", first="call resize()\n"),
         ["lines::smooth"],
@@ -390,7 +386,7 @@ def test_bounds_that_may_change_are_taken_when_the_procedure_starts():
     )
 
 
-def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_leaves():
+def test_statements_stay_in_one_run_of_loop_where_one_needs_what_another_leaves():
     # A scalar carries a value from the second statement to the third.
     body = """  line = u(:, j)
   s = line(0)
@@ -431,7 +427,7 @@ def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_lea
     assert text.count("do j = 1, m  !$fort private(i, j)") == 1
 
 
-def test_a_statement_alone_under_a_condition_the_loops_leave_alone_takes_it_outside_them():
+def test_statement_alone_under_condition_loops_leave_alone_takes_it_outside_them():
     body = """  line = u(:, j)
   if (n > 3) line(0:1) = 0
   if (present(w)) line = line * w(:, j)
@@ -515,7 +511,7 @@ def expand_rows(mask="u(j, :, k)", last="size(line)"):
     )[0]
 
 
-def test_an_array_filled_from_a_section_of_another_is_laid_out_like_that_one():
+def test_array_filled_from_section_of_another_is_laid_out_like_that_one():
     text = expand_rows()
 
     # The loops' dimensions stand where the section has their variables, around
@@ -556,7 +552,7 @@ def test_an_array_filled_from_a_section_of_another_is_laid_out_like_that_one():
     )
 
 
-def test_the_loops_dimensions_follow_the_arrays_own_where_no_one_layout_is_named():
+def test_loops_dimensions_follow_arrays_own_where_no_one_layout_is_named():
     # Two sections that disagree, and an inquiry whose dimension is no number.
     for text in (
         expand_rows(mask="w(k, :, j)"),
@@ -632,7 +628,7 @@ FILTER = dedent("""\
     """)
 
 
-def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once(
+def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
     tmp_path,
 ):
     source = tmp_path / "filters.f90"
@@ -752,7 +748,7 @@ EXCHANGE = dedent("""\
     """)
 
 
-def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(
+def test_line_handed_to_internal_procedure_is_filtered_by_entries_too(
     tmp_path,
 ):
     source = tmp_path / "exchange.f90"

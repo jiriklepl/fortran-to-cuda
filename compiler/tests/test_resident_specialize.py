@@ -98,7 +98,7 @@ def find_constant_values(routine, *texts):
     return collect_integer_constants(texts).find_values(scope)
 
 
-def test_a_routine_sees_the_integer_constants_of_the_modules_it_uses():
+def test_routine_sees_integer_constants_of_modules_it_uses():
     # The module `other` gives east another value, but `faces` does not use it.
     # shifted is not a literal, half is not an integer.
     assert find_constant_values("faces::apply", CONSTANTS, SOURCE) == {
@@ -110,7 +110,7 @@ def test_a_routine_sees_the_integer_constants_of_the_modules_it_uses():
     }
 
 
-def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
+def test_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
     # A comment line inside a continued declaration, as ELMM's config_types.f90
     # has one.
     modes = dedent("""\
@@ -182,7 +182,7 @@ CONFIG = write_config("integer, parameter :: flag = 1 + 1")
 
 
 @pytest.mark.parametrize("modules", [(UNRELATED, CONFIG), (CONFIG, UNRELATED)])
-def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
+def test_constant_of_another_module_does_not_decide_branch(modules):
     with pytest.raises(ValueError, match="decide no branch of config::step"):
         fold_step("".join(modules))
 
@@ -220,7 +220,7 @@ NO_BRANCH = "decide no branch of config::step"
         pytest.param("use including", NO_BRANCH, id="use including"),
     ],
 )
-def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
+def test_name_of_no_known_value_hides_constant_of_outer_scope(
     statement, refusal
 ):
     modules = dedent("""\
@@ -287,7 +287,7 @@ def test_use_statement_with_intrinsic_uses_no_module_that_source_holds():
         "volatile :: flag",
     ],
 )
-def test_a_variable_that_a_used_module_gives_no_type_hides_an_outer_constant(
+def test_variable_that_used_module_gives_no_type_hides_outer_constant(
     statement,
 ):
     # Without IMPLICIT NONE, each of these statements makes `flag` a variable.
@@ -300,7 +300,7 @@ end module
         fold_step(variables + config)
 
 
-def test_a_constant_brought_under_another_name_decides_with_its_value():
+def test_constant_brought_under_another_name_decides_with_its_value():
     settings = dedent("""\
         module settings
           integer, parameter :: two = 2
@@ -365,16 +365,14 @@ ACCESS = dedent("""\
         ("real :: a(2); data (a(i), i = 1, flag) /flag*0.0/", "v = 2"),
     ],
 )
-def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
-    statement, assigned
-):
+def test_routine_sees_constant_that_its_scopes_give_name(statement, assigned):
     config = write_config("integer, parameter :: flag = 2", statement)
     assert fold_step(UNRELATED + ACCESS + config).endswith(
         f"then\n      {assigned}\n"
     )
 
 
-def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
+def test_without_constants_each_module_that_routine_uses_may_bring_any_name():
     # The `flag` of `unrelated` hides that of `config`.
     config = write_config("integer, parameter :: flag = 2", "use unrelated")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
@@ -387,7 +385,7 @@ def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
         )
 
 
-def test_decided_branches_are_folded_in_a_copy_of_the_body():
+def test_decided_branches_are_folded_in_copy_of_body():
     constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE,
@@ -450,7 +448,7 @@ end module
     assert folded.rstrip().endswith("if (.not. bc(west)==PERIODIC) u(2) = 0")
 
 
-def test_an_else_if_that_becomes_the_first_branch_is_an_if():
+def test_else_if_that_becomes_first_branch_is_if():
     constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE,
@@ -503,7 +501,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
     )
 
 
-def test_an_order_comparison_of_known_values_is_decided_too():
+def test_order_comparison_of_known_values_is_decided_too():
     # ELMM tells its ordinary boundary kinds from the parallel ones by a range.
     source = SOURCE.replace(
         "    else if (bc(west)==PERIODIC) then\n",
@@ -571,7 +569,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
         )
 
 
-def test_a_body_that_cannot_be_written_twice_is_refused():
+def test_body_that_cannot_be_written_twice_is_refused():
     named = SOURCE.replace(
         "      do i = 0, 0\n", "      halo: do i = 0, 0\n"
     ).replace(
@@ -643,7 +641,7 @@ def test_routine_of_submodule_is_not_specialized():
         )
 
 
-def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
+def test_bound_decides_comparisons_it_settles_also_inside_loops():
     source = dedent("""\
         module walls
           implicit none
@@ -699,7 +697,7 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
     )
 
 
-def test_a_logical_variable_or_its_negation_decides_the_branches_on_it():
+def test_logical_variable_or_its_negation_decides_branches_on_it():
     source = dedent("""\
         module flags
           implicit none
@@ -746,7 +744,7 @@ def test_a_logical_variable_or_its_negation_decides_the_branches_on_it():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_module_it_is_in(
+def test_selection_with_assumed_conditions_names_its_procedure_whichever_module_it_is_in(
     tmp_path,
 ):
     kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"

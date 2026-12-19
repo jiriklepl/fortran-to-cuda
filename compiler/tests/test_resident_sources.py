@@ -44,7 +44,7 @@ STEP = dedent("""\
     """)
 
 
-def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
+def test_anchor_survives_reformatting_and_comments_but_must_be_unique():
     exact = "    if (a > 0) then\n"
     assert STEP[slice(*find_unique_span(STEP, exact))] == exact
 
@@ -84,7 +84,7 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
     ) == (2, 8)
 
 
-def test_procedures_and_calls_are_located_through_the_parse():
+def test_procedures_and_calls_are_located_through_parse():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
@@ -119,7 +119,7 @@ def test_procedures_and_calls_are_located_through_the_parse():
         find_routine_span(STEP, "absent")
 
 
-def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
+def test_procedure_is_found_in_text_that_still_has_preprocessor_lines():
     source = dedent("""\
         module exchange
         contains
@@ -152,7 +152,7 @@ def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
     assert unbalanced[start:end].endswith("end subroutine halo")
 
 
-def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
+def test_text_holds_selected_procedure_only_where_it_declares_one_of_its_name():
     text = """module walls
 contains
 subroutine stress(a)
@@ -280,7 +280,7 @@ HALO = dedent("""\
     """)
 
 
-def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
+def test_entry_checks_what_loop_bounds_do_not_show(tmp_path):
     source = tmp_path / "halo.f90"
     source.write_text(HALO)
     exported = export_resident_entries(
@@ -321,7 +321,7 @@ GUARDED_SECTION = dedent("""\
     """)
 
 
-def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_if_construct(
+def test_whole_section_that_if_statement_assigns_becomes_loop_inside_if_construct(
     tmp_path,
 ):
     # An IF statement takes one action; the loop the section becomes is none.
@@ -367,7 +367,7 @@ RENAMED = dedent("""\
     """)
 
 
-def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_names_of_their_own(
+def test_two_arrays_that_their_modules_name_alike_are_given_to_entry_under_names_of_their_own(
     tmp_path,
 ):
     source = tmp_path / "step.f90"
@@ -412,7 +412,7 @@ TIME_LOOP = dedent("""\
     """)
 
 
-def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_by_one_again(
+def test_nests_that_share_entry_inside_loop_host_runs_are_exported_one_by_one_again(
     tmp_path,
 ):
     # Where the shared entry does not compile, each nest is tried on its own,
@@ -434,7 +434,7 @@ def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_
     ] == [(9, 11), (12, 14)]
 
 
-def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
+def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
     from compiler.resident.project import ResidentProject, Selection, prepare
     from compiler.tests.resident_application_support import require_fortran
 

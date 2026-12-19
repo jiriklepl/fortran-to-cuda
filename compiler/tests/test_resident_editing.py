@@ -66,7 +66,7 @@ SOURCE = dedent("""\
     """)
 
 
-def test_edits_of_one_place_are_applied_in_the_order_they_were_made():
+def test_edits_of_one_place_are_applied_in_order_they_were_made():
     lines = ["a\n", "b\n", "c\n"]
     edits = [
         Edit.insert_before(2, ["first\n"]),
@@ -119,7 +119,7 @@ def test_edits_that_would_lose_one_another_are_refused():
     ]
 
 
-def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
+def test_statements_that_share_line_are_put_on_lines_of_their_own():
     text = dedent("""\
           a = 1; b = 'x;y'   ! c; d
           s = 'ab&
@@ -156,7 +156,7 @@ def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
     ) == separate_statements(text)
 
 
-def test_a_line_is_code_and_comment_and_names_are_whole():
+def test_line_is_code_and_comment_and_names_are_whole():
     line = "    x = 'a ! b' // y%x  ! x here\n"
     assert (read_indent(line), make_margin(line)) == ("    ", "      ")
     assert read_code(line) == "    x = 'a ! b' // y%x  "
@@ -174,7 +174,7 @@ def test_a_line_is_code_and_comment_and_names_are_whole():
     )
 
 
-def test_parentheses_and_the_parts_between_separators():
+def test_parentheses_and_parts_between_separators():
     text = "f(a(1, 2), [3, 4]), g(5)"
     assert find_closing_parenthesis(text, 1) == 17
     assert find_closing_parenthesis("(a", 0) is None
@@ -210,7 +210,7 @@ def test_numbered_names_count_from_one():
     )
 
 
-def test_a_loop_knows_its_statements_and_how_it_counts():
+def test_loop_knows_its_statements_and_how_it_counts():
     tree = parse_fortran_once(SOURCE)
     outer, inner, endless = (
         Loop(node) for node in walk(tree) if kind_of(node) == LOOP
@@ -235,7 +235,7 @@ def test_a_loop_knows_its_statements_and_how_it_counts():
     assert kind_of(inner.end) == "End_Do_Stmt"
 
 
-def test_a_node_knows_its_statement_and_what_it_stands_in():
+def test_node_knows_its_statement_and_what_it_stands_in():
     tree = parse_fortran_once(SOURCE)
     assignment = next(
         node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
@@ -282,7 +282,7 @@ def test_parent_found_past_kinds():
     assert find_parent_past(tree, ()) is None
 
 
-def test_declarations_and_calls_of_a_procedure():
+def test_declarations_and_calls_of_procedure():
     lines = SOURCE.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran_once(SOURCE)))
     found = read_declarations(scope.node)
@@ -311,7 +311,7 @@ def test_node_knows_parent_and_one_line_if():
     assert widen_to_one_line_if(counting) is counting
 
 
-def test_a_tree_is_shared_until_one_takes_it_for_itself():
+def test_tree_is_shared_until_one_takes_it_for_itself():
     from compiler.frontend.syntax import parse_fortran, take_fortran_tree
 
     text = dedent("""\
@@ -333,7 +333,7 @@ def test_a_tree_is_shared_until_one_takes_it_for_itself():
     assert str(take_fortran_tree(text)) == str(shared)
 
 
-def test_lines_end_in_a_line_feed_alone():
+def test_lines_end_in_line_feed_alone():
     from compiler.resident.editing import normalize_line_ends
 
     assert (
