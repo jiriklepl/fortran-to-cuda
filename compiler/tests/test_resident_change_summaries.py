@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # A directory of ELMM's configured sources at the pin of
 # benchmarks/elmm/master.toml, as a preparation writes them under
-# ``resident/configured``.
+# ``resident/configured``, or as the parallel build preprocesses them with
+# ``PAR``.
 # Reading them all takes minutes, so the test that does runs only where this
 # names them.
 ELMM_CONFIGURED = os.environ.get("ELMM_CONFIGURED")
@@ -810,8 +811,11 @@ def test_elmm_assumed_routines_have_known_summaries():
         (ROOT / "benchmarks/elmm/master.toml").read_text()
     )
     summaries = summarize_changes(
-        path.read_text()
-        for path in sorted(Path(ELMM_CONFIGURED or "").glob("*.f90"))
+        (
+            path.read_text()
+            for path in sorted(Path(ELMM_CONFIGURED or "").glob("*.f90"))
+        ),
+        description.get("outside_code", ()),
     )
 
     assumed = [
@@ -1810,3 +1814,117 @@ def test_final_binding_of_component_of_extension_gives_reason():
     summary = summarize_changes([source])["users::drop"]
 
     assert not summary.is_known()
+
+
+LISTED_OUTSIDE = dedent("""\
+    module exchange
+      implicit none
+      integer :: field(8) = 0, count = 8, mode = 1
+      interface
+        subroutine MPI_Send(buf, count, ierror)
+          integer :: buf(*)
+          integer, intent(in) :: count
+          integer :: ierror
+        end subroutine
+        subroutine custom(k)
+          integer :: k
+        end subroutine
+      end interface
+    contains
+      subroutine send()
+        integer :: ierr
+        call MPI_Send(field, count, ierr)
+      end subroutine
+      subroutine other()
+        call custom(mode)
+      end subroutine
+    end module
+    """)
+
+
+def test_interface_that_description_lists_as_outside_code_is_outside_code():
+    summaries = summarize_changes([LISTED_OUTSIDE], outside_code=["MPI_*"])
+
+    assert summaries["exchange::send"].is_known()
+    assert summaries["exchange::send"].variables == {
+        Variable("exchange", "field")
+    }
+    assert summaries.handed.may_keep(Variable("exchange", "field"), False)
+    assert not summaries.handed.may_keep(Variable("exchange", "mode"), False)
+    assert not summaries["exchange::other"].is_known()
+
+
+def test_described_outside_code_runs_only_routines_handed_to_it():
+    source = dedent("""\
+        module app
+          use iso_c_binding, only: c_funloc, c_funptr
+          implicit none
+          integer :: buffer(4) = 0, threads = 0, combined = 0
+          type(c_funptr) :: started
+          interface
+            subroutine MPI_Op_create(fn, ierror)
+              external :: fn
+              integer :: ierror
+            end subroutine
+            subroutine MPI_Allreduce(buf, ierror)
+              integer :: buf(*)
+              integer :: ierror
+            end subroutine
+          end interface
+        contains
+          subroutine combine()
+            combined = combined + 1
+          end subroutine
+          subroutine thread()
+            threads = threads + 1
+          end subroutine
+          subroutine setup()
+            integer :: ierr
+            started = c_funloc(thread)
+            call MPI_Op_create(combine, ierr)
+          end subroutine
+          subroutine reduce()
+            integer :: ierr
+            call MPI_Allreduce(buffer, ierr)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source], outside_code=["mpi_*"])["app::reduce"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("app", "buffer"),
+        Variable("app", "combined"),
+    }
+
+
+def test_binding_of_closed_source_type_runs_no_outside_code():
+    source = dedent("""\
+        module app
+          use lib, only: lib_t
+          implicit none
+          integer :: visited = 0
+          type :: list
+          contains
+            procedure :: for_each
+          end type
+          type(list) :: items
+        contains
+          subroutine for_each(self, f)
+            class(list), intent(in) :: self
+            external :: f
+          end subroutine
+          subroutine visit()
+            visited = visited + 1
+          end subroutine
+          subroutine s()
+            call items%for_each(visit)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.routines == set()
+    assert summaries["app::s"].variables == set()

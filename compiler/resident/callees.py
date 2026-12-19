@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from fnmatch import fnmatchcase
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Data_Ref
@@ -83,6 +84,11 @@ from compiler.resident.procedures import (
 # It calls each routine of the sources that the sources hand it.
 OUTSIDE = "$outside"
 
+# The one that stands for the routines that the description names **Outside
+# code** (see ``SourceRoutines.outside_code``).
+# It calls each routine of the sources that the sources hand to them.
+DESCRIBED_OUTSIDE = "$outside::described"
+
 # The prefix of the qualified names that stand for intrinsic routines:
 # ``$intrinsic::move_alloc``.
 INTRINSIC = "$intrinsic::"
@@ -119,6 +125,10 @@ _INTRINSIC_OPERATIONS = frozenset(
         "Or_Operand",
     }
 )
+
+# The type spec of an object of a derived type, in normalized text, with the
+# name of the type: ``class(grid)``.
+_DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
 # What gives a derived type a routine of defined input or output:
 # ``generic :: write(formatted) => write_point`` or
@@ -317,6 +327,9 @@ class OutsideCode(NamedTuple):
     # None where no interface of the sources tells them.
     interface: Base | None = None
 
+    # Whether the description names it (see ``SourceRoutines.outside_code``).
+    described: bool = False
+
     # Whether it may change the **Actual arguments** where no interface
     # tells.
     # It may keep the operands of an operation, but changes none.
@@ -398,6 +411,10 @@ class SourceRoutines(NamedTuple):
     # bindings are **Outside code**.
     outside_types: bool = False
 
+    # The derived types of the sources that extend none that no source
+    # defines, by their lower-case names.
+    closed_types: frozenset[str] = frozenset()
+
     # The routines that the bindings of the types of the sources run, where
     # the type extends one that no source defines: **Outside code** may call
     # them on such an object.
@@ -405,6 +422,12 @@ class SourceRoutines(NamedTuple):
 
     # Whether a source includes a file, which may define derived types.
     includes: bool = False
+
+    # The routines that an application's description names **Outside code**,
+    # by lower-case names or patterns such as ``mpi_*``.
+    # One that the sources give no body follows the rule of outside code,
+    # also where an interface without BIND(C) declares it.
+    outside_code: tuple[str, ...] = ()
 
     # What each operator and assignment runs, by its generic spec (see
     # ``names.read_generic_specs``): the routines of all its interfaces and
@@ -418,11 +441,17 @@ class SourceRoutines(NamedTuple):
 
 
 def read_source_routines(
-    texts: Sequence[str], routines: Sequence[Scopes], modules: Modules
+    texts: Sequence[str],
+    routines: Sequence[Scopes],
+    modules: Modules,
+    outside_code: Iterable[str] = (),
 ) -> SourceRoutines:
     """
     Read what calls need to know of the routines ``routines`` of the sources
     ``texts`` (see ``SourceRoutines``).
+
+    ``outside_code`` names routines that are **Outside code** (see
+    ``SourceRoutines.outside_code``).
     """
     known = SourceRoutines(
         dummy_names={
@@ -454,6 +483,7 @@ def read_source_routines(
             if kind_of(statement) == "Use_Stmt"
         ),
         includes=any(_INCLUDE.search(text) for text in texts),
+        outside_code=tuple(pattern.lower() for pattern in outside_code),
     )
     return _read_derived_types(
         known,
@@ -570,6 +600,9 @@ def _read_derived_types(
         pointer_targets=frozenset(pointer_targets),
         bindings=bindings,
         pointer_components=frozenset(pointer_components),
+        closed_types=frozenset(
+            name for name in parents if not _extends_outside(name, parents)
+        ),
         outside_overrides=frozenset(
             routine
             for name, routines in overrides.items()
@@ -818,11 +851,18 @@ def list_calls(
     actuals = list_actual_arguments(node)
     designator = get_designator(node)
     if kind_of(designator) == "Procedure_Designator":
+        receiver = get_call_receiver(designator)
         return [
             Call(
-                _resolve_binding(get_bound_name(designator), routines),
+                _resolve_binding(
+                    get_bound_name(designator),
+                    receiver,
+                    node,
+                    scopes,
+                    routines,
+                ),
                 actuals,
-                get_call_receiver(designator),
+                receiver,
             )
         ]
     if kind_of(designator) not in {"Name", "Type_Name", "Intrinsic_Name"}:
@@ -869,13 +909,18 @@ def _list_part_calls(
             continue
 
         before = parts[:place]
+        receiver = (
+            before[0]
+            if len(before) == 1
+            else parse_alone(Data_Ref, "%".join(map(str, before)))
+        )
         calls.append(
             Call(
-                _resolve_binding(path[place], routines),
+                _resolve_binding(
+                    path[place], receiver, reference, scopes, routines
+                ),
                 list_actual_arguments(part),
-                before[0]
-                if len(before) == 1
-                else parse_alone(Data_Ref, "%".join(map(str, before))),
+                receiver,
             )
         )
     return calls
@@ -1031,18 +1076,30 @@ def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
     )
 
 
-def _resolve_binding(name: str, routines: SourceRoutines) -> Callees:
+def _resolve_binding(
+    name: str,
+    receiver: Base,
+    at: Base,
+    scopes: Scopes,
+    routines: SourceRoutines,
+) -> Callees:
     """
-    Resolve a type-bound call to every binding of its name in the sources.
+    Resolve a type-bound call of an object ``receiver`` at ``at`` to every
+    binding of its name in the sources.
 
     A binding of a type that no source defines is **Outside code**: where
     no type of the sources has the name, and where a module that no source
-    holds may define such types.
+    holds may define such types, unless the object's declaration gives it a
+    type of the sources that extends none of those.
     """
     if name in routines.pointer_components:
         return Callees(reason=f"calls the procedure pointer component {name}")
 
     found = routines.bindings.get(name)
+    if _read_type_name(receiver, at, scopes) in routines.closed_types:
+        # A type of the sources without the binding has a component of the
+        # name.
+        return found or Callees()
     if found is None and routines.includes:
         return Callees(
             reason=f"calls the binding {name}, which no source shows"
@@ -1052,6 +1109,28 @@ def _resolve_binding(name: str, routines: SourceRoutines) -> Callees:
             [found or Callees(), Callees(outside=(OutsideCode(),))]
         )
     return found
+
+
+def _read_type_name(reference: Base, at: Base, scopes: Scopes) -> str | None:
+    """
+    Read the lower-case name of the derived type that the declaration of what
+    a reference at ``at`` designates gives it: ``grid`` for ``class(grid)``.
+
+    Returns None where no declaration tells, and for ``class(*)``.
+    """
+    path = read_path(reference)
+    if path is None:
+        return None
+    if len(path) > 1:
+        declared = scopes.names.find_component(path)
+        type_spec = None if declared is None else declared.dtype
+    else:
+        found = scopes.find(path[0], at)
+        type_spec = found.type_spec if isinstance(found, Named) else None
+    typed = (
+        None if type_spec is None else _DERIVED.fullmatch(normalize(type_spec))
+    )
+    return None if typed is None else typed[1]
 
 
 def _resolve_name(
@@ -1116,9 +1195,19 @@ def _resolve_undeclared(
     external = _resolve_external(name, routines)
     if external is not None:
         found.append(external)
+    elif _is_listed_outside(name, routines):
+        found.append(Callees(outside=(OutsideCode(described=True),)))
     if not found:
         return Callees(reason=f"calls {name}, which no source defines")
     return join_callees(found)
+
+
+def _is_listed_outside(name: str, routines: SourceRoutines) -> bool:
+    """
+    Tell whether the description names a routine **Outside code** (see
+    ``SourceRoutines.outside_code``).
+    """
+    return any(fnmatchcase(name, pattern) for pattern in routines.outside_code)
 
 
 def _resolve_external(name: str, routines: SourceRoutines) -> Callees | None:
@@ -1210,6 +1299,10 @@ def _resolve_interface(
     binding label, or of **Outside code**.
     """
     header = None if body is None else _find_header(body)
+    if _is_listed_outside(name, routines):
+        return Callees(
+            outside=(OutsideCode(body if header else None, described=True),)
+        )
     if header is None:
         return Callees(reason=f"calls {name}, which no source defines")
     if get_header_binding(header) is None:

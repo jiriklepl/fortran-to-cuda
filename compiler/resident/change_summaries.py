@@ -62,6 +62,7 @@ from compiler.resident.associations import (
     list_reassociated_objects,
 )
 from compiler.resident.callees import (
+    DESCRIBED_OUTSIDE,
     INTRINSIC,
     INTRINSIC_ROUTINES,
     OUTSIDE,
@@ -236,6 +237,12 @@ class Handed(NamedTuple):
     # The qualified names of the routines of the sources.
     routines: frozenset[str] = frozenset()
 
+    # Those that it hands to the routines that the description names
+    # **Outside code**, as their **Actual arguments** (see
+    # ``callees.SourceRoutines.outside_code``).
+    # Those routines run only these.
+    described_routines: frozenset[str] = frozenset()
+
     # Why it may hand a routine that the sources do not show, such as a
     # dummy procedure: any call of **Outside code** may run it.
     reasons: frozenset[Reason] = frozenset()
@@ -246,6 +253,7 @@ class Handed(NamedTuple):
             self.variables | other.variables,
             self.aliased or other.aliased,
             self.routines | other.routines,
+            self.described_routines | other.described_routines,
             self.reasons | other.reasons,
         )
 
@@ -387,18 +395,26 @@ class _Changes:
         if actual.unseen is not None:
             self.reasons.add(actual.unseen)
 
-    def hand(self, actual: _Actual) -> None:
-        """Add an **Actual argument** handed to **Outside code**."""
+    def hand(self, actual: _Actual, described: bool = False) -> None:
+        """
+        Add an **Actual argument** handed to **Outside code**, which the
+        description may name (see ``Handed.described_routines``).
+        """
         unresolved = frozenset(
             [] if actual.unresolved is None else [actual.unresolved]
         )
         self.reasons |= unresolved
         self.handed = self.handed.join(
             Handed(
-                frozenset([] if actual.variable is None else [actual.variable]),
-                actual.aliased,
-                actual.routines,
-                unresolved,
+                variables=frozenset(
+                    [] if actual.variable is None else [actual.variable]
+                ),
+                aliased=actual.aliased,
+                routines=frozenset() if described else actual.routines,
+                described_routines=actual.routines
+                if described
+                else frozenset(),
+                reasons=unresolved,
             )
         )
 
@@ -435,7 +451,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
     """
 
-    def __init__(self, texts: Iterable[str]):
+    def __init__(self, texts: Iterable[str], outside_code: Iterable[str] = ()):
         texts = list(texts)
 
         # What the modules of the sources declare: what ``Names`` of their
@@ -459,7 +475,9 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                 "Expected one routine of each qualified name, found more of "
                 + ", ".join(repeated)
             )
-        self.routines = read_source_routines(texts, named, self.modules)
+        self.routines = read_source_routines(
+            texts, named, self.modules, outside_code
+        )
 
         routines = [_read_routine(scopes, self.routines) for scopes in named]
 
@@ -528,12 +546,17 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         )
 
 
-def summarize_changes(texts: Iterable[str]) -> ChangeSummaries:
+def summarize_changes(
+    texts: Iterable[str], outside_code: Iterable[str] = ()
+) -> ChangeSummaries:
     """
     Summarize what each routine of the sources ``texts`` may change, following
     its calls (see ``ChangeSummaries``).
+
+    ``outside_code`` names routines that are **Outside code** where the
+    sources give them no body, by name or pattern: ``MPI_*``.
     """
-    return ChangeSummaries(texts)
+    return ChangeSummaries(texts, outside_code)
 
 
 def _read_routine(scopes: Scopes, routines: SourceRoutines) -> _Routine:
@@ -858,7 +881,9 @@ def _add_outside_call(
     for a VALUE one.
     It may run each routine of the sources that it was handed.
     """
-    changes.calls.append(_Call(OUTSIDE, {}))
+    changes.calls.append(
+        _Call(DESCRIBED_OUTSIDE if code.described else OUTSIDE, {})
+    )
     interface = code.interface
     if interface is not None:
         changed = list_changed_dummies(interface, scopes.names.modules)
@@ -874,7 +899,7 @@ def _add_outside_call(
         if dummy in changed:
             changes.change(read)
         if dummy not in copied:
-            changes.hand(read)
+            changes.hand(read, code.described)
 
 
 def _read_value(actual: Base) -> Base:
@@ -1119,20 +1144,19 @@ def _model_intrinsic_routine(
     )
 
 
-def _model_outside_routine(handed: Handed) -> _Routine:
+def _model_outside_routine(qualified: str, routines: Iterable[str]) -> _Routine:
     """
-    Model all **Outside code** as a routine of the sources: it calls each
-    routine of the sources that it was handed.
+    Model **Outside code** as a routine of the sources: it calls each routine
+    of the sources that it was handed.
     """
     return _Routine(
-        qualified=OUTSIDE,
+        qualified=qualified,
         changed_dummies=frozenset(),
         escaping=frozenset(),
         outliving=frozenset(),
         saves_all=False,
         own_changes=_Changes(
-            reasons=set(handed.reasons),
-            calls=[_Call(each, {}) for each in sorted(handed.routines)],
+            calls=[_Call(each, {}) for each in sorted(routines)]
         ),
     )
 
@@ -1145,7 +1169,9 @@ def _follow_calls(
     and **Outside code** that they may call.
 
     **Outside code** runs the routines ``called_from_outside`` and those that
-    the routines hand it.
+    the routines hand it; that which the description names only those handed
+    to it.
+    A routine that the sources do not show, handed to it, gives each a reason.
     Routines that call each other are summarized together: each summary
     grows from what the routine changes by itself until no summary grows.
     """
@@ -1154,10 +1180,9 @@ def _follow_calls(
         _model_intrinsic_routine(name, routine)
         for name, routine in INTRINSIC_ROUTINES.items()
     ]
-    outside = _model_outside_routine(Handed(routines=called_from_outside))
     summaries = {
         routine.qualified: _summarize(_Changes(), routine)
-        for routine in [*routines, *intrinsic, outside]
+        for routine in [*routines, *intrinsic]
     }
     growing = True
     while growing:
@@ -1165,8 +1190,18 @@ def _follow_calls(
         handed = Handed(routines=called_from_outside)
         for routine in routines:
             handed = handed.join(summaries[routine.qualified].handed)
-        outside = _model_outside_routine(handed)
-        for routine in [*routines, *intrinsic, outside]:
+        outside = [
+            _model_outside_routine(
+                OUTSIDE, handed.routines | handed.described_routines
+            ),
+            _model_outside_routine(
+                DESCRIBED_OUTSIDE, handed.described_routines
+            ),
+        ]
+        for model in outside:
+            model.own_changes.reasons.update(handed.reasons)
+            summaries.setdefault(model.qualified, _summarize(_Changes(), model))
+        for routine in [*routines, *intrinsic, *outside]:
             summary = _summarize(
                 _apply_calls(routine.own_changes, summaries), routine
             )
