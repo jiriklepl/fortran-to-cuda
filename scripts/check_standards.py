@@ -22,9 +22,11 @@ from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
-# The modules checked, as a Git pathspec, whose `*` also matches `/`.
-TEST_DIRS = ("compiler/tests/", "scripts/tests/", "containers/tests/")
-MODULES = ("compiler/*.py", "scripts/tests/*.py", "containers/tests/*.py")
+OTHER_TEST_DIRS = ("scripts/tests/", "containers/tests/")
+TEST_DIRS = ("compiler/tests/", *OTHER_TEST_DIRS)
+
+# Git's `*` also matches `/`, so compiler/*.py covers compiler/tests/.
+MODULES = ("compiler/*.py", *(path + "*.py" for path in OTHER_TEST_DIRS))
 
 # Git's mode of a symbolic link.
 # A link is not a module, as Git stores only its target's path.
