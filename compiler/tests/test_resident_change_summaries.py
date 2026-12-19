@@ -20,7 +20,7 @@ from compiler.resident.change_summaries import (
     summarize_changes,
 )
 from compiler.resident.names import Modules, Names, Variable
-from compiler.resident.procedures import list_procedures
+from compiler.resident.procedures import Selected, list_procedures
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -3479,7 +3479,7 @@ def test_separate_bodies_inherit_arguments_and_function_result():
           end subroutine
         end module
         """)
-    explicit = dedent("""\
+    explicit_header = dedent("""\
         submodule (settings) impl
         contains
           module subroutine set(value, target)
@@ -3496,11 +3496,12 @@ def test_separate_bodies_inherit_arguments_and_function_result():
           end function
         end submodule
         """)
-    separate = dedent("""\
+    inherited_header = dedent("""\
         submodule (settings) impl
         contains
           module procedure set
             integer :: local
+            ! Keep a copy of the input.
             local = value
             target = local
           end procedure
@@ -3510,8 +3511,8 @@ def test_separate_bodies_inherit_arguments_and_function_result():
         end submodule
         """)
 
-    expected = summarize_changes([module, explicit])
-    summaries = summarize_changes([separate, module])
+    expected = summarize_changes([module, explicit_header])
+    summaries = summarize_changes([inherited_header, module])
 
     for name in ("settings::set", "settings::next_mode", "settings::step"):
         assert summaries[name].is_known()
@@ -3568,9 +3569,10 @@ def test_calls_within_submodule_run_its_routines():
 def test_generic_interface_calls_separate_body_in_declaring_module():
     source = dedent("""\
         module settings
-          integer :: mode
+          integer :: mode, saved(3)
           interface
-            module subroutine set()
+            module subroutine set(scale)
+              integer, intent(in) :: scale(3)
             end subroutine
           end interface
           interface update
@@ -3578,18 +3580,64 @@ def test_generic_interface_calls_separate_body_in_declaring_module():
           end interface
         contains
           subroutine step()
-            call update()
+            call update(saved)
           end subroutine
           module procedure set
-            mode = 1
+            mode = scale(1)
           end procedure
         end module
         """)
+
+    # Rewrites need the header in the body itself.
+    selected = Selected.make(["settings::set"])
+    assert not list(selected.select_from(parse_fortran(source)))
 
     summary = summarize_changes([source])["settings::step"]
 
     assert summary.is_known()
     assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_only_arguments_and_result_are_inherited_from_interface():
+    source = dedent("""\
+        module settings
+          integer :: mode
+          interface
+            module subroutine set(value)
+              integer :: value, mode
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = value
+          end procedure
+        end submodule
+        """)
+
+    summary = summarize_changes([source])["settings::set"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_external_interface_cannot_supply_separate_module_header():
+    source = dedent("""\
+        module settings
+          interface
+            subroutine set()
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+        contains
+          module procedure set
+          end procedure
+        end submodule
+        """)
+
+    assert not summarize_changes([source])
 
 
 def test_separate_module_procedure_without_body_gives_reason():

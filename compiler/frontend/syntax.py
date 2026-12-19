@@ -15,7 +15,7 @@ import re
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
@@ -84,7 +84,7 @@ class Module_Routine_Stmt(Module_Stmt):
 
     @staticmethod
     def match(string: str):
-        if match := re.fullmatch(r"module\s+procedure\s+(\w+)", string, re.I):
+        if match := _SEPARATE_HEADER.fullmatch(string):
             return "MODULE PROCEDURE", Name(match[1])
         return None
 
@@ -121,7 +121,7 @@ def load_parser() -> type[Program]:
     with _set_symbol_tables_aside():
         parser = ParserFactory().create(std="f2008")
 
-        # After CONTAINS only. An interface still lists specific routines.
+        # Only after CONTAINS, where a routine list cannot appear.
         Base.subclasses["Module_Subprogram"].append(Separate_Module_Subprogram)
         Base.subclasses["End_Routine_Stmt"] = []
         return parser
@@ -294,8 +294,7 @@ class _Block(Enum):
 
     # A block whose declarations bind no routine to the scope around, or
     # whose scope fparser names by a count: a derived-type definition, a
-    # BLOCK construct, BLOCK DATA, and the body that a MODULE PROCEDURE
-    # statement opens in a submodule.
+    # BLOCK construct and BLOCK DATA.
     HIDING = auto()
 
 
@@ -341,10 +340,9 @@ _HIDING = re.compile(
     r"|block|block\s*data(?:\s+\w+)?"
 )
 
-# A MODULE PROCEDURE statement: in a submodule it opens the body of a
-# routine, and in a generic interface block it names the routines of the
-# interface.
-_MODULE_PROCEDURE = re.compile(r"module\s+procedure\b.*")
+# A separate body opens a named scope, like an explicit **Header**.
+# The same statement in a generic interface only lists a routine.
+_SEPARATE_HEADER = re.compile(r"module\s+procedure\s+(\w+)", re.I)
 
 # An EXTERNAL statement or a PROCEDURE declaration, which gives the names it
 # declares: ``p => null(), q`` of ``procedure(shape), pointer :: p => null(),
@@ -427,9 +425,10 @@ def _read_opened(
         return _Block.INTERFACE
 
     in_interface = bool(open_blocks) and open_blocks[-1] is _Block.INTERFACE
-    if _HIDING.fullmatch(statement) or (
-        _MODULE_PROCEDURE.fullmatch(statement) and not in_interface
-    ):
+    if not in_interface and (body := _SEPARATE_HEADER.fullmatch(statement)):
+        return body[1]
+
+    if _HIDING.fullmatch(statement):
         return _Block.HIDING
     return None
 
@@ -477,7 +476,10 @@ def _declare_in_scopes(
         # the intrinsic.
         extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
-        if extends or (cut_from_module and top_routine):
+        # A separate body inherits names from an interface that the parser
+        # may not have seen, such as an array dummy named SCALE.
+        inherits = isinstance(node, Module_Routine_Stmt)
+        if extends or inherits or (cut_from_module and top_routine):
             _use_unknown_module(scope)
 
     SYMBOL_TABLES.enter_scope = enter_declaring
@@ -1307,44 +1309,99 @@ def get_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
-def join_module_routine(body: Base, interface: Base) -> Base:
+def _inherit_declarations(header: Base) -> Iterator[Base]:
     """
-    Give a separate body its interface's **Header** and declarations.
+    Keep declarations of the dummy arguments and function result.
 
-    A fresh routine keeps parent links within it. Neither shared tree changes.
+    Other names in the interface are local to it. In ``integer :: x, mode``
+    with dummy argument ``x``, the body can still see its host's ``mode``.
     """
-    function = find_part(interface, "Function_Stmt")
-    header = function or require_part(interface, "Subroutine_Stmt")
+    names = set(list_dummy_argument_names(header))
+    if kind_of(header) == "Function_Stmt":
+        names.add(get_result_name(header))
+
+    specification = find_part(get_parent(header), "Specification_Part")
+    for statement in list_children(specification):
+        kind = kind_of(statement)
+        if kind in {
+            "Type_Declaration_Stmt",
+            "Procedure_Declaration_Stmt",
+            "External_Stmt",
+        }:
+            declared = list_declared_names(statement)
+        elif kind in {"Intent_Stmt", "Value_Stmt", "Optional_Stmt"}:
+            declared = list_entity_names(statement)
+        elif kind in {
+            "Dimension_Stmt",
+            "Pointer_Stmt",
+            "Target_Stmt",
+            "Allocatable_Stmt",
+        }:
+            declared = list(get_array_specs(statement))
+        else:
+            continue
+
+        if names.isdisjoint(declared):
+            continue
+
+        if names.issuperset(declared):
+            yield statement
+            continue
+
+        # Each of these statements ends with the entities it declares.
+        *prefix, entities = statement.items
+        kept = [
+            entity
+            for name, entity in zip(
+                declared, list_children(entities), strict=True
+            )
+            if name in names
+        ]
+        if isinstance(entities, list):
+            selected = kept
+        else:
+            selected = copy(entities)
+            selected.items = tuple(kept)
+
+        inherited = copy(statement)
+        inherited.items = (*prefix, selected)
+        yield inherited
+
+
+def join_module_routine(opening: Base, header: Base) -> Base:
+    """
+    Read a separate body with the **Header** of its declaring interface.
+
+    This view is for analysis only. Statements keep their original parents
+    and source lines in the two shared trees.
+    """
+    body = get_parent(opening)
     routine = object.__new__(
-        Function_Subprogram if function else Subroutine_Subprogram
+        Function_Subprogram
+        if kind_of(header) == "Function_Stmt"
+        else Subroutine_Subprogram
     )
     routine.parent = body.parent
     routine.string = body.string
     routine.item = None
+    routine.content = list(body.content)
+    start = body.content.index(opening)
+    routine.content[start] = header
 
-    # Copy only the parts of this routine. Stop at both roots and share
-    # their source readers, which hold the remaining lines of each file.
-    memo = {
-        id(body): routine,
-        id(interface): routine,
-        id(body.string): body.string,
-        id(interface.string): interface.string,
-    }
-    opening = require_part(body, "Module_Routine_Stmt")
-    routine.content = deepcopy(
-        [header if part is opening else part for part in body.content], memo
-    )
-    declarations = find_part(interface, "Specification_Part")
-    if declarations is not None:
-        local = find_part(routine, "Specification_Part")
+    inherited = list(_inherit_declarations(header))
+    if inherited:
+        local = find_part(body, "Specification_Part")
         if local is None:
-            routine.content.insert(
-                body.content.index(opening) + 1,
-                deepcopy(declarations, memo),
+            specification = copy(
+                require_part(get_parent(header), "Specification_Part")
             )
+            routine.content.insert(start + 1, specification)
         else:
-            memo[id(declarations)] = local
-            local.content[:0] = deepcopy(declarations.content, memo)
+            specification = copy(local)
+            routine.content[body.content.index(local)] = specification
+
+        specification.content = [*inherited, *list_children(local)]
+        specification.parent = routine
 
     return routine
 

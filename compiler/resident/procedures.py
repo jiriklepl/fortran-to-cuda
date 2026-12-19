@@ -552,7 +552,8 @@ def list_procedures(
     A routine of a submodule has the submodule and its ancestors as hosts,
     which ``units`` maps by name (see ``map_units``). By default it maps
     none, so no submodule routine is listed: only the change summaries know
-    them (#200).
+    them (#200). Bodies that inherit their headers also require ``units``,
+    since rewrites need the header in the body itself.
     A separate module procedure is the routine of the scope that declares its
     interface, ``settings::set``; the submodule names its other routines,
     ``settings:impl::helper``.
@@ -563,8 +564,8 @@ def list_procedures(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Procedure]:
         for node in nodes:
-            separate = kind_of(node) == "Separate_Module_Subprogram"
-            if separate:
+            inherits_header = kind_of(node) == "Separate_Module_Subprogram"
+            if inherits_header and units:
                 statement = require_part(node, "Module_Routine_Stmt")
             elif kind_of(node) in {
                 "Subroutine_Subprogram",
@@ -576,16 +577,22 @@ def list_procedures(
 
             name = get_routine_name(statement)
             owner = prefix
-            if separate or (
+            if inherits_header or (
                 hosts
                 and kind_of(hosts[0]) == "Submodule"
                 and is_separate_module_procedure(statement)
             ):
-                owner, interface = _find_separate_interface(name, hosts)
-                if separate:
-                    if interface is None:
+                interface = _find_separate_interface(name, hosts)
+                if interface is None:
+                    if inherits_header:
                         continue
-                    node = join_module_routine(node, interface)
+
+                    # An explicit **Header** can stand alone.
+                    owner = read_unit_name(hosts[-1])
+                else:
+                    owner = interface.owner
+                    if inherits_header:
+                        node = join_module_routine(statement, interface.header)
 
             scope = Procedure(f"{owner}::{name}", node, hosts)
             yield scope
@@ -655,21 +662,26 @@ def list_unit_chain(
     return (*hosts, module)
 
 
+class _ModuleInterface(NamedTuple):
+    """The declaring scope and **Header** of a separate module routine."""
+
+    owner: str
+    header: Base
+
+
 def _find_separate_interface(
     name: str, hosts: Sequence[Base]
-) -> tuple[str, Base | None]:
-    """
-    Find the scope and interface body declaring a separate module routine.
-
-    An explicit **Header** can stand alone under the ancestor module's name.
-    """
+) -> _ModuleInterface | None:
+    """Find the nearest declaration of a separate module routine."""
     for host in hosts:
-        for body, header in list_interface_bodies(host):
-            if get_routine_name(
-                header
-            ) == name and is_separate_module_procedure(header):
-                return read_unit_name(host), body
-    return read_unit_name(hosts[-1]), None
+        for _, header in list_interface_bodies(host):
+            if not is_separate_module_procedure(header):
+                continue
+
+            if get_routine_name(header) == name:
+                return _ModuleInterface(read_unit_name(host), header)
+
+    return None
 
 
 def list_interface_bodies(
