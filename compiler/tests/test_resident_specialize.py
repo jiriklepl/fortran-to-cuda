@@ -776,7 +776,8 @@ def test_prepare_specializes_test_of_array_of_another_source(
 # Soundness of **Specialization**: each program below changes, or only reads,
 # a variable that the conditions of its routine test.
 # `specialize` must refuse the routine, or keep what the program prints.
-# A newly found hole becomes one more case of `PROGRAMS`.
+# `PROGRAMS` joins the groups of cases below.
+# A newly found hole becomes one more case of a group, or a new group.
 # A case that `specialize` still gets wrong carries `fail_until(<issue>)`, which
 # names the sub-issue of #153 that fixes it.
 
@@ -828,7 +829,8 @@ def run_program(directory, *texts):
         capture_output=True,
         text=True,
     )
-    assert built.returncode == 0, built.stderr
+    if built.returncode != 0:
+        pytest.fail(built.stderr)
     return subprocess.run(
         ["./run"], cwd=directory, check=True, capture_output=True, text=True
     ).stdout.split()
@@ -869,8 +871,9 @@ def fail_until(issue):
     """
     Mark a case that `specialize` gets wrong until `issue` lands.
 
-    Only a failed assertion counts: a program that gfortran cannot build fails
-    the test.
+    Only the comparison of what the two texts print counts: a program that
+    gfortran cannot build, or whose original prints other words than the case
+    says, fails the test.
     """
     return pytest.mark.xfail(
         raises=AssertionError,
@@ -1401,8 +1404,11 @@ CALL_STEP_WITH_SELECT_TYPE = dedent("""\
     """)
 
 
-def list_select_type_program(name, attribute, body):
-    """List `STEP_WITH_SELECT_TYPE` with `attribute` on `cfg`."""
+def list_select_type_program(name, body, attribute=""):
+    """
+    List `STEP_WITH_SELECT_TYPE` with `body` under TYPE IS, and `attribute` on
+    `cfg`.
+    """
     return list_program(
         name,
         STEP_WITH_SELECT_TYPE.format(attribute=attribute, body=body),
@@ -1510,7 +1516,7 @@ CALL_APPLY = dedent("""\
     """)
 
 
-def list_apply_program(name, statement, condition, prints):
+def list_apply_program(name, statement, *, condition, prints):
     """List `faces::apply` of `SOURCE` with `statement` in its first branch."""
     return list_program(
         name,
@@ -1723,120 +1729,210 @@ def list_settings_program(
     )
 
 
-PROGRAMS = [
-    # Statements of `faces::apply` that change what a condition tests, or hide
-    # it under its name.
-    # Each condition holds in the first branch, so the statement runs.
-    *(
-        list_apply_program(name, statement, condition, prints)
-        for name, statement, condition, prints in [
-            ("bc changes", "bc(west) = WALL", "bc(west) == INLET", "1 2 0 5 5"),
-            (
-                "bc as actual",
-                "call reset(bc)",
-                "bc(west) == INLET",
-                "1 3 5 5 5",
-            ),
-            ("mode changes", "mode = 2", "mode == 1", "1 0 0 5 5"),
-            (
-                "DO over mode",
-                dedent("""\
-                    do mode = 1, 2
-                            u(mode) = 0
-                          end do"""),
-                "mode == 1",
-                "1 2 0 5 5",
-            ),
-            (
-                "FORALL over mode",
-                "forall (mode = 1:2) u(mode) = 0",
-                "mode == 1",
-                "1 2 0 5 5",
-            ),
-            (
-                "associate name mode",
-                dedent("""\
-                    associate (mode => n)
-                            u(mode) = 0
-                          end associate"""),
-                "mode == 1",
-                "1 2 0 0 5",
-            ),
-            (
-                "associate name mode of mode",
-                dedent("""\
-                    associate (mode => mode + 1)
-                            u(mode) = 0
-                          end associate"""),
-                "mode == 1",
-                "1 2 0 5 5",
-            ),
-        ]
+# Statements of `faces::apply` that change what a condition tests, or hide
+# it under its name.
+# Each condition holds in the first branch, so the statement runs.
+STATEMENTS_OF_APPLY = [
+    list_apply_program(
+        "bc changes",
+        "bc(west) = WALL",
+        condition="bc(west) == INLET",
+        prints="1 2 0 5 5",
     ),
-    # Statements that change `mode` without assigning its name.
-    *(
-        list_program(
-            name,
-            STEP_AFTER_STATEMENT.format(buffer=buffer, statement=statement),
-            prints="2",
-        )
-        for name, buffer, statement in [
-            ("READ into mode", "2", "read (buf, *) mode"),
-            ("IOSTAT= mode", "x", "read (buf, *, iostat=mode) k"),
-            ("STAT= mode", "", "allocate (a(2), stat=mode)"),
-            (
-                "implied DO over mode",
-                "",
-                "write (buf, *) (w(mode), mode = 1, 2)",
-            ),
-            (
-                "associate name changes mode",
-                "",
-                dedent("""\
+    list_apply_program(
+        "bc as actual",
+        "call reset(bc)",
+        condition="bc(west) == INLET",
+        prints="1 3 5 5 5",
+    ),
+    list_apply_program(
+        "mode changes", "mode = 2", condition="mode == 1", prints="1 0 0 5 5"
+    ),
+    list_apply_program(
+        "DO over mode",
+        dedent("""\
+            do mode = 1, 2
+                    u(mode) = 0
+                  end do"""),
+        condition="mode == 1",
+        prints="1 2 0 5 5",
+    ),
+    list_apply_program(
+        "FORALL over mode",
+        "forall (mode = 1:2) u(mode) = 0",
+        condition="mode == 1",
+        prints="1 2 0 5 5",
+    ),
+    list_apply_program(
+        "associate name mode",
+        dedent("""\
+            associate (mode => n)
+                    u(mode) = 0
+                  end associate"""),
+        condition="mode == 1",
+        prints="1 2 0 0 5",
+    ),
+    list_apply_program(
+        "associate name mode of mode",
+        dedent("""\
+            associate (mode => mode + 1)
+                    u(mode) = 0
+                  end associate"""),
+        condition="mode == 1",
+        prints="1 2 0 5 5",
+    ),
+]
+
+
+# Statements that change `mode` without assigning its name.
+STATEMENTS_CHANGING_MODE = [
+    list_program(
+        "READ into mode",
+        STEP_AFTER_STATEMENT.format(buffer="2", statement="read (buf, *) mode"),
+        prints="2",
+    ),
+    list_program(
+        "IOSTAT= mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="x", statement="read (buf, *, iostat=mode) k"
+        ),
+        prints="2",
+    ),
+    list_program(
+        "STAT= mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="", statement="allocate (a(2), stat=mode)"
+        ),
+        prints="2",
+    ),
+    list_program(
+        "implied DO over mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="", statement="write (buf, *) (w(mode), mode = 1, 2)"
+        ),
+        prints="2",
+    ),
+    list_program(
+        "associate name changes mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="",
+            statement=dedent("""\
+                associate (m => mode)
+                      m = 2
+                    end associate"""),
+        ),
+        prints="2",
+    ),
+]
+
+
+# Statements that only read `mode`.
+STATEMENTS_READING_MODE = [
+    list_program(
+        "WRITE of mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="write (buf, *) mode"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "subscript mode",
+        STEP_AFTER_STATEMENT.format(buffer="2", statement="k = w(mode)"),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "abs of mode",
+        STEP_AFTER_STATEMENT.format(buffer="2", statement="k = abs(mode)"),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "max of mode",
+        STEP_AFTER_STATEMENT.format(buffer="2", statement="k = max(mode, 1)"),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "READ subscripted by mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="read (buf, *, iostat=k) w(mode)"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "READ implied DO to mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="read (buf, *) (w(k), k = 1, mode)"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "ALLOCATE bound mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="allocate (a(mode), stat=k)"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "WRITE implied DO to mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="write (buf, *) (w(k), k = 1, mode)"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "FORALL to mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2", statement="forall (k = 1:mode) w(k) = mode"
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "DO CONCURRENT to mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2",
+            statement=dedent("""\
+                do concurrent (k = 1:mode)
+                      w(k) = mode
+                    end do"""),
+        ),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_program(
+        "two associate names read mode",
+        STEP_AFTER_STATEMENT.format(
+            buffer="2",
+            statement=dedent("""\
+                associate (m => mode)
+                      w(m) = m
+                    end associate
                     associate (m => mode)
-                          m = 2
-                        end associate"""),
-            ),
-        ]
+                      w(m) = m
+                    end associate"""),
+        ),
+        prints="1",
+        must_specialize=True,
     ),
-    # Statements that only read `mode`.
-    *(
-        list_program(
-            name,
-            STEP_AFTER_STATEMENT.format(buffer="2", statement=statement),
-            prints="1",
-            must_specialize=True,
-        )
-        for name, statement in [
-            ("WRITE of mode", "write (buf, *) mode"),
-            ("subscript mode", "k = w(mode)"),
-            ("abs of mode", "k = abs(mode)"),
-            ("max of mode", "k = max(mode, 1)"),
-            ("READ subscripted by mode", "read (buf, *, iostat=k) w(mode)"),
-            ("READ implied DO to mode", "read (buf, *) (w(k), k = 1, mode)"),
-            ("ALLOCATE bound mode", "allocate (a(mode), stat=k)"),
-            ("WRITE implied DO to mode", "write (buf, *) (w(k), k = 1, mode)"),
-            ("FORALL to mode", "forall (k = 1:mode) w(k) = mode"),
-            (
-                "DO CONCURRENT to mode",
-                dedent("""\
-                    do concurrent (k = 1:mode)
-                          w(k) = mode
-                        end do"""),
-            ),
-            (
-                "two associate names read mode",
-                dedent("""\
-                    associate (m => mode)
-                          w(m) = m
-                        end associate
-                        associate (m => mode)
-                          w(m) = m
-                        end associate"""),
-            ),
-        ]
+    list_program(
+        "array of another source",
+        TABLES,
+        STEP_READING_TABLE,
+        prints="10",
+        must_specialize=True,
     ),
-    # A NAMELIST read changes the objects of its group, which it does not name.
+]
+
+
+# A NAMELIST read changes the objects of its group, which it does not name.
+NAMELIST_READS = [
     list_program(
         "NAMELIST read with NML=",
         write_namelist_step("read (buf, nml=settings)", "&settings mode=2 /"),
@@ -1860,31 +1956,50 @@ PROGRAMS = [
         main=CALL_STEP_OF_SETTINGS,
         conditions=("chosen == 1",),
     ),
-    # Function references that change `mode`.
-    *(
-        list_program(
-            name, STEP_WITH_FUNCTION.format(statement=statement), prints="2"
-        )
-        for name, statement in [
-            ("function changes mode", "k = bump(mode)"),
-            ("function in a condition", "if (bump(mode) > 0) k = 1"),
-            (
-                "function in a DO bound",
-                dedent("""\
-                    do k = 1, bump(mode)
-                          w(k) = k
-                        end do"""),
-            ),
-            ("function in a subscript", "w(bump(mode)) = 1"),
-            ("function with a keyword", "k = bump(m = mode)"),
-            (
-                "function of an associate name",
-                dedent("""\
-                    associate (m => mode)
-                          k = bump(m)
-                        end associate"""),
-            ),
-        ]
+]
+
+
+# Function references that change `mode`.
+FUNCTION_REFERENCES = [
+    list_program(
+        "function changes mode",
+        STEP_WITH_FUNCTION.format(statement="k = bump(mode)"),
+        prints="2",
+    ),
+    list_program(
+        "function in a condition",
+        STEP_WITH_FUNCTION.format(statement="if (bump(mode) > 0) k = 1"),
+        prints="2",
+    ),
+    list_program(
+        "function in a DO bound",
+        STEP_WITH_FUNCTION.format(
+            statement=dedent("""\
+                do k = 1, bump(mode)
+                      w(k) = k
+                    end do""")
+        ),
+        prints="2",
+    ),
+    list_program(
+        "function in a subscript",
+        STEP_WITH_FUNCTION.format(statement="w(bump(mode)) = 1"),
+        prints="2",
+    ),
+    list_program(
+        "function with a keyword",
+        STEP_WITH_FUNCTION.format(statement="k = bump(m = mode)"),
+        prints="2",
+    ),
+    list_program(
+        "function of an associate name",
+        STEP_WITH_FUNCTION.format(
+            statement=dedent("""\
+                associate (m => mode)
+                      k = bump(m)
+                    end associate""")
+        ),
+        prints="2",
     ),
     list_program(
         "defined operation",
@@ -1893,63 +2008,63 @@ PROGRAMS = [
         main=SET_MODE_AND_CALL_STEP,
     ),
     list_program("shadowed intrinsic", SHADOWED_INTRINSIC, prints="2"),
+]
+
+
+# Pointers to the TARGET `mode`.
+# A pointer that only reads it is refused too.
+POINTERS_TO_MODE = [
     list_program(
-        "array of another source",
-        TABLES,
-        STEP_READING_TABLE,
-        prints="10",
-        must_specialize=True,
+        "pointer to mode changes it",
+        STEP_WITH_POINTER.format(
+            statement=dedent("""\
+                p => mode
+                    p = 2""")
+        ),
+        prints="2",
     ),
-    # Pointers to the TARGET `mode`.
-    # A pointer that only reads it is refused too.
-    *(
-        list_program(
-            name, STEP_WITH_POINTER.format(statement=statement), prints=prints
-        )
-        for name, statement, prints in [
-            (
-                "pointer to mode changes it",
-                dedent("""\
-                    p => mode
-                        p = 2"""),
-                "2",
-            ),
-            (
-                "pointer to mode reads it",
-                dedent("""\
-                    p => mode
-                        k = p"""),
-                "1",
-            ),
-            (
-                "pointer to associate name",
-                dedent("""\
-                    associate (m => mode)
-                          p => m
-                          p = 2
-                        end associate"""),
-                "2",
-            ),
-        ]
+    list_program(
+        "pointer to mode reads it",
+        STEP_WITH_POINTER.format(
+            statement=dedent("""\
+                p => mode
+                    k = p""")
+        ),
+        prints="1",
     ),
-    *(
-        list_program(
-            name,
-            STEP_WITH_HOLDER.format(statement=statement),
-            prints="2",
-            main=CALL_STEP_WITH_HOLDER,
-        )
-        for name, statement in [
-            ("pointer dummy", "p = 2"),
-            ("pointer component", "obj%p = 2"),
-            (
-                "associate name of pointer",
-                dedent("""\
-                    associate (m => p)
-                          m = 2
-                        end associate"""),
-            ),
-        ]
+    list_program(
+        "pointer to associate name",
+        STEP_WITH_POINTER.format(
+            statement=dedent("""\
+                associate (m => mode)
+                      p => m
+                      p = 2
+                    end associate""")
+        ),
+        prints="2",
+    ),
+    list_program(
+        "pointer dummy",
+        STEP_WITH_HOLDER.format(statement="p = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_HOLDER,
+    ),
+    list_program(
+        "pointer component",
+        STEP_WITH_HOLDER.format(statement="obj%p = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_HOLDER,
+    ),
+    list_program(
+        "associate name of pointer",
+        STEP_WITH_HOLDER.format(
+            statement=dedent("""\
+                associate (m => p)
+                      m = 2
+                    end associate""")
+        ),
+        prints="2",
+        main=CALL_STEP_WITH_HOLDER,
     ),
     list_program(
         "pointer dummy with TARGET statement",
@@ -1963,6 +2078,120 @@ PROGRAMS = [
         prints="2",
         main=CALL_STEP_WITH_HOLDER,
     ),
+    list_program(
+        "pointer result assigned",
+        STEP_WITH_POINTER_RESULT.format(statement="get_ptr(1) = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "pointer result as actual",
+        STEP_WITH_POINTER_RESULT.format(statement="call mutate_val(get_ptr())"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "pointer result with a keyword",
+        STEP_WITH_POINTER_RESULT.format(
+            statement="call mutate_val(get_ptr(k = 1))"
+        ),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "pointer result to function",
+        STEP_WITH_POINTER_RESULT.format(statement="k = bump_val(get_ptr())"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "parenthesized holder",
+        STEP_WITH_POINTER_RESULT.format(statement="call mutate_holder((obj))"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "merged holder",
+        STEP_WITH_POINTER_RESULT.format(
+            statement="call mutate_holder(merge(obj, obj, .true.))"
+        ),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_RESULT,
+    ),
+    list_program(
+        "pointer actual",
+        STEP_WITH_TYPE_BOUND.format(statement="call mutate(p)"),
+        prints="2",
+        main=CALL_STEP_WITH_TYPE_BOUND,
+    ),
+    list_program(
+        "type-bound function",
+        STEP_WITH_TYPE_BOUND.format(statement="k = obj%mutate()"),
+        prints="2",
+        main=CALL_STEP_WITH_TYPE_BOUND,
+    ),
+    list_program(
+        "type-bound function with a keyword",
+        STEP_WITH_TYPE_BOUND.format(statement="k = obj%mutate(a = 1)"),
+        prints="2",
+        main=CALL_STEP_WITH_TYPE_BOUND,
+    ),
+    list_program(
+        "type-bound function of an element",
+        STEP_WITH_TYPE_BOUND.format(statement="k = objs(1)%mutate(k)"),
+        prints="2",
+        main=CALL_STEP_WITH_TYPE_BOUND,
+    ),
+    list_program(
+        "pointer component with ALLOCATABLE statement",
+        POINTER_COMPONENT,
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_COMPONENT,
+        conditions=("cfg%p == 1",),
+    ),
+    list_program(
+        "pointer to TARGET of another source",
+        STATE,
+        STEP_CHANGING_STATE,
+        prints="2",
+        main=CALL_STEP_WITH_STATE,
+    ),
+    list_program(
+        "pointer beside tested pointer",
+        STEP_WITH_POINTER_DUMMY.format(statement="p = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_DUMMY,
+    ),
+    list_program(
+        "TARGET beside tested pointer",
+        STEP_WITH_POINTER_DUMMY.format(statement="t = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_POINTER_DUMMY,
+    ),
+    list_select_type_program(
+        "pointer to SELECT TYPE name",
+        dedent("""\
+            p => m%mode
+                  p = 2"""),
+        attribute=", target",
+    ),
+    list_program(
+        "TARGET dummy shares mode",
+        STEP_WITH_TARGETS.format(statement="x = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_TARGETS.format(call="call step(mode, mode, v)"),
+    ),
+    list_program(
+        "TARGET module variable",
+        STEP_WITH_TARGETS.format(statement="shared = 2"),
+        prints="2",
+        main=CALL_STEP_WITH_TARGETS.format(call="call step(shared, mode, v)"),
+    ),
+]
+
+
+# Pointers and TARGETs beside `mode` that leave it alone.
+POINTERS_BESIDE_MODE = [
     list_program(
         "allocatable and component beside a TARGET",
         STEP_WITH_HOLDER.replace(
@@ -1981,67 +2210,11 @@ PROGRAMS = [
         main=CALL_STEP_WITH_HOLDER,
         must_specialize=True,
     ),
-    *(
-        list_program(
-            name,
-            STEP_WITH_POINTER_RESULT.format(statement=statement),
-            prints="2",
-            main=CALL_STEP_WITH_POINTER_RESULT,
-        )
-        for name, statement in [
-            ("pointer result assigned", "get_ptr(1) = 2"),
-            ("pointer result as actual", "call mutate_val(get_ptr())"),
-            ("pointer result with keyword", "call mutate_val(get_ptr(k = 1))"),
-            ("pointer result to function", "k = bump_val(get_ptr())"),
-            ("parenthesized holder", "call mutate_holder((obj))"),
-            ("merged holder", "call mutate_holder(merge(obj, obj, .true.))"),
-        ]
-    ),
-    *(
-        list_program(
-            name,
-            STEP_WITH_TYPE_BOUND.format(statement=statement),
-            prints="2",
-            main=CALL_STEP_WITH_TYPE_BOUND,
-        )
-        for name, statement in [
-            ("pointer actual", "call mutate(p)"),
-            ("type-bound function", "k = obj%mutate()"),
-            ("type-bound function with keyword", "k = obj%mutate(a = 1)"),
-            ("type-bound function of element", "k = objs(1)%mutate(k)"),
-        ]
-    ),
-    list_program(
-        "pointer component with ALLOCATABLE statement",
-        POINTER_COMPONENT,
-        prints="2",
-        main=CALL_STEP_WITH_POINTER_COMPONENT,
-        conditions=("cfg%p == 1",),
-    ),
-    list_program(
-        "pointer to TARGET of another source",
-        STATE,
-        STEP_CHANGING_STATE,
-        prints="2",
-        main=CALL_STEP_WITH_STATE,
-    ),
     list_program(
         "pointer to substring subscripted by mode",
         SUBSTRING_POINTER,
         prints="2",
         must_specialize=True,
-    ),
-    *(
-        list_program(
-            name,
-            STEP_WITH_POINTER_DUMMY.format(statement=statement),
-            prints="2",
-            main=CALL_STEP_WITH_POINTER_DUMMY,
-        )
-        for name, statement in [
-            ("pointer beside tested pointer", "p = 2"),
-            ("TARGET beside tested pointer", "t = 2"),
-        ]
     ),
     list_program(
         "tested pointer left alone",
@@ -2050,6 +2223,36 @@ PROGRAMS = [
         main=CALL_STEP_WITH_POINTER_DUMMY,
         must_specialize=True,
     ),
+    list_program(
+        "pointer pointed elsewhere",
+        STEP_WITH_TARGETS_AND_POINTER.format(statement="q => other"),
+        prints="1",
+        main=CALL_STEP_WITH_TARGETS.format(call="call step(mode, x, v)"),
+        must_specialize=True,
+    ),
+    list_program(
+        "pointer nullified",
+        STEP_WITH_TARGETS_AND_POINTER.format(statement="nullify (q)"),
+        prints="1",
+        main=CALL_STEP_WITH_TARGETS.format(call="call step(mode, x, v)"),
+        must_specialize=True,
+    ),
+    list_program(
+        "pointer allocated",
+        STEP_WITH_TARGETS_AND_POINTER.format(
+            statement=dedent("""\
+                allocate (q)
+                    deallocate (q)""")
+        ),
+        prints="1",
+        main=CALL_STEP_WITH_TARGETS.format(call="call step(mode, x, v)"),
+        must_specialize=True,
+    ),
+]
+
+
+# Other names of `mode`, and another variable under its name.
+OTHER_NAMES_OF_MODE = [
     list_program(
         "EQUIVALENCE changes mode",
         STEP_WITH_EQUIVALENCE.format(statement="alias = 2"),
@@ -2063,58 +2266,19 @@ PROGRAMS = [
         main=SET_MODE_AND_CALL_STEP,
         must_specialize=True,
     ),
-    list_select_type_program("SELECT TYPE name changes mode", "", "m%mode = 2"),
-    list_select_type_program("SELECT TYPE name to function", "", "k = bump(m)"),
-    list_select_type_program(
-        "pointer to SELECT TYPE name",
-        ", target",
-        dedent("""\
-            p => m%mode
-                  p = 2"""),
-    ),
+    list_select_type_program("SELECT TYPE name changes mode", "m%mode = 2"),
+    list_select_type_program("SELECT TYPE name to function", "k = bump(m)"),
     list_program(
         "index hides mode",
         INDEX_HIDING,
         prints="10 20",
         main=CALL_STEP_WITH_INDEX,
     ),
-    *(
-        list_program(
-            name,
-            STEP_WITH_TARGETS.format(statement=statement),
-            prints="2",
-            main=CALL_STEP_WITH_TARGETS.format(call=call),
-        )
-        for name, statement, call in [
-            ("TARGET dummy shares mode", "x = 2", "call step(mode, mode, v)"),
-            (
-                "TARGET module variable",
-                "shared = 2",
-                "call step(shared, mode, v)",
-            ),
-        ]
-    ),
-    # Pointing a pointer elsewhere changes no target's value.
-    *(
-        list_program(
-            name,
-            STEP_WITH_TARGETS_AND_POINTER.format(statement=statement),
-            prints="1",
-            main=CALL_STEP_WITH_TARGETS.format(call="call step(mode, x, v)"),
-            must_specialize=True,
-        )
-        for name, statement in [
-            ("pointer pointed elsewhere", "q => other"),
-            ("pointer nullified", "nullify (q)"),
-            (
-                "pointer allocated",
-                dedent("""\
-                    allocate (q)
-                        deallocate (q)"""),
-            ),
-        ]
-    ),
-    # Code that no source holds.
+]
+
+
+# Code that no source holds.
+OUTSIDE_CODE = [
     list_program(
         "NAMELIST read of a group of outside code",
         STEP_AFTER_STATEMENT.format(
@@ -2148,6 +2312,7 @@ PROGRAMS = [
         main=CALL_STEP_WITH_POINTER_TO_MODE,
         outside=(OUTSIDE_MODE,),
     ),
+    # Nothing tells whether the tested `mode` of outside code is a TARGET.
     list_program(
         "store through pointer to mode of outside code",
         STEP_WITH_OUTSIDE_MODE.format(statement="p = 2"),
@@ -2156,7 +2321,11 @@ PROGRAMS = [
         outside=(OUTSIDE_MODE,),
         marks=fail_until(154),
     ),
-    # Holes of #153.
+]
+
+
+# The ways of changing a tested variable that #153 lists.
+HOLES_OF_153 = [
     list_settings_program(
         "internal function changes mode",
         "k = inner()",
@@ -2191,13 +2360,13 @@ PROGRAMS = [
     ),
     # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
-        "module procedure of another source changes mode",
+        "routine of another module changes mode",
         "call set()",
         prints="2",
         marks=fail_until(157),
     ),
     list_settings_program(
-        "module procedure of the same module changes mode",
+        "routine of the same module changes mode",
         "call set_here()",
         prints="2",
         routines="""\
@@ -2214,7 +2383,12 @@ PROGRAMS = [
         condition="get_mode() == 1",
         marks=fail_until(154),
     ),
-    # Routines that only read mode, or change another variable.
+]
+
+
+# Routines that only read `mode` or change a variable of their own, and a
+# store through a pointer where `mode` is no TARGET.
+ROUTINES_READING_MODE = [
     list_settings_program(
         "internal function reads mode",
         "k = inner()",
@@ -2242,7 +2416,7 @@ PROGRAMS = [
         must_specialize=True,
     ),
     list_settings_program(
-        "module procedure reads mode",
+        "routine of another module reads mode",
         "k = get_mode()",
         prints="1",
         must_specialize=True,
@@ -2262,33 +2436,49 @@ PROGRAMS = [
 ]
 
 
-@pytest.mark.parametrize("example", PROGRAMS)
+PROGRAMS = [
+    *STATEMENTS_OF_APPLY,
+    *STATEMENTS_CHANGING_MODE,
+    *STATEMENTS_READING_MODE,
+    *NAMELIST_READS,
+    *FUNCTION_REFERENCES,
+    *POINTERS_TO_MODE,
+    *POINTERS_BESIDE_MODE,
+    *OTHER_NAMES_OF_MODE,
+    *OUTSIDE_CODE,
+    *HOLES_OF_153,
+    *ROUTINES_READING_MODE,
+]
+
+
+@pytest.mark.parametrize("program", PROGRAMS)
 def test_specialization_refuses_routine_or_keeps_what_it_prints(
-    tmp_path, example
+    tmp_path, program
 ):
     original = run_program(
-        tmp_path / "original", *example.outside, *example.sources, example.main
+        tmp_path / "original", *program.outside, *program.sources, program.main
     )
-    assert original == example.prints.split()
+    if original != program.prints.split():
+        pytest.fail(f"The original prints {original}, not {program.prints}")
 
     # As `prepare` does, give `specialize` the text of the routine's source
     # alone.
     try:
         text = specialize(
-            example.sources[-1],
-            [example.routine],
-            example.conditions,
-            collect_integer_constants(example.sources),
+            program.sources[-1],
+            [program.routine],
+            program.conditions,
+            collect_integer_constants(program.sources),
         )
     except ValueError:
-        assert not example.must_specialize
+        assert not program.must_specialize
         return
 
     specialized = run_program(
         tmp_path / "specialized",
-        *example.outside,
-        *example.sources[:-1],
+        *program.outside,
+        *program.sources[:-1],
         text,
-        example.main,
+        program.main,
     )
     assert specialized == original
