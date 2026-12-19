@@ -112,6 +112,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    list_reference_parts,
     parse_fortran,
     require_part,
     unwrap_parentheses,
@@ -1038,6 +1039,33 @@ class Scopes:
             for end in range(len(start.components) + 1)
         )
 
+    def may_go_through_pointer_to(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether ``reference`` at ``at`` may reach what it designates
+        through a pointer, following associate names to their selectors.
+
+        A part before the last counts, the last does not: ``holder%p`` of
+        ``holder%p => x`` goes through one where ``holder`` is a pointer, and
+        ``p`` alone through none.
+        Returns True where no declaration tells what the base or a component
+        along the path is.
+        """
+        # The parser reads the object of ``holder%p => x`` as a pointer
+        # component of the variable ``holder``: a pointer may designate all
+        # of that variable.
+        if kind_of(reference) == "Data_Pointer_Object":
+            holder = list_reference_parts(reference)[0]
+            return self.may_designate_pointer(holder, at)
+
+        start = self._follow_reference(reference, at)
+        if start is None or start.named is None:
+            return True
+
+        return any(
+            self.names.may_be_pointer(start.named, start.components[:end])
+            for end in range(len(start.components))
+        )
+
     def may_designate_target(self, reference: Base, at: Base) -> bool:
         """
         Tell whether what ``reference`` at ``at`` designates may be a target,
@@ -1164,6 +1192,28 @@ class Scopes:
             name = _read_base(found.selector)
             found = self._find_around(name, found.construct)
         return name
+
+    def find_standing_for(self, name: str, at: Base) -> Change:
+        """
+        Find the variable that ``name`` at ``at`` stands for.
+
+        The node that comes with it is the one whose scopes say what its name
+        means.
+
+        An associate name stands for the variable that its selector starts
+        from, named around its construct: in
+
+            associate(p => a(m))
+              p = 1
+
+        ``p`` at the assignment stands for ``a`` at the ASSOCIATE construct.
+        Any other name stands for itself at ``at``.
+        """
+        found = self._find_around(name, at)
+        while isinstance(found, _Associated):
+            name, at = _read_base(found.selector), found.construct
+            found = self._find_around(name, at)
+        return Change(name, at)
 
     def list_namelist_objects(
         self, group: str, at: Base
@@ -1619,6 +1669,18 @@ def list_changed_references(statement: Base) -> list[ChangedReference]:
         else:
             found.append(ChangedReference(item, True))
     return found
+
+
+def list_reassociated_objects(statement: Base) -> list[Base]:
+    """
+    List the objects that a statement gives other storage or another target:
+    ``holder%p`` of ``holder%p => x``, and ``a`` of ``allocate (a(n))``.
+    """
+    return [
+        node
+        for item in walk(statement, _REASSOCIATING)
+        for node in _collect_changed_nodes(item) or ()
+    ]
 
 
 class Change(NamedTuple):

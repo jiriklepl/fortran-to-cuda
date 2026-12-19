@@ -130,13 +130,22 @@ SOURCE = dedent("""\
     real(8), contiguous, intent(inout) :: u(0:,0:)
     integer :: i
     do i = 1, n
-      u(i, 0) = grid(i, 1)%flux
+      u(i, 0) = sum(points(1:2)%flux)
     end do
     do i = 1, n
       u(i, 0) = points(i)%history(2)
     end do
     do i = 1, n
       if (points(i)%active) u(i, 0) = 0
+    end do
+    end subroutine
+    subroutine rank_two_field(u)
+    real(8), contiguous, intent(inout) :: u(0:,0:)
+    integer :: i, k
+    do k = 1, size(grid, 2)
+      do i = 1, size(grid, 1)
+        u(i, k) = grid(i, k)%flux
+      end do
     end do
     end subroutine
     end module
@@ -229,7 +238,7 @@ def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
         for item in exported[1]["rejected"]
         if item["procedure"] == "walls::unsupported"
     )
-    assert "one element of a rank-one array of derived type" in reason
+    assert "one element of an array of derived type" in reason
 
     # A default LOGICAL field is read as the words it is stored in; a vector
     # field is an array of two axes, its own first, of which a reference may
@@ -243,6 +252,22 @@ def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
         ("points%active", 1),
         ("points%history", 2),
     ]
+
+
+def test_rank_two_element_field_exports_and_splices(exported, tmp_path):
+    (entry,) = list_entries(exported, "rank_two_field")
+    resources = {item["name"]: item for item in entry["resources"]}
+    assert resources["grid%flux"]["rank"] == 2
+    assert "element_field" in resources["grid%flux"]["attributes"]
+    assert "vector_field" not in resources["grid%flux"]["attributes"]
+    package = compile_resident_entries(
+        {**exported[1], "entries": [entry], "rejected": []},
+        tmp_path / "entries",
+    )
+    (item,) = package["entries"]
+    block = write_entry_call_block(item["entry_nests"], item["entry"])
+    assert "c_loc(grid(lbound(grid,1),lbound(grid,2))%flux)" in block
+    assert "extents=shape(grid,kind=c_size_t)" in block
 
 
 def test_a_write_through_indices_names_what_the_caller_must_check(exported):

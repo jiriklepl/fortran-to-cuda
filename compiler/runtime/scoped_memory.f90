@@ -205,6 +205,7 @@ module fort_scoped_memory
       integer(c_int64_t), value :: context, buffer
       integer(c_int) :: status
     end function
+    ! Work on the device pointer follows the stream rule stated in scoped_runtime.h.
     function fort_scope_device_begin(context, buffer, access, device) bind(C) result(status)
       import c_int, c_int64_t, c_ptr, fort_scope_access
       integer(c_int64_t), value :: context, buffer
