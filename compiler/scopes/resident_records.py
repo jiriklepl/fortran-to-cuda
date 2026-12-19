@@ -234,6 +234,14 @@ class HostStatement(HostCode):
     alternative_of: NotRequired[LineSpans]
 
 
+class ListChoiceReason(str):
+    """
+    The reason for rejecting a List choice by the statements or a Helper.
+
+    The type distinguishes these reasons in memory. JSON keeps just the text.
+    """
+
+
 class Rejection(TypedDict, total=False):
     """
     Nests that stay on the host, with the reason; the keys of ``HostCode`` are

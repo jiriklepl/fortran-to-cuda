@@ -32,7 +32,11 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.region_context import collect_entry_nests_context
-from compiler.scopes.regions import extract_entry_nests, list_do_line_comments
+from compiler.scopes.regions import (
+    ListChosenByHelper,
+    extract_entry_nests,
+    list_do_line_comments,
+)
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
@@ -57,6 +61,7 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     HostUses,
+    ListChoiceReason,
     ModuleImport,
     Rejection,
     ResourceRecord,
@@ -1112,6 +1117,10 @@ class _SelectedProcedure(_ProcedureScan):
             # stands in its body is looked at in its own right.
             return
 
+        reason = str(error)
+        if isinstance(error, (ListChosenInside, ListChosenByHelper)):
+            reason = ListChoiceReason(reason)
+
         self.found.rejected.append(
             make_rejection(
                 {
@@ -1119,7 +1128,7 @@ class _SelectedProcedure(_ProcedureScan):
                     "source": str(self.routine.scope.path),
                     "first_line": group.first,
                     "last_line": group.last,
-                    "reason": str(error),
+                    "reason": reason,
                 },
                 outer,
                 self.describe_host_code(nodes),

@@ -77,6 +77,7 @@ from compiler.scopes.resident_entries import (
     make_compiling_pool,
     make_host_statement_id,
 )
+from compiler.scopes.resident_records import ListChoiceReason
 from compiler.scopes.resident_splice import (
     collect_bound_fields,
     collect_bound_resources,
@@ -1078,11 +1079,18 @@ class _GatherSwitch(NamedTuple):
         )
 
 
+class _SettledGathers(NamedTuple):
+    """The active branches and the failed gathers to report on their pieces."""
+
+    package: dict[str, Any]
+    piece_failures: list[_GatherSwitch]
+
+
 def _settle_gathers(
     package: dict[str, Any],
     gathered: Iterable[dict[str, Any]],
     sources: _Sources,
-) -> dict[str, Any]:
+) -> _SettledGathers:
     """
     Keep the nest that reads gathered copies of lists where all of it
     compiled and no active entry writes a gathered field on the device, else
@@ -1092,9 +1100,9 @@ def _settle_gathers(
     ``compiler.resident.switches``), so only one of them runs.
     What the export found, also of the loops inside a nest, belongs to the
     branch whose lines it stands in.
-    Returns the package without what it found of the branch that does not run.
-    Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
-    it is not; a rejected original nest then gives that reason.
+    Mark each gather ``compiled`` or record its failure and give that reason
+    to the rejected original nest. Return the package for the active branches
+    and the gathers whose failures the summary should report on pieces.
     """
     switches: list[_GatherSwitch] = []
     for record in gathered:
@@ -1167,19 +1175,17 @@ def _settle_gathers(
                 )
                 changed = True
 
+    piece_failures = []
     for switch in switches:
         routine = switch.record["procedure"]
         idle = switch.find_idle_span()
 
-        # A rejected original nest stays with the host because its gathered
-        # copies do not compile, not for the list it chooses.
         if not switch.record["compiled"]:
-            package = {
-                **package,
-                "rejected": _give_original_reason(
-                    package, routine, switch.branches.original, switch.record
-                ),
-            }
+            rejected = _give_original_reason(package["rejected"], switch)
+            if rejected is None:
+                piece_failures.append(switch)
+            else:
+                package = {**package, "rejected": rejected}
 
         package = {
             **package,
@@ -1200,39 +1206,50 @@ def _settle_gathers(
                 if key in package
             },
         }
-    return package
+    return _SettledGathers(package, piece_failures)
 
 
 def _give_original_reason(
-    package: Mapping[str, Any],
-    routine: str,
-    original: tuple[int, int],
-    record: Mapping[str, Any],
-) -> list[dict[str, Any]]:
+    rejected: Sequence[dict[str, Any]], switch: _GatherSwitch
+) -> list[dict[str, Any]] | None:
     """
-    Return the rejections of ``package`` where the original nest of a gather,
-    the branch at the lines ``original`` of ``routine``, gives the reason of
-    the gather's ``record``.
+    Give the gather's reason to the original nest in the rejections.
 
     The branch ends with the nest (see ``write_switch_construct``), and the
-    loops inside it end before it.
-    A nest that was tried piece by piece is not rejected, and its pieces keep
-    their own reasons.
+    loops inside it end before it. Return None if no rejection covers it.
     """
+    original = switch.branches.original
     nest = min(
         (
             item
-            for item in package["rejected"]
-            if _stands_in(item, routine, original)
+            for item in rejected
+            if _stands_in(item, switch.record["procedure"], original)
             and item["last_line"] == original[1]
         ),
         key=lambda item: item["first_line"],
         default=None,
     )
+    if nest is None:
+        return None
+
     return [
-        {**item, "reason": record["reason"]} if item is nest else item
-        for item in package["rejected"]
+        {**item, "reason": switch.record["reason"]} if item is nest else item
+        for item in rejected
     ]
+
+
+def _report_piece(
+    item: dict[str, Any], failures: Sequence[_GatherSwitch]
+) -> dict[str, Any]:
+    """Append the gather failure to a List choice only in the summary."""
+    if isinstance(item.get("reason"), ListChoiceReason):
+        for switch in failures:
+            if _stands_in(
+                item, switch.record["procedure"], switch.branches.original
+            ):
+                reason = f"{item['reason']} ({switch.record['reason']})"
+                return {**item, "reason": reason}
+    return item
 
 
 def _is_same_field(gathered: str, written: str) -> bool:
@@ -1322,13 +1339,17 @@ def _count_nests(package: Mapping[str, Any]) -> int:
     )
 
 
-def _summarize(package: Mapping[str, Any]) -> SelectionSummary:
+def _summarize(
+    package: Mapping[str, Any], piece_failures: Sequence[_GatherSwitch]
+) -> SelectionSummary:
     """Summarize what the selection compiled."""
     summary: SelectionSummary
     summary = {
         "entries": len(package["entries"]),
         "nests": _count_nests(package),
-        "rejected": package["rejected"],
+        "rejected": [
+            _report_piece(item, piece_failures) for item in package["rejected"]
+        ],
     }
     if package.get("descended"):
         # Loops the host runs around entries: each did not compile as a nest of
@@ -1713,7 +1734,7 @@ def prepare(
         package = _settle_array_statements(
             package, passes.array_statements, selected, sources, host_nests
         )
-        package = _settle_gathers(package, gathered, sources)
+        package, piece_failures = _settle_gathers(package, gathered, sources)
         if _count_nests(package) < selection.minimum_nests:
             raise ValueError(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
@@ -1763,7 +1784,8 @@ def prepare(
         )
 
     summary = _summarize(
-        host.packages[0] if selection.native_rejections else package
+        host.packages[0] if selection.native_rejections else package,
+        piece_failures,
     )
     result: PreparedProject
     result = {
