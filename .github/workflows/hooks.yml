@@ -1,5 +1,4 @@
-# Runs what the two git hooks check (scripts/pre-commit and scripts/pre-push), by
-# running the hooks themselves, on GitHub's side.
+# Runs scripts/pre-commit and scripts/pre-push and type-checks scripts and tests.
 # For a pull request it also runs scripts/check_pyright.py, which fails on the
 # pyright errors that the pull request adds to the compiler.
 #
@@ -36,6 +35,8 @@ jobs:
         env:
           STANDARDS_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
         run: scripts/pre-commit
+      - name: Type-check scripts and their tests
+        run: .venv/bin/python -m pyright --project pyright-scripts.json
 
   pre-push:
     name: pre-push (tests)
