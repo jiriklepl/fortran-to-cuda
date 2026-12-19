@@ -1,8 +1,8 @@
 """
 The pre-push hook `scripts/pre-push`, run on pushes from a temporary repository.
 
-The repository's `.venv/bin/python` stands in for the tests: it records where
-and how the hook ran them, and the code it found there.
+A stand-in records how the hook runs pytest and the code it found.
+Report tests use real pytest workers on small examples.
 """
 
 import json
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -26,10 +27,7 @@ LONG_COMMENT = "# " + "x" * 79 + "\n"
 # The object of a ref that the remote does not have, in git's push lines.
 ABSENT = "0" * 40
 
-# The hook's line on the test workers that the available memory holds.
-WORKERS_LINE = re.compile(
-    r"pre-push: (\d+) MB available hold (\d+) test workers of (\d+) MB\."
-)
+WORKERS_LINE = re.compile(r"pre-push: (\d+) test workers?, set by (.*)")
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
 # Passes `check_rebase.py`, `check_standards.py`, and
@@ -118,6 +116,11 @@ class Repository:
             )
         )
         python.chmod(0o755)
+
+    def use_real_python(self) -> None:
+        """Run pytest with this suite's interpreter in place of the stand-in."""
+        python = self.folder / ".venv/bin/python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
 
     def push(
         self,
@@ -210,6 +213,235 @@ def test_tests_pushed_commit_not_working_folder(repository):
     assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert run.code == "pushed"
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_reports_slowest_phases_and_elapsed_time(repository, status):
+    repository.write_stand_in(status)
+    pushed = repository.run_git("rev-parse", "HEAD")
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == status
+    assert "test counts unavailable" in result.stderr
+    (run,) = repository.read_runs()
+    assert "--durations=20" in run.arguments
+    assert "-rfE" in run.arguments
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert re.search(rf"pre-push: {pushed} elapsed [0-9]+s\.", output)
+    assert hook_log.index("The stand-in ran") < hook_log.index(" elapsed ")
+
+
+def run_pytest(repository: Repository, source: str, status: int = 0) -> str:
+    """Run the hook with two real pytest workers and return its log."""
+    repository.use_real_python()
+    pushed = repository.commit("scripts/tests/test_example.py", dedent(source))
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}", auto_workers="2"
+    )
+
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    assert result.returncode == status, hook_log
+    assert "2 workers" in hook_log or "bringing up nodes" in hook_log
+    for line in hook_log.splitlines():
+        if line.startswith("pre-push:"):
+            assert line in result.stderr
+    return hook_log
+
+
+def test_reports_passes_and_counts_only_cuda_markers(repository):
+    log = run_pytest(
+        repository,
+        """
+        import pytest
+
+        @pytest.mark.cuda
+        def test_gpu(): pass
+
+        @pytest.mark.parametrize("name", ["cuda"])
+        def test_cpu(name, record_property):
+            record_property("ftc_cuda", False)
+        """,
+    )
+
+    assert "selected: 2 passed, 0 failed, 0 errored, 0 skipped" in log
+    assert "cuda: 1 passed, 0 failed, 0 errored, 0 skipped" in log
+    assert (
+        log.index("2 passed in")
+        < log.index("selected:")
+        < log.index(" elapsed ")
+    )
+
+
+def test_groups_setup_and_call_skips_without_cuda_selection(repository):
+    log = run_pytest(
+        repository,
+        """
+        import pytest
+
+        @pytest.mark.skipif(True, reason="missing compiler")
+        def test_setup(): pass
+
+        @pytest.mark.parametrize("name", ["cuda"])
+        def test_call(name): pytest.skip("missing compiler")
+        """,
+    )
+
+    assert "selected: 0 passed, 0 failed, 0 errored, 2 skipped" in log
+    assert (
+        "cuda: 0 passed, 0 failed, 0 errored, 0 skipped (no CUDA tests selected)"
+        in log
+    )
+    assert "skips: 2 (0 CUDA) missing compiler" in log
+    assert log.count("missing compiler") == 1
+
+
+def test_reports_all_cuda_tests_skipped_once_per_reason(repository):
+    log = run_pytest(
+        repository,
+        """
+        import pytest
+
+        pytestmark = pytest.mark.cuda
+
+        @pytest.mark.parametrize("index", range(200))
+        def test_cuda(index): pytest.skip("missing nvcc")
+
+        @pytest.mark.skip(reason="missing device")
+        def test_device(): pass
+        """,
+    )
+
+    assert "selected: 0 passed, 0 failed, 0 errored, 201 skipped" in log
+    assert (
+        "cuda: 0 passed, 0 failed, 0 errored, 201 skipped (all 201 CUDA tests skipped)"
+        in log
+    )
+    assert "skips: 200 (200 CUDA) missing nvcc" in log
+    assert "skips: 1 (1 CUDA) missing device" in log
+    assert log.count("missing nvcc") == 1
+
+
+def test_reports_failure_before_refusing_push(repository):
+    log = run_pytest(
+        repository,
+        """
+        import pytest
+
+        @pytest.mark.cuda
+        def test_difference(): assert 1 == 2
+        """,
+        status=1,
+    )
+
+    assert "assert 1 == 2" in log
+    assert "FAILED scripts/tests/test_example.py::test_difference" in log
+    assert "selected: 0 passed, 1 failed, 0 errored, 0 skipped" in log
+    assert "cuda: 0 passed, 1 failed, 0 errored, 0 skipped" in log
+    assert (
+        log.index("selected:")
+        < log.index(" elapsed ")
+        < log.index("nothing was pushed")
+    )
+
+
+@pytest.mark.parametrize("phase", ["setup", "teardown", "both"])
+def test_counts_error_once_per_test(repository, phase):
+    log = run_pytest(
+        repository,
+        f"""
+        import pytest
+
+        @pytest.fixture
+        def resource(request):
+            if "{phase}" != "setup":
+                request.addfinalizer(lambda: pytest.fail("teardown"))
+            if "{phase}" != "teardown":
+                pytest.fail("setup")
+
+        @pytest.mark.cuda
+        def test_error(resource): pass
+        """,
+        status=1,
+    )
+
+    assert "selected: 0 passed, 0 failed, 1 errored, 0 skipped" in log
+    assert "cuda: 0 passed, 0 failed, 1 errored, 0 skipped" in log
+    assert "ERROR scripts/tests/test_example.py::test_error" in log
+
+
+def test_counts_subtests_separately_from_failed_parent(repository):
+    log = run_pytest(
+        repository,
+        """
+        import pytest
+
+        def test_input(): pytest.skip("missing input")
+
+        @pytest.mark.cuda
+        def test_values(subtests):
+            with subtests.test(value=1):
+                assert True
+            with subtests.test(value=2):
+                assert False
+            with subtests.test(value=3):
+                pytest.skip("missing input")
+        """,
+        status=1,
+    )
+
+    assert "selected: 0 passed, 1 failed, 0 errored, 1 skipped" in log
+    assert "cuda: 0 passed, 1 failed, 0 errored, 0 skipped" in log
+    assert "subtests: 1 passed, 1 failed, 0 errored, 1 skipped" in log
+    assert "skips: 1 (0 CUDA), subtest skips: 1 (1 CUDA) missing input" in log
+    assert log.count("missing input") == 1
+
+
+def test_reports_unavailable_counts_after_worker_crash(repository):
+    log = run_pytest(
+        repository,
+        """
+        import os
+
+        def test_ok(): pass
+        def test_crash(): os._exit(1)
+        """,
+        status=1,
+    )
+
+    assert "test counts unavailable" in log
+    assert "pre-push: selected:" not in log
+
+
+def test_reports_each_export_separately(repository):
+    repository.use_real_python()
+    path = "scripts/tests/test_example.py"
+    first = repository.commit(path, "def test_ok(): pass\n")
+    second = repository.commit(
+        path, 'import pytest\ndef test_skip(): pytest.skip("missing tool")\n'
+    )
+
+    result = repository.push(
+        f"refs/heads/first {first} refs/heads/first {ABSENT}",
+        f"refs/heads/second {second} refs/heads/second {ABSENT}",
+        auto_workers="2",
+    )
+
+    assert result.returncode == 0, result.stderr
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert len(WORKERS_LINE.findall(output)) == 2
+        assert output.count("pre-push: selected:") == 2
+        assert output.count("pre-push: cuda:") == 2
+        first_run, second_run = output.split(f"pre-push: testing {second}.")
+        assert "selected: 1 passed, 0 failed, 0 errored, 0 skipped" in first_run
+        assert f"{first} elapsed" in first_run
+        assert (
+            "selected: 0 passed, 0 failed, 0 errored, 1 skipped" in second_run
+        )
+        assert f"{second} elapsed" in second_run
 
 
 def test_writes_output_to_log(repository):
@@ -564,26 +796,63 @@ def test_tests_new_branch_when_remote_main_is_unknown(repository):
     assert "scripts/tests" not in run.arguments
 
 
-def test_available_memory_limits_workers(repository):
-    pushed = repository.run_git("rev-parse", "HEAD")
+class WorkerCase(NamedTuple):
+    """Fixed host readings and the worker limit they should give."""
 
+    cpus: int
+    # One- and five-minute averages as in /proc/loadavg.
+    loads: str | None
+    available_mb: int | None
+    workers: int
+    reason: str
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        WorkerCase(12, "0.00 0.00", 4499, 2, "memory"),
+        WorkerCase(4, "0.00 0.00", 14753, 4, "CPU count"),
+        WorkerCase(15, "28.70 2.00", 10341, 3, "load"),
+        WorkerCase(12, "1.00 4.01", 18000, 7, "load"),
+        WorkerCase(12, "4.00 1.00", 18000, 8, "load"),
+        WorkerCase(12, None, 4500, 3, "memory"),
+        WorkerCase(12, "3.50 1.00", None, 8, "load"),
+        WorkerCase(4, None, None, 4, "CPU count"),
+        WorkerCase(12, "1.00 1.00", 500, 1, "memory"),
+        WorkerCase(2, "3.10 1.00", None, 1, "load"),
+    ],
+)
+def test_limits_workers(repository, tmp_path, monkeypatch, case: WorkerCase):
+    nproc = tmp_path / "nproc"
+    nproc.write_text(f"#!/bin/sh\necho {case.cpus}\n")
+    nproc.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("PRE_PUSH_PROC", str(tmp_path))
+    if case.loads is not None:
+        (tmp_path / "loadavg").write_text(f"{case.loads} 0.00 1/100 1\n")
+    if case.available_mb is not None:
+        (tmp_path / "meminfo").write_text(
+            f"MemAvailable: {case.available_mb * 1024} kB\n"
+        )
+
+    pushed = repository.run_git("rev-parse", "HEAD")
     result = repository.push(
-        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}", remote=None
     )
 
     assert result.returncode == 0, result.stderr
-    match = WORKERS_LINE.search(result.stderr)
-    assert match, result.stderr
-    available, workers, worker_memory = map(int, match.groups())
-
-    # As many workers as fit, and one when none does.
-    assert workers == 1 or workers * worker_memory <= available
-    assert (workers + 1) * worker_memory > available
-
-    # pytest-xdist starts one per CPU, but no more than the hook allows.
     (run,) = repository.read_runs()
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
-    assert f"--maxprocesses={workers}" in run.arguments
+    assert f"--maxprocesses={case.workers}" in run.arguments
+    assert run.auto_workers == str(case.workers)
+
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        ((count, details),) = WORKERS_LINE.findall(output)
+        assert count == str(case.workers)
+        assert details.startswith(f"{case.reason}: {case.cpus} CPUs")
+        assert ("load unavailable" in details) == (case.loads is None)
+        assert ("memory unavailable" in details) == (case.available_mb is None)
 
 
 def test_auto_workers_variable_sets_workers(repository):
@@ -594,7 +863,13 @@ def test_auto_workers_variable_sets_workers(repository):
     )
 
     assert result.returncode == 0, result.stderr
-    assert not WORKERS_LINE.search(result.stderr)
+    for output in (
+        result.stderr,
+        (repository.folder / ".git/pre-push.log").read_text(),
+    ):
+        assert WORKERS_LINE.findall(output) == [
+            ("3", "PYTEST_XDIST_AUTO_NUM_WORKERS=3.")
+        ]
     (run,) = repository.read_runs()
     assert run.auto_workers == "3"
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
@@ -656,6 +931,8 @@ def test_stopped_hook_stops_test_workers(repository, tmp_path):
 
     hook.terminate()
     assert hook.wait(timeout=30) != 0
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    assert "test counts unavailable" in hook_log
 
     deadline = time.monotonic() + 10
     while is_running(worker) and time.monotonic() < deadline:

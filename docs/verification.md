@@ -29,7 +29,13 @@ It reads the committed modules from Git without modifying the working folder or 
 The pre-push hook tests the commit of each pushed ref, not the working folder.
 It skips a ref whose push changes no tested file, runs only `scripts/tests` when only scripts change, and runs only changed `compiler/tests/test_*.py` modules and their direct and transitive test-module importers when only those modules change.
 Deleting unimported compiler test modules skips pytest for that commit; mixed changes, test support files, subdirectories of `compiler/tests/`, unparseable or non-UTF-8 test files, package star imports, or non-test modules importing a changed test run the full suite.
-`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets its number of test workers.
+Before each run the hook reports the worker count and what set it.
+It subtracts the higher of the 1- and 5-minute load averages (rounded up) from the CPU count to allow for both spikes and sustained work.
+The CPU limit stays at or above a quarter of the CPUs (rounded down) so a busy host still makes progress.
+To protect against running out of memory, the hook also limits workers to one per 1,500 MB available, with at least one worker overall.
+It reports unavailable readings, using the CPU count when load is missing and dropping the memory limit when available memory is unknown.
+`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets your own budget of four workers, overriding both limits.
+For each tested commit, pytest lists the 20 slowest test phases (`--durations=20`) and the hook reports elapsed wall time in seconds, even on failure.
 The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
 
 ## Coding standards
@@ -131,7 +137,27 @@ Building ELMM compiles both executables and needs the CUDA tools.
 
 A test whose tools or inputs are missing skips instead of failing, so a passing run may not have tested everything.
 A pytest run that you start ends with a list of the tests it skipped and why.
-The pre-push hook lists only failures and errors, so run the tests yourself to see what skipped.
+The pre-push hook keeps pytest's failure and error details and groups skips by reason.
+After pytest finishes each commit, the console and `pre-push.log` show a report from that run, even when tests fail.
+
+```text
+pre-push: selected: 101 passed, 0 failed, 0 errored, 21 skipped
+pre-push: cuda: 0 passed, 0 failed, 0 errored, 20 skipped (all 20 CUDA tests skipped)
+pre-push: subtests: 3 passed, 0 failed, 0 errored, 0 skipped
+pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED not set
+pre-push: skips: 20 (20 CUDA) missing nvcc
+pre-push: 0123456789abcdef0123456789abcdef01234567 elapsed 24s.
+```
+
+`selected` counts each test once. A setup or teardown error takes precedence over the call result.
+The `cuda` row counts the subset marked `cuda`, including module marks.
+It says `no CUDA tests selected` when the selection contains none.
+In the example, all 20 CUDA tests were selected and skipped.
+Each skip count includes the CUDA share in parentheses.
+Subtests get a separate row. When tests and subtests skip for the same reason, that line gives both counts separately.
+An interrupted run, a worker crash or a missing report gives `test counts unavailable`.
+The report leaves the push decision to pytest.
+
 The usual reasons are a missing `nvcc` or CUDA device, a missing GNU Fortran or C++ compiler, and a missing PolyBench archive without network.
 `-m "not cuda"` leaves out the tests marked as needing CUDA, when you know your machine has none.
 

@@ -36,7 +36,10 @@ It writes what it prints to `pre-push.log` in the git folder too; follow a runni
 ```bash
 tail -f "$(git rev-parse --git-path pre-push.log)"
 ```
-It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
+To leave room for other jobs, the hook reduces test workers as CPU load rises.
+It keeps a quarter of the CPUs available for tests under sustained load unless memory is tight, and always runs at least one worker.
+See [how the hook sets the worker count](docs/verification.md#which-check-for-which-change).
+If you have your own budget, `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` overrides both limits.
 GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 Its runners have no GPU, so the tests marked `cuda` skip there.
 
