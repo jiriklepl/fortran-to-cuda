@@ -143,13 +143,15 @@ flock "$lock" python scripts/check_elmm.py --base main --head "$(git rev-parse H
 
 The gate prints `Preparing` or `Reusing` for each side.
 Under the printed report folder (or a new folder given by `--report`), `base/` and `head/` each contain an `export/`, a `preparation/` and a `preparation.log`.
-Cached preparations and logs are links to the original files. Keep them in place and treat them as read-only.
+Links in the report point to the original files in the cache. Keep them in place and treat them as read-only.
 Two ELMM sources use `__FILE__`, so changing the output path can change entry hashes.
 
 Preparations live in `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`), shared across worktrees.
 Reuse requires the same compiler commit, description path, variant, preprocessor and input checkouts.
 The gate checks each checkout's actual commit and file contents, including local edits.
-It prepares in the report when it cannot identify an input or create a cache entry.
+Each side rechecks the inputs it needs, including any requirement for a clean checkout.
+The gate prepares in the report when it cannot identify an input or create a cache entry.
+It also skips reuse when `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` can supply extra headers or tools.
 Only successful, readable preparations qualify, and the gate checks their contents again before reuse.
 Deleting a report leaves cached files in place. Clearing the cache breaks links from existing reports.
 To run with an empty cache, prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"`.

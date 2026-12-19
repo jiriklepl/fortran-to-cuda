@@ -22,7 +22,7 @@ from scripts.check_elmm import (
     WORSE,
     SetupError,
     Side,
-    compare_sides,
+    compare_preparations,
     read_preparation,
 )
 
@@ -90,6 +90,13 @@ def write_preparation(folder, entries, rejected=(), audit=(), yields=None):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps(record))
     return side
+
+
+def compare_sides(base: Side, head: Side) -> int:
+    """Compare two fixture preparations and return the exit status."""
+    return compare_preparations(
+        base.label, read_preparation(base), head.label, read_preparation(head)
+    )
 
 
 ENTRIES = [
@@ -487,6 +494,9 @@ def make_repository(folder: Path) -> Repository:
 
 @pytest.fixture
 def repository(tmp_path: Path, monkeypatch) -> Repository:
+    for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     return make_repository(tmp_path / "repository")
 
@@ -681,6 +691,7 @@ def check_cdu(
     variant="default",
     status=SAME,
 ):
+    """Run the gate with CDU defaults and check its exit status."""
     result = repository.run_check(
         "--base",
         base,
@@ -712,6 +723,9 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
         == original / "packages.json"
     )
     shutil.rmtree(first)
+    assert Path(
+        json.loads((original / "prepared.json").read_text())["program"]
+    ).is_file()
 
     repository.replace(source, "\n", "\n! Move again.\n")
     repository.commit("Move again")
@@ -732,15 +746,23 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     assert out[out.index(totals) :] == fresh[fresh.index(totals) :]
 
 
-@needs_fortran
-def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
-    source = tmp_path / "input"
+def add_cdu_input(repository, source):
+    """Point the CDU description at a separate checkout of the module."""
     checkout = Repository(make_other_checkout(source))
     shutil.copytree(repository.folder / "benchmarks/cdu/src", source / "src")
     pin = checkout.commit("Add CDU")
+
     repository.replace(CDU, '"src/', '"input:src/')
     with (repository.folder / CDU).open("a") as file:
         file.write(f'\n[inputs.input]\nrevision = "{pin}"\ncopy = ["src"]\n')
+    return checkout
+
+
+@needs_fortran
+def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
+    source = tmp_path / "input"
+    checkout = add_cdu_input(repository, source)
+    pin = checkout.run_git("rev-parse", "HEAD")
     repository.commit("Take CDU from a checkout")
     options = ("--input", f"input={source}")
 
@@ -756,12 +778,8 @@ def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
     checkout.replace("src/cdu.f90", "\n", "\n! Local edit.\n")
     edited = check_cdu(repository, tmp_path / "edited", *options)
     assert "Preparing base" in edited
-    assert (
-        "! Local edit."
-        in (
-            tmp_path / "edited/base/preparation/application/input/src/cdu.f90"
-        ).read_text()
-    )
+    snapshot = tmp_path / "edited/base/preparation/application/input/src"
+    assert "! Local edit." in (snapshot / "cdu.f90").read_text()
 
     checkout.run_git("checkout", "-f", f"{pin}~1")
     invalid = repository.run_check(
@@ -793,6 +811,7 @@ def test_incomplete_cached_output_is_prepared_again(repository, tmp_path):
     first = tmp_path / "first"
     check_cdu(repository, first)
     original = (first / "base/preparation").resolve()
+
     # Leave all four comparison records readable.
     source = next((original / "resident/configured").glob("*_cdu.f90"))
     source.unlink()
@@ -850,3 +869,69 @@ def test_unavailable_cache_keeps_output_in_report(repository, tmp_path):
     out = check_cdu(repository, report)
     assert "Reusing" not in out
     assert (report / "base/preparation/prepared.json").is_file()
+
+
+@needs_fortran
+def test_changed_external_header_prevents_reuse(
+    repository, tmp_path, monkeypatch
+):
+    header = tmp_path / "options.h"
+    header.touch()
+    monkeypatch.setenv("CPATH", str(tmp_path))
+    repository.replace(
+        "benchmarks/cdu/src/cdu.f90", "\n", "\n#include <options.h>\n"
+    )
+    repository.commit("Include an external header")
+    check_cdu(repository, tmp_path / "first")
+    header.write_text("#error invalid options\n")
+    check_cdu(repository, tmp_path / "second", status=CANNOT_COMPARE)
+
+
+@needs_fortran
+def test_cached_base_still_requires_clean_input(repository, tmp_path):
+    source = tmp_path / "input"
+    checkout = add_cdu_input(repository, source)
+    with (repository.folder / CDU).open("a") as file:
+        file.write("clean = true\n")
+    base = repository.commit("Require a clean checkout")
+    repository.replace(CDU, "clean = true", "clean = false")
+    repository.commit("Allow local edits")
+    options = ("--input", f"input={source}")
+    check_cdu(repository, tmp_path / "first", *options, base=base)
+
+    # Same commit and working files, but the index is dirty.
+    checkout.replace("src/cdu.f90", "\n", "\n! Staged edit\n")
+    checkout.run_git("add", "src/cdu.f90")
+    checkout.run_git("restore", "--source=HEAD", "src/cdu.f90")
+    check_cdu(
+        repository,
+        tmp_path / "second",
+        *options,
+        base=base,
+        status=CANNOT_COMPARE,
+    )
+
+
+@needs_fortran
+def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
+    with (repository.folder / "compiler/resident/yields.py").open("a") as file:
+        file.write("\ndel collect_gather_statements\n")
+    head = repository.commit("Omit a comparison helper")
+    repository.run_git("revert", "--no-edit", "HEAD")
+    result = repository.run_check(
+        "--base",
+        "main",
+        "--head",
+        head,
+        "--description",
+        CDU,
+        "--variant",
+        "default",
+        "--jobs",
+        "1",
+        "--report",
+        str(tmp_path / "report"),
+    )
+    assert result.returncode == CANNOT_COMPARE
+    assert head in result.stderr
+    assert "collect_gather_statements" in result.stderr

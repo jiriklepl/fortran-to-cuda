@@ -10,17 +10,15 @@ python scripts/check_elmm.py --base main \\
 
 It compares the base with the commit that --head names (HEAD by default).
 To pin it before waiting for a lock, pass --head "$(git rev-parse HEAD)".
-Changes that are not committed do not count, and the working folder stays as
-it is: each revision is exported to a folder of the report.
+Each revision runs from a Git export. Local compiler edits have no effect.
 
 The description is `benchmarks/elmm/master.toml` and the variant `dp` unless
 `--description` and `--variant` name others.
 The description's path is relative to the repository, and each revision
 prepares its own file at that path.
-The inputs are checked against the head's description before anything is
-prepared; the base's preparation checks those it needs against its own.
-The input check and the comparison use the head's committed compiler.
-The gate checks the base first, then the head. It builds nothing.
+The head's compiler checks the inputs before either preparation and compares
+the results. The base checks the inputs it needs against its own description.
+The gate prepares the base first, then the head. It builds nothing.
 It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
 (default ~/.cache/ftc/check-elmm) when the commit, description, variant,
 input revisions and files, and preprocessor match. It prepares afresh
@@ -33,12 +31,12 @@ of the **Nests** they cover on each revision, then:
 - the **Entries** that the head has and the base has not, and the reverse, each
   by the **Routine key** of its routine and the lines of its **Nests**.
 
-The report holds each export and links to the original preparation and log
-when cached. Treat those files as shared across reports.
+Each side of the report has an export, preparation and log. Links point
+into the cache. Treat those files as shared across reports.
 
 It exits with:
 - 0 when the head has the same **Entries** and yields nothing worse;
-- 1 when the head yields something worse, whether or not its **Entries** changed;
+- 1 when the head yields less, even if its **Entries** changed;
 - 2 when **Entries** were added or removed, but nothing yields worse;
 - 3 when the comparison could not run: a revision that cannot be resolved or
   exported, an input that is missing or not what the description pins, or a
@@ -53,6 +51,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -259,31 +258,34 @@ def check_description(
         raise SetupError(str(error)) from None
 
 
-def prepare(
-    side: Side,
-    description: Path,
-    variant: str,
-    inputs: Mapping[str, Path],
-    fortran: str,
-    jobs: int,
-) -> None:
+class PreparationOptions(NamedTuple):
+    """Settings shared by both revisions of the compiler."""
+
+    description: Path
+    variant: str
+    inputs: Mapping[str, Path]
+    fortran: str
+    jobs: int
+
+
+def prepare(side: Side, options: PreparationOptions) -> None:
     """Prepare the description with the side's compiler, into its folder."""
     command = [
         sys.executable,
         "-m",
         "compiler.resident",
-        str(side.export / description),
+        str(side.export.resolve() / options.description),
         "--output",
         str(side.preparation.resolve()),
         "--variant",
-        variant,
+        options.variant,
         "--jobs",
-        str(jobs),
+        str(options.jobs),
         "--prepare-only",
         "--fortran",
-        fortran,
+        options.fortran,
     ]
-    for name, path in inputs.items():
+    for name, path in options.inputs.items():
         command += ["--input", f"{name}={path}"]
 
     print(f"Preparing {side.describe()}; it logs to {side.log}", flush=True)
@@ -363,55 +365,68 @@ def read_preparation(side: Side) -> Preparation:
     )
 
 
-def file_digest(path: Path) -> str:
+def hash_file(path: Path) -> str:
     """Hash a regular file without reading it all into memory."""
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def tree_digest(root: Path) -> str:
+def hash_tree(root: Path) -> str:
     """Include local, untracked and ignored files. Skip Git's own metadata."""
     files = []
     for path in sorted(root.iterdir()):
         if path.name == ".git":
             continue
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            digest = hash_tree(path)
+        elif stat.S_ISREG(mode):
+            digest = hash_file(path)
+        else:
             raise OSError(f"Cannot identify {path}")
-        digest = tree_digest(path) if path.is_dir() else file_digest(path)
-        files.append((path.name, path.is_dir(), digest))
+
+        files.append((path.name, stat.S_ISDIR(mode), digest))
+
     return hashlib.sha256(json.dumps(files).encode()).hexdigest()
 
 
-def cache_folder(
-    side: Side,
-    description: Path,
-    variant: str,
-    inputs: Mapping[str, Path],
-    fortran: str,
-) -> Path | None:
-    """Where to look for completed preparations of this revision."""
+def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
+    """Locate matching preparations if the inputs can be identified."""
+    # Those search paths can supply headers or tools outside the inputs.
+    if any(
+        os.getenv(name)
+        for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH")
+    ):
+        return None
+
     try:
-        executable = shutil.which(fortran)
+        executable = shutil.which(options.fortran)
         if not executable or not Path(executable).is_absolute():
             return None
+
         preprocessor = (
-            fortran,
+            options.fortran,
             executable,
-            file_digest(Path(executable)),
-            os.environ.get("CPATH"),
-            os.environ.get("GCC_EXEC_PREFIX"),
-            os.environ.get("COMPILER_PATH"),
+            hash_file(Path(executable)),
         )
         sources = [
-            (name, str(path), resolve_revision(path, "HEAD"), tree_digest(path))
-            for name, path in sorted(inputs.items())
+            (name, str(path), resolve_revision(path, "HEAD"), hash_tree(path))
+            for name, path in sorted(options.inputs.items())
         ]
     except (OSError, SetupError):
         # A description can accept inputs without an identifiable checkout.
         return None
+
     home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     key = json.dumps(
-        [side.commit, str(description), variant, preprocessor, sources]
+        [
+            side.commit,
+            str(options.description),
+            options.variant,
+            preprocessor,
+            sources,
+        ]
     )
     return (
         home.resolve()
@@ -420,10 +435,17 @@ def cache_folder(
     )
 
 
-def completion_record(side: Side) -> str:
+def make_completion_record(side: Side) -> str:
     """Detect moved or damaged output, even outside the comparison records."""
     output = side.preparation.resolve()
-    return json.dumps([str(output), tree_digest(output), file_digest(side.log)])
+    return json.dumps(
+        [
+            str(output),
+            hash_tree(output),
+            hash_file(side.log),
+            hash_tree(side.export),
+        ]
+    )
 
 
 def link_preparation(side: Side, folder: Path) -> None:
@@ -432,25 +454,60 @@ def link_preparation(side: Side, folder: Path) -> None:
         path.symlink_to(folder / path.name)
 
 
-def prepare_side(
-    side: Side,
-    description: Path,
-    variant: str,
-    inputs: Mapping[str, Path],
-    fortran: str,
-    jobs: int,
-) -> Preparation:
+def accepts_inputs(
+    side: Side, options: PreparationOptions, cached: Side
+) -> bool:
+    """Recheck the inputs used by this preparation with its own compiler."""
+    if not options.inputs:
+        return True
+
+    # A base may require a clean Git index even when the head permits edits.
+    # Run in the fresh export.
+    # If validation fails, prepare normally to log the compiler's diagnostic.
+    validate = """
+import json
+import sys
+from pathlib import Path
+from compiler.resident.application import check_inputs, load
+
+application = load(Path(sys.argv[1]))
+paths = {name: Path(path) for name, path in json.load(sys.stdin).items()}
+needed = json.loads(Path(sys.argv[2]).read_text())["inputs"]
+check_inputs(application, paths, needed)
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            validate,
+            str(options.description),
+            str(cached.preparation / "prepared.json"),
+        ],
+        input=json.dumps(options.inputs, default=str),
+        cwd=side.export,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
     """Reuse a completed preparation or prepare in a new, permanent folder."""
-    cache = cache_folder(side, description, variant, inputs, fortran)
+    cache = find_cache_folder(side, options)
     if cache is not None:
         for marker in cache.glob("*/complete"):
             cached = side._replace(folder=marker.parent)
             try:
-                if marker.read_text() != completion_record(cached):
+                if marker.read_text() != make_completion_record(cached):
                     continue
                 result = read_preparation(cached)
             except (OSError, SetupError, UnicodeError):
                 continue
+
+            if not accepts_inputs(side, options, cached):
+                break
+
             link_preparation(side, cached.folder)
             print(
                 f"Reusing {side.describe()} from {cached.preparation}",
@@ -465,22 +522,30 @@ def prepare_side(
             print(f"Cache unavailable: {error}", file=sys.stderr)
             cache = None
         else:
+            # Source paths in prepared.json can point into the export.
+            shutil.move(side.export, folder / "export")
+            side.export.symlink_to(folder / "export")
             link_preparation(side, folder)
 
-    prepare(side, description, variant, inputs, fortran, jobs)
+    prepare(side, options)
     result = read_preparation(side)
+
     # Do not publish under an old key if an input changed while preparing.
-    if cache is not None and cache == cache_folder(
-        side, description, variant, inputs, fortran
-    ):
+    if cache is not None and cache == find_cache_folder(side, options):
         # A partial marker cannot match the complete record.
         marker = side.preparation.resolve().parent / "complete"
-        marker.write_text(completion_record(side))
+        try:
+            marker.write_text(make_completion_record(side))
+        except OSError as error:
+            print(
+                f"Could not cache {side.describe()}: {error}", file=sys.stderr
+            )
+
     return result
 
 
 def print_totals(label: str, entries: Counter[EntryKey]) -> None:
-    """Print how many **Entries** a preparation has, and the **Nests** of all."""
+    """Print the total **Entries** and **Nests** covered."""
     nests = sum(len(key.spans) * count for key, count in entries.items())
     print(f"{label}: {entries.total()} entries covering {nests} nests")
 
@@ -546,13 +611,6 @@ def compare_preparations(
     return SAME
 
 
-def compare_sides(base: Side, head: Side) -> int:
-    """Read and compare the preparations of two sides; return the exit status."""
-    return compare_preparations(
-        base.label, read_preparation(base), head.label, read_preparation(head)
-    )
-
-
 def check(arguments: argparse.Namespace) -> int:
     """Compare the base with the chosen head; return the exit status."""
     root = find_root()
@@ -578,22 +636,27 @@ def check(arguments: argparse.Namespace) -> int:
     head = Side(label, head_commit, report / "head")
     export_revision(root, head)
     use_compiler_of(head)
-    inputs = check_description(head, description, arguments.variant, given)
-    export_revision(root, base)
 
-    # One after the other: the machine may be shared.
-    before, found = (
-        prepare_side(
-            side,
+    try:
+        inputs = check_description(head, description, arguments.variant, given)
+        export_revision(root, base)
+
+        options = PreparationOptions(
             description,
             arguments.variant,
             inputs,
             arguments.fortran,
             arguments.jobs,
         )
-        for side in (base, head)
-    )
-    return compare_preparations(base.label, before, head.label, found)
+
+        # One after the other: the machine may be shared.
+        before = prepare_side(base, options)
+        found = prepare_side(head, options)
+        return compare_preparations(base.label, before, head.label, found)
+    except ImportError as error:
+        raise SetupError(
+            f"cannot compare with the compiler of {head.describe()}: {error}"
+        ) from None
 
 
 def count_jobs(text: str) -> int:
