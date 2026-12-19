@@ -53,6 +53,12 @@ from compiler.frontend.arguments import (
     MisplacedArgument,
     match_actuals_to_dummies,
 )
+from compiler.frontend.openmp import (
+    NAME,
+    DirectivePart,
+    list_tokens,
+    read_parts,
+)
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
@@ -104,13 +110,7 @@ from compiler.resident.names import (
     Variable,
     read_generic_specs,
 )
-from compiler.resident.openmp_directives import (
-    NAME,
-    DirectivePart,
-    list_tokens,
-    read_directive,
-    split_directive,
-)
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     Procedure,
     collapse_blanks,
@@ -1378,8 +1378,7 @@ def _split_directive_name(directive: str) -> _NamedDirective | None:
     Returns None where the summary knows no directive of its first words
     (see ``_OPENMP_DIRECTIVES``).
     """
-    tokens = list_tokens(directive)
-    parts = None if tokens is None else split_directive(tokens)
+    parts = read_parts(directive)
     if not parts:
         return None
 
@@ -1522,7 +1521,7 @@ def _may_run_routine(
     joined (see ``openmp_directives.read_directive``).
 
     It may not where the arguments of each of its clauses hold only the tokens
-    of ``openmp_directives.list_tokens``, no operator that ``redefinitions``
+    of ``openmp.list_tokens``, no operator that ``redefinitions``
     give a routine of the sources, and each reduction is one that OpenMP
     defines:
     ``parallel do schedule(dynamic, 1000) reduction(+:s)`` runs none.

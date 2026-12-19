@@ -87,11 +87,26 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
         is None
     )
 
+    # Clause names inside expressions do not declare private variables.
+    assert parse_license("parallel do if(private(t)) private(i)") == ({}, {"i"})
+
     # FIRSTPRIVATE and LASTPRIVATE variables keep their values across the loop's
     # boundaries: they are not private.
     assert parse_license(
         "parallel do firstprivate(a) lastprivate(b) private(c)"
     ) == ({}, {"c"})
+
+
+def test_reduction_marker_reaches_loop_across_ordinary_comments():
+    source = SOURCE.replace(
+        "@LICENSE@",
+        dedent("""\
+        !$fort reduction(+: amount)
+        ! Sum terms in any order."""),
+    )
+    _, records = lower_reductions(source, ["measures::total"])
+    (total,) = records
+    assert "tag" in total
 
 
 def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():

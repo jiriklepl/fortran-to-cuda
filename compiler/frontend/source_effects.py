@@ -23,6 +23,7 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.kind_imports import KindImports
 from compiler.frontend.kinds import KindScope
+from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Resolver,
     list_brought_from,
@@ -147,15 +148,8 @@ def _attach_execution_directives(node: Base) -> None:
         else:
             break
 
-    directives = [
-        str(item).strip().lower()
-        for item in trailing
-        if str(item).lstrip().lower().startswith("!$omp")
-    ]
-    if (
-        not directives
-        or re.match(r"!\$omp\s+parallel(?:\s|$)", directives[0]) is None
-    ):
+    opening = next(list_directives([str(item) for item in trailing]), None)
+    if opening is None or not re.match(r"(?i)parallel(?:\s|$)", opening.text):
         return
 
     for parent, comment in containers:

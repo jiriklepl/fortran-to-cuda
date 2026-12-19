@@ -1504,7 +1504,16 @@ def test_operator_of_generic_interface_in_clause_gives_reason():
     }
 
 
-def test_reduction_where_source_declares_reduction_gives_reason():
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "!$omp declare",
+        dedent("""\
+        !$omp decl&
+        !$omp&are"""),
+    ],
+)
+def test_declared_reduction_gives_reason(opening):
     declaring = dedent("""\
         module reductions
           implicit none
@@ -1515,6 +1524,7 @@ def test_reduction_where_source_declares_reduction_gives_reason():
         directive="    !$omp parallel reduction(+: s)"
     )
 
+    declaring = declaring.replace("!$omp declare", opening)
     summary = summarize_changes([declaring, source])["config::step"]
 
     assert {reason.kind for reason in summary.reasons} == {
@@ -2615,6 +2625,59 @@ def test_generic_call_that_routine_of_sources_matches_runs_no_outside_code(
     summaries = summarize_changes([ARRAYS_WITH_SET, source], ("*",))
 
     assert summaries.handed.may_keep(Variable("app", "value"), False) == kept
+
+
+@pytest.mark.parametrize("alias", ["alias", "value"])
+@pytest.mark.parametrize(
+    ("type_spec", "kept"), [("integer", True), ("real(rp)", False)]
+)
+def test_generic_call_uses_associate_selector_type(alias, type_spec, kept):
+    source = dedent(f"""\
+        module app
+          use arrays
+          use lib, only: set
+          implicit none
+          real(rp) :: field(4), value = 1
+          {type_spec} :: different = 42
+        contains
+          subroutine s()
+            associate({alias} => different)
+              call set(field, {alias})
+            end associate
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([ARRAYS_WITH_SET, source], ("*",))
+    variable = Variable("app", "different")
+    assert (variable in summaries["app::s"].variables) == kept
+    assert summaries.handed.may_keep(variable, False) == kept
+
+
+@pytest.mark.parametrize(
+    ("argument", "kept"), [("local", True), ("value", False)]
+)
+def test_generic_call_resolves_kind_in_declaring_scope(argument, kept):
+    source = dedent(f"""\
+        module app
+          use arrays
+          use lib, only: set
+          implicit none
+          real(rp) :: field(4), value = 1
+        contains
+          subroutine s()
+            block
+              integer, parameter :: rp = kind(1.0)
+              real(rp) :: local
+              local = 1
+              call set(field, {argument})
+            end block
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([ARRAYS_WITH_SET, source], ("*",))
+    assert summaries.handed.may_keep(Variable("app", "field"), False) == kept
 
 
 def test_override_of_outside_type_is_called_by_outside_code():

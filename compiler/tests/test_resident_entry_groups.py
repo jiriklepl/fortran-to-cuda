@@ -184,7 +184,30 @@ def test_an_assumed_size_array_stays_on_the_host(tmp_path):
     )
 
 
-def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("!$omp parallel do", "!$omp end parallel do"),
+        (
+            dedent("""\
+                !$omp parallel do &
+                ! note
+                !$omp& private(i)"""),
+            dedent("""\
+                !$omp end parallel &
+                !$omp& do"""),
+        ),
+        (
+            dedent("""\
+                !$omp par&
+                !$omp&allel do"""),
+            "!$omp endparallel do",
+        ),
+    ],
+)
+def test_parallel_group_includes_complete_directives_and_associated_loop(
+    tmp_path, opening, closing
+):
     # fparser puts what stands ahead of a construct into it; the entry of the
     # loop starts at its DO statement, and an OpenMP group, with its directives,
     # is the work of a team.
@@ -200,11 +223,11 @@ def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
             integer::i
             if(flag) then
             ! the first sweep
-            !$omp parallel do
+            OPENING
             do i=1,n
             a(i)=a(i)+1
             enddo
-            !$omp end parallel do
+            CLOSING
             ! the second sweep
             do i=1,n
             b(i)=b(i)*2
@@ -213,14 +236,17 @@ def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
             end subroutine
             end module
             """)
+        .replace("OPENING", opening)
+        .replace("CLOSING", closing)
     )
     result = export_resident_entries(
         [source], ["grouped::step"], tmp_path / "entries"
     )
     (entry,) = result["entries"]
-    assert entry["source_loop_spans"] == [[16, 18]]
+    extra = opening.count("\n") + closing.count("\n")
+    assert entry["source_loop_spans"] == [[16 + extra, 18 + extra]]
     (rejected,) = result["rejected"]
-    assert (rejected["first_line"], rejected["last_line"]) == (10, 14)
+    assert (rejected["first_line"], rejected["last_line"]) == (10, 14 + extra)
     assert (
         rejected["reason"]
         == "inline OpenMP association requires its complete original source region"

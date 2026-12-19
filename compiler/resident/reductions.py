@@ -97,6 +97,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.openmp import is_ordinary_comment
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_index_of,
@@ -1441,12 +1442,12 @@ def find_marker_before(
 ) -> ReductionMarker | None:
     """
     Find the ``!$fort reduction`` line that stands before line ``first``, blank
-    lines apart.
+    lines and ordinary comments apart.
 
     None where no such line stands there.
     """
     stated = first - 2
-    while stated >= 0 and not lines[stated].strip():
+    while stated >= 0 and is_ordinary_comment(lines[stated]):
         stated -= 1
     marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
     return None if marker is None else ReductionMarker(stated, marker)

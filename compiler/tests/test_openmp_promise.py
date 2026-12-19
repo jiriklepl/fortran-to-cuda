@@ -77,10 +77,31 @@ def list_reasons(result):
     return [item["reason"] for item in result["selection"]["rejected"]]
 
 
+@pytest.mark.parametrize(
+    "directive",
+    [
+        DIRECTIVE,
+        dedent(f"""\
+            {DIRECTIVE}
+            ! 1
+            ! 2
+            ! 3
+            ! 4
+            ! 5
+            ! 6
+            ! 7
+            ! 8
+            ! 9
+            ! 10"""),
+        DIRECTIVE + " ! if(.false.)",
+    ],
+)
 def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
-    tmp_path,
+    tmp_path, directive
 ):
-    result = prepare_source(tmp_path, write_fill_source(), "solid::fill")
+    result = prepare_source(
+        tmp_path, write_fill_source(directive), "solid::fill"
+    )
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
     (plan,) = read_execution_plans(result)
@@ -128,8 +149,31 @@ def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
             "  !$omp end ordered\n",
         ),
         ("!$omp parallel do private(i, j, k, n, t) if(n > 0)", "", ""),
+        (
+            dedent("""\
+                !$omp parallel do private(i, j, k, n, t) & ! continued
+                ! The loop runs on one thread.
+                !$omp& if(.false.)"""),
+            "",
+            "",
+        ),
+        (
+            dedent(f"""\
+                {DIRECTIVE} &
+                ! ordinary comment
+                !$omp& if(.false.)"""),
+            "",
+            "",
+        ),
     ],
-    ids=["no directive", "atomic", "ordered", "if clause"],
+    ids=[
+        "no directive",
+        "atomic",
+        "ordered",
+        "if clause",
+        "inline",
+        "continued",
+    ],
 )
 def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterations(
     tmp_path, directive, update, after
