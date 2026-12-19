@@ -267,7 +267,8 @@ class _Listing(Enum):
 
 
 # The clauses that the summary knows, by where their list items stand.
-# ``default`` changes nothing only as ``default(shared)`` or ``default(none)``.
+# ``default`` changes nothing as ``default(shared)``, ``default(none)`` or
+# ``default(firstprivate)``, whose copies start as the originals.
 _CLAUSES = {
     **dict.fromkeys(
         (
@@ -290,7 +291,7 @@ _CLAUSES = {
     "lastprivate": _Listing.AFTER_ANY_COLON,
     **dict.fromkeys(("private", "copyprivate", "detach"), _Listing.ALL),
 }
-_INERT_DEFAULTS = frozenset({"shared", "none"})
+_INERT_DEFAULTS = frozenset({"shared", "none", "firstprivate"})
 
 
 class ReasonKind(Enum):

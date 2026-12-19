@@ -918,10 +918,6 @@ def test_openmp_clause_changes_its_list_items(directive):
         pytest.param(
             "    !$omp parallel default(private)", id="default private"
         ),
-        pytest.param(
-            "    !$omp parallel default(firstprivate)",
-            id="default firstprivate",
-        ),
         pytest.param("    !$omp target map(from: mode)", id="target"),
         pytest.param("    !$omp parallel private(/work/)", id="common block"),
         pytest.param("    !$omp parallel copyout(mode)", id="clause"),
@@ -936,6 +932,30 @@ def test_openmp_directive_that_summary_cannot_tell_gives_reason(directive):
     assert {reason.kind for reason in summary.reasons} == {
         ReasonKind.UNRECOGNIZED_STATEMENT
     }
+
+
+def test_default_firstprivate_changes_nothing():
+    source = dedent("""\
+        module config
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            v = 0
+            !$omp parallel default(firstprivate) shared(v)
+            k = mode
+            !$omp end parallel
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert not summary.variables
+    assert summary.changed_dummies == {"v"}
 
 
 def test_openmp_directive_that_does_not_end_gives_reason():

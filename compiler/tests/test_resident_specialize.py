@@ -3421,6 +3421,27 @@ OPENMP_CLAUSES = [
 ]
 
 
+# Clauses and directives that change nothing, or only what their construct
+# names (#220).
+OPENMP_DEFAULTS_AND_DECLARATIONS = [
+    list_openmp_program(
+        "default firstprivate copies mode",
+        dedent("""\
+            !$omp parallel default(firstprivate) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="2",
+        must_specialize=True,
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -3435,6 +3456,7 @@ PROGRAMS = [
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
+    *OPENMP_DEFAULTS_AND_DECLARATIONS,
 ]
 
 
