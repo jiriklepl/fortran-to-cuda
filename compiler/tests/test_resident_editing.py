@@ -22,6 +22,8 @@ from compiler.frontend.syntax import (
     walk_parent_pairs,
     widen_to_one_line_if,
 )
+from compiler.resident.array_statements import _allocates
+from compiler.resident.cache_forms import _has_value
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -283,13 +285,12 @@ def test_parent_pairs_reach_top_in_order():
     assert equal is not outer
     pairs = list(walk_parent_pairs(inner))
     assert pairs[0] == (inner, outer)
-    assert pairs[-1][1] is tree
+    assert pairs[-1].parent is tree
     assert list(walk_parent_pairs(inner, equal)) == pairs
 
 
-def test_loop_supplies_iterator_at_top_but_is_inside_excludes_top():
-    tree = parse_fortran_once(
-        dedent("""\
+def test_loop_at_top_supplies_iterator_but_if_at_top_does_not_guard():
+    source = dedent("""\
         subroutine fill(a)
           integer, allocatable :: a(:)
           integer :: i
@@ -300,18 +301,18 @@ def test_loop_supplies_iterator_at_top_but_is_inside_excludes_top():
           end do
         end subroutine
         """)
-    )
+    tree = parse_fortran_once(source)
     loop, guard, assignment = (
         node
         for node in walk(tree)
         if kind_of(node) in {LOOP, "If_Construct", "Assignment_Stmt"}
     )
+    iterator = next(node for node in walk(assignment) if str(node) == "i")
 
-    assert [
-        Loop(parent).variable
-        for _, parent in walk_parent_pairs(assignment, loop)
-        if kind_of(parent) == LOOP
-    ] == ["i"]
+    assert _has_value(iterator, loop)
+    assert not _has_value(iterator, guard)
+    assert _allocates(assignment, "a", loop)
+    assert not _allocates(assignment, "a", guard)
     assert not is_inside(assignment, {"If_Construct"}, guard)
     assert is_inside(assignment, {"If_Construct"}, loop)
     assert is_inside(assignment, {"If_Construct"}, assignment)

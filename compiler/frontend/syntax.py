@@ -1406,9 +1406,16 @@ def walk_ancestors(node: Base) -> Iterator[Base]:
         yield node
 
 
+class ParentPair(NamedTuple):
+    """A node and its immediate parent."""
+
+    child: Base
+    parent: Base
+
+
 def walk_parent_pairs(
     node: Base, top: Base | None = None
-) -> Iterator[tuple[Base, Base]]:
+) -> Iterator[ParentPair]:
     """
     Yield child and parent pairs from ``node`` out to ``top`` or the whole tree.
 
@@ -1418,7 +1425,7 @@ def walk_parent_pairs(
         node is not top
         and (parent := getattr(node, "parent", None)) is not None
     ):
-        yield node, parent
+        yield ParentPair(node, parent)
         node = parent
 
 

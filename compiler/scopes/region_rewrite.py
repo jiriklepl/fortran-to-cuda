@@ -164,10 +164,8 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     ):
         return False
 
-    intrinsic, arguments = (
-        str(inquiry.items[0]).lower(),
-        list_children(inquiry.items[1]),
-    )
+    intrinsic = get_reference_name(inquiry)
+    arguments = list_children(get_argument_list(inquiry))
     if not arguments or arguments[0] is not reference:
         return False
 
