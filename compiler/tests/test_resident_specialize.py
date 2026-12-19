@@ -4,6 +4,7 @@ folded away.
 """
 
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
 
@@ -1950,3 +1951,252 @@ def test_pointing_pointer_elsewhere_beside_tested_target_is_specialized(
     text = specialize_step(source)
     assert run_program(tmp_path / "original", source, main) == ["1"]
     assert run_program(tmp_path / "specialized", text, main) == ["1"]
+
+
+# Soundness of Specialization: each program below changes, or only reads, the
+# variable that the condition of its routine `config::step` tests.
+# `specialize` must refuse the routine, or keep what the program prints. A newly
+# found hole becomes one more entry; one that `main` still gets wrong carries
+# `open_until(<issue>)`, the sub-issue of #153 that fixes it.
+
+
+@dataclass(frozen=True)
+class Program:
+    """
+    A program whose routine `config::step`, in the last of `sources`, tests
+    `condition`; `main` calls it, and the original prints `prints`.
+
+    Where `must_specialize` is set, the program only reads what the condition
+    tests: refusing it would be an allowlist that refuses everything.
+    """
+
+    sources: tuple[str, ...]
+    prints: str
+    main: str = CALL_STEP
+    condition: str = "mode == 1"
+    must_specialize: bool = False
+
+
+def program(name, *sources, prints, marks=(), **options):
+    """List `Program(sources, prints, **options)` as the case `name`."""
+    return pytest.param(
+        Program(sources, prints, **options), id=name, marks=marks
+    )
+
+
+def open_until(issue):
+    """Mark a program that `specialize` gets wrong until `issue` lands."""
+    return pytest.mark.xfail(
+        strict=True, reason=f"specialize keeps the routine until #{issue}"
+    )
+
+
+# A module variable that `config::step` tests, and procedures that change or
+# only read it.
+SETTINGS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    contains
+      integer function get_mode()
+        get_mode = mode
+      end function
+
+      subroutine set()
+        mode = 2
+      end subroutine
+    end module
+    """)
+
+
+def write_settings_step(
+    statement,
+    use="use settings",
+    condition="mode == 1",
+    internal="",
+    procedures="",
+):
+    """
+    Write `config::step`, which sets `v` by `condition` after `statement`.
+
+    `use` is the USE statement of `config`, `internal` holds the internal
+    routines of `step`, and `procedures` the module procedures after it.
+    """
+    return dedent("""\
+        module config
+          {use}
+          implicit none
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            {statement}
+            if ({condition}) then
+              v = 1
+            else
+              v = 2
+            end if
+        {internal}  end subroutine
+        {procedures}end module
+        """).format(
+        statement=statement,
+        use=use,
+        condition=condition,
+        internal=internal,
+        procedures=procedures,
+    )
+
+
+CALL_STEP_OF_SETTINGS = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: v
+      call step(v)
+      print *, v
+    end program
+    """)
+
+
+def settings_program(name, prints, marks=(), must_specialize=False, **parts):
+    """List the program of `SETTINGS` and `write_settings_step(**parts)`."""
+    return program(
+        name,
+        SETTINGS,
+        write_settings_step(**parts),
+        prints=prints,
+        main=CALL_STEP_OF_SETTINGS,
+        condition=parts.get("condition", "mode == 1"),
+        must_specialize=must_specialize,
+        marks=marks,
+    )
+
+
+PROGRAMS = [
+    # Ways of #153 that `main` does not refuse.
+    settings_program(
+        "internal function changes mode",
+        "2",
+        statement="k = inner()",
+        internal="""\
+  contains
+    integer function inner()
+      mode = 2
+      inner = 0
+    end function
+""",
+        marks=open_until(157),
+    ),
+    settings_program(
+        "internal subroutine changes mode",
+        "2",
+        statement="call inner()",
+        internal="""\
+  contains
+    subroutine inner()
+      mode = 2
+    end subroutine
+""",
+        marks=open_until(157),
+    ),
+    settings_program(
+        "USE rename changes mode",
+        "2",
+        statement="m2 = 2",
+        use="use settings, only: mode, m2 => mode",
+        marks=open_until(154),
+    ),
+    settings_program(
+        "module procedure of another source changes mode",
+        "2",
+        statement="call set()",
+        marks=open_until(157),
+    ),
+    settings_program(
+        "module procedure of the same module changes mode",
+        "2",
+        statement="call set_here()",
+        procedures="""\
+  subroutine set_here()
+    mode = 2
+  end subroutine
+""",
+        marks=open_until(157),
+    ),
+    settings_program(
+        "condition calls a function",
+        "2",
+        statement="mode = 2",
+        condition="get_mode() == 1",
+        marks=open_until(154),
+    ),
+    # Procedures that only read mode, or change another variable.
+    settings_program(
+        "internal function reads mode",
+        "1",
+        must_specialize=True,
+        statement="k = inner()",
+        internal="""\
+  contains
+    integer function inner()
+      inner = mode
+    end function
+""",
+    ),
+    settings_program(
+        "internal function changes its own mode",
+        "1",
+        must_specialize=True,
+        statement="k = inner()",
+        internal="""\
+  contains
+    integer function inner()
+      integer :: mode
+      mode = 2
+      inner = mode
+    end function
+""",
+    ),
+    settings_program(
+        "module procedure reads mode",
+        "1",
+        must_specialize=True,
+        statement="k = get_mode()",
+    ),
+    settings_program(
+        "store through pointer to another variable",
+        "1",
+        must_specialize=True,
+        statement="""\
+block
+      integer, target :: other
+      integer, pointer :: p
+      p => other
+      p = 2
+    end block""",
+    ),
+]
+
+
+@pytest.mark.parametrize("example", PROGRAMS)
+def test_specialization_refuses_routine_or_keeps_what_it_prints(
+    tmp_path, example
+):
+    original = run_program(
+        tmp_path / "original", *example.sources, example.main
+    )
+    assert original == example.prints.split()
+    try:
+        text = specialize(
+            example.sources[-1],
+            ["config::step"],
+            (example.condition,),
+            collect_integer_constants(example.sources),
+        )
+    except ValueError:
+        assert not example.must_specialize
+        return
+    specialized = run_program(
+        tmp_path / "specialized", *example.sources[:-1], text, example.main
+    )
+    assert specialized == original
