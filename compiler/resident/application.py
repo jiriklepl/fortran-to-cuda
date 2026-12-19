@@ -299,7 +299,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from textwrap import dedent
 from textwrap import indent as indent_text
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
