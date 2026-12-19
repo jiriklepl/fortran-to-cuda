@@ -13,6 +13,7 @@ from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
+from types import MappingProxyType
 from typing import Any, NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -476,20 +477,25 @@ class Selected:
         )
 
 
+# No modules or submodules by name: ``list_procedures`` then lists no routine
+# of a submodule.
+_NO_UNITS: Mapping[str, Base] = MappingProxyType({})
+
 # Routines as a selection, or as the patterns that make one (see
 # ``Selected.make``).
 RoutinePatterns = Selected | Iterable[str]
 
 
 def list_procedures(
-    tree: Base, units: Mapping[str, Base] | None = None
+    tree: Base, units: Mapping[str, Base] = _NO_UNITS
 ) -> Iterator[Procedure]:
     """
     List the routines of a parsed source, each with its hosts.
 
     A routine of a submodule has the submodule and its ancestors as hosts,
-    which ``units`` maps by name (see ``map_units``); by default those of
-    ``tree``.
+    which ``units`` maps by name (see ``map_units``). By default it maps
+    none, so no submodule routine is listed: only the change summaries know
+    them (#200).
     A separate module procedure is the routine of the scope that declares its
     interface, ``settings::set``; the submodule names its other routines,
     ``settings:impl::helper``.
@@ -535,7 +541,6 @@ def list_procedures(
             container.content if container is not None else (), name, (module,)
         )
 
-    units = map_units([tree]) if units is None else units
     for submodule in (
         node for node in tree.content if kind_of(node) == "Submodule"
     ):

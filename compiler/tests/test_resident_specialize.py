@@ -605,6 +605,44 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
         )
 
 
+def test_routine_of_submodule_is_not_specialized():
+    # Specializing a routine of a submodule is out of scope (#200).
+    source = dedent("""\
+        module settings
+          implicit none
+          integer :: mode = 1
+          interface
+            module subroutine step(v)
+              integer, intent(out) :: v
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+          implicit none
+        contains
+          module subroutine step(v)
+            integer, intent(out) :: v
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+        end submodule
+        """)
+
+    with pytest.raises(
+        ValueError, match="Expected the procedure settings::step"
+    ):
+        specialize(
+            source,
+            ["settings::step"],
+            ("mode == 1",),
+            collect_integer_constants([source]),
+            summarize_changes([source]),
+        )
+
+
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
     source = dedent("""\
         module walls
