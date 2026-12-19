@@ -1801,3 +1801,26 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
         (record["procedure"], record["lists"], record["compiled"])
         for record in prepared["gathered_lists"]
     ] == [("driver::interpolate", ["pp%ip"], True)]
+
+
+def test_nest_after_statement_and_directive_is_gathered(tmp_path):
+    # The directive's line goes to the switch around the nest when the parser
+    # reads the gathered text.
+    source = tmp_path / "walls.f90"
+    source.write_text(
+        WALLS_HELPER.replace(
+            "  do i = 1, size(points)\n",
+            "  w = 0\n  !$omp parallel do\n  do i = 1, size(points)\n",
+        )
+    )
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("walls::interpolate",), minimum_nests=0)
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [
+        (record["lists"], record["compiled"])
+        for record in prepared["gathered_lists"]
+    ] == [(["points%ip"], True)]
