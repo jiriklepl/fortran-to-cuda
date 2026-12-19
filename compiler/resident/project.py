@@ -1114,8 +1114,8 @@ def _settle_gathers(
                 {
                     field.split("::")[-1]
                     for field in record["fields"]
-                    if field in written_fields
-                    or field.split("::")[-1] in written_fields
+                    for written in written_fields
+                    if _is_same_field(field, written)
                 }
             )
             if overlap:
@@ -1149,6 +1149,24 @@ def _settle_gathers(
             },
         }
     return package
+
+
+def _is_same_field(gathered: str, written: str) -> bool:
+    """
+    Tell whether a gathered field, ``module::type%field``, may be the one an
+    entry writes: ``module::type%field`` or ``type%field``.
+
+    A side that names no module of the type (a type a main program or a
+    routine declares, ``$program::point%n`` or ``::point%n``) matches by the
+    type's name alone.
+    """
+    gathered_module, _, gathered_field = gathered.rpartition("::")
+    written_module, _, written_field = written.rpartition("::")
+    return gathered_field == written_field and (
+        gathered_module == written_module
+        or not gathered_module.isidentifier()
+        or not written_module.isidentifier()
+    )
 
 
 def _stands_in(

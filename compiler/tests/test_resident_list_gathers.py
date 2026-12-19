@@ -1200,6 +1200,25 @@ def test_device_writer_matches_the_declared_list_type(tmp_path, renamed):
     assert prepared["selection"]["entries"] >= 1
 
 
+@pytest.mark.parametrize(
+    ("gathered", "written", "same"),
+    [
+        ("walls::point%n", "walls::point%n", True),
+        ("walls::point%n", "other::point%n", False),
+        ("walls::point%n", "point%n", True),
+        # A type that a main program declares has no module of its own.
+        ("::point%n", "$program::point%n", True),
+        ("::point%n", "walls::point%xi", False),
+    ],
+)
+def test_device_writer_of_type_outside_module_matches_by_type_name(
+    gathered, written, same
+):
+    from compiler.resident.project import _is_same_field
+
+    assert _is_same_field(gathered, written) == same
+
+
 def test_host_writes_to_gathered_table_without_bound_field_emit_access(
     tmp_path,
 ):
