@@ -392,7 +392,7 @@ def _is_stable(
     # An inquiry about an array of the routine's own that is neither ALLOCATABLE
     # nor a POINTER reads no value that changes: the array's name is taken out
     # of the text.
-    def remove_private_array(match: re.Match[str]) -> str:
+    def remove_array_with_stable_bounds(match: re.Match[str]) -> str:
         declared = names.find(match.group(2))
         fixed = (
             declared is not None
@@ -406,7 +406,7 @@ def _is_stable(
 
     rest = re.sub(
         r"(?i)((?:lbound|ubound|size)\s*\(\s*)([a-z]\w*)(\s*[,)])",
-        remove_private_array,
+        remove_array_with_stable_bounds,
         text,
     )
     return all(

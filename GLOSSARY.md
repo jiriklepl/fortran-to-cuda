@@ -122,8 +122,8 @@ _Avoid_: spelling (two names can have the same spelling and name different objec
 
 **Initializer**:
 The expression after `=` that gives a **Named constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
-_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression (a bound or a kind
-can be one too)
+_Avoid_: initial value (a loop iterator has one too), initialization (Fortran's name for `= 0.5d0`),
+constant expression (a bound or a kind can be one too)
 
 **Named constant**:
 A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
@@ -164,7 +164,7 @@ An array of derived type whose elements hold **Lists**, such as `points` in `poi
 An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Dummy argument** of a **Helper**
 with constant bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first
 copies into a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
-_Avoid_: local array, fixed array
+_Avoid_: local array (a routine can also declare an allocatable array), fixed array
 
 **Constant array**:
 A **Named constant** that is a one-dimensional array of constant bounds, declared in an **Entry** or a **Helper**,
@@ -176,7 +176,7 @@ The value of an array expression whose length is known when the compiler runs, s
 or `w + 1.0` for a **Private array** `w`. It is one scalar expression per element and has no storage of its own:
 each element is a variable, an array element or a computed value. It exists only while the compiler reads one
 statement.
-_Avoid_: array value, short array
+_Avoid_: array value (the contents of a stored array), short array (a small module array has storage of its own)
 
 **Scalarization**:
 Writing a **Private array** or a **Fixed vector** as separate scalars, and writing a loop that indexes a **Private

@@ -143,8 +143,8 @@ def test_call_gets_module_arrays_used_by_host_routine(prepared):
     )
     assert "host_modify" not in show
 
-    # A library routine sees no array it is not handed, and a selected
-    # routine sees to its own.
+    # The intrinsic cpu_time sees only its argument.
+    # A selected routine sees to its own arrays.
     assert "CALL cpu_time(total)" not in found
     assert "CALL relax" not in found
 

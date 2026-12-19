@@ -4506,15 +4506,15 @@ class _ProcedureReductions:
                 f"  {_NEGATIVE_INFINITY} => ieee_negative_inf, {_POSITIVE_INFINITY} => ieee_positive_inf",
             ]
 
-        header = read_line_span(read_header(self.scope.node))[1]
+        last_header_line = read_line_span(read_header(self.scope.node))[1]
         declarations = self.declarations
-        if find_declarations_end(self.scope.node) == header:
+        if find_declarations_end(self.scope.node) == last_header_line:
             uses, declarations = uses + declarations, []
 
         if uses:
             self.edits.append(
                 Edit.insert_after(
-                    header, [margin + item + "\n" for item in uses]
+                    last_header_line, [margin + item + "\n" for item in uses]
                 )
             )
 

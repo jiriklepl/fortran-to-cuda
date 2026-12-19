@@ -22,7 +22,7 @@ def read_reason(tmp_path, module: str, local: str, body: str) -> str:
     """
     Read why the nests of ``body`` are no entry.
 
-    ``body`` stands in a procedure with these declarations: ``module`` those
+    ``body`` stands in a routine with these declarations: ``module`` those
     of its module, ``local`` its own.
     """
     source = tmp_path / "input.f90"

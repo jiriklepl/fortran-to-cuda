@@ -446,8 +446,8 @@ def test_a_sum_into_a_component_that_does_more_stays_as_it_is(old, new, taken):
 
 
 def test_copies_are_omitted_when_routine_sees_different_kind():
-    # The routine has a constant of its own under the name of the kind of the
-    # component.
+    # The routine declares a named constant with the same name as the
+    # component's kind.
     shadowed = STRESS.replace(
         "subroutine stress_profiles()\n",
         dedent("""\

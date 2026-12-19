@@ -67,7 +67,7 @@ def write_line_source(
     )
 
 
-def test_renamed_unit_step_allows_private_arrays_to_expand():
+def test_renamed_unit_step_allows_openmp_private_arrays_to_expand():
     constants = dedent("""\
         module sizes
           integer, parameter :: stride = 1

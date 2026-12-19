@@ -23,7 +23,7 @@ def prepare_text(directory, text):
     return prepared, (directory / "prepared/sources/profiling.f90").read_text()
 
 
-def find_procedure(text, name):
+def find_routine(text, name):
     return re.split(
         r"\nend (?:subroutine|function)", text[text.index(name) :], maxsplit=1
     )[0]
@@ -34,7 +34,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
 ):
     prepared, text = prepare_text(tmp_path, PROFILING)
     assert prepared["selection"]["rejected"] == []
-    planes = find_procedure(text, "subroutine planes")
+    planes = find_routine(text, "subroutine planes")
 
     # Each array is bound under the object's name, with its own bounds.
     for name in ("energy", "flux"):
@@ -48,7 +48,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     # It asks for the array it reads by the name it has there, and for the one
     # it changes through its polymorphic dummy.
     assert prepared["followed"] == ["profiling::add"]
-    add = find_procedure(text, "subroutine add")
+    add = find_routine(text, "subroutine add")
     order = [
         "fort_host1 = allocated(profs%energy)",
         "fort_host2 = allocated(self%energy)",
@@ -59,7 +59,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     assert [add.index(item) for item in order] == sorted(
         add.index(item) for item in order
     )
-    step = find_procedure(text, "subroutine step")
+    step = find_routine(text, "subroutine step")
 
     # A function that is not looked into is handed the object whole: every array
     # of it comes up to date.
@@ -98,7 +98,7 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
         "arrays",
         ["current%energy", "current%flux"],
     )
-    step = find_procedure(text, "subroutine step")
+    step = find_routine(text, "subroutine step")
 
     # The assignment may allocate the arrays anew: the domain lets go of them
     # first.

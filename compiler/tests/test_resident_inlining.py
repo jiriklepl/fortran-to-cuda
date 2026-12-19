@@ -1249,7 +1249,7 @@ FILTERS = dedent("""\
     """)
 
 
-def test_filter_compiles_when_line_routine_takes_private_arrays_of_runtime_size(
+def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
     tmp_path,
 ):
     fortran = find_fortran_compiler()

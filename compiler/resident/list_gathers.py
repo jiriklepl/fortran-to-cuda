@@ -1863,18 +1863,20 @@ def _declare_copies(
     statement that gives the totals their kind and the USE statements
     ``version_uses`` that bring the **Versions** of Helpers of other modules.
     """
-    header = read_line_span(read_header(scope.node))[1]
+    last_header_line = read_line_span(read_header(scope.node))[1]
     uses = [_SIZE_KIND, *version_uses]
     declarations = _write_copy_declarations(gatherings)
 
     # A routine without specifications has its declarations after the header
     # too, where they follow the USE statement.
-    if find_declarations_end(scope.node) == header:
+    if find_declarations_end(scope.node) == last_header_line:
         uses, declarations = uses + declarations, []
 
     margin = read_header_margin(scope.node, rewrite.lines)
     rewrite.edits.append(
-        Edit.insert_after(header, [margin + line + "\n" for line in uses])
+        Edit.insert_after(
+            last_header_line, [margin + line + "\n" for line in uses]
+        )
     )
     rewrite.declare(scope.node, declarations)
 

@@ -373,7 +373,7 @@ CONSTANTS = dedent("""\
     """)
 
 
-def test_called_routine_constant_is_evaluated_at_entry_call(
+def test_named_constant_of_called_routine_is_evaluated_at_entry_call(
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"
