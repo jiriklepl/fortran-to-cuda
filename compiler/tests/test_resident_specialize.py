@@ -4658,6 +4658,29 @@ def test_refusal_names_external_routine_beside_outside_code_without_patterns():
             id="through internal routine",
         ),
         pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  use transport, only: ping, invoke
+                  integer :: x
+                  call ping()
+                  call invoke(forward)
+                contains
+                  subroutine forward()
+                    use transport, only: send
+                    call send(x)
+                  end subroutine
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL invoke(forward)"
+            " -> settings::pass::forward: CALL send(x)",
+            id="through callback",
+        ),
+        pytest.param(
             "integer, target :: mode",
             dedent("""\
                 subroutine share(p)

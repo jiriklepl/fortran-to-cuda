@@ -491,6 +491,48 @@ class _Sought(NamedTuple):
     # Follow the arguments handed to **Outside code** instead of changes.
     handing: bool = False
 
+    def list_calls(self, read: _Changes) -> list[_Call]:
+        """List the calls to trace from this statement."""
+        if not self.handing:
+            return read.calls
+
+        # Any call of **Outside code** may run any callback it has kept.
+        # Trace through the statement that hands it the callback.
+        calls = [call for call in read.calls if not call.calls_outside()]
+        callbacks = read.handed.routines | read.handed.described_routines
+        calls.extend(_Call(name, {}) for name in callbacks)
+        return sorted(calls, key=lambda call: call.callee)
+
+    def follow_argument(
+        self, variable: Variable, actual: _Actual, summary: ChangeSummary
+    ) -> _Sought | None:
+        """Find what to trace through this dummy argument, if anything."""
+        passed = _Changes()
+        if self.handing:
+            if variable not in summary.handed.variables:
+                return None
+            passed.hand(actual)
+            follow = _hands_variable
+        else:
+            if variable.name not in summary.changed_dummies:
+                return None
+            passed.change(actual)
+            follow = _changes_variable
+
+        if not self.is_sought(passed):
+            return None
+
+        return _Sought(partial(follow, variable), variable, self.handing)
+
+    def follows_callee(self, summary: ChangeSummary) -> bool:
+        """Tell whether to follow the call apart from its arguments."""
+        # Start where the variable is named, even when the caller
+        # inherits what its callee hands to **Outside code**.
+        if self.handing and self.variable is None:
+            return False
+
+        return self.is_sought(summary)
+
 
 class ChangeStep(NamedTuple):
     """
@@ -542,6 +584,10 @@ class _Call(NamedTuple):
 
     # Each **Actual argument**, by the **Dummy argument** it is for.
     actuals: Mapping[str, _Actual]
+
+    def calls_outside(self) -> bool:
+        """Tell whether this call runs **Outside code**."""
+        return self.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
 
 
 @dataclass
@@ -738,10 +784,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self._calling_outside = {
             routine.qualified
             for routine in routines
-            if any(
-                call.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
-                for call in routine.own_changes.calls
-            )
+            if any(call.calls_outside() for call in routine.own_changes.calls)
         }
 
         # What all the routines of the sources hand to **Outside code**.
@@ -815,9 +858,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         """
         found = _Changes()
         _add_calls(expression, [expression], scopes, self.routines, found)
-        if found.reasons or any(
-            call.callee in {OUTSIDE, DESCRIBED_OUTSIDE} for call in found.calls
-        ):
+        if found.reasons or any(call.calls_outside() for call in found.calls):
             return None
         return frozenset(
             call.callee
@@ -912,48 +953,25 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         if sought.is_sought(read):
             return (step,)
 
-        calls = read.calls
-        if sought.handing:
-            calls = sorted(calls, key=lambda call: call.callee)
-        for call in calls:
+        for call in sought.list_calls(read):
             summary = self._callees[call.callee]
             callee = self._scopes.get(call.callee)
 
             # Follow an **Actual argument** as its **Dummy argument**.
             for dummy, actual in call.actuals.items():
                 variable = Variable(call.callee, dummy)
-                passed = _Changes()
-                if sought.handing:
-                    if variable not in summary.handed.variables:
-                        continue
-                    passed.hand(actual)
-                    follow = _hands_variable
-                else:
-                    if dummy not in summary.changed_dummies:
-                        continue
-                    passed.change(actual)
-                    follow = _changes_variable
-                if not sought.is_sought(passed):
+                follow = sought.follow_argument(variable, actual, summary)
+                if follow is None:
                     continue
 
                 if callee is None:
                     return (step,)
 
-                inner = self._enter(
-                    callee,
-                    _Sought(
-                        partial(follow, variable), variable, sought.handing
-                    ),
-                    entered,
-                )
+                inner = self._enter(callee, follow, entered)
                 if inner is not None:
                     return (step, *inner)
 
-            # Start where the variable is named, even when the caller
-            # inherits what its callee hands to **Outside code**.
-            if sought.handing and sought.variable is None:
-                continue
-            if not sought.is_sought(summary):
+            if not sought.follows_callee(summary):
                 continue
 
             if callee is None:
