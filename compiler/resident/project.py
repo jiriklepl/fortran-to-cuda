@@ -39,7 +39,10 @@ from compiler.resident.directives import expand_directives, find_stay_holders
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
-from compiler.resident.list_gathers import gather_lists, guard_list_gathers
+from compiler.resident.list_gathers import (
+    gather_lists_across,
+    guard_list_gathers,
+)
 from compiler.resident.named_constants import (
     IntegerConstants,
     collect_integer_constants,
@@ -1410,12 +1413,14 @@ def rewrite_sources(
     selected = selection.selected
 
     # A nest that goes from element to element of a table reads gathered
-    # copies of the lists the elements hold.
-    gathered_lists = sources.rewrite_each(
-        lambda original, text: gather_lists(
-            text, selected, sources.list_others(original)
-        )
-    )
+    # copies of the lists the elements hold, also through a Helper of another
+    # source.
+    gathered, found_gathers = gather_lists_across(sources.texts, selected)
+    for original, text in gathered.items():
+        sources.update(original, text)
+    gathered_lists = [
+        {**record, "source": original} for original, record in found_gathers
+    ]
 
     # An array that every assignment gives one constant is read as the constant:
     # a version without an optional argument is left with such an array where

@@ -1733,3 +1733,71 @@ def test_helper_in_source_that_is_only_read_keeps_lists():
     assert [record.get("reason") for record in records] == [
         "walls::interp stands in a source that is not rewritten"
     ]
+
+
+# The Helper takes the point itself and stands in another source than the
+# selected routine, which knows it, and the table, by other names.
+ELEMENT_WALLS = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      integer :: j
+      s = 0
+      do j = 1, p%n
+        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
+      end do
+    end function
+    end module
+    """)
+
+ELEMENT_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine interpolate(uu)
+      use walls, only: pp => points, w, interpolate_one => interp_point
+      real(8), intent(in) :: uu(:)
+      integer :: i
+      !$omp parallel do
+      do i = 1, size(pp)
+        w(i) = interpolate_one(pp(i), uu)
+      end do
+      !$omp end parallel do
+    end subroutine
+    end module
+    """)
+
+
+def test_nest_calling_element_helper_of_another_source_becomes_entry(
+    tmp_path,
+):
+    paths = []
+    for name, text in (("walls", ELEMENT_WALLS), ("driver", ELEMENT_DRIVER)):
+        paths.append(tmp_path / f"{name}.f90")
+        paths[-1].write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            tuple(paths), Selection(("driver::interpolate",), minimum_nests=0)
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["rejected"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert [
+        (record["procedure"], record["lists"], record["compiled"])
+        for record in prepared["gathered_lists"]
+    ] == [("driver::interpolate", ["pp%ip"], True)]
