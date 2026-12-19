@@ -628,8 +628,11 @@ class _Routines[Source: Hashable]:
         )
         if callee is None:
             found = resolver.find_declared(caller.list_scopes_at(call), name)
-            if found is not None and found.module in self.holding:
-                callee = self.list_routines(self.holding[found.module]).get(
+            home = (
+                None if found is None else self.holding.get(found.module or "")
+            )
+            if found is not None and home is not None:
+                callee = self.list_routines(home).get(
                     f"{found.module}::{found.name}"
                 )
         if (
@@ -820,22 +823,18 @@ def _gather_source[Source: Hashable](
                     version
                 )
             gatherings.append(gathering)
-            records.append(
-                {
-                    **record,
-                    "lists": sorted(map(str, gathering.copies)),
-                    "tag": gathering.tag,
-                    "fields": _collect_gathered_fields(all_reads, names),
-                    "tables": _collect_gathered_tables(
-                        gathering.copies, scope, names
-                    ),
-                    **(
-                        {"helper_versions": sorted(crossing.published_names)}
-                        if crossing.published
-                        else {}
-                    ),
-                }
-            )
+            gathered: GatherRecord = {
+                **record,
+                "lists": sorted(map(str, gathering.copies)),
+                "tag": gathering.tag,
+                "fields": _collect_gathered_fields(all_reads, names),
+                "tables": _collect_gathered_tables(
+                    gathering.copies, scope, names
+                ),
+            }
+            if crossing.published:
+                gathered["helper_versions"] = sorted(crossing.published_names)
+            records.append(gathered)
 
         if gatherings:
             _declare_copies(rewrite, scope, gatherings, uses)
