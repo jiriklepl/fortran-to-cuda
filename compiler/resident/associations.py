@@ -105,6 +105,7 @@ from compiler.frontend.syntax import (
     get_counted_variable,
     get_designator,
     get_keyword_argument,
+    get_namelist_group,
     get_reference_name,
     get_specifier,
     is_inside,
@@ -1395,7 +1396,7 @@ def _collect_changed_names(node: Base) -> set[str]:
     changed = _collect_changed_nodes(node)
     if changed is not None:
         return {_read_base(item) for item in changed}
-    if kind_of(node) == "Read_Stmt" and _read_namelist_group(node) is not None:
+    if kind_of(node) == "Read_Stmt" and get_namelist_group(node) is not None:
         return set()
     return {str(item).lower() for item in walk(node, Name)}
 
@@ -1418,31 +1419,6 @@ def _list_read_items(items: Base) -> list[Base]:
         for item in list_children(item_list)
         if kind_of(item) != "Io_Implied_Do"
     ]
-
-
-def _read_namelist_group(statement: Base) -> str | None:
-    """
-    Read the lower-case name that a READ statement gives a namelist group:
-    ``grp`` of ``read (buf, nml=grp)`` and of ``read (buf, grp)``.
-
-    A second specifier without a keyword names a group or, as ``fmt`` of
-    ``read (buf, fmt) k``, a format; a statement with an input list has a
-    format.
-    Returns None where the statement names no group.
-    """
-    has_input = find_part(statement, "Input_Item_List") is not None
-    for place, specifier in enumerate(
-        list_children(find_part(statement, "Io_Control_Spec_List"))
-    ):
-        keyword, value = get_specifier(specifier)
-        if keyword == "NML" or (
-            keyword is None
-            and place == 1
-            and not has_input
-            and kind_of(value) == "Name"
-        ):
-            return str(value).lower()
-    return None
 
 
 def _find_assigned_unit(statement: Base) -> Base | None:
@@ -1688,7 +1664,7 @@ def _list_changes(statement: Base, scopes: Scopes) -> Changes:
     unknown: set[str] = set()
     variables: set[Variable | Unknown | None] = set()
     for read in walk(statement, Read_Stmt):
-        group = _read_namelist_group(read)
+        group = get_namelist_group(read)
         if group is None:
             continue
 

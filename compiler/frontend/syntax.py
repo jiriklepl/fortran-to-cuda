@@ -736,6 +736,31 @@ def get_specifier(specifier: Base) -> Specifier:
     return Specifier(keyword, value)
 
 
+def get_namelist_group(statement: Base) -> str | None:
+    """
+    Read the lower-case name that a READ statement gives a namelist group:
+    ``grp`` of ``read (buf, nml=grp)`` and of ``read (buf, grp)``.
+
+    A second specifier without a keyword names a group or, as ``fmt`` of
+    ``read (buf, fmt) k``, a format; a statement with an input list has a
+    format.
+    Returns None where the statement names no group.
+    """
+    has_input = find_part(statement, "Input_Item_List") is not None
+    for place, specifier in enumerate(
+        list_children(find_part(statement, "Io_Control_Spec_List"))
+    ):
+        keyword, value = get_specifier(specifier)
+        if keyword == "NML" or (
+            keyword is None
+            and place == 1
+            and not has_input
+            and kind_of(value) == "Name"
+        ):
+            return str(value).lower()
+    return None
+
+
 class KeywordArgument(NamedTuple):
     """An actual argument given by keyword: ``n=3``."""
 

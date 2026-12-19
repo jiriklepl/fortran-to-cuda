@@ -94,7 +94,9 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_part,
+    get_namelist_group,
     kind_of,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -233,6 +235,13 @@ def _has_own_line(lines: Sequence[str], node: Base) -> bool:
     )
 
 
+# The constructs and routines within a routine that may give a name a meaning
+# of their own.
+_NAMING_SCOPES = frozenset(
+    {"Block_Construct", "Subroutine_Subprogram", "Function_Subprogram"}
+)
+
+
 def _count_names(node: Base | None) -> Counter[str]:
     """Count how often each name stands in a part of a tree, in lower case."""
     return Counter(
@@ -240,17 +249,50 @@ def _count_names(node: Base | None) -> Counter[str]:
     )
 
 
+def _list_namelist_objects(read: Base, group: str, names: Names) -> set[str]:
+    """
+    List the names that a READ statement of the namelist group ``group``
+    gives a value: the objects of the group, by the names that the routine
+    sees them by.
+
+    The group is what the innermost BLOCK construct or internal routine
+    around the statement that names it makes it, else what the routine's
+    scopes make it.
+    Where the sources do not show the group's objects, it may be any name
+    that the routine names.
+    """
+    block = next(
+        (
+            outer
+            for outer in walk_ancestors(read)
+            if kind_of(outer) in _NAMING_SCOPES
+            and outer is not names.node
+            and names.find_named_in(outer, group) is not None
+        ),
+        None,
+    )
+    objects = names.list_namelist_objects(group, block)
+    if objects is None:
+        return set(_count_names(names.node))
+    return set(objects)
+
+
 def _collect_changed_names(nodes: Iterable[Base], names: Names) -> set[str]:
     """
     Collect the names that statements may give a value.
 
     Those are the names that are assigned, counted by a loop, or handed to a
-    routine.
+    routine, and the objects of the namelist groups that are read.
     """
     found: set[str] = set()
     for node in nodes:
         for item in walk(node):
             kind = kind_of(item)
+            if (
+                kind == "Read_Stmt"
+                and (group := get_namelist_group(item)) is not None
+            ):
+                found |= _list_namelist_objects(item, group, names)
             if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
                 found.update(list_names_in(item.items[0])[:1])
             elif (
