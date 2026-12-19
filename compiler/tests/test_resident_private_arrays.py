@@ -1060,3 +1060,66 @@ def test_prepare_follows_calls_across_sources_without_assumptions(
     (record,) = result["private_arrays"]
     assert record["array"] == "line"
     assert record.get("expanded", False) == expanded
+
+
+def test_unknown_function_may_change_bound_handed_by_associate_name():
+    source = write_counted_loop(
+        "k",
+        dedent("""\
+            associate (length => k)
+              s = missing(arg=length)
+            end associate"""),
+        more=dedent("""\
+            integer :: k
+            interface
+              real function missing(arg)
+                integer :: arg
+              end function
+            end interface
+            """),
+        first="k = 1\n",
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CHANGING
+
+
+def test_call_may_change_variable_that_associate_bound_names():
+    source = write_counted_loop(
+        "length",
+        "call bump()",
+        first="associate (length => nmod)\n",
+        routine=dedent("""\
+            subroutine bump()
+              nmod = nmod + 1
+            end subroutine
+            """),
+    ).replace("end subroutine", "end associate\nend subroutine", 1)
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CHANGING
+
+
+def test_intrinsic_bound_stays_allowed_when_loop_changes_module_variable():
+    source = write_counted_loop("min(n, size(u, 1))", "nmod = 1")
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_bound_function_must_leave_actual_argument_unchanged():
+    source = write_counted_loop(
+        "width(k)",
+        "",
+        more="integer :: k\n",
+        first="k = 1\n",
+        routine=dedent("""\
+            integer function width(size)
+              integer, intent(inout) :: size
+              size = size + 1
+              width = size
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING

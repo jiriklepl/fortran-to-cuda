@@ -136,7 +136,7 @@ from compiler.scopes.segments import (
 )
 
 from .array_statements import write_loop_nest
-from .associations import Scopes, list_changes
+from .associations import Scopes, calls_function, list_changes
 from .change_summaries import ChangeSummaries, summarize_changes
 from .forms import counts_by_one
 from .names import (
@@ -452,9 +452,11 @@ class _LoopChanges:
                 # An unknown call may change even a local passed to it.
                 self.unknown = True
                 self.handed.update(
-                    _collect_changed_names(
-                        (statement,), scopes.routine, self.names
-                    )
+                    scopes.find_standing_for(name, call).name
+                    for call in walk(statement)
+                    if kind_of(call) == "Call_Stmt"
+                    or calls_function(call, call, scopes)
+                    for name in list_names_in(call)
                 )
 
     def calls_unsafe_function(self, bound: Base) -> bool:
@@ -501,7 +503,10 @@ class _LoopChanges:
             if aliasing.pointer or aliasing.target:
                 return True
 
-        return any(self.may_change(name) for name in list_names_in(bound))
+        return any(
+            self.may_change(self.scopes.find_standing_for(name, bound).name)
+            for name in list_names_in(bound)
+        )
 
     def may_change(self, name: str) -> bool:
         """Tell whether the loop may change what this name stands for."""
