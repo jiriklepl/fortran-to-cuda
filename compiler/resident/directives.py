@@ -52,7 +52,9 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, TypedDict
 
-from compiler.frontend.syntax import parse_fortran
+from fparser.two.utils import Base
+
+from compiler.frontend.syntax import get_item_span, parse_fortran
 from compiler.resident.procedures import list_procedures, read_line_span
 from compiler.scopes.resident_followed import Stays
 from compiler.scopes.resident_splice import write_observe_field
@@ -192,6 +194,22 @@ def _parse_directive(text: str, line: int) -> _Directive:
             )
 
     return _Directive(name, names, clauses)
+
+
+def read_active_variable(comment: Base) -> str | None:
+    """
+    Read the lower-case variable set by ``!$fort active``.
+
+    Return None for any other comment and raise ValueError for a malformed
+    ``active`` directive.
+    """
+    match = FORT_LINE.match(str(comment))
+    if match is None or not re.match(r"(?i)active\b", match.group("body")):
+        return None
+
+    directive = _parse_directive(match.group("body"), get_item_span(comment)[0])
+    (variable,) = directive.arguments
+    return variable.lower()
 
 
 def _write_block(
