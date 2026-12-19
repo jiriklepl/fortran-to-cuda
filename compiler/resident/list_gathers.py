@@ -123,6 +123,7 @@ from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_kind_selector,
+    find_parent_of_kind,
     find_parent_past,
     find_part,
     get_assignment_target,
@@ -1476,8 +1477,16 @@ def _is_whole_reference(item: Base) -> bool:
     kind = kind_of(item)
     return (
         kind == "Data_Ref"
-        or (kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref")
-        or (kind == "Name" and kind_of(item.parent) not in _REFERENCES)
+        or (
+            kind == "Part_Ref" and find_parent_of_kind(item, "Data_Ref") is None
+        )
+        or (
+            kind == "Name"
+            and all(
+                find_parent_of_kind(item, reference) is None
+                for reference in _REFERENCES
+            )
+        )
     )
 
 

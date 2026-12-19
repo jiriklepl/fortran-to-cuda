@@ -98,6 +98,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.resolver import Declared, Unknown
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_of_kind,
     find_part,
     get_allocation_object,
     get_assignment_target,
@@ -776,7 +777,7 @@ def calls_function(node: Base, at: Base, scopes: Scopes) -> bool:
 
     # The parts of a path of components are looked at with the path.
     if kind == "Data_Ref" or (
-        kind == "Part_Ref" and kind_of(node.parent) != "Data_Ref"
+        kind == "Part_Ref" and find_parent_of_kind(node, "Data_Ref") is None
     ):
         path = read_path(node)
         return path is None or not all(

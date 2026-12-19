@@ -117,6 +117,7 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
+    find_parent_of_kind,
     find_part,
     find_statement_of,
     get_assignment_target,
@@ -917,9 +918,10 @@ def _list_public_fields(
         if str(node).lower() != dummy:
             continue
 
-        if node.parent is None:
+        reference = find_parent_of_kind(node, "Data_Ref")
+        if reference is None:
             return ()
-        match list_path_parts(node.parent):
+        match list_path_parts(reference):
             case [base, Name() as selected] if base is node:
                 component = str(selected).lower()
             case _:

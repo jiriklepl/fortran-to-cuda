@@ -685,7 +685,7 @@ class _Forwarding:
                 if list_names_in(statement.items[0])[:1] != [array]:
                     continue
 
-                if kind_of(statement.parent) != LOOP:
+                if find_parent_of_kind(statement, LOOP) is None:
                     self.reasons[array] = (
                         "a statement outside the loops assigns it"
                     )
@@ -779,9 +779,10 @@ class _Forwarding:
                 continue
 
             if any(part is nest for part in walk_ancestors(name)):
+                reference = find_parent_of_kind(name, "Part_Ref")
                 if (
-                    kind_of(name.parent) == "Part_Ref"
-                    and find_statement_of(name).items[0] is name.parent
+                    reference is not None
+                    and find_statement_of(name).items[0] is reference
                 ):
                     continue
 

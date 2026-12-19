@@ -101,6 +101,7 @@ from compiler.frontend.openmp import is_ordinary_comment
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_of_kind,
     find_part,
     get_assignment_target,
     get_assignment_value,
@@ -4036,7 +4037,7 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
                 kind_of(statement.items[0]) != "Name"
                 or str(statement.items[0]).lower() not in cells
                 or not _is_plain(statement.items[2])
-                or kind_of(statement.parent) == "If_Stmt"
+                or find_parent_of_kind(statement, "If_Stmt") is not None
                 or is_inside(statement, {LOOP}, execution)
             ):
                 continue

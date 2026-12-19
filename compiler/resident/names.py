@@ -34,6 +34,8 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     declares_procedure_pointers,
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     get_array_specs,
     get_extended_type,
@@ -1625,8 +1627,8 @@ class Names:
         return (
             kind_of(node) == "Part_Ref"
             and (
-                kind_of(node.parent) != "Data_Ref"
-                or list_children(node.parent)[0] is node
+                find_parent_of_kind(node, "Data_Ref") is None
+                or find_parent_begun_by(node, "Data_Ref") is not None
             )
             and not self.is_array(get_reference_name(node))
         )
