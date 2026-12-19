@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -904,12 +905,18 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts):
-    """Build and run the program with gfortran and return its output words."""
+def run_program(directory, *texts, openmp=False):
+    """
+    Build and run the program with gfortran and return its output words.
+
+    With ``openmp``, gfortran builds it with ``-fopenmp`` and it runs on two
+    threads.
+    """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
+        [require_fortran(), "all.f90", "-o", "run"]
+        + (["-fopenmp"] if openmp else []),
         cwd=directory,
         check=False,
         capture_output=True,
@@ -918,7 +925,12 @@ def run_program(directory, *texts):
     if built.returncode != 0:
         pytest.fail(built.stderr)
     return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+        ["./run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "OMP_NUM_THREADS": "2"} if openmp else None,
     ).stdout.split()
 
 
@@ -938,6 +950,7 @@ class Program:
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
+    `openmp` builds and runs it as `run_program` does with `openmp`.
     """
 
     sources: tuple[str, ...]
@@ -948,6 +961,7 @@ class Program:
     outside: tuple[str, ...] = ()
     outside_code: tuple[str, ...] = ()
     must_specialize: bool = False
+    openmp: bool = False
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -2997,6 +3011,341 @@ OUTSIDE_ROUTINES_OF_OPERATIONS = [
 ]
 
 
+def write_openmp_step(body, declarations="integer :: mode = 1", routines=""):
+    """
+    Write `config::step`, which runs `body` after `v = 0` and `s = 0`.
+
+    `declarations` are those of `config`, which uses `omp_lib`, and
+    `routines` the routines of `config` after `step`.
+    All three start at the first column; `write_openmp_step` indents them.
+    """
+    return dedent("""\
+        module config
+          use omp_lib
+          implicit none
+        {declarations}
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: i, s
+            v = 0
+            s = 0
+        {body}  end subroutine
+        {routines}end module
+        """).format(
+        declarations=indent(declarations, "  "),
+        body=indent(body, "    "),
+        routines=indent(routines, "  "),
+    )
+
+
+def list_openmp_program(
+    name,
+    body,
+    *,
+    prints,
+    declarations="integer :: mode = 1",
+    routines="",
+    main=CALL_STEP_OF_SETTINGS,
+    **options,
+):
+    """
+    List the program of `config::step` of `write_openmp_step`, which
+    `Program.openmp` builds.
+    """
+    return list_program(
+        name,
+        write_openmp_step(body, declarations, routines),
+        prints=prints,
+        main=main,
+        openmp=True,
+        **options,
+    )
+
+
+# `depobj` objects of `config`.
+DEPENDENCE_OBJECTS = dedent("""\
+    integer(omp_depend_kind) :: o = 0
+    integer :: x = 0
+    """)
+
+# `mode` is THREADPRIVATE, and `scatter` gives each thread's copy its own
+# value: 1 on the first thread, 2 on the second.
+THREADPRIVATE_MODE = dedent("""\
+    integer :: mode = 1
+    !$omp threadprivate(mode)
+    """)
+SCATTER = dedent("""\
+    subroutine scatter()
+      !$omp parallel
+      mode = 1 + omp_get_thread_num()
+      !$omp end parallel
+    end subroutine
+    """)
+CALL_SCATTER_AND_STEP = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: v
+      call scatter()
+      call step(v)
+      print *, v
+    end program
+    """)
+
+# Clauses and directives that change their list items with no statement
+# doing it (#209).
+# Where the IF is inside the construct, its name names the private copy.
+OPENMP_CLAUSES = [
+    list_openmp_program(
+        "linear changes mode after loop",
+        dedent("""\
+            !$omp parallel do linear(mode) reduction(+:s)
+            do i = 1, 4
+              s = s + mode
+            end do
+            !$omp end parallel do
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
+        prints="2",
+    ),
+    list_openmp_program(
+        "linear changes mode in loop",
+        dedent("""\
+            !$omp parallel do linear(mode) reduction(+:s)
+            do i = 1, 4
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            !$omp end parallel do
+            v = s
+            """),
+        prints="22",
+    ),
+    list_openmp_program(
+        "linear in called routine changes mode",
+        dedent("""\
+            call advance()
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
+        prints="2",
+        routines=dedent("""\
+            subroutine advance()
+              integer :: i, s
+              s = 0
+              !$omp parallel do linear(mode) reduction(+:s)
+              do i = 1, 4
+                s = s + mode
+              end do
+              !$omp end parallel do
+            end subroutine
+            """),
+    ),
+    list_openmp_program(
+        "reduction of parallel starts mode at identity",
+        dedent("""\
+            !$omp parallel reduction(+:mode) reduction(+:s) num_threads(1)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="10",
+    ),
+    list_openmp_program(
+        "max reduction of parallel do starts mode at identity",
+        dedent("""\
+            !$omp parallel do reduction(max:mode) reduction(+:s)
+            do i = 1, 2
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            !$omp end parallel do
+            v = s
+            """),
+        prints="20",
+    ),
+    list_openmp_program(
+        "reduction of simd starts mode at identity",
+        dedent("""\
+            !$omp simd reduction(+:mode)
+            do i = 1, 2
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            v = s
+            """),
+        prints="20",
+    ),
+    list_openmp_program(
+        "reduction of scope starts mode at identity",
+        dedent("""\
+            !$omp parallel num_threads(1)
+            !$omp scope reduction(+:mode)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end scope
+            !$omp end parallel
+            v = s
+            """),
+        prints="10",
+    ),
+    list_openmp_program(
+        "in_reduction of task starts mode at identity",
+        dedent("""\
+            !$omp parallel num_threads(1)
+            !$omp single
+            !$omp taskgroup task_reduction(+:mode)
+            !$omp task in_reduction(+:mode) shared(s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end task
+            !$omp end taskgroup
+            !$omp end single
+            !$omp end parallel
+            v = s
+            """),
+        prints="10",
+    ),
+    list_openmp_program(
+        "depobj changes its object",
+        dedent("""\
+            !$omp depobj(o) depend(inout: x)
+            if (o == 0) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
+        prints="2",
+        conditions=("o == 0",),
+        declarations=DEPENDENCE_OBJECTS,
+    ),
+    list_openmp_program(
+        "depobj in called routine changes its object",
+        dedent("""\
+            call init()
+            if (o == 0) then
+              v = 1
+            else
+              v = 2
+            end if
+            """),
+        prints="2",
+        conditions=("o == 0",),
+        declarations=DEPENDENCE_OBJECTS,
+        routines=dedent("""\
+            subroutine init()
+              !$omp depobj(o) depend(inout: x)
+            end subroutine
+            """),
+    ),
+    list_openmp_program(
+        "THREADPRIVATE mode differs between threads",
+        dedent("""\
+            !$omp parallel reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="11",
+        declarations=THREADPRIVATE_MODE,
+        routines=SCATTER,
+        main=CALL_SCATTER_AND_STEP,
+    ),
+    list_openmp_program(
+        "firstprivate copies mode",
+        dedent("""\
+            !$omp parallel firstprivate(mode) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="2",
+        must_specialize=True,
+    ),
+    list_program(
+        "detach changes its event handle",
+        dedent("""\
+            module config
+              use omp_lib
+              implicit none
+            contains
+              subroutine step(e, done, v)
+                integer(omp_event_handle_kind), value :: e
+                integer(omp_event_handle_kind), intent(out) :: done
+                integer, intent(out) :: v
+                integer :: w
+                v = 0
+                !$omp task detach(e)
+                w = 1
+                !$omp end task
+                if (e == 0) then
+                  v = 1
+                else
+                  v = 2
+                end if
+                done = e
+              end subroutine
+            end module
+            """),
+        prints="2",
+        main=dedent("""\
+            program check
+              use omp_lib
+              use config
+              implicit none
+              integer :: v
+              integer(omp_event_handle_kind) :: done
+              !$omp parallel num_threads(2)
+              !$omp single
+              call step(0_omp_event_handle_kind, done, v)
+              call omp_fulfill_event(done)
+              !$omp end single
+              !$omp end parallel
+              print *, v
+            end program
+            """),
+        conditions=("e == 0",),
+        openmp=True,
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -3010,6 +3359,7 @@ PROGRAMS = [
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
+    *OPENMP_CLAUSES,
 ]
 
 
@@ -3018,7 +3368,11 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
     original = run_program(
-        tmp_path / "original", *program.outside, *program.sources, program.main
+        tmp_path / "original",
+        *program.outside,
+        *program.sources,
+        program.main,
+        openmp=program.openmp,
     )
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
@@ -3043,6 +3397,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         *program.sources[:-1],
         text,
         program.main,
+        openmp=program.openmp,
     )
     assert specialized == original
 
@@ -3082,6 +3437,18 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             "integer :: mode = 1\n  bind(c) :: mode", "", id="BIND statement"
         ),
         pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
+        pytest.param(
+            "integer :: mode = 1\n  !$omp threadprivate(mode)",
+            "",
+            id="THREADPRIVATE",
+        ),
+        pytest.param(
+            "integer :: mode = 1, other = 1\n"
+            "  !$omp threadprivate(other, &\n"
+            "  !$omp& mode)",
+            "",
+            id="THREADPRIVATE continued",
+        ),
     ],
 )
 def test_tested_variable_reached_unnamed_is_refused(declarations, use):
