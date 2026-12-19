@@ -960,7 +960,7 @@ def run_masked(
 
     def set_limit():
         if limit is not None:
-            resource.setrlimit(resource.RLIMIT_AS, (limit * 1024,) * 2)
+            resource.setrlimit(resource.RLIMIT_AS, (limit * 1024, limit * 1024))
 
     result = subprocess.run(
         [str(program), *arguments],

@@ -428,6 +428,16 @@ class Edit:
     clock: bool = False
 
 
+class _Located(TypedDict):
+    """The parts of an ``Edit``'s place that a description gives as text."""
+
+    procedure: str | None
+    at: str | None
+    call: str | None
+    module_end: str | None
+    procedure_end: str | None
+
+
 @dataclass(frozen=True)
 class Input:
     """A source tree an application is built from."""
@@ -826,10 +836,13 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     if sum(key in table for key in _LOCATORS) > 1:
         raise ValueError(f"{where} locates its place in more than one way")
 
-    located = {
-        key: _read_optional(table, key, str, None, where)
-        for key in ("procedure", "at", "call", "module_end", "procedure_end")
-    }
+    located = _Located(
+        procedure=_read_optional(table, "procedure", str, None, where),
+        at=_read_optional(table, "at", str, None, where),
+        call=_read_optional(table, "call", str, None, where),
+        module_end=_read_optional(table, "module_end", str, None, where),
+        procedure_end=_read_optional(table, "procedure_end", str, None, where),
+    )
     file, function = (
         _read_optional(table, "file", str, "", where),
         _read_optional(table, "function", bool, False, where),
@@ -1528,7 +1541,8 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
     statement that continues over several lines.
     """
     first = text.rfind("\n", 0, start) + 1
-    indent = re.match(r"[ \t]*", text[first:]).group()
+    rest = text[first:]
+    indent = rest[: len(rest) - len(rest.lstrip(" \t"))]
     block = "".join(f"{indent}{line}\n" for line in edit.lines)
     if edit.action == "before":
         if first and strip_inline_comment(

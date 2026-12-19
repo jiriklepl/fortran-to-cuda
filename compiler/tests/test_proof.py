@@ -30,6 +30,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
 )
+from compiler.tests.ir_support import narrow
 
 LOCATION = SourceLocation(FileLine("proof_fixture.f90", 12), ())
 A = Symbol(0, "a", ScalarType.INTEGER, rank=1, intent="inout", parameter=True)
@@ -221,7 +222,8 @@ def test_comment_before_if_keeps_original_branch_header(tmp_path):
         """)
     (tmp_path / "comment_case.f90").write_text(source)
     function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
-    assert isinstance(function.body.statements[0].body.statements[0], If)
+    loop = narrow(function.body.statements[0], Loop)
+    assert isinstance(loop.body.statements[0], If)
 
 
 @pytest.mark.parametrize(
@@ -323,7 +325,7 @@ def build_conditional_function(target, *, predicate=None):
     The condition is ``predicate``, or ``i == 1`` when none is given.
     """
     function = build_function_with_assignment(target, ONE)
-    loop = function.body.statements[0]
+    loop = narrow(function.body.statements[0], Loop)
     condition = predicate or Binary("==", Reference(ITERATOR), ONE)
     branch = If(condition, loop.body, Block(()), LOCATION)
     return replace(

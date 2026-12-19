@@ -471,7 +471,10 @@ def _join_elsewhere(
     if declared is None or set(given) != {"Dimension_Stmt"}:
         return None
 
-    return declared._replace(bounds=normalize(given["Dimension_Stmt"]))
+    # A DIMENSION statement gives each name it names an array spec.
+    bounds = given["Dimension_Stmt"]
+    assert bounds is not None
+    return declared._replace(bounds=normalize(bounds))
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -1595,7 +1598,17 @@ class Names:
         return len(find_top_level_parts(found.bounds, ","))
 
     def is_allocatable(self, name: str) -> bool:
-        return "allocatable" in self.find(name).attributes
+        """
+        Tell whether ``name`` is allocatable.
+
+        Raises ``Unchanged`` when the sources do not say.
+        """
+        found = self.find(name)
+        if found is None:
+            raise Unchanged(
+                f"{name} is not declared in the project's sources with all its attributes"
+            )
+        return "allocatable" in found.attributes
 
     def _find_one_call_variable(self, name: str) -> Declaration | None:
         """

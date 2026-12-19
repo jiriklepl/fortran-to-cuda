@@ -125,6 +125,7 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
     record = next(
         item for item in records if item.get("callee") == "walls::flat_stress"
     )
+    assert "reason" in record
     assert record["reason"] == "the call is not a statement of its own"
     assert (
         "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)"
@@ -154,9 +155,9 @@ def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cann
         """)
     text, records = prepare_helpers(source, ["m::caller"])
     assert (
-        next(item for item in records if item.get("callee") == "m::helper")[
+        next(item for item in records if item.get("callee") == "m::helper").get(
             "version"
-        ]
+        )
         == "helper_fort_1"
     )
     version = text[text.index("subroutine helper_fort_1") :]
@@ -172,9 +173,11 @@ def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cann
             """),
     )
     _text, records = prepare_helpers(shared, ["m::caller"])
-    assert next(item for item in records if item.get("callee") == "m::helper")[
-        "reason"
-    ].startswith("A decided IF shares a line with another statement")
+    record = next(item for item in records if item.get("callee") == "m::helper")
+    assert "reason" in record
+    assert record["reason"].startswith(
+        "A decided IF shares a line with another statement"
+    )
 
 
 def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
@@ -438,7 +441,7 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
         searching[searching.index("subroutine search") :]
         == LEFT[LEFT.index("subroutine search") :]
     )
-    assert [record["procedure"] for record in records] == ["m::top"]
+    assert [record.get("procedure") for record in records] == ["m::top"]
 
 
 # Lines that hold more than one thing: a comment after a statement, and two
@@ -695,7 +698,7 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
 ):
     text, records = prepare_helpers(MATRICES, ["sgs::model"])
     assert [
-        (record["procedure"], record["elements"]) for record in records
+        (record.get("procedure"), record.get("elements")) for record in records
     ] == [
         ("sgs::model", 11),
         ("sgs::model", 15),
@@ -1063,6 +1066,7 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
     # One statement names limited with and without its optional argument: a name
     # stands for one of the two.
     (kept,) = (record for record in records if "reason" in record)
+    assert "absent" in kept
     assert (kept["callee"], kept["absent"], kept["reason"]) == (
         "slopes::limited",
         ["delta"],
@@ -1882,7 +1886,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     )
     assert "stress_fort_1" not in kept["law"] + kept["forces"]
     assert [
-        record["reason"] for _source, record in found if "caller" in record
+        record.get("reason") for _source, record in found if "caller" in record
     ] == [
         "the routine is selected, in another source: the edits of a description name it there"
     ]

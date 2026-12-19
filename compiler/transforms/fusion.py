@@ -230,9 +230,10 @@ def _merge(
     body = Block(
         (*left.body.statements, *_substitute(right.body, bindings).statements)
     )
-    for loop in reversed(left.loops):
-        merged = replace(loop, body=body)
-        body = Block((merged,))
+    innermost, *outer = reversed(left.loops)
+    merged = replace(innermost, body=body)
+    for loop in outer:
+        merged = replace(loop, body=Block((merged,)))
     return merged
 
 

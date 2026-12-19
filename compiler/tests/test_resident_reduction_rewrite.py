@@ -311,7 +311,11 @@ LISTED = dedent("""\
 def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_back():
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     assert [
-        (record["procedure"], record["variables"], record.get("listed", False))
+        (
+            record["procedure"],
+            record.get("variables"),
+            record.get("listed", False),
+        )
         for record in records
     ] == [
         ("walls::through", ["total"], True),
@@ -495,6 +499,7 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     (record,) = records
     assert record["procedure"] == "measures::total"
     assert "tag" not in record
+    assert "reason" in record
     assert (
         "the sum amount depends on the order of its terms" in record["reason"]
     )
@@ -507,6 +512,7 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
         UNLICENSED, ["measures::total"], unordered=["measures::total"]
     )
     (record,) = records
+    assert "variables" in record
     assert record["variables"] == ["amount"]
     assert "fort_red1_a1 = fort_red1_a1 + " in text
     assert (
@@ -625,6 +631,7 @@ def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     (record,) = records
     assert text == changed
     assert "tag" not in record
+    assert "reason" in record
     assert reason in record["reason"]
 
 
@@ -729,8 +736,8 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         "line": 12,
         "split": ["bnorm"],
     }
-    assert rewritten["variables"] == ["bnorm"]
     assert "tag" in rewritten
+    assert rewritten["variables"] == ["bnorm"]
 
     # The other assignments run in a nest of their own, before the accumulation;
     # the scalar that the accumulation reads is computed in both.
@@ -865,7 +872,7 @@ HALF = """\
 def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
     assert "subroutine residual(bnorm, r)" in INNER
     assert "allocatable :: r" not in INNER
-    assert lower_reductions(INNER, ["solve::residual"])[1][0]["split"] == [
+    assert lower_reductions(INNER, ["solve::residual"])[1][0].get("split") == [
         "bnorm"
     ]
 
@@ -873,9 +880,9 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
     # in a bound.
     bounded = INNER.replace("do i = 1, nx", "do i = 1, width(nx)")
     assert "width(nx)" in bounded
-    assert lower_reductions(bounded, ["solve::residual"])[1][0]["split"] == [
-        "bnorm"
-    ]
+    assert lower_reductions(bounded, ["solve::residual"])[1][0].get(
+        "split"
+    ) == ["bnorm"]
 
     # A function that changes a variable, or one that sees r, keeps the nest
     # whole; so does r as a module array, which any function may read.

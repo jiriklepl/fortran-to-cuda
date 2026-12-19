@@ -82,16 +82,15 @@ class TreeEdits:
         its statements.
         """
         items = getattr(parent, "items", None)
-        replaced = (
-            replace_part(items, old, new) if isinstance(items, tuple) else items
+        if isinstance(items, tuple):
+            replaced = replace_part(items, old, new)
+            if replaced is not items:
+                self.set_items(parent, replaced)
+                return
+
+        self.set_content(
+            parent, [new if item is old else item for item in parent.content]
         )
-        if replaced is not items:
-            self.set_items(parent, replaced)
-        else:
-            self.set_content(
-                parent,
-                [new if item is old else item for item in parent.content],
-            )
 
     def bind(self, binding: Binding) -> None:
         """Give the routine's scope a name of the edits' own."""

@@ -131,6 +131,7 @@ def test_invalid_intrinsics_are_rejected(tmp_path, call, message):
         prepare_function(
             lower(tmp_path, "a(1)=" + call), options=CompilerOptions()
         )
+    assert failure.value.location is not None
     assert failure.value.location.file_line.path.endswith("language.f90")
 
 

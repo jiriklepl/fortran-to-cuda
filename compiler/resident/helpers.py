@@ -140,6 +140,7 @@ from compiler.resident.procedures import (
     SMALL_ARRAY_ELEMENTS,
     Loop,
     Procedure,
+    RoutinePatterns,
     Selected,
     TypeDeclaration,
     collect_escaping_names,
@@ -1044,7 +1045,9 @@ def _subscript_arrays(
 
     result = copy.copy(value)
     if hasattr(value, "items"):
-        result.items = _subscript_arrays(value.items, arrays, subscripts)
+        result.items = tuple(
+            _subscript_arrays(part, arrays, subscripts) for part in value.items
+        )
     return result
 
 
@@ -2530,7 +2533,7 @@ def _make_record_key(record: Mapping[str, object]) -> str:
 
 def prepare_helpers(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     also: Collection[str] = (),
     versions: dict[VersionKey, str] | None = None,
     others: Sequence[str] = (),
@@ -3000,7 +3003,7 @@ def _add_use(
 
 
 def prepare_helpers_across[Source: Hashable](
-    texts: Mapping[Source, str], procedures: Iterable[str]
+    texts: Mapping[Source, str], procedures: RoutinePatterns
 ) -> tuple[dict[Source, str], list[tuple[Source, HelperRecord]]]:
     """
     Run ``prepare_helpers`` on the sources of a project, and follow the calls

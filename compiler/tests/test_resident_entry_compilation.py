@@ -123,6 +123,7 @@ def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
 ):
     exported = export(tmp_path)
     pool = make_compiling_pool(2)
+    assert pool is not None
     try:
         records = [
             compile_resident_entries(exported, tmp_path / name, pool=using)

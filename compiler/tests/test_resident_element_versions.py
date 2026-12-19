@@ -11,6 +11,7 @@ import pytest
 
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.ir_support import narrow
 from compiler.tests.resident_application_support import require_fortran
 
 # A helper reads fields of a point.
@@ -1504,7 +1505,10 @@ def test_a_call_whose_caller_names_another_routine_so_stays(
         """).format(routines=routines)
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert sorted(_list_reasons(records)) == reasons
+    assert (
+        sorted(narrow(reason, str) for reason in _list_reasons(records))
+        == reasons
+    )
 
     # The calls call the routine of the other module.
     printed = _run_before_and_after(
@@ -1860,7 +1864,7 @@ end module
 """,
     }
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert sorted(_list_reasons(records)) == [
+    assert sorted(narrow(reason, str) for reason in _list_reasons(records)) == [
         "p of walls::sample::weighted is not only read: its type declaration "
         "does not say INTENT(IN), or says another attribute",
     ]
@@ -3005,11 +3009,11 @@ TALLYING = dedent("""\
 )
 def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
     rewritten, records = prepare_helpers_across(texts, selected)
-    called = {
-        record["callee"]: record.get("version")
-        for _source, record in records
-        if record.get("caller") == "user::sample"
-    }
+    called = {}
+    for _source, record in records:
+        if record.get("caller") == "user::sample":
+            assert "callee" in record
+            called[record["callee"]] = record.get("version")
     assert None not in called.values()
     assert len(set(called.values())) == 2
 
@@ -3054,7 +3058,7 @@ public :: point, points, weighted, report
         texts, ["user::sample", "shapes::report"]
     )
     assert ("shapes::weighted", "weighted_fort_1") in [
-        (record["callee"], record.get("version"))
+        (record.get("callee"), record.get("version"))
         for _source, record in records
         if record.get("caller") == "user::sample"
     ]
