@@ -77,7 +77,7 @@ def test_calls_nested_8_deep_are_inlined(tmp_path: Path) -> None:
     assert len(assignment.location.inlined_through_chain) == 8
 
 
-def test_calls_nested_9_deep_are_rejected_at_the_last_call(
+def test_calls_nested_9_deep_are_rejected_at_last_call(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "example.f90"
@@ -150,7 +150,7 @@ def test_128_calls_are_inlined(tmp_path: Path) -> None:
     assert len(function.body.statements) == 128
 
 
-def test_129_calls_are_rejected_at_the_last_call(tmp_path: Path) -> None:
+def test_129_calls_are_rejected_at_last_call(tmp_path: Path) -> None:
     path = tmp_path / "example.f90"
     write_repeated_calls(path, count=129)
 

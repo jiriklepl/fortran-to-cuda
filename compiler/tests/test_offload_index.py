@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-def test_wide_bounds_are_the_exact_integers_and_say_when_they_cannot_be(
+def test_wide_bounds_are_exact_integers_and_say_when_they_cannot_be(
     tmp_path,
 ):
     cxx = shutil.which("g++-14") or shutil.which("g++")

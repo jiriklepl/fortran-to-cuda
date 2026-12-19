@@ -96,7 +96,7 @@ def list_reasons(result):
         DIRECTIVE + " ! if(.false.)",
     ],
 )
-def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
+def test_list_loop_runs_on_device_on_promise_of_its_directive(
     tmp_path, directive
 ):
     result = prepare_source(
@@ -111,7 +111,7 @@ def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
     )
 
 
-def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
+def test_promise_covers_what_pure_function_of_loop_reads(tmp_path):
     # As ELMM's FillSolidTemperature asks ScalarSolid whether a neighbour is
     # solid: the frontend inlines the function, whose statements stand on its
     # own lines.
@@ -175,7 +175,7 @@ def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
         "continued",
     ],
 )
-def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterations(
+def test_no_promise_without_directive_or_with_construct_that_orders_iterations(
     tmp_path, directive, update, after
 ):
     result = prepare_source(
@@ -222,7 +222,7 @@ SHIFT = dedent("""\
     """)
 
 
-def test_a_conflict_between_exactly_modelled_accesses_keeps_the_loop_on_the_host(
+def test_conflict_between_exactly_modelled_accesses_keeps_loop_on_host(
     tmp_path,
 ):
     result = prepare_source(tmp_path, SHIFT, "shift::step")
@@ -262,9 +262,7 @@ ROWS = dedent("""\
     [("", 1), (" collapse(2)", 2)],
     ids=["one loop", "collapse(2)"],
 )
-def test_the_promise_covers_the_loops_the_directive_covers(
-    tmp_path, collapse, mapped
-):
+def test_promise_covers_loops_directive_covers(tmp_path, collapse, mapped):
     result = prepare_source(
         tmp_path, ROWS.format(collapse=collapse), "rows::add"
     )
@@ -329,14 +327,14 @@ SCRATCH = dedent("""\
     """)
 
 
-def test_no_promise_where_the_directive_makes_an_array_private(tmp_path):
+def test_no_promise_where_directive_makes_array_private(tmp_path):
     result = prepare_source(tmp_path, SCRATCH, "scratch::smooth")
     assert result["selection"]["entries"] == 0
     (reason,) = list_reasons(result)
     assert "possible loop-carried conflict" in reason
 
 
-def test_a_call_in_the_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
+def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
     tmp_path,
 ):
     source = (
@@ -367,7 +365,7 @@ def test_a_call_in_the_loop_leaves_no_promise_for_what_its_callee_may_synchroniz
     assert result["selection"]["entries"] == 0
 
 
-def test_a_call_of_a_procedure_that_runs_no_openmp_keeps_the_promise(tmp_path):
+def test_call_of_procedure_that_runs_no_openmp_keeps_promise(tmp_path):
     # The same callee without its CRITICAL construct, reached through another
     # procedure that holds none either.
     source = (
@@ -404,7 +402,7 @@ def test_a_call_of_a_procedure_that_runs_no_openmp_keeps_the_promise(tmp_path):
     assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
 
 
-def test_the_procedures_that_run_no_openmp_are_those_that_hold_and_call_none():
+def test_procedures_that_run_no_openmp_are_those_that_hold_and_call_none():
     text = """module m
 contains
 subroutine plain(x)

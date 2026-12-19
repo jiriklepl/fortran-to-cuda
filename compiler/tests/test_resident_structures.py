@@ -171,7 +171,7 @@ def list_entries(exported, procedure):
     ]
 
 
-def test_each_field_is_one_array_resource_with_the_shape_of_its_array(exported):
+def test_each_field_is_one_array_resource_with_shape_of_its_array(exported):
     (entry,) = list_entries(exported, "relax")
     resources = {item["name"]: item for item in entry["resources"]}
     assert set(resources) == {"u", "points%flux", "points%xi", "points%yj"}
@@ -230,7 +230,7 @@ def test_nests_over_different_lists_get_entries_of_their_own(exported):
     assert second["runs"] == "(SIZE(others)) >= (1) .or. (n) >= (1)"
 
 
-def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
+def test_fields_entry_cannot_represent_are_rejected_with_their_reason(
     exported,
 ):
     (reason,) = (
@@ -270,7 +270,7 @@ def test_rank_two_element_field_exports_and_splices(exported, tmp_path):
     assert "extents=shape(grid,kind=c_size_t)" in block
 
 
-def test_a_write_through_indices_names_what_the_caller_must_check(exported):
+def test_write_through_indices_names_what_caller_must_check(exported):
     (scatter,) = list_entries(exported, "correct")
     assert scatter["checked_tuples"] == [
         {
@@ -335,9 +335,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     assert list_entries(exported, "mixed")[0]["checked_tuples"] == []
 
 
-def test_the_check_is_what_lets_the_scatter_run_on_the_device(
-    exported, tmp_path
-):
+def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
     directory, export = exported
     by_procedure = {
         entry["procedure"].split("::")[1]: entry
@@ -424,9 +422,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     assert {"walls::mixed", "walls::accumulated"} <= rejected
 
 
-def test_the_call_block_binds_fields_and_checks_before_it_runs(
-    exported, tmp_path
-):
+def test_call_block_binds_fields_and_checks_before_it_runs(exported, tmp_path):
     (entry,) = list_entries(exported, "correct")
     package = compile_resident_entries(
         {**exported[1], "entries": [entry], "rejected": []},
@@ -472,9 +468,7 @@ resident%bind_field(c_loc(points(lbound(points,1))%flux), &
     end block""")
 
 
-def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
-    exported, tmp_path
-):
+def test_answer_of_check_is_kept_while_what_it_read_stays(exported, tmp_path):
     # A later call with another n, or with the array written reallocated, visits
     # other tuples: it checks again.
     (entry,) = list_entries(exported, "by_index")
@@ -489,7 +483,7 @@ def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
     assert "integer(c_int64_t), save :: fort_checked(6) = -1_c_int64_t" in block
 
 
-def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
+def test_all_tuples_of_array_are_checked_in_one_mask(exported, tmp_path):
     (entry,) = list_entries(exported, "pair")
     package = compile_resident_entries(
         {**exported[1], "entries": [entry], "rejected": []},
@@ -542,7 +536,7 @@ EXTENDED = dedent("""\
     """)
 
 
-def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_type_too(
+def test_component_of_type_that_another_extends_is_field_of_extending_type_too(
     tmp_path,
 ):
     source = tmp_path / "sources.f90"
@@ -595,7 +589,7 @@ LEVELS = dedent("""\
     """)
 
 
-def test_a_nest_may_read_the_fields_of_one_element_that_its_loops_do_not_choose(
+def test_nest_may_read_fields_of_one_element_that_its_loops_do_not_choose(
     tmp_path,
 ):
     # The element's subscript stays the same while the nest runs, as that of a
@@ -640,7 +634,7 @@ HANDED = dedent("""\
     """)
 
 
-def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one_piece(
+def test_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one_piece(
     tmp_path,
 ):
     # The nests run for n elements, which says nothing of whether the array is
@@ -718,7 +712,7 @@ KINDS = dedent("""\
     """)
 
 
-def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements(
+def test_only_iterations_that_reach_array_have_to_name_different_elements(
     tmp_path,
 ):
     source = tmp_path / "stresses.f90"

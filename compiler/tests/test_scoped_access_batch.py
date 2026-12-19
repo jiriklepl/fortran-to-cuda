@@ -502,7 +502,7 @@ def test_entry_read_aliases_and_repeated_begin_keep_valid_acquisition(
 
 
 @pytest.mark.native
-def test_validation_failure_preserves_an_existing_foreign_acquisition(
+def test_validation_failure_preserves_existing_foreign_acquisition(
     acquisition,
 ):
     scope = Scope(acquisition)

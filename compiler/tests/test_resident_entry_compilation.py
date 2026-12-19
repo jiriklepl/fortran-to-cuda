@@ -65,7 +65,7 @@ def export(tmp_path, procedures=("fields::step", "fields::carried")):
     return result
 
 
-def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller(
+def test_supported_entries_are_written_and_rejected_span_stays_with_caller(
     tmp_path,
 ):
     exported = export(tmp_path)
@@ -118,7 +118,7 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
     ).exists()
 
 
-def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
+def test_entries_compiled_at_same_time_are_those_compiled_one_by_one(
     tmp_path,
 ):
     exported = export(tmp_path)
@@ -147,7 +147,7 @@ def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
     assert files[0] == files[1]
 
 
-def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
+def test_in_process_compilation_writes_entry_as_command_line_writes_it(
     tmp_path,
 ):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
@@ -193,7 +193,7 @@ def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
             ), path.name
 
 
-def test_an_entry_needs_a_positive_thread_budget(tmp_path):
+def test_entry_needs_positive_thread_budget(tmp_path):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
     with pytest.raises(CompilationError, match="thread budget"):
         compile_resident_entry(
@@ -264,7 +264,7 @@ LOWERED = dedent("""\
     """)
 
 
-def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position_one(
+def test_helper_whose_array_argument_has_lower_bound_is_copied_from_position_one(
     tmp_path,
 ):
     source = tmp_path / "stencil.f90"
@@ -317,7 +317,7 @@ BOUNDED = dedent("""\
     """)
 
 
-def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
+def test_element_that_bounds_loop_is_passed_as_scalar(tmp_path):
     source = tmp_path / "bounded.f90"
     source.write_text(BOUNDED)
     exported = export_resident_entries(
@@ -373,7 +373,7 @@ CONSTANTS = dedent("""\
     """)
 
 
-def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called(
+def test_constant_of_called_procedure_is_evaluated_where_entry_is_called(
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"
@@ -446,7 +446,7 @@ BRANCHES = dedent("""\
     """)
 
 
-def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
+def test_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     source = tmp_path / "sgs.f90"
     source.write_text(BRANCHES)
     exported = export_resident_entries(
@@ -502,7 +502,7 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     assert "schedule fastest-first [j]" in report["execution_plan"]
 
 
-def test_a_scalar_that_one_loop_makes_private_keeps_the_value_another_loop_leaves(
+def test_scalar_that_one_loop_makes_private_keeps_value_another_loop_leaves(
     tmp_path,
 ):
     # The second loop shares d, and the statement after it reads what its last
@@ -534,7 +534,7 @@ end subroutine""",
     ] == [(22, "inline loop-written scalar is live after the entry nests")]
 
 
-def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
+def test_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
     source = tmp_path / "named.f90"
     source.write_text(
         dedent("""\
@@ -565,7 +565,7 @@ def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
 
 
 @pytest.mark.parametrize("result", ["", " result(r)"])
-def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
+def test_nest_that_sets_result_of_its_function_stays_with_function(
     tmp_path, result
 ):
     # The caller reads the result where the function returns: a nest that leaves
@@ -643,7 +643,7 @@ LIMITS = dedent("""\
     """)
 
 
-def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(
+def test_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(
     tmp_path,
 ):
     def compile_limits(name, then):
@@ -707,7 +707,7 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
     assert schedules == ["j,k", "i,j,k"]
 
 
-def test_the_trace_ids_of_an_entry_are_the_same_wherever_it_stands(tmp_path):
+def test_trace_ids_of_entry_are_same_wherever_it_stands(tmp_path):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
     ids = []
     for place in ("one", "two"):

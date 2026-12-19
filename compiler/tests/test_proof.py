@@ -160,7 +160,7 @@ def build_halo_copy(*before):
     )
 
 
-def test_region_independent_only_under_a_condition_reports_its_relations_under_it():
+def test_region_independent_only_under_condition_reports_its_relations_under_it():
     region = prove_loop(build_halo_copy())
     assert region.assumptions
 
@@ -186,7 +186,7 @@ def test_region_independent_only_under_a_condition_reports_its_relations_under_i
         ).is_empty()
 
 
-def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
+def test_scalar_failure_stands_where_condition_would_separate_copies():
     # Without the carried scalar the region is independent under a condition on
     # n, as above.
     carried = Assignment(
@@ -341,7 +341,7 @@ def test_affine_branch_success_reports_exact_dependence_model():
     )
 
 
-def test_affine_branch_excludes_a_conflict_that_cannot_execute():
+def test_affine_branch_excludes_conflict_that_cannot_execute():
     # Only i=1 writes.
     # The exact predicate eliminates the spurious WAW witness.
     function = build_conditional_function(ArrayAccess(A, (ONE,)))

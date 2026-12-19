@@ -179,7 +179,7 @@ def test_redefinition_after_region_kills_previous_private_value():
     assert len(plan.regions) == 1
 
 
-def test_an_inner_dimension_dependence_runs_its_loop_inside_each_parallel_iteration():
+def test_inner_dimension_dependence_runs_its_loop_inside_each_parallel_iteration():
     arr = Symbol(0, "arr", ScalarType.REAL, 2, "inout", True)
     n = Symbol(1, "n", ScalarType.INTEGER, intent="in", parameter=True)
     j = Symbol(2, "j", ScalarType.INTEGER)
@@ -232,7 +232,7 @@ def test_an_inner_dimension_dependence_runs_its_loop_inside_each_parallel_iterat
         )
 
 
-def test_every_loop_that_carries_nothing_is_parallel_wherever_it_stands_in_the_nest():
+def test_every_loop_that_carries_nothing_is_parallel_wherever_it_stands_in_nest():
     arr = Symbol(0, "arr", ScalarType.REAL, 3, "inout", True)
     flux = Symbol(1, "flux", ScalarType.REAL, 3, "in", True)
     n = Symbol(2, "n", ScalarType.INTEGER, intent="in", parameter=True)
@@ -316,7 +316,7 @@ def test_every_loop_that_carries_nothing_is_parallel_wherever_it_stands_in_the_n
         ("a(i,j,k-1)", ["j", "i"], ["k", "j", "i"]),
     ],
 )
-def test_a_region_that_runs_a_loop_inside_keeps_the_source_order_of_the_nest(
+def test_region_that_runs_loop_inside_keeps_source_order_of_nest(
     tmp_path, read, mapped, source
 ):
     plan = plan_entry(
@@ -459,7 +459,7 @@ def test_isl_conflict_relations_match_brute_force(reads_spec, writes_spec, n):
 @pytest.mark.parametrize(
     "bound_source", ["private", "outer_iterator", "inner_iterator"]
 )
-def test_inner_bounds_cannot_change_even_with_a_prior_host_definition(
+def test_inner_bounds_cannot_change_even_with_prior_host_definition(
     bound_source,
 ):
     arr = Symbol(0, "arr", ScalarType.REAL, 2, "inout", True)
@@ -493,7 +493,7 @@ def test_inner_bounds_cannot_change_even_with_a_prior_host_definition(
             build_execution_plan(function)
 
 
-def test_nonaffine_host_integer_is_a_frozen_invariant_parameter():
+def test_nonaffine_host_integer_is_frozen_invariant_parameter():
     arr = Symbol(0, "arr", ScalarType.REAL, 1, "inout", True)
     n = Symbol(1, "n", ScalarType.INTEGER, intent="in", parameter=True)
     i = Symbol(2, "i", ScalarType.INTEGER)
@@ -630,7 +630,7 @@ def test_reused_sequential_iterator_keeps_each_lexical_coordinate(tmp_path):
     assert "q2" in region.report.writes
 
 
-def test_zero_trip_sequential_body_does_not_define_a_private_scalar(tmp_path):
+def test_zero_trip_sequential_body_does_not_define_private_scalar(tmp_path):
     with pytest.raises(CompilationError, match="per-iteration definition"):
         plan_entry(
             tmp_path,

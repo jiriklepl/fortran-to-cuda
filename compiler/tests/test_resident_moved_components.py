@@ -66,7 +66,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_one_held(
+def test_moving_allocation_of_component_releases_only_what_receiving_one_held(
     tmp_path,
 ):
     source = tmp_path / "faces.f90"
@@ -101,9 +101,7 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
 
 
 @pytest.mark.cuda
-def test_moved_components_keep_their_values_on_the_device(
-    tmp_path, build_cache
-):
+def test_moved_components_keep_their_values_on_device(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)

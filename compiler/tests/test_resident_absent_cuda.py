@@ -19,7 +19,7 @@ from compiler.tests.resident_application_support import (
 pytestmark = pytest.mark.cuda
 
 
-def test_nests_run_on_the_device_without_the_arrays_their_conditions_leave_out(
+def test_nests_run_on_device_without_arrays_their_conditions_leave_out(
     tmp_path,
     build_cache,
 ):

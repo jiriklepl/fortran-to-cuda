@@ -537,7 +537,7 @@ def test_escaping_or_carried_scalar_does_not_become_private(
     [(0, ("fusion: disabled (optimization level 0)",)), (1, ())],
     ids=["opt0", "opt1"],
 )
-def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
+def test_both_levels_report_nest_whose_inner_loop_runs_outside(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # The loop over j carries the values of the nest, and the one over i does
@@ -572,7 +572,7 @@ def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
     )
 
 
-def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
+def test_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
     tmp_path: Path,
 ) -> None:
     # The first nest runs its loop over i in parallel outside the one over j
@@ -616,7 +616,7 @@ def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
     )
 
 
-def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
+def test_nests_whose_bounds_source_reaches_only_inside_loop_stay_apart(
     tmp_path: Path,
 ) -> None:
     # Each nest runs its loop over j in parallel outside the one over i that

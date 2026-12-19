@@ -151,7 +151,7 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(
         extract_entry_nests(analysis, routine, loops)
 
 
-def test_an_assumed_size_array_stays_on_the_host(tmp_path):
+def test_assumed_size_array_stays_on_host(tmp_path):
     # The device copy of an array is as large as the array; a(*) does not say
     # how large it is.
     source = tmp_path / "input.f90"

@@ -237,7 +237,7 @@ def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
 @pytest.mark.cuda
 @pytest.mark.parametrize("n", [0, 2])
 @pytest.mark.parametrize("mode", [0, 1], ids=["host", "gpu"])
-def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_it(
+def test_bound_of_inner_loop_is_evaluated_only_where_source_reaches_it(
     entry: str, program: Path, mode: int, n: int
 ) -> None:
     result = subprocess.run(
@@ -253,7 +253,7 @@ def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_i
     assert result.stdout.split() == [str(expected), str(expected)]
 
 
-def test_an_entry_guards_the_bound_of_an_inner_loop_by_the_extent_of_the_outer(
+def test_entry_guards_bound_of_inner_loop_by_extent_of_outer(
     entry: str, level: int, tmp_path: Path
 ) -> None:
     source = tmp_path / "bounds.f90"

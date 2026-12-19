@@ -19,7 +19,7 @@ from compiler.tests.resident_parts_support import MAIN, PROCEDURES, TRACERS
 pytestmark = pytest.mark.cuda
 
 
-def test_tracers_kept_by_their_parts_are_the_native_ones(tmp_path, build_cache):
+def test_tracers_kept_by_their_parts_are_native_ones(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "tracers.f90", tmp_path / "tracing.f90"
     module.write_text(TRACERS)

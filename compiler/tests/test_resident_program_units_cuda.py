@@ -36,7 +36,7 @@ class RunResult(NamedTuple):
     field: bytes
 
 
-def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(
+def test_time_loop_of_main_program_runs_its_nests_on_device(
     tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

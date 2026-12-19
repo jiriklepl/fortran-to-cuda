@@ -624,7 +624,7 @@ def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
     assert lower_file(path, "entry").name == "entry"
 
 
-def test_marker_comments_remain_discovery_metadata_without_a_file_header(
+def test_marker_comments_remain_discovery_metadata_without_file_header(
     tmp_path: Path,
 ) -> None:
     path = write_source_file(
@@ -714,7 +714,7 @@ def test_assumed_shape_arrays_support_declared_ranks(
         (">=", ">="),
     ],
 )
-def test_comparisons_have_one_spelling_in_the_ir(
+def test_comparisons_have_one_spelling_in_ir(
     tmp_path: Path, written: str, operator: str
 ) -> None:
     path = write_source_file(
@@ -827,7 +827,7 @@ def test_target_attribute_does_not_change_storage_identity(
         ("real(knd)", ScalarType.REAL),
     ],
 )
-def test_omitted_scalar_intent_is_a_readonly_value_input(
+def test_omitted_scalar_intent_is_readonly_value_input(
     tmp_path: Path, declaration: str, dtype: ScalarType
 ) -> None:
     path = write_source_file(
@@ -932,7 +932,7 @@ def test_size_without_dimension_lowers_to_total_extent_product(
     assert dimensions[::-1] == list(range(1, rank + 1))
 
 
-def test_size_without_dimension_requires_an_array(tmp_path: Path) -> None:
+def test_size_without_dimension_requires_array(tmp_path: Path) -> None:
     path = write_source_file(
         tmp_path,
         write_one_routine(
@@ -1011,7 +1011,7 @@ def test_helper_without_intent_cannot_write_through_readonly_actual(
     assert failure.value.location.inlined_through_chain
 
 
-def test_assignment_to_a_function_reference_is_rejected(
+def test_assignment_to_function_reference_is_rejected(
     tmp_path: Path,
 ) -> None:
     statement = "f(a(1)) = 1.0_knd"
@@ -1192,7 +1192,7 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
 @pytest.mark.parametrize(
     "call", ["call sub(i, t)", "t = fun(i)"], ids=["subroutine", "function"]
 )
-def test_helper_called_in_a_loop_sees_its_counter(
+def test_helper_called_in_loop_sees_its_counter(
     tmp_path: Path, call: str
 ) -> None:
     # The `k` loop indexes the private array `w`, so it is written out once per

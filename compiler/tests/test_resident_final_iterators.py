@@ -37,7 +37,7 @@ def export(tmp_path, body):
     )
 
 
-def test_the_loops_are_kept_without_their_statements_for_the_variables_read_later(
+def test_loops_are_kept_without_their_statements_for_variables_read_later(
     tmp_path,
 ):
     # ELMM's Bound_Phi has such a read: a later nest uses a variable that only
@@ -62,7 +62,7 @@ last = j + k
     ]
 
 
-def test_only_the_loops_that_hold_such_a_variable_are_kept(tmp_path):
+def test_only_loops_that_hold_such_variable_are_kept(tmp_path):
     _source, result = export(
         tmp_path,
         """do k = 1, m
@@ -79,7 +79,7 @@ last = k
     assert entry["final_iterators"] == ["do k = 1, m", "end do"]
 
 
-def test_a_nest_whose_variables_are_not_read_later_keeps_nothing(tmp_path):
+def test_nest_whose_variables_are_not_read_later_keeps_nothing(tmp_path):
     _source, result = export(
         tmp_path,
         """do k = 1, m
@@ -94,7 +94,7 @@ last = n
     assert entry["final_iterators"] == []
 
 
-def test_a_variable_that_names_the_element_a_call_defines_is_read(tmp_path):
+def test_variable_that_names_element_call_defines_is_read(tmp_path):
     # The call defines a(1, j, k) and reads j and k to find it.
     _source, result = export(
         tmp_path,
@@ -121,7 +121,7 @@ def test_a_variable_that_names_the_element_a_call_defines_is_read(tmp_path):
     ]
 
 
-def test_a_loop_that_does_not_count_after_a_nest_reads_what_it_names(tmp_path):
+def test_loop_that_does_not_count_after_nest_reads_what_it_names(tmp_path):
     _source, result = export(
         tmp_path,
         """do k = 1, m
@@ -142,7 +142,7 @@ end do
     assert entry["final_iterators"] == ["do k = 1, m", "end do"]
 
 
-def test_a_nest_in_a_case_of_a_select_case_keeps_what_its_case_reads_after_it(
+def test_nest_in_case_of_select_case_keeps_what_its_case_reads_after_it(
     tmp_path,
 ):
     _source, result = export(
@@ -162,7 +162,7 @@ end select
     assert entry["final_iterators"] == ["do k = 1, m", "end do"]
 
 
-def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
+def test_value_statements_compute_cannot_be_recomputed(tmp_path):
     for number, body in enumerate(
         (
             # The last iteration's value of an ordinary scalar.
@@ -197,7 +197,7 @@ def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
         )
 
 
-def test_the_host_runs_the_kept_loops_after_the_entry(tmp_path):
+def test_host_runs_kept_loops_after_entry(tmp_path):
     source, result = export(
         tmp_path,
         """do k = 1, m
@@ -246,7 +246,7 @@ last = j + k
     assert "last = j + k" in native.split("end block", 1)[1]
 
 
-def test_a_bound_that_reads_an_array_component_is_not_asked_before_the_entry(
+def test_bound_that_reads_array_component_is_not_asked_before_entry(
     tmp_path,
 ):
     # Asked on the host before the call, state%n(1) may not be the newest; the

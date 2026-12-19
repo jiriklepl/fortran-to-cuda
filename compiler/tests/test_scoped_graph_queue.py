@@ -290,7 +290,7 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(queue):
 
 
 @pytest.mark.native
-def test_member_launch_validates_like_a_single_task(queue):
+def test_member_launch_validates_like_single_task(queue):
     scope = Scope(queue)
     _, a = reserve(scope, 1)
     _, b = reserve(scope, 2)
@@ -382,7 +382,7 @@ def test_virtual_definitions_span_entries_and_native_independent_work(queue):
 
 
 @pytest.mark.native
-def test_queued_work_sees_what_the_host_defines_beside_it(queue):
+def test_queued_work_sees_what_host_defines_beside_it(queue):
     scope = Scope(queue)
     _, a = reserve(scope, 1)
     lower, upper = ([0], [4]), ([4], [8])
@@ -411,7 +411,7 @@ def test_queued_work_sees_what_the_host_defines_beside_it(queue):
 
 
 @pytest.mark.native
-def test_recycled_values_stay_where_the_device_holds_all_of_them(queue):
+def test_recycled_values_stay_where_device_holds_all_of_them(queue):
     queue.fort_scope_recycle_v1.argtypes = [TOKEN, TOKEN]
     scope = Scope(queue)
     _, whole = reserve(scope, 1)

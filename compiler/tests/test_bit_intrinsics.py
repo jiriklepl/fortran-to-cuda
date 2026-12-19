@@ -111,7 +111,7 @@ def test_bit_intrinsics_and_hypot_lower_to_calls_of_their_result_type(
         ("a(1) = ishftc(n, 2)", "unsupported intrinsic ishftc"),
     ],
 )
-def test_what_fortran_does_not_allow_or_the_compiler_does_not_take_is_refused(
+def test_what_fortran_does_not_allow_or_compiler_does_not_take_is_refused(
     tmp_path, statement, message
 ):
     source = tmp_path / "bits.f90"
@@ -139,7 +139,7 @@ def test_what_fortran_does_not_allow_or_the_compiler_does_not_take_is_refused(
         ("d(1) = hypot(y, y)", "::hypot(fort_v6_y, fort_v6_y)"),
     ],
 )
-def test_the_bits_are_the_runtime_helpers_and_hypot_is_the_math_library_s(
+def test_bits_are_runtime_helpers_and_hypot_is_math_library_s(
     tmp_path, statement, rendered
 ):
     # HYPOT is the library's hypot, which does not overflow where the squares of
@@ -184,7 +184,7 @@ BITS_F90 = dedent("""\
 
 
 @pytest.mark.native
-def test_the_runtime_bits_are_gnu_fortran_s_also_beyond_the_allowed_positions(
+def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     tmp_path,
 ):
     compiler, fortran = shutil.which("g++"), find_fortran_compiler()
@@ -362,7 +362,7 @@ FILTERS = dedent("""\
     """)
 
 
-def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
+def test_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     # The nests are Filter3ord's lines that only filter between points of the
     # complete stencil (BTEST of the eligibility) and FilterEligibility's points
     # (IBSET), as at ELMM's revision fb4342d.

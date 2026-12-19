@@ -83,7 +83,7 @@ int main() {
 
 
 @pytest.mark.cuda
-def test_the_runtime_decides_whether_sections_of_one_array_share_a_launch(
+def test_runtime_decides_whether_sections_of_one_array_share_launch(
     tmp_path,
 ):
     nvcc = shutil.which("nvcc")

@@ -198,7 +198,7 @@ def test_unresolved_or_unsupported_kind_is_never_assumed_double(
         ("", "logical(kind=4)", ScalarType.LOGICAL),
     ],
 )
-def test_integer_and_logical_selectors_of_the_default_kind_are_accepted(
+def test_integer_and_logical_selectors_of_default_kind_are_accepted(
     tmp_path, specification, declaration, expected
 ):
     source = write_module(

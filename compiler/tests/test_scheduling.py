@@ -165,7 +165,7 @@ def test_unscheduled_plan_api_keeps_source_order() -> None:
     assert _write_launch(plan.regions[0]) == _write_launch(scheduled.regions[0])
 
 
-def test_writes_have_twice_the_locality_weight_of_reads() -> None:
+def test_writes_have_twice_locality_weight_of_reads() -> None:
     _, plan = _build_example()
     region = plan.regions[0]
     assignment = region.assignments[0]
@@ -211,7 +211,7 @@ def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
     assert _read_axis_order(scheduled.regions[0]) == (1, 0)
 
 
-def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_one() -> (
+def test_loop_along_which_iteration_reaches_furthest_follows_fastest_one() -> (
     None
 ):
     _, plan = _build_example(3)

@@ -146,7 +146,7 @@ def test_only_proved_overwrites_define_previously_unknown_values(runtime):
 
 
 @pytest.mark.native
-def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
+def test_later_invalid_binding_cannot_publish_or_prepare_earlier_resource(
     runtime,
 ):
     scope = Scope(runtime)
@@ -174,7 +174,7 @@ def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
 
 
 @pytest.mark.native
-def test_cancelled_original_host_write_cannot_publish_a_definition(runtime):
+def test_cancelled_original_host_write_cannot_publish_definition(runtime):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
     registered, buffer = scope.register(host, [8], initialized=False)

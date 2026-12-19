@@ -537,7 +537,7 @@ def test_local_integer_setup_preserves_device_values_and_zero_trip_paths(
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("mode", [-1, 2])
-def test_an_entry_rejects_a_mode_other_than_host_or_device(generated, mode):
+def test_entry_rejects_mode_other_than_host_or_device(generated, mode):
     _, lib, reports, _ = generated
     assert reports["producer"]["scoped"]["modes"] == {"native": 0, "gpu": 1}
     scope = Scope(lib)

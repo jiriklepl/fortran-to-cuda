@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_the_procedures_that_open_a_stay_are_found_by_their_directives():
+def test_procedures_that_open_stay_are_found_by_their_directives():
     stays = find_stay_holders(
         [
             WORK,
@@ -118,7 +118,7 @@ def _audit_host_code(tmp_path, work, main, **options):
     }
 
 
-def test_host_code_of_a_caller_runs_in_the_stay_its_callee_opened(tmp_path):
+def test_host_code_of_caller_runs_in_stay_its_callee_opened(tmp_path):
     audit = _audit_host_code(tmp_path, WORK, MAIN)
 
     # The caller hands x to a call in which entries run: x may be on the device
@@ -130,7 +130,7 @@ def test_host_code_of_a_caller_runs_in_the_stay_its_callee_opened(tmp_path):
     )
 
 
-def test_host_code_runs_in_a_stay_that_an_edit_opens(tmp_path):
+def test_host_code_runs_in_stay_that_edit_opens(tmp_path):
     def insert_enter_directive(texts):
         return {
             path: text.replace(
@@ -164,7 +164,7 @@ def test_host_code_outside_every_stay_is_not_looked_at(tmp_path):
 
 
 @pytest.mark.cuda
-def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_values(
+def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
     tmp_path,
     build_cache,
 ):
@@ -266,7 +266,7 @@ REACHED = dedent("""\
     """)
 
 
-def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
+def test_selection_reaches_from_procedure_to_all_it_calls(tmp_path):
     source = tmp_path / "grid.f90"
     source.write_text(REACHED)
     named = prepare(
@@ -383,7 +383,7 @@ def _find_procedure_text(text, name):
     ]
 
 
-def test_a_selection_reaches_into_what_the_threads_of_a_construct_it_reaches_call(
+def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
     tmp_path,
 ):
     source = tmp_path / "sums.f90"
@@ -402,7 +402,7 @@ def test_a_selection_reaches_into_what_the_threads_of_a_construct_it_reaches_cal
     assert "!$omp" not in _find_procedure_text(text, "add")
 
 
-def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
+def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     source, other = tmp_path / "sums.f90", tmp_path / "tally.f90"
     source.write_text(SUMS)
     other.write_text(TALLY)
@@ -453,7 +453,7 @@ NOISE = dedent("""\
     """)
 
 
-def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
+def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     tmp_path,
 ):
     source = tmp_path / "noise.f90"
@@ -534,7 +534,7 @@ PLANES = dedent("""\
     """)
 
 
-def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_arguments_choose(
+def test_generic_call_with_component_reaches_specific_procedure_its_arguments_choose(
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
@@ -580,7 +580,7 @@ POINTS = dedent("""\
     """)
 
 
-def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(
+def test_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(
     tmp_path,
 ):
     source = tmp_path / "points.f90"
@@ -643,7 +643,7 @@ FRAMES = dedent("""\
     """)
 
 
-def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
+def test_selection_reaches_what_loop_over_objects_calls_of_each(tmp_path):
     source = tmp_path / "frames.f90"
     source.write_text(FRAMES)
     reached = prepare(
@@ -688,9 +688,7 @@ FRAMES_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_a_field_comes_back_only_for_the_frames_that_are_due(
-    tmp_path, build_cache
-):
+def test_field_comes_back_only_for_frames_that_are_due(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
     module.write_text(FRAMES)
@@ -886,7 +884,7 @@ WRITERS_MAIN = dedent("""\
     """)
 
 
-def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
+def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
     source = tmp_path / "writers.f90"
     source.write_text(WRITERS)
     reached = prepare(
@@ -933,7 +931,7 @@ HANDED_TO_C = dedent("""\
     """)
 
 
-def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
+def test_selection_leaves_to_host_what_c_may_call(tmp_path):
     source = tmp_path / "reports.f90"
     source.write_text(HANDED_TO_C)
     reached = prepare(
@@ -1016,7 +1014,7 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
 
 
 @pytest.mark.cuda
-def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
+def test_what_threads_of_reached_construct_call_runs_on_device(
     tmp_path,
     build_cache,
 ):
@@ -1077,7 +1075,7 @@ def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
     )
 
 
-def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
+def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
     names = []
     for place in ("one", "elsewhere/two"):
         directory = tmp_path / place
@@ -1143,7 +1141,7 @@ ADDRESSED = dedent("""\
     """)
 
 
-def test_a_buffer_that_host_code_reaches_through_an_address_stays_on_the_host(
+def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     tmp_path,
 ):
     source = tmp_path / "addressed.f90"
@@ -1190,7 +1188,7 @@ ADDRESSED_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there(
+def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
     tmp_path,
     build_cache,
 ):

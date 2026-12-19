@@ -98,7 +98,7 @@ def _read_audit(tmp_path, **options):
     }
 
 
-def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
+def test_function_referenced_without_arguments_is_call(tmp_path):
     audit = _read_audit(tmp_path)
 
     # total's entry needs w on the device, and the statement writes w once it
@@ -106,7 +106,7 @@ def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
     assert audit["flow::stage", "w(2) = total()"] == ("leave", ["w"])
 
 
-def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_stay_goes_on(
+def test_array_statement_only_reads_comes_back_before_its_calls_and_stay_goes_on(
     tmp_path,
 ):
     audit = _read_audit(tmp_path)
@@ -118,7 +118,7 @@ def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_sta
     )
 
 
-def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
+def test_array_that_host_code_behind_call_reads_ends_stay(tmp_path):
     audit = _read_audit(tmp_path, follow=False)
 
     # peek reads beta after its entry ran, where the call cannot see when.
@@ -126,7 +126,7 @@ def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_values_a_statement_reads_before_its_calls_are_the_newest(
+def test_values_statement_reads_before_its_calls_are_newest(
     tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
@@ -205,7 +205,7 @@ PARTS = dedent("""\
     """)
 
 
-def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_procedures(
+def test_section_that_dummy_of_assumed_shape_takes_where_it_stands_is_procedures(
     tmp_path,
 ):
     source = tmp_path / "parts.f90"
@@ -284,7 +284,7 @@ HELD_MAIN = dedent("""\
     """)
 
 
-def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
+def test_array_component_handed_whole_is_procedures(tmp_path):
     source = tmp_path / "held.f90"
     source.write_text(HELD)
     prepared = prepare(
@@ -301,7 +301,7 @@ def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
 
 
 @pytest.mark.cuda
-def test_an_array_component_handed_whole_keeps_its_newest_values(
+def test_array_component_handed_whole_keeps_its_newest_values(
     tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

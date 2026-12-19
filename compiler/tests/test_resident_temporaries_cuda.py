@@ -48,7 +48,7 @@ MAIN = dedent("""
     """)
 
 
-def test_a_temporary_keeps_its_device_storage_from_call_to_call(
+def test_temporary_keeps_its_device_storage_from_call_to_call(
     tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
@@ -117,7 +117,7 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(
     )
 
 
-def test_host_code_may_write_a_lent_temporary_before_any_entry_does(
+def test_host_code_may_write_lent_temporary_before_any_entry_does(
     tmp_path, build_cache
 ):
     # Host code that may read and change the array anywhere reads nothing of

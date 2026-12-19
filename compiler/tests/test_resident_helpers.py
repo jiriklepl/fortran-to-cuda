@@ -115,7 +115,7 @@ WALLS = dedent("""\
     """)
 
 
-def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent():
+def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():
     guarded = WALLS.replace(
         "call flat_stress(ustar, distvect, uvect, vel, dist)",
         "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)",
@@ -133,7 +133,7 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
     )
 
 
-def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cannot_fold_a_decided_one():
+def test_version_keeps_undecided_if_that_shares_line_and_says_why_it_cannot_fold_decided_one():
     source = dedent("""\
         module m
         contains
@@ -180,7 +180,7 @@ def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cann
     )
 
 
-def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
+def test_procedures_nest_calls_are_written_so_that_they_can_be_inlined():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
 
     # The call that leaves out tan_vect calls a version without it, in which
@@ -233,7 +233,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     assert text.endswith(WALLS[WALLS.index("subroutine counted(") :])
 
 
-def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
+def test_point_loop_that_calls_them_is_entry(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(WALLS)
     prepared = prepare(
@@ -264,7 +264,7 @@ def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
-def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
+def test_procedure_that_changes_module_variable_is_not_inlined(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(
         WALLS.replace(
@@ -379,7 +379,7 @@ LEFT = dedent("""\
     """)
 
 
-def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
+def test_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
     text, records = prepare_helpers(LEFT, ["m::top"])
     assert records == [
         {"procedure": "m::newton", "left": 21},
@@ -467,7 +467,7 @@ SHARED = dedent("""\
     """)
 
 
-def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
+def test_line_of_loop_that_cycle_leaves_is_written_once():
     text, records = prepare_helpers(SHARED, ["m::count"])
     assert records == [{"procedure": "m::count", "left": 8}]
     assert text[text.index("do k") : text.index("end subroutine")] == (
@@ -493,7 +493,7 @@ def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
         assert prepare_helpers(shared, ["m::count"]) == (shared, [])
 
 
-def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
+def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -581,7 +581,7 @@ assert (
 ) == (2, 3, 3)
 
 
-def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_procedure_may_change(
+def test_vector_field_of_points_is_array_of_two_axes_that_called_procedure_may_change(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -631,7 +631,7 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
     ).replace(" ", "").replace("\n", "")
 
 
-def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_keyword(
+def test_flag_stands_for_logical_field_that_call_hands_with_dummys_keyword(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -693,7 +693,7 @@ MATRICES = dedent("""\
     """)
 
 
-def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements(
+def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
     tmp_path,
 ):
     text, records = prepare_helpers(MATRICES, ["sgs::model"])
@@ -794,7 +794,7 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     )
 
 
-def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
+def test_what_follows_early_return_keeps_directive_that_closes_it():
     text = dedent("""\
         module m
         contains
@@ -834,7 +834,7 @@ def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
     )
 
 
-def test_a_return_or_an_exit_that_cannot_be_taken_out_stays():
+def test_return_or_exit_that_cannot_be_taken_out_stays():
     text = dedent("""\
         module m
         contains
@@ -869,7 +869,7 @@ def test_a_return_or_an_exit_that_cannot_be_taken_out_stays():
     ]
 
 
-def test_the_exit_of_a_loop_inside_a_loop_without_control_leaves_the_inner_loop_only():
+def test_exit_of_loop_inside_loop_without_control_leaves_inner_loop_only():
     text = dedent("""\
         module m
         contains
@@ -907,7 +907,7 @@ def test_the_exit_of_a_loop_inside_a_loop_without_control_leaves_the_inner_loop_
     assert capped.count("if (i >= 3) fort_go_1 = .false.") == 2
 
 
-def test_a_do_while_loop_beside_a_pointer_at_the_elements_of_a_list_is_no_loop_over_them():
+def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them():
     text = dedent("""\
         module m
         type point
@@ -986,7 +986,7 @@ ROUGH = dedent("""\
     """)
 
 
-def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or(
+def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
     tmp_path,
 ):
     text, records = prepare_helpers(ROUGH, ["rough::step"])
@@ -1060,7 +1060,7 @@ FUNCTIONS = dedent("""\
     """)
 
 
-def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_without_them():
+def test_function_that_statement_gives_fewer_arguments_gets_version_without_them():
     text, records = prepare_helpers(FUNCTIONS, ["slopes::limit"])
 
     # One statement names limited with and without its optional argument: a name
@@ -1137,7 +1137,7 @@ ASSOCIATED = dedent("""\
     """)
 
 
-def test_an_associate_construct_that_only_names_variables_is_written_out():
+def test_associate_construct_that_only_names_variables_is_written_out():
     text, records = prepare_helpers(ASSOCIATED, ["sources::add"])
     assert sorted(
         key
@@ -1165,7 +1165,7 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
     assert "associate (n => k, cell => temperature(k, 2))" in text
 
 
-def test_an_associate_name_that_a_statement_assigns_is_written_out_and_a_keyword_stays():
+def test_associate_name_that_statement_assigns_is_written_out_and_keyword_stays():
     source = dedent("""\
         module m
         type t
@@ -1199,7 +1199,7 @@ def test_an_associate_name_that_a_statement_assigns_is_written_out_and_a_keyword
     )
 
 
-def test_an_associate_construct_whose_selector_calls_a_function_stays():
+def test_associate_construct_whose_selector_calls_function_stays():
     # Each use of the name would call the function again.
     source = dedent("""\
         module m
@@ -1222,7 +1222,7 @@ def test_an_associate_construct_whose_selector_calls_a_function_stays():
     assert prepare_helpers(source, ["m::s"]) == (source, [])
 
 
-def test_an_element_of_an_array_of_another_source_is_written_out():
+def test_element_of_array_of_another_source_is_written_out():
     tables = dedent("""\
         module tables
         real(8) :: weights(8)
@@ -1283,7 +1283,7 @@ CHANGES_THROUGH_A_CALL = dedent("""\
     """)
 
 
-def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_its_own(
+def test_helper_that_hands_module_variable_to_be_changed_changes_more_than_its_own(
     tmp_path,
 ):
     from compiler.scopes.resident_entries import export_resident_entries
@@ -1325,7 +1325,7 @@ DAMPING = dedent("""\
     """)
 
 
-def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
+def test_elemental_function_that_nest_calls_with_scalars_is_inlined(
     tmp_path,
 ):
     source = tmp_path / "damping.f90"
@@ -1824,7 +1824,7 @@ FORCES_MAIN = dedent("""\
     """)
 
 
-def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_absent_arguments(
+def test_call_into_another_source_is_followed_and_calls_version_without_its_absent_arguments(
     tmp_path,
 ):
     texts, records = prepare_helpers_across(
@@ -1916,7 +1916,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     assert printed[0].split() == ["13.5000", "5.5000", "17.0000", "318.0000"]
 
 
-def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_are_not_followed():
+def test_name_that_more_than_one_module_may_bring_and_one_caller_declares_are_not_followed():
     twin = LAW.replace("module law", "module twin")
     forces = FORCES.replace(
         "use law, only: wall_stress => stress, speed", "use law\nuse twin"
@@ -2008,7 +2008,7 @@ end program
 """
 
 
-def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
+def test_version_for_callers_in_other_sources_takes_name_that_no_source_has(
     tmp_path,
 ):
     texts = {"shapes": FLAT, "user1": OWN_FLAT, "user2": FLAT_USER}
@@ -2084,7 +2084,7 @@ COMPONENTS = dedent("""\
     """)
 
 
-def test_a_select_case_on_a_field_of_an_element_becomes_an_if_construct():
+def test_select_case_on_field_of_element_becomes_if_construct():
     text, records = prepare_helpers(COMPONENTS, ["m::add"])
     assert records == [{"procedure": "m::add", "cases": 13}]
     assert (
@@ -2110,7 +2110,7 @@ end do
     assert prepare_helpers(computed, ["m::add"]) == (computed, [])
 
 
-def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
+def test_point_loop_that_calls_into_another_source_is_entry(tmp_path):
     # The law reads a variable of its module in a branch, which the forces'
     # module does not name: the entry takes it by value all the same, since the
     # variable is there whether the branch runs or not.

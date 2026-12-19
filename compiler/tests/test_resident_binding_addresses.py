@@ -51,7 +51,7 @@ CALLER = dedent("""\
         "gfortran",
     ],
 )
-def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
+def test_no_packed_copy_is_made_of_array_that_is_handed_to_domain(
     tmp_path, compiler_name
 ):
     # For an actual argument that it cannot see to be contiguous, a compiler
@@ -156,7 +156,7 @@ FORWARDING = dedent("""\
         "gfortran-16",
     ],
 )
-def test_a_forwarded_array_is_bound_by_its_own_address(tmp_path, compiler_name):
+def test_forwarded_array_is_bound_by_its_own_address(tmp_path, compiler_name):
     compiler = shutil.which(compiler_name)
     if compiler is None:
         pytest.skip(f"{compiler_name} unavailable")

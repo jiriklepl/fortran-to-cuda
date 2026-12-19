@@ -233,7 +233,7 @@ error = "\n".join(["Program failed", "missing input", "End program"])
     assert result.returncode == 0, result.stdout
 
 
-def test_local_base_does_not_identify_a_call(module_path: Path):
+def test_local_base_does_not_identify_call(module_path: Path):
     result = run_hook(
         module_path,
         """\
@@ -248,7 +248,7 @@ def inspect(call: Base):
     assert result.returncode == 0, result.stdout
 
 
-def test_replacing_one_routine_with_another_is_a_new_finding(module_path: Path):
+def test_replacing_one_routine_with_another_is_new_finding(module_path: Path):
     old = '''source = """
 subroutine first()
 end subroutine first

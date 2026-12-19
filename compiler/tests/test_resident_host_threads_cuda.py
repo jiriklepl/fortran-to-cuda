@@ -77,7 +77,7 @@ FORTRAN = dedent("""
 
 
 @pytest.mark.cuda
-def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
+def test_team_is_narrowed_only_while_epoch_lasts(tmp_path):
     nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
     host = shutil.which("g++-14") or shutil.which("g++")
     fc = shutil.which("gfortran-15") or shutil.which("gfortran")

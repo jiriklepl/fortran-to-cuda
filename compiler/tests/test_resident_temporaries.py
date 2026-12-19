@@ -61,7 +61,7 @@ def prepare_source(tmp_path, *, use="", more=""):
     return result, (tmp_path / "prepared/sources/smooth.f90").read_text()
 
 
-def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
+def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(
     tmp_path,
 ):
     result, text = prepare_source(tmp_path)
@@ -85,7 +85,7 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
     assert "resident%release(" not in text
 
 
-def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(
+def test_host_code_that_reads_lent_array_asks_whether_pointer_is_there(
     tmp_path,
 ):
     result, text = prepare_source(tmp_path, use="n = n + 0 * int(old(1,1,1))")
@@ -107,7 +107,7 @@ def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(
     assert "allocated(old)" not in text
 
 
-def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(
+def test_array_used_in_way_pointer_would_change_stays_allocation(
     tmp_path,
 ):
     for number, (use, more) in enumerate(
@@ -146,7 +146,7 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(
         )
 
 
-def test_each_allocation_needs_its_deallocation_among_the_same_statements():
+def test_each_allocation_needs_its_deallocation_among_same_statements():
     def are_paired(body):
         tree = parse_fortran(f"""\
 subroutine s(n)
