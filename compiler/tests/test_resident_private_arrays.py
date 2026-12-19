@@ -796,21 +796,33 @@ def test_entries_filter_line_passed_to_internal_routine(
 
 
 def write_counted_loop(
-    limit, statement, *, routine="", internal=False, **kwargs
+    limit, statement, *, routine="", internal=False, after="", **kwargs
 ):
-    """Write a loop whose body calls a module or internal routine."""
+    """Write nested loops with an optional module or internal routine."""
+    if internal:
+        after = dedent("""\
+            contains
+            {routine}""").format(routine=routine)
+
     source = write_line_source(
         dedent(f"""\
             do i = 1, {limit}
               line(i) = u(i, j)
               {statement}
             end do"""),
-        after=f"contains\n{routine}" if internal else "",
+        after=after,
         **kwargs,
     )
     if internal:
         return source
     return source.replace("end module", f"{routine}end module")
+
+
+def assert_refused(source, reason):
+    """Expect the loop to stay unchanged for this reason."""
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == reason
 
 
 CHANGING = "the bounds of a loop around it change while the loops run"
@@ -834,11 +846,10 @@ def test_loop_call_may_change_module_or_host_bound(internal, changes_bound):
             """),
         internal=internal,
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
     if changes_bound:
-        assert text == source
-        assert records[0].get("reason") == CHANGING
+        assert_refused(source, CHANGING)
     else:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
 
 
@@ -853,9 +864,7 @@ def test_function_in_body_changes_module_bound():
             end function
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CHANGING
+    assert_refused(source, CHANGING)
 
 
 @pytest.mark.parametrize(
@@ -873,20 +882,25 @@ def test_unknown_call_may_change_only_bounds_it_reaches(limit, call, expanded):
         more="integer :: k\n",
         first="k = n\n",
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
     if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
     else:
-        assert text == source
-        assert records[0].get("reason") == CHANGING
+        assert_refused(source, CHANGING)
 
 
 def test_call_may_change_bound_through_pointer():
     source = write_counted_loop(
         "k",
         "call bump()",
-        more="integer, target :: k\ninteger, pointer :: p\n",
-        first="k = 1\np => k\n",
+        more=dedent("""\
+            integer, target :: k
+            integer, pointer :: p
+            """),
+        first=dedent("""\
+            k = 1
+            p => k
+            """),
         internal=True,
         routine=dedent("""\
             subroutine bump()
@@ -894,9 +908,7 @@ def test_call_may_change_bound_through_pointer():
             end subroutine
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CHANGING
+    assert_refused(source, CHANGING)
 
 
 CALLING = "a bound of a loop around it calls a function"
@@ -921,14 +933,18 @@ def test_bound_function_needs_known_summary_without_changes(effect, expanded):
               width = 4
             end function
             """),
-    ).replace("integer :: nmod", "integer :: nmod\ninteger, pointer :: p")
-    text, records = expand_private_arrays(source, ["lines::smooth"])
+    ).replace(
+        "integer :: nmod",
+        dedent("""\
+            integer :: nmod
+            integer, pointer :: p"""),
+    )
     if expanded:
+        text, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
         assert "allocate(line(0:n, 1:m, 1:width()))" in text
     else:
-        assert text == source
-        assert records[0].get("reason") == CALLING
+        assert_refused(source, CALLING)
 
 
 @pytest.mark.parametrize(
@@ -948,9 +964,7 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
             end subroutine
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CALLING
+    assert_refused(source, CALLING)
 
 
 def test_bound_cannot_repeat_internal_function():
@@ -964,9 +978,7 @@ def test_bound_cannot_repeat_internal_function():
             end function
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CALLING
+    assert_refused(source, CALLING)
 
 
 @pytest.mark.parametrize(
@@ -1001,12 +1013,11 @@ def test_bound_function_requires_stable_arguments_module_and_common(
             end subroutine
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
     if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
     else:
-        assert text == source
-        assert records[0].get("reason") == CALLING
+        assert_refused(source, CALLING)
 
 
 @pytest.mark.parametrize(
@@ -1079,9 +1090,7 @@ def test_unknown_function_may_change_bound_handed_by_associate_name():
             """),
         first="k = 1\n",
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CHANGING
+    assert_refused(source, CHANGING)
 
 
 def test_call_may_change_variable_that_associate_bound_names():
@@ -1094,10 +1103,9 @@ def test_call_may_change_variable_that_associate_bound_names():
               nmod = nmod + 1
             end subroutine
             """),
-    ).replace("end subroutine", "end associate\nend subroutine", 1)
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CHANGING
+        after="end associate\n",
+    )
+    assert_refused(source, CHANGING)
 
 
 def test_intrinsic_bound_stays_allowed_when_loop_changes_module_variable():
@@ -1120,6 +1128,4 @@ def test_bound_function_must_leave_actual_argument_unchanged():
             end function
             """),
     )
-    text, records = expand_private_arrays(source, ["lines::smooth"])
-    assert text == source
-    assert records[0].get("reason") == CALLING
+    assert_refused(source, CALLING)
