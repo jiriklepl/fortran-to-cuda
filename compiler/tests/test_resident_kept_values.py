@@ -1,6 +1,6 @@
 """
 A sum that only nests use stays on the device, as the one element of an
-array the procedure keeps.
+array the routine keeps.
 """
 
 from textwrap import dedent
@@ -18,7 +18,7 @@ def test_sum_that_nests_use_is_folded_changed_and_asked_on_device():
     ] == [(["mean"], ["mean"], 4)]
     fix = text[text.index("subroutine fix") : text.index("end subroutine")]
 
-    # The variable is the one element of an array that the procedure keeps.
+    # The variable is the one element of an array that the routine keeps.
     assert "REAL(KIND = 8), save, target :: fort_kept1(1)\n" in fix
     assert "real(8) :: mean" not in fix
     assert "mean" not in fix.replace("!$fort reduction(+: mean)", "")
@@ -97,7 +97,7 @@ def test_value_stays_variable_where_keeping_it_would_not_be_same_or_would_not_pa
     ) == [None]
 
     # A dummy, a variable with a first value, and one that a loop counts with
-    # are not the procedure's plain own.
+    # are not the routine's plain own.
     assert list_kept_values(
         KEPT.replace(
             "subroutine fix(pr, set_value)",

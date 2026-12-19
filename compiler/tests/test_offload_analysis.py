@@ -375,7 +375,7 @@ def test_unused_loop_axis_still_guards_read_box(tmp_path):
     assert len(enumerate_points(source.reads[0], {"n": 5, "m": 0}, {})) == 5
 
 
-def test_imperfect_retained_loop_uses_full_footprints(tmp_path):
+def test_imperfect_sequential_loop_uses_full_footprints(tmp_path):
     body = dedent("""\
         do i=1,n
         t=1

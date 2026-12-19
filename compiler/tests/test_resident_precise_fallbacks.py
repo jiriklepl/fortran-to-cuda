@@ -236,7 +236,7 @@ RENAMED = dedent("""\
     """)
 
 
-def test_field_is_named_as_procedure_names_its_array(tmp_path):
+def test_field_keeps_array_name_used_by_routine(tmp_path):
     for name, text in (
         ("points", RENAMED[: RENAMED.index("module mover")]),
         ("mover", RENAMED[RENAMED.index("module mover") :]),
@@ -255,7 +255,7 @@ def test_field_is_named_as_procedure_names_its_array(tmp_path):
 
     # The entry writes through index values: where they repeat, its statements
     # run on the host, and read the field under the name the USE gives the array
-    # in this procedure.
+    # in this routine.
     fallback = text[
         text.index("call resident_require(fort_device_run(") : text.index(
             "    do i = 1, size(p)"

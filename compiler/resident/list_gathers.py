@@ -188,8 +188,8 @@ from compiler.resident.procedures import (
     list_procedures,
     normalize,
     read_declarations,
-    read_heading,
-    read_heading_margin,
+    read_header,
+    read_header_margin,
     read_line_span,
 )
 from compiler.resident.storage import write_allocation_lines
@@ -806,7 +806,7 @@ def _plan_nest[Source: Hashable](
     for index, (qualified, helper) in enumerate(helpers.items(), 1):
         home = reachable.find_source(qualified)
         version_names[qualified] = _name_version(
-            get_routine_name(read_heading(helper.callee.node)),
+            get_routine_name(read_header(helper.callee.node)),
             gathering,
             index,
             {reachable.read_text(reachable.own), reachable.read_text(home)},
@@ -849,7 +849,7 @@ def _plan_nest[Source: Hashable](
         helper_uses: list[str] = []
         for called in helper.called_versions.values():
             crossing.add_call(helper.callee, called, helper_uses)
-        version_edit = _write_helper_version(
+        version_edit = _write_gathered_version(
             helper,
             version_names[qualified],
             helpers,
@@ -1453,7 +1453,7 @@ def _check_assigned(
     if (
         kind_of(scope.node) == "Function_Subprogram"
         and kind_of(target) == "Name"
-        and str(target).lower() == get_result_name(read_heading(scope.node))
+        and str(target).lower() == get_result_name(read_header(scope.node))
     ):
         return
 
@@ -1553,7 +1553,7 @@ def _returns_derived(function: Base) -> bool:
     Tell whether a function's result is of derived type, as its header or the
     declaration of its result says.
     """
-    header = read_heading(function)
+    header = read_header(function)
     if any(
         kind_of(item) == "Declaration_Type_Spec"
         for item in list_children(get_header_prefix(header))
@@ -1863,18 +1863,20 @@ def _declare_copies(
     statement that gives the totals their kind and the USE statements
     ``version_uses`` that bring the **Versions** of Helpers of other modules.
     """
-    heading = read_line_span(read_heading(scope.node))[1]
+    last_header_line = read_line_span(read_header(scope.node))[1]
     uses = [_SIZE_KIND, *version_uses]
     declarations = _write_copy_declarations(gatherings)
 
-    # A routine without specifications has its declarations after the heading
+    # A routine without specifications has its declarations after the header
     # too, where they follow the USE statement.
-    if find_declarations_end(scope.node) == heading:
+    if find_declarations_end(scope.node) == last_header_line:
         uses, declarations = uses + declarations, []
 
-    margin = read_heading_margin(scope.node, rewrite.lines)
+    margin = read_header_margin(scope.node, rewrite.lines)
     rewrite.edits.append(
-        Edit.insert_after(heading, [margin + line + "\n" for line in uses])
+        Edit.insert_after(
+            last_header_line, [margin + line + "\n" for line in uses]
+        )
     )
     rewrite.declare(scope.node, declarations)
 
@@ -2277,7 +2279,7 @@ def _check_helper_versionable(callee: Procedure) -> None:
             "versioned"
         )
 
-    header = read_heading(callee.node)
+    header = read_header(callee.node)
     if "elemental" in list_prefix_specs(header):
         raise Unchanged(
             f"{callee.qualified} is ELEMENTAL and cannot take array arguments"
@@ -2397,7 +2399,7 @@ def _write_helper_calls(
     return code.write_lines()
 
 
-def _write_helper_version(
+def _write_gathered_version(
     helper: _HelperPlan,
     version_name: str,
     helpers: Mapping[str, _HelperPlan],
@@ -2415,7 +2417,7 @@ def _write_helper_version(
     """
     callee = helper.callee
     first, last = read_line_span(callee.node)
-    header = read_heading(callee.node)
+    header = read_header(callee.node)
     head_first, head_last = read_line_span(header)
     spec_end = find_declarations_end(callee.node)
     execution = find_part(callee.node, "Execution_Part")
@@ -2460,7 +2462,7 @@ def _write_helper_version(
     if not new_header.endswith("\n"):
         new_header += "\n"
 
-    margin = read_heading_margin(callee.node, lines)
+    margin = read_header_margin(callee.node, lines)
     extra_declarations = _write_helper_declarations(
         helper.needed, copies, margin
     )

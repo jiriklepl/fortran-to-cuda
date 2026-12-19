@@ -67,7 +67,7 @@ def test_tracers_kept_by_their_parts_are_native_ones(
         > 0
     )
 
-    # The internal procedure binds the parts the step's procedures keep, and so
+    # The internal routine binds the parts the step's routines keep, and so
     # does what the step records, which goes from tracer to tracer on the host:
     # only the mean, taken of the whole array once a step, has the domain keep
     # the tracers anew, and the next step their parts.

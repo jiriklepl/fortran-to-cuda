@@ -1,5 +1,5 @@
 """
-A procedure gets a second body with the branches that assumed conditions decide
+A routine gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
@@ -744,7 +744,7 @@ def test_logical_variable_or_its_negation_decides_branches_on_it():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_selection_with_assumed_conditions_names_its_procedure_whichever_module_it_is_in(
+def test_assumed_conditions_select_routine_in_any_module(
     tmp_path,
 ):
     kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"
@@ -774,7 +774,7 @@ def test_selection_with_assumed_conditions_names_its_procedure_whichever_module_
         in text
     )
 
-    # The conditions are assumed of one procedure: a pattern that names two says
+    # The conditions are assumed of one routine: a pattern that names two says
     # too little.
     twice = tmp_path / "twice.f90"
     twice.write_text(SOURCE.replace("module faces", "module others"))

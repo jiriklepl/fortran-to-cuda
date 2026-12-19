@@ -1,11 +1,11 @@
 """
-A call that would hand a procedure that sees to its arrays a copy hands it the
+A call that would hand a routine that sees to its arrays a copy hands it the
 array itself, or a copy it manages.
 
 A CONTIGUOUS dummy, or one of explicit shape, takes an array that is not
 known to be contiguous through a copy that the caller makes and unpacks
 again; gfortran 11 makes it for a CONTIGUOUS dummy even where the array is
-contiguous. A selected procedure handed the copy keeps the copy's values on
+contiguous. A selected routine handed the copy keeps the copy's values on
 the device, where they are lost when the copy is unpacked. The call asks
 whether the array is contiguous when it runs: if it is, a CONTIGUOUS pointer
 hands it over as it stands.
@@ -117,7 +117,7 @@ def prepare_work(
     return result, (tmp_path / "prepared/sources/work.f90").read_text()
 
 
-def find_procedure(text, name):
+def find_routine(text, name):
     """Find the text of one subroutine of a source, by its name."""
     start = text.index(f"subroutine {name}(")
     return text[start : text.index("end subroutine", start)]
@@ -184,7 +184,7 @@ def dump_compiled_tree(result, tmp_path, name):
 
 
 def find_body(tree, name):
-    """Find what the compiler makes of one procedure in its tree."""
+    """Find what the compiler makes of one routine in its tree."""
     found = tree[tree.index(f"void {name} (") :]
     return found[: found.index("\n}\n")]
 
@@ -230,7 +230,7 @@ def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
             "statements": 1,
         }
     ]
-    middle = find_procedure(text, "middle")
+    middle = find_routine(text, "middle")
     assert "REAL(KIND = 8), INTENT(INOUT), TARGET :: y(- 1 :, - 1 :)" in middle
     assert TESTED in middle
 
@@ -288,7 +288,7 @@ def test_arrays_handed_whole_are_tested_together(tmp_path):
     assert [row["tested"] for row in result["copies"]] == [
         "is_contiguous(y) .and. is_contiguous(w)"
     ]
-    pair = find_procedure(text, "pair")
+    pair = find_routine(text, "pair")
     assert "call both(fort_contig1, fort_contig2)" in pair
     assert "call both(fort_copy1, fort_copy2)" in pair
 
@@ -306,7 +306,7 @@ def test_array_that_is_neither_pointer_nor_target_keeps_its_temporary_alone(
     assert [
         (row["untested"], row["temporaries"]) for row in result["copies"]
     ] == [("y is neither a pointer nor a target", True)]
-    middle = find_procedure(text, "middle")
+    middle = find_routine(text, "middle")
     assert "is_contiguous" not in middle
     assert "call scale(fort_copy1)" in middle
     assert "unless" not in result["audit"][0]
@@ -330,8 +330,8 @@ def test_dummy_that_hands_on_to_such_dummy_is_left_as_it_is(tmp_path):
         procedures=("work::scale", "work::middle", "work::top"),
     )
     assert [row["procedure"] for row in result["copies"]] == ["work::middle"]
-    assert "call middle(z)\n" in find_procedure(text, "top")
-    assert "CONTIGUOUS" not in find_procedure(text, "top") + find_procedure(
+    assert "call middle(z)\n" in find_routine(text, "top")
+    assert "CONTIGUOUS" not in find_routine(text, "top") + find_routine(
         text, "middle"
     )
 
@@ -345,7 +345,7 @@ def test_each_call_of_one_text_is_written_anew(tmp_path):
 """,
     )
     result, text = prepare_work(tmp_path, "call middle(a)", work=twice)
-    middle = find_procedure(text, "middle")
+    middle = find_routine(text, "middle")
     assert [row["statements"] for row in result["copies"]] == [2]
     assert middle.count("if (is_contiguous(y)) then") == 2
     assert "call scale(fort_contig1)" in middle
@@ -399,7 +399,7 @@ def test_pointer_is_pointed_at_and_its_temporary_follows_dummy(tmp_path):
         ("CALL reader(shared, total)", "is_contiguous(shared)"),
         ("IF (flag) CALL filler(shared)", "is_contiguous(shared)"),
     ]
-    pointed = find_procedure(text, "pointed")
+    pointed = find_routine(text, "pointed")
     read = pointed[: pointed.index("if (flag) then")]
     assert (
         read.index("fort_contig1 => shared")
@@ -433,14 +433,14 @@ def test_pointer_is_pointed_at_and_its_temporary_follows_dummy(tmp_path):
     dump_compiled_tree(result, tmp_path, "work.f90")
 
 
-def test_section_that_procedure_with_entries_only_reads_is_copied_and_released(
+def test_section_only_read_by_routine_with_entries_is_copied_and_released(
     tmp_path,
 ):
     # The copy of a section stands at an address the domain would keep a
     # registration of after it is freed, and the next copy of another section
     # may stand there again.
     # One the callee may change makes the stay end before the call already, one
-    # handed to a procedure without entries is not bound at all, and a section
+    # handed to a routine without entries is not bound at all, and a section
     # that is simply contiguous is handed over as it stands.
     # A section asks nothing when the call runs.
     more = indent(
@@ -492,7 +492,7 @@ def test_section_that_procedure_with_entries_only_reads_is_copied_and_released(
             "it hands sections alone",
         )
     ]
-    sections = find_procedure(text, "sections")
+    sections = find_routine(text, "sections")
     assert "real(kind(w)), allocatable :: fort_copy1(:, :)" in sections
     copied = sections[
         sections.index("allocate(fort_copy1, source=w(1 : 11 : 2, :))") :
@@ -570,7 +570,7 @@ def test_where_no_temporary_can_stand_in_stay_ends_where_test_fails(
             "o may be absent",
         ),
     ]
-    either = find_procedure(text, "either")
+    either = find_routine(text, "either")
     ending = "if (resident%active) call resident%end_epoch()\n"
     assert (
         either.index("if (is_contiguous(v)) then")
@@ -620,16 +620,16 @@ def test_statement_with_two_references_that_hand_copies_is_not_tested(
     assert [row["untested"] for row in result["copies"]] == [
         "the statement cannot be written in a branch of its own"
     ] * 2
-    two = find_procedure(text, "two")
+    two = find_routine(text, "two")
     assert two.count("call resident%end_epoch()") == 1
     assert "is_contiguous" not in two
 
 
-def test_calls_that_hand_contiguous_arrays_or_procedures_on_host_are_left_as_they_are(
+def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
     tmp_path,
 ):
     # An allocatable array is handed over as it is, a CONTIGUOUS dummy too, and
-    # a procedure that is not selected runs on the host: the audit gives the
+    # a routine that is not selected runs on the host: the audit gives the
     # array to the host around its call.
     more = indent(
         dedent("""\

@@ -387,8 +387,8 @@ if (w > 0) then
         ]
 
 
-def test_working_storage_of_procedure_is_not_looked_at():
-    # A small array that the procedure declares for itself belongs to the host
+def test_routine_working_storage_is_ignored():
+    # A small array that the routine declares for itself belongs to the host
     # statements around it.
     source = (
         HEAD.replace(
@@ -465,7 +465,7 @@ def test_name_from_another_module_is_looked_up_where_it_is_declared():
     )
 
 
-def test_module_with_type_bound_procedure_is_looked_up_whole():
+def test_module_declarations_after_type_bindings_are_found():
     fields = dedent("""\
         module fields
           integer, parameter :: m = 4
@@ -501,7 +501,7 @@ def test_module_with_type_bound_procedure_is_looked_up_whole():
     assert [record.get("lowered") for record in records] == [True, True]
 
 
-def test_other_statements_and_other_procedures_are_left_alone():
+def test_other_statements_and_routines_stay_unchanged():
     # A scalar assignment, an element, an assignment inside a loop (the front
     # end's), a field of a type.
     source = (
@@ -562,7 +562,7 @@ def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
-    # Both statements are nests that compile, beside the procedure's own.
+    # Both statements are nests that compile, beside the routine's own.
     assert (row["entries"], row["nests"], row["rejected"]) == (3, 3, [])
     assert [
         record.get("lowered") for record in prepared["array_statements"]

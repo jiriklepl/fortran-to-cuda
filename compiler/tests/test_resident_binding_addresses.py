@@ -12,7 +12,7 @@ import pytest
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
-# Two levels of assumed-shape dummies without CONTIGUOUS, as a procedure that
+# Two levels of assumed-shape dummies without CONTIGUOUS, as a routine that
 # forwards its arrays has them.
 CALLER = dedent("""\
     module caller
@@ -60,7 +60,7 @@ def test_no_packed_copy_is_made_of_array_that_is_handed_to_domain(
     # contiguous; with gfortran 11 an application stopped in the filter of ELMM,
     # which forwards its arrays this way: the domain had registered the address
     # of a copy.
-    # The domain's procedures therefore take application arrays through dummies
+    # The domain's routines therefore take application arrays through dummies
     # that leave nothing to pack.
     compiler = shutil.which(compiler_name)
     if compiler is None:
@@ -104,7 +104,7 @@ def test_no_packed_copy_is_made_of_array_that_is_handed_to_domain(
     assert "internal_unpack" not in compiled.stdout
 
 
-# The same forwarding with stand-ins for the binding procedures, declared as the
+# The same forwarding with stand-ins for the binding routines, declared as the
 # domain declares them, so that it links without the runtime and says at run
 # time whose address arrived.
 FORWARDING = dedent("""\

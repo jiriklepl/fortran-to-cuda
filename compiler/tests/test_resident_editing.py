@@ -282,7 +282,7 @@ def test_parent_found_past_kinds():
     assert find_parent_past(tree, ()) is None
 
 
-def test_declarations_and_calls_of_procedure():
+def test_routine_declarations_and_calls_are_resolved():
     lines = SOURCE.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran_once(SOURCE)))
     found = read_declarations(scope.node)

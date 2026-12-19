@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -23,6 +24,7 @@ def module_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "init", "-q"], check=True)
     for name in ("pyproject.toml", "GLOSSARY.md"):
         shutil.copy(ROOT / name, name)
+    subprocess.run(["git", "add", "GLOSSARY.md"], check=True)
     Path("scripts").symlink_to(ROOT / "scripts")
     Path(".venv").symlink_to(sys.prefix)
     Path(MODULE).parent.mkdir(parents=True)
@@ -260,3 +262,83 @@ end subroutine first
     result = run_hook(module_path, old.replace("first", "second"))
     assert result.returncode == 1, result.stdout
     assert f"{MODULE}:1: use a multiline dedent(" in result.stdout
+
+
+def test_glossary_phrases_in_names(module_path: Path):
+    allowed = """\
+runtime_libraries = []
+cuda_kernel = parameter = version = subheading = 1
+example = "procedure"
+"""
+    clean = run_hook(module_path, allowed)
+    assert clean.returncode == 0, clean.stdout
+
+    result = run_hook(
+        module_path,
+        allowed
+        + "\n\nclass ModuleDefinition:\n    helper_VERSIONS: list[str]\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert (
+        f'{MODULE}:7: use Pruned copy instead of "helper_VERSIONS"'
+        in result.stdout
+    )
+
+
+class GlossaryExample(NamedTuple):
+    source: str
+    line: int
+    word: str
+    term: str
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        GlossaryExample('"""Read\nthe Heading.\n"""\n', 2, "Heading", "Header"),
+        GlossaryExample("# Read the headings.\n", 1, "headings", "Header"),
+        GlossaryExample("def test_heading(): ...\n", 1, "heading", "Header"),
+        GlossaryExample(
+            "class ModuleDefinition:\n    procedure: str\n",
+            2,
+            "procedure",
+            "Routine",
+        ),
+        GlossaryExample(
+            "helper_versions = []\n", 1, "helper_versions", "Pruned copy"
+        ),
+    ],
+)
+def test_glossary_in_staged_changes_and_ci(
+    module_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    example: GlossaryExample,
+):
+    clean = run_hook(
+        module_path, '"""Parallel region, CUDA kernel and Runtime library."""\n'
+    )
+    assert clean.returncode == 0, clean.stdout
+    base = commit()
+
+    expected = f'{MODULE}:{example.line}: use {example.term} instead of "{example.word}"'
+    staged = run_hook(module_path, example.source)
+    assert staged.returncode == 1, staged.stdout
+    assert expected in staged.stdout
+
+    commit()
+    monkeypatch.setenv("STANDARDS_BASE", base)
+    ci = run_hook(module_path, example.source)
+    assert ci.returncode == 1, ci.stdout
+    assert expected in ci.stdout
+
+
+def test_glossary_leaves_other_meanings_to_review(module_path: Path):
+    result = run_hook(
+        module_path,
+        '''"""Link the shared library and check the numerical requirements."""
+
+# Find the place to edit each piece of the constant expression.
+library = "shared"
+''',
+    )
+    assert result.returncode == 0, result.stdout

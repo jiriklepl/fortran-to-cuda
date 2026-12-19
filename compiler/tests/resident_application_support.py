@@ -225,7 +225,7 @@ RELAX = Path(__file__).resolve().parent / "apps/relax/relax.f90"
 
 def make_relax_project():
     """
-    Describe a solver written as one main program and one external procedure,
+    Describe a solver written as one main program and one external routine,
     both selected.
     """
     return ResidentProject(

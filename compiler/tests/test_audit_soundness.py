@@ -358,7 +358,7 @@ def test_unsupported_associate_does_not_leak_enclosing_scope(tmp_path: Path):
     assert se._find_binding(inner, "y") is se._find_binding(routine.scope, "y")
 
 
-def test_unsupported_associate_alias_hides_procedure_of_its_name(
+def test_unsupported_associate_alias_hides_routine_of_same_name(
     tmp_path: Path,
 ):
     p = tmp_path / "assoc.f90"
@@ -386,7 +386,7 @@ def test_unsupported_associate_alias_hides_procedure_of_its_name(
     assert inner is not routine.scope
 
     # Inside the construct the alias is neither a variable nor the module's
-    # procedure.
+    # routine.
     assert se._find_binding(inner, "take") is None
     assert se._list_candidates(inner, "take") == []
     assert se._list_candidates(routine.scope, "take") == ["m::take"]
@@ -436,7 +436,7 @@ def test_associate_alias_of_component_is_refused_as_call_actual(
 def test_kind_parameter_is_one_of_nearest_scope_that_declares_it(
     tmp_path: Path,
 ):
-    # The host procedure's n hides the module's for its internal procedure.
+    # The host routine's n hides the module's for its internal routine.
     source = tmp_path / "m.f90"
     source.write_text(
         dedent("""\
@@ -1320,10 +1320,10 @@ def test_character_length_is_no_kind(tmp_path: Path):
     }
 
 
-def test_long_procedure_exports_its_nests_whichever_comes_first(
+def test_long_routine_exports_nests_in_either_order(
     tmp_path: Path,
 ):
-    # What precedes and follows each nest is looked at once for the procedure;
+    # What precedes and follows each nest is looked at once for the routine;
     # the first nest is not the one that pays for the whole of it, and no answer
     # depends on which nest is looked at first.
     filler = "\n".join(
@@ -1357,7 +1357,7 @@ def test_long_procedure_exports_its_nests_whichever_comes_first(
     assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]
 
 
-def test_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
+def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     tmp_path: Path,
 ):
     from compiler.scopes.resident_calls import list_given_procedures
@@ -1394,7 +1394,7 @@ def test_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
     )
     analysis = SourceEffects([source])
 
-    # The call under the name a USE gives the procedure hands it touch_b.
+    # The call under the name a USE gives the routine hands it touch_b.
     assert list_given_procedures(
         ExportFacts(analysis), analysis.routines["work::apply"], "f"
     ) == (

@@ -162,7 +162,7 @@ def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot()
         },
     ]
 
-    # The copies have the type of the component, which the procedure names as
+    # The copies have the type of the component, which the routine names as
     # the type's module does.
     assert (
         "  REAL(KIND = knd), allocatable, save :: fort_sct1_p1(:, :)\n" in text
@@ -361,7 +361,7 @@ def test_sum_in_order_nothing_leaves_free_stays_as_it_is():
         ("  hist(c) = hist(c) + 1\n", "  hist(i) = hist(i) + 1\n"),
         # The nest reads the array otherwise as well.
         ("  hist(c) = hist(c) + 1\n", "  hist(c) = hist(c) + hist(0)\n"),
-        # The array may have another name, two axes, a size the procedure does
+        # The array may have another name, two axes, a size the routine does
         # not know, or be absent.
         (":: hist(0:)\n", ", target :: hist(0:)\n"),
         (":: hist(0:)\n", ":: hist(0:, 0:)\n"),
@@ -445,9 +445,9 @@ def test_sum_into_component_that_does_more_stays_as_it_is(old, new, taken):
     assert [record["line"] for record in records] == taken
 
 
-def test_copies_of_type_of_kind_procedure_sees_otherwise_are_not_declared():
-    # The procedure has a constant of its own under the name of the kind of the
-    # component.
+def test_copies_are_omitted_when_routine_sees_different_kind():
+    # The routine declares a named constant with the same name as the
+    # component's kind.
     shadowed = STRESS.replace(
         "subroutine stress_profiles()\n",
         dedent("""\

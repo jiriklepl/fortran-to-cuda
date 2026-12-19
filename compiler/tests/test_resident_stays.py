@@ -1,6 +1,6 @@
 """
 Host code that runs while a stay is open is looked at, wherever the stay was
-opened: in the source or by an edit, in the procedure that runs it or in one
+opened: in the source or by an edit, in the routine that runs it or in one
 that it calls.
 """
 
@@ -61,7 +61,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_procedures_that_open_stay_are_found_by_their_directives():
+def test_directives_identify_routines_opening_stay():
     stays = find_stay_holders(
         [
             WORK,
@@ -258,7 +258,7 @@ REACHED = dedent("""\
     """)
 
 
-def test_selection_reaches_from_procedure_to_all_it_calls(tmp_path):
+def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
     source = tmp_path / "grid.f90"
     source.write_text(REACHED)
     named = prepare(
@@ -332,7 +332,7 @@ SUMS = dedent("""\
     end module
     """)
 
-# A procedure the selection does not reach, whose threads call add.
+# A routine the selection does not reach, whose threads call add.
 TALLY = """module tally
 use sums
 implicit none
@@ -366,7 +366,7 @@ SUMS_MAIN = dedent("""\
     """)
 
 
-def _find_procedure_text(text, name):
+def _find_routine_text(text, name):
     """Find the subroutine `name` in `text`, without its `end subroutine`."""
     return text[
         text.index(f"subroutine {name}") : text.index(
@@ -390,8 +390,8 @@ def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
     # stage is selected, so one thread runs its construct; add, which only stage
     # calls, is selected with it and its loop is an entry.
     assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
-    assert "!$omp" not in _find_procedure_text(text, "stage")
-    assert "!$omp" not in _find_procedure_text(text, "add")
+    assert "!$omp" not in _find_routine_text(text, "stage")
+    assert "!$omp" not in _find_routine_text(text, "add")
 
 
 def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
@@ -408,7 +408,7 @@ def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     # The threads of count call add too: add keeps its directive, and its loop
     # stays theirs.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp do" in _find_procedure_text(text, "add")
+    assert "!$omp do" in _find_routine_text(text, "add")
 
 
 NOISE = dedent("""\
@@ -461,8 +461,8 @@ def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     # team: stir, and mix, whose construct runs it, keep their directives, and
     # only advance's loop is an entry.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp do" in _find_procedure_text(text, "stir")
-    assert "!$omp parallel" in _find_procedure_text(text, "mix")
+    assert "!$omp do" in _find_routine_text(text, "stir")
+    assert "!$omp parallel" in _find_routine_text(text, "mix")
 
 
 PLANES = dedent("""\
@@ -526,7 +526,7 @@ PLANES = dedent("""\
     """)
 
 
-def test_generic_call_with_component_reaches_specific_procedure_its_arguments_choose(
+def test_component_arguments_select_specific_routine_for_generic_call(
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
@@ -541,8 +541,8 @@ def test_generic_call_with_component_reaches_specific_procedure_its_arguments_ch
     # The team of generator_step calls set_2d, which keeps its directive;
     # set_3d, which advance calls, is an entry.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp parallel do" in _find_procedure_text(text, "set_2d")
-    assert "!$omp" not in _find_procedure_text(text, "set_3d")
+    assert "!$omp parallel do" in _find_routine_text(text, "set_2d")
+    assert "!$omp" not in _find_routine_text(text, "set_3d")
 
 
 POINTS = dedent("""\
@@ -649,8 +649,8 @@ def test_selection_reaches_what_loop_over_objects_calls_of_each(tmp_path):
     # field is large: frame_save is selected, and asks for the field only where
     # a frame is due.
     assert reached["selection"]["entries"] == 1
-    assert "resident" not in _find_procedure_text(text, "save_frames")
-    saving = _find_procedure_text(text, "frame_save")
+    assert "resident" not in _find_routine_text(text, "save_frames")
+    saving = _find_routine_text(text, "frame_save")
     assert (
         saving.index("if (due > this%written)")
         < saving.index("resident%observe")
@@ -736,7 +736,7 @@ def test_field_comes_back_only_for_frames_that_are_due(
 
 
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
-# procedure that C may call as well, on a thread of its own, and keeps the times
+# routine that C may call as well, on a thread of its own, and keeps the times
 # of what it wrote in a series that grows by a copy.
 WRITERS = dedent("""\
     module writers
@@ -889,11 +889,11 @@ def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
         for finding in reached["audit"]
         if finding["access"] == "leave"
     ] == []
-    assert "resident" not in _find_procedure_text(text, "save_all")
+    assert "resident" not in _find_routine_text(text, "save_all")
 
     # C may call write_sums, on a thread of its own: it is not selected, and
     # nothing in it asks the domain.
-    assert "resident" not in _find_procedure_text(text, "write_sums")
+    assert "resident" not in _find_routine_text(text, "write_sums")
 
 
 HANDED_TO_C = dedent("""\
@@ -933,7 +933,7 @@ def test_selection_leaves_to_host_what_c_may_call(tmp_path):
     # C may call report on a thread of its own, at any time: it is not selected,
     # and nothing in it asks the domain.
     # Its call from advance gets the array report reads.
-    assert "resident" not in _find_procedure_text(text, "report")
+    assert "resident" not in _find_routine_text(text, "report")
     assert [
         (finding["text"], finding["arrays"]) for finding in reached["audit"]
     ] == [("CALL report", ["a"])]

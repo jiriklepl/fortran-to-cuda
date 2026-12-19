@@ -572,7 +572,7 @@ def test_both_levels_report_nest_whose_inner_loop_runs_outside(
     )
 
 
-def test_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
+def test_nest_fuses_after_mapped_loop_moves_outward(
     tmp_path: Path,
 ) -> None:
     # The first nest runs its loop over i in parallel outside the one over j

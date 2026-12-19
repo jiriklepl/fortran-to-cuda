@@ -277,8 +277,8 @@ def test_helper_whose_array_argument_has_lower_bound_is_copied_from_position_one
     text = Path(entry["input_path"]).read_text()
     helper = text[text.index("contains", text.index("contains") + 1) :]
 
-    # The copied helper declares the array from one and shifts every element by
-    # the original lower bound.
+    # The embedded helper starts the array at one and shifts each index
+    # by the original lower bound.
     assert "a(:)" in helper.replace(" ", "").lower()
     assert "-2:" not in helper.replace(" ", "")
     compact = helper.replace(" ", "")
@@ -340,7 +340,7 @@ def test_element_that_bounds_loop_is_passed_as_scalar(tmp_path):
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )["supported"]
 
-    # The procedure's tree is as it was: a second export finds the same
+    # The routine's tree is as it was: a second export finds the same
     # elements.
     (again,) = export_resident_entries([source], ["m::s"], tmp_path / "again")[
         "entries"
@@ -373,7 +373,7 @@ CONSTANTS = dedent("""\
     """)
 
 
-def test_constant_of_called_procedure_is_evaluated_where_entry_is_called(
+def test_named_constant_of_called_routine_is_evaluated_at_entry_call(
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"

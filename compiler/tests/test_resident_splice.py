@@ -399,7 +399,7 @@ def test_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     tmp_path,
 ):
     # The source whose arrays are bound declares the interfaces; another holds
-    # the procedures that conform.
+    # the routines that conform.
     solver, walls = (
         make_arrays_addressable(INTERFACES),
         make_arrays_addressable(CONFORMING, own=False),
@@ -407,7 +407,7 @@ def test_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     assert solver.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "REAL(KIND = 8), ALLOCATABLE, TARGET :: residual(:)" in solver
 
-    # A body that describes an external procedure is that procedure's, which is
+    # A body that describes an external routine is that routine's, which is
     # defined without the attribute.
     assert "      real(8), intent(inout) :: a(n)\n" in solver
 

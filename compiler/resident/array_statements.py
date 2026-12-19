@@ -355,7 +355,7 @@ def _write_position(variable: str, target: _Section, source: _Section) -> str:
     return f"({source.first}) + {steps} * ({source.step or 1})"
 
 
-def write_loop_nest(
+def write_nest(
     statement: Base,
     names: Names,
     number: int,
@@ -557,6 +557,10 @@ def write_loop_nest(
         }
     )
     return LoopNest(lines, variables, arrays)
+
+
+# Keep the original import working for callers outside the compiler.
+write_loop_nest = write_nest
 
 
 def _write_apart_condition(
@@ -997,7 +1001,7 @@ def lower_array_statements(
                     node.item, "label", None
                 ) is not None or shares_lines(lines[first - 1 : last]):
                     if (
-                        write_loop_nest(statement, names, 0, indent, shaped=own)
+                        write_nest(statement, names, 0, indent, shaped=own)
                         is None
                     ):
                         continue
@@ -1006,7 +1010,7 @@ def lower_array_statements(
                         "it is labelled or shares its line with another statement"
                     )
 
-                made = write_loop_nest(
+                made = write_nest(
                     statement,
                     names,
                     numbers.next,
@@ -1702,7 +1706,7 @@ def _write_section_statement(
         )
     ]
     if partial and _runs_long(partial, names):
-        made = write_loop_nest(
+        made = write_nest(
             assignment,
             names,
             numbers.take(),
@@ -1776,7 +1780,7 @@ def lower_section_operations(
     of reals is written so outside nests only, where the intrinsic answers
     the few cases its loops cannot (see ``_write_reduction``). An array
     assignment of run-time extent becomes the loops it stands for (see
-    ``write_loop_nest``).
+    ``write_nest``).
 
     Outside every nest (outside loops, and in loops that run around nests)
     the loops of a reduction are a nest of their own, which accumulates a

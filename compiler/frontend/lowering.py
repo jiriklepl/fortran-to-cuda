@@ -266,7 +266,7 @@ class _Routine:
     pure: bool = False
 
 
-def _read_heading(node: Base) -> Base:
+def _read_header(node: Base) -> Base:
     """Read the SUBROUTINE or FUNCTION statement of a subprogram."""
     return next(
         child
@@ -927,7 +927,7 @@ class _Lowerer:
         parent: tuple[str, str] | None,
         annotated: bool = False,
     ) -> None:
-        statement = _read_heading(node)
+        statement = _read_header(node)
         name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
@@ -983,7 +983,7 @@ class _Lowerer:
         a pure Routine with the dummy argument `x`, the result `twice`, the
         declarations of `x` and `twice`, and one statement.
         """
-        statement = _read_heading(node)
+        statement = _read_header(node)
         name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
@@ -1780,7 +1780,7 @@ class _Lowerer:
 
     def lower_initializers(self, frame: _Frame) -> list[Statement]:
         """
-        Lower the initial values in a routine's declarations, top to bottom.
+        Lower the initializers in a routine's declarations, top to bottom.
 
         For a scalar, returns an assignment, after the statements that compute
         its value. They come before the routine's statements.
@@ -1836,13 +1836,13 @@ class _Lowerer:
         location: SourceLocation,
     ) -> _ConstantArray:
         """
-        Fill one constant array with the elements of its initial value.
+        Fill one constant array with the elements of its initializer.
 
         For `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`, they are `0.5d0`
         and `2.0d0`.
         For `real(8), parameter :: c(2) = 0.5d0`, both are `0.5d0`.
 
-        The initial value can use a constant array that is declared above this
+        The initializer can use a constant array that is declared above this
         one, because `frame.bindings` already holds its elements.
         """
         bindings = frame.bindings
@@ -4904,7 +4904,7 @@ def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
         ):
             continue
 
-        statement = _read_heading(node)
+        statement = _read_header(node)
 
         # Each subroutine is lowered as an entry, by a lowerer of its own.
         reason = None

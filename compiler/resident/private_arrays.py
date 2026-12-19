@@ -126,7 +126,7 @@ from compiler.resident.procedures import (
     list_type_declarations,
     normalize,
     read_declarations,
-    read_heading_margin,
+    read_header_margin,
     read_line_span,
 )
 from compiler.scopes.segments import (
@@ -135,7 +135,7 @@ from compiler.scopes.segments import (
     write_private_marker,
 )
 
-from .array_statements import write_loop_nest
+from .array_statements import write_nest
 from .associations import Scopes, list_changes
 from .forms import counts_by_one
 from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
@@ -392,7 +392,7 @@ def _is_stable(
     # An inquiry about an array of the routine's own that is neither ALLOCATABLE
     # nor a POINTER reads no value that changes: the array's name is taken out
     # of the text.
-    def remove_fixed_array(match: re.Match[str]) -> str:
+    def remove_array_with_stable_bounds(match: re.Match[str]) -> str:
         declared = names.find(match.group(2))
         fixed = (
             declared is not None
@@ -406,7 +406,7 @@ def _is_stable(
 
     rest = re.sub(
         r"(?i)((?:lbound|ubound|size)\s*\(\s*)([a-z]\w*)(\s*[,)])",
-        remove_fixed_array,
+        remove_array_with_stable_bounds,
         text,
     )
     return all(
@@ -882,7 +882,7 @@ def _extend(
 
         # A bound that may change is taken into a variable before the first
         # statement of the routine, as in ``fort_prvb1 = nmod``.
-        margin = read_heading_margin(scope.node, lines)
+        margin = read_header_margin(scope.node, lines)
         declared_bounds, taken = _write_declared_bounds(
             private, chosen, numbers
         )
@@ -1032,7 +1032,7 @@ def _lower_array_assignments(
     Write the array assignments that name an expanded array as their loops.
 
     ``line(:, j) = u(0:n, j)`` becomes a loop over ``fort_prv1_1`` (see
-    ``write_loop_nest``).
+    ``write_nest``).
     An assignment that cannot become its loops stays as it is.
     """
     rewrite = Rewrite(text, Selected.make(plans))
@@ -1078,7 +1078,7 @@ def _lower_array_assignments(
 
                 indent = read_indent(lines[first - 1])
                 try:
-                    made = write_loop_nest(
+                    made = write_nest(
                         statement,
                         names,
                         numbers.next,

@@ -305,29 +305,29 @@ class Procedure:
         )
 
 
-def read_heading(node: Base) -> Base:
+def read_header(node: Base) -> Base:
     """
     Read the statement that opens a routine or a main program.
 
     Raises ``ValueError`` for a node that has none.
     """
-    heading = (
+    header = (
         find_part(node, "Subroutine_Stmt")
         or find_part(node, "Function_Stmt")
         or find_part(node, "Program_Stmt")
     )
-    if heading is None:
+    if header is None:
         raise ValueError(
             f"A {kind_of(node)} has no SUBROUTINE, FUNCTION or PROGRAM statement"
         )
-    return heading
+    return header
 
 
 def read_routine_name(node: Base) -> str:
     """
     Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
     """
-    return get_routine_name(read_heading(node))
+    return get_routine_name(read_header(node))
 
 
 def has_entry_statement(node: Base) -> bool:
@@ -342,10 +342,10 @@ def list_dummy_names(node: Base) -> tuple[str, ...]:
     For ``subroutine Scale(Arr, val, n)`` they are ``arr``, ``val`` and ``n``.
     A main program has none.
     """
-    heading = read_heading(node)
-    if kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"}:
+    header = read_header(node)
+    if kind_of(header) not in {"Subroutine_Stmt", "Function_Stmt"}:
         return ()
-    return tuple(list_dummy_argument_names(heading))
+    return tuple(list_dummy_argument_names(header))
 
 
 def collect_escaping_names(node: Base) -> set[str]:
@@ -355,9 +355,9 @@ def collect_escaping_names(node: Base) -> set[str]:
     They are its dummy arguments and, for a function, its result.
     """
     names = set(list_dummy_names(node))
-    heading = read_heading(node)
-    if kind_of(heading) == "Function_Stmt":
-        names.add(get_result_name(heading))
+    header = read_header(node)
+    if kind_of(header) == "Function_Stmt":
+        names.add(get_result_name(header))
     return names
 
 
@@ -546,7 +546,7 @@ def list_procedures(
     ) -> Iterator[Procedure]:
         for node in nodes:
             statement = (
-                read_heading(node)
+                read_header(node)
                 if kind_of(node)
                 in {"Subroutine_Subprogram", "Function_Subprogram"}
                 else None
@@ -1030,7 +1030,7 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
 
 def find_declarations_end(node: Base) -> int:
     """
-    Find the last line of a routine's heading and specifications.
+    Find the last line of a routine's header and specifications.
 
     What is declared anew goes after it.
     """
@@ -1040,17 +1040,22 @@ def find_declarations_end(node: Base) -> int:
         if kind_of(item) != "Comment"
         and (span := find_line_span(item)) is not None
     ]
-    return max([read_line_span(read_heading(node))[1], *ends])
+    return max([read_line_span(read_header(node))[1], *ends])
 
 
-def read_heading_margin(node: Base, lines: Sequence[str]) -> str:
+def read_header_margin(node: Base, lines: Sequence[str]) -> str:
     """
     Read what the declarations of a routine are indented by.
 
-    It is taken from the last line of the routine's heading (see
+    It is taken from the last line of the routine's header (see
     ``make_margin``).
     """
-    return make_margin(lines[read_line_span(read_heading(node))[1] - 1])
+    return make_margin(lines[read_line_span(read_header(node))[1] - 1])
+
+
+# Keep the original imports working for callers outside the compiler.
+read_heading = read_header
+read_heading_margin = read_header_margin
 
 
 def declare(
@@ -1067,7 +1072,7 @@ def declare(
     as the routine's declarations are. With ``wrap``, one that is long goes on
     in the lines after it.
     """
-    margin = read_heading_margin(node, lines) if margin is None else margin
+    margin = read_header_margin(node, lines) if margin is None else margin
     written = (
         [line for item in declarations for line in wrap_statement(item, margin)]
         if wrap

@@ -1,5 +1,5 @@
 """
-Calls to a small procedure are replaced by its statements, so that its nests
+Calls to a small routine are replaced by its statements, so that its nests
 join the caller's.
 """
 
@@ -105,7 +105,7 @@ def test_each_call_becomes_statements_its_arguments_select():
         < body.index("    ! what the field's own cells hold")
     )
 
-    # The callee itself, and procedures that were not asked for, stay as they
+    # The callee itself, and routines that were not asked for, stay as they
     # are.
     assert (
         text[: text.index("subroutine both")]
@@ -910,7 +910,7 @@ LINES = dedent("""\
 def test_dummy_that_takes_its_shape_from_call_is_written_as_elements_it_stands_for():
     text, records = inline_calls(LINES, ["halos::sweep"], ["*::line"])
 
-    # The internal procedure is the caller's own, and its CYCLE goes on in its
+    # The internal routine is the caller's own, and its CYCLE goes on in its
     # own loop.
     assert records == [
         {
@@ -1015,7 +1015,7 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
         return prepared, (row["entries"], row["nests"], row["rejected"])
 
     # As calls, the callee's nest and the caller's are entries of their own
-    # procedures.
+    # routines.
     assert prepare_and_summarize("calls")[1] == (2, 2, [])
 
     # In place of the calls, the two copied nests and the caller's own form one
@@ -1127,7 +1127,7 @@ def test_call_in_loop_that_passes_what_entry_cannot_is_replaced_unasked(
         # A private array of the size the source fixes is one an entry holds
         # itself.
         ("call half(u(:, j))", "call half(fixed)"),
-        # A procedure of the module is replaced where the description names it.
+        # A routine of the module is replaced where the description names it.
         ("call half(u(:, j))", "call twice(u(:, j))"),
         # Outside loops a call keeps no nest on the host.
         (
@@ -1140,9 +1140,7 @@ def test_call_in_loop_that_passes_what_entry_cannot_is_replaced_unasked(
         ),
     ],
 )
-def test_call_that_entry_can_make_stays_call_unless_its_procedure_is_named(
-    old, new
-):
+def test_entry_keeps_call_unless_routine_is_named(old, new):
     assert old in ROWS
     source = ROWS.replace(old, new)
     assert inline_unasked_calls(source) == (source, [])
@@ -1251,7 +1249,7 @@ FILTERS = dedent("""\
     """)
 
 
-def test_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_compiles_unasked(
+def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
     tmp_path,
 ):
     fortran = find_fortran_compiler()

@@ -161,7 +161,7 @@ from compiler.resident.procedures import (
     map_actual_arguments,
     normalize,
     read_called_name,
-    read_heading,
+    read_header,
     read_line_span,
     read_routine_name,
 )
@@ -780,7 +780,7 @@ def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
     result is a scalar: no type declaration gives the result bounds, and no
     other statement of the specification part names it.
     """
-    header = read_heading(callee.node)
+    header = read_header(callee.node)
     if kind_of(header) != "Function_Stmt" or "elemental" in list_prefix_specs(
         header
     ):
@@ -1104,7 +1104,7 @@ def write_element_version(
             )
 
     # The header, which names the version.
-    header = read_heading(node)
+    header = read_header(node)
     header_first, header_last = read_line_span(header)
     header_text = "".join(lines[header_first - 1 : header_last])
     renamed = re.sub(
@@ -1346,7 +1346,7 @@ def _list_names_given(routine: Procedure) -> set[str]:
         given |= {
             str(name).lower()
             for statement in (
-                read_heading(node),
+                read_header(node),
                 *list_children(find_part(node, "Specification_Part")),
             )
             if kind_of(statement) not in {"Use_Stmt", "Type_Declaration_Stmt"}

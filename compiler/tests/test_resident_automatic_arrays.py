@@ -1,5 +1,5 @@
 """
-An automatic array that a loop of a selected procedure uses lives from one call
+An automatic array that a loop of a selected routine uses lives from one call
 to the next.
 """
 
@@ -129,7 +129,7 @@ def test_bound_names_constant_only_where_routine_sees_one():
     assert [record["array"] for record in records] == ["az"]
 
 
-def test_procedure_that_is_not_selected_keeps_its_arrays():
+def test_unselected_routine_keeps_its_arrays():
     assert keep_automatic_arrays(write_columns(), ["columns::other"]) == (
         write_columns(),
         [],
@@ -301,7 +301,7 @@ def test_function_result_stays_and_product_in_bound_is_no_assumed_size():
     assert "real :: a(n), r(n)" in text
 
 
-# A profile that the procedure fills and only a loop of its internal procedure
+# A profile that the routine fills and only a loop of its internal routine
 # reads.
 STAGES = dedent("""\
     module stages
@@ -329,7 +329,7 @@ STAGES = dedent("""\
     """)
 
 
-def test_array_that_only_loop_of_internal_procedure_uses_is_kept_too():
+def test_array_used_only_by_internal_routine_loop_is_kept():
     # The loop's entry binds the array where it stands, and may read it after
     # the call that owns it has returned.
     text, records = keep_automatic_arrays(
@@ -338,6 +338,6 @@ def test_array_that_only_loop_of_internal_procedure_uses_is_kept_too():
     assert records == [{"procedure": "stages::stage", "array": "g", "line": 7}]
     assert "REAL(KIND = 8), allocatable, save :: g(:)\n" in text
 
-    # A name that the internal procedure declares for itself is not the host's
+    # A name that the internal routine declares for itself is not the host's
     # array.
     assert "REAL(KIND = 8) :: w(n)\n" in text
