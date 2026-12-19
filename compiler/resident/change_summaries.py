@@ -801,9 +801,10 @@ def summarize_changes(
 
     ``outside_code`` names routines that are **Outside code** where the
     sources give them no body, by name or pattern: ``MPI_*``.
-    Where it names any, a module that no source holds brings only names
-    that it matches: no other name of such a module hides one of the
-    sources.
+    A module that no source holds brings only names that it matches, and
+    none where it names none: no other name of such a module hides one of
+    the sources, and a call of a name that no source declares, beside such
+    a module, calls a routine that no source defines.
     """
     return ChangeSummaries(texts, outside_code)
 
