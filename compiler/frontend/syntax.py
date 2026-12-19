@@ -508,11 +508,23 @@ def _set_symbol_tables_aside() -> Iterator[None]:
         SYMBOL_TABLES._current_scope = scope
 
 
+# The syntax classes of a submodule's specification part, which only add
+# constraint C1112 to those of other scopes, by the names of those.
+_CONSTRAINED_KINDS = {
+    "Specification_Part_C1112": "Specification_Part",
+    "Implicit_Part_C1112": "Implicit_Part",
+}
+
+
 def kind_of(node: object) -> str:
     """
     Return the name of a node's syntax class, such as ``Assignment_Stmt``.
+
+    A submodule's specification part is a ``Specification_Part``, as any
+    other scope's.
     """
-    return type(node).__name__
+    kind = type(node).__name__
+    return _CONSTRAINED_KINDS.get(kind, kind)
 
 
 def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
@@ -772,6 +784,34 @@ def get_module_name(module: Base, *, lower: bool = True) -> str:
     return name.lower() if lower else name
 
 
+class SubmoduleNames(NamedTuple):
+    """
+    The lower-case names of a submodule and of its parent.
+
+    ``submodule (flow:base) step`` is ``SubmoduleNames("flow", "base",
+    "step")``; ``submodule (flow) base`` has no parent submodule.
+    """
+
+    # The module whose submodule it is, or whose submodule's submodule.
+    ancestor: str
+
+    # The submodule whose submodule it is; None where that is the module.
+    parent: str | None
+
+    name: str
+
+
+def get_submodule_names(submodule: Base) -> SubmoduleNames:
+    """Read the names of a submodule and of its parent."""
+    statement = require_part(submodule, "Submodule_Stmt")
+    ancestor, parent = statement.items[0].items
+    return SubmoduleNames(
+        str(ancestor).lower(),
+        None if parent is None else str(parent).lower(),
+        str(statement.items[1]).lower(),
+    )
+
+
 def get_access_spec(statement: Base) -> str:
     """
     Read what a PUBLIC or PRIVATE statement says: ``public`` or ``private``.
@@ -808,6 +848,17 @@ def list_attributes(statement: Base) -> list[str]:
         else statement.items[1]
     )
     return [str(item) for item in list_children(attributes)]
+
+
+def get_procedure_interface(statement: Base) -> str | None:
+    """
+    Read the lower-case name of the interface that a PROCEDURE statement
+    gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.
+
+    None for ``procedure() :: work`` and for a type, ``procedure(real)``.
+    """
+    interface = statement.items[0]
+    return str(interface).lower() if kind_of(interface) == "Name" else None
 
 
 def list_type_parameters(statement: Base) -> list[str]:

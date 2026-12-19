@@ -42,10 +42,12 @@ from compiler.frontend.syntax import (
     get_literal_kind,
     get_module_name,
     get_operator,
+    get_procedure_interface,
     get_result_name,
     get_routine_name,
     kind_of,
     list_actual_arguments,
+    list_attributes,
     list_children,
     list_declared_names,
     list_entity_names,
@@ -53,6 +55,7 @@ from compiler.frontend.syntax import (
     list_prefix_specs,
     list_procedure_names,
     list_reference_parts,
+    list_written_in,
     parse_alone,
     parse_fortran,
     read_generic_binding,
@@ -84,10 +87,14 @@ from compiler.resident.procedures import (
     collapse_blanks,
     list_dummy_names,
     list_names_in,
+    list_unit_chain,
+    map_units,
     normalize,
+    read_chain_scope_name,
     read_declarations,
     read_heading,
     read_routine_name,
+    read_unit_name,
 )
 
 # The qualified name that stands for all **Outside code**.
@@ -115,6 +122,17 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 _POINTER = re.compile(r"\bpointer\b")
+_SAVE = re.compile(r"\bsave\b")
+
+# An intrinsic type spec, in normalized text: ``real(8)``, ``character(*)``.
+_INTRINSIC_TYPE = re.compile(
+    r"(?:integer|real|doubleprecision|complex|doublecomplex|logical"
+    r"|character)(?![a-z0-9_])"
+)
+
+# An IMPLICIT statement, in normalized text, that may give a name a derived
+# type: ``implicittype(grid)(g)``.
+_IMPLICIT_DERIVED = re.compile(r"(?:type|class)\(")
 
 # A line that includes a file: ``include 'grid.inc'``.
 _INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
@@ -171,6 +189,30 @@ _LITERAL_CATEGORIES = {
     "Complex_Literal_Constant": _Category.COMPLEX,
     "Logical_Literal_Constant": _Category.LOGICAL,
     "Char_Literal_Constant": _Category.CHARACTER,
+}
+
+# The intrinsic functions whose result is a scalar of one category, by
+# their names: ``size(a, 2)`` is a scalar INTEGER.
+_SCALAR_RESULTS = {
+    "allocated": _Category.LOGICAL,
+    "associated": _Category.LOGICAL,
+    "extends_type_of": _Category.LOGICAL,
+    "is_contiguous": _Category.LOGICAL,
+    "kind": _Category.NUMERIC,
+    "len": _Category.NUMERIC,
+    "present": _Category.LOGICAL,
+    "rank": _Category.NUMERIC,
+    "same_type_as": _Category.LOGICAL,
+    "size": _Category.NUMERIC,
+    "storage_size": _Category.NUMERIC,
+}
+
+# Those whose result is a scalar where only their mask is given, no DIM:
+# ``any(a > 0)``.
+_REDUCED_RESULTS = {
+    "all": _Category.LOGICAL,
+    "any": _Category.LOGICAL,
+    "count": _Category.NUMERIC,
 }
 
 # The intrinsic operators, in lower case, by the operands they take.
@@ -566,6 +608,7 @@ def read_source_routines(
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
+    units = map_units(map(parse_fortran, texts))
     known = SourceRoutines(
         dummy_names={
             **{
@@ -601,10 +644,8 @@ def read_source_routines(
         labels=_collect_labels(scopes.routine for scopes in routines),
         bound_variables=frozenset(
             variable
-            for text in texts
-            for module in parse_fortran(text).content
-            if kind_of(module) == "Module"
-            for variable in _list_bound_variables(module)
+            for unit in units.values()
+            for variable in _list_bound_variables(unit)
         ),
         outside_types=any(
             modules.resolver.may_bring_any_name(read_use_statement(statement))
@@ -619,10 +660,9 @@ def read_source_routines(
         known,
         [
             *(
-                _Lookup.look_in_module(module, modules)
-                for text in texts
-                for module in parse_fortran(text).content
-                if kind_of(module) == "Module"
+                _Lookup((), chain, read_unit_name(unit), modules)
+                for unit in units.values()
+                if (chain := list_unit_chain(unit, units)) is not None
             ),
             *(_Lookup.look_in_routine(scopes.names) for scopes in routines),
         ],
@@ -766,10 +806,10 @@ def _extends_outside(name: str, parents: Mapping[str, str | None]) -> bool:
 
 def _list_bound_variables(module: Base) -> Iterator[Variable]:
     """
-    List the variables of a module that BIND(C) gives a binding label, by an
-    attribute or by a BIND statement.
+    List the variables of a module or a submodule that BIND(C) gives a
+    binding label, by an attribute or by a BIND statement.
     """
-    name = get_module_name(module)
+    name = read_unit_name(module)
     for variable, declared in read_declarations(module).items():
         if "bind(" in normalize(declared.attributes):
             yield Variable(name, variable)
@@ -942,7 +982,7 @@ class _Lookup(NamedTuple):
             return _Lookup(
                 (),
                 self.chain[place:],
-                self.qualified.rsplit("::", place)[0],
+                read_chain_scope_name(self.chain, self.qualified, place),
                 self.modules,
             )
         return _Lookup.look_in_module(node, self.modules)
@@ -1131,6 +1171,75 @@ def read_redefinitions(
     )
 
 
+def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Callees:
+    """
+    Resolve what the ends of the routine of ``scopes`` and of its BLOCK
+    constructs may run: the FINAL bindings of the objects that they finalize
+    (see ``read_redefinitions``).
+
+    Only an object that may be of a derived type is finalized there: not a
+    dummy argument without INTENT(OUT), nor a SAVE variable.
+    ``integer :: k`` finalizes nothing; ``type(handle) :: h`` may.
+    """
+    routine = scopes.routine
+    blocks = [
+        block
+        for block in walk(find_part(routine.node, "Execution_Part"))
+        if kind_of(block) == "Block_Construct"
+    ]
+    # An IMPLICIT statement may give an undeclared local a derived type.
+    implicit = any(
+        kind_of(statement) == "Implicit_Stmt"
+        and _IMPLICIT_DERIVED.search(normalize(statement))
+        for node in (*blocks, *routine.chain)
+        for statement in walk(_list_specification_statements(node))
+    )
+    finalizing = [
+        block
+        for block in blocks
+        if implicit or _declares_finalized(block, scopes.names)
+    ]
+    if not (
+        implicit
+        or finalizing
+        or _declares_finalized(routine.node, scopes.names)
+    ):
+        return Callees()
+    return resolve_redefinitions(
+        read_redefinitions(scopes, finalizing, routines)
+    )
+
+
+def _declares_finalized(scope: Base, names: Names) -> bool:
+    """
+    Tell whether a routine or a BLOCK construct declares an object that its
+    end may finalize (see ``resolve_end``).
+
+    A variable that a statement besides its type declaration gives
+    attributes, such as ``intent(out) :: h``, may be one.
+    """
+    dummies = (
+        set(list_dummy_names(scope)) if kind_of(scope) in _ROUTINES else set()
+    )
+    attributed = names.modules.resolver.find_scope_names(scope).attributed
+    for name, declared in read_declarations(scope).items():
+        attributes = normalize(declared.attributes)
+        if _INTRINSIC_TYPE.match(normalize(declared.dtype)) or (
+            "parameter" in attributes
+        ):
+            continue
+        if name in attributed:
+            return True
+
+        intent = _INTENT.search(attributes)
+        if name in dummies:
+            if intent is not None and intent[1] == "out":
+                return True
+        elif not (declared.initialized or _SAVE.search(attributes)):
+            return True
+    return False
+
+
 def list_hidden_calls(
     statement: Base,
     parts: Iterable[Base],
@@ -1152,31 +1261,30 @@ def list_hidden_calls(
     if not redefinitions.may_run():
         return []
 
-    operations = [
+    # Only an operation that the standard gives no meaning for the types of
+    # its operands may be a defined one: one with an operand of a derived
+    # type, or with operands such as two LOGICAL ones for ``+``
+    # (Fortran 2018, 15.4.3.4.2); so for assignment (15.4.3.4.3).
+    defined = [
         node
         for part in parts
         for node in walk(part)
         if kind_of(node) in _INTRINSIC_OPERATIONS
+        and _read_operation_type(node, statement, scopes) is None
     ]
     specs = {
         spec
-        for operation in operations
+        for operation in defined
         for spec in read_generic_specs(f"operator({get_operator(operation)})")
     }
-    # Only an operation that the standard gives no meaning for the types of
-    # its operands may be a defined one: one with an operand of a derived
-    # type, or with operands such as two LOGICAL ones for ``+``.
     operands = [
-        operand
-        for operation in operations
-        if _read_operation_type(operation, statement, scopes) is None
-        for operand in list_operands(operation)
+        operand for operation in defined for operand in list_operands(operation)
     ]
     if kind_of(statement) == "Assignment_Stmt":
-        specs.add("assignment(=)")
         target = get_assignment_target(statement)
         value = get_assignment_value(statement)
         if not _is_intrinsic_assignment(target, value, statement, scopes):
+            specs.add("assignment(=)")
             operands += [target, value]
 
     found = join_callees(
@@ -1213,7 +1321,7 @@ def _may_redefine_or_finalize(
 
     One may run where an operation or the assignment may be a defined one,
     where a DEALLOCATE statement or the result of a function reference may
-    be finalized.
+    be finalized: not one of an intrinsic type, as of ``any(a > 0)``.
     ``mode = 0`` and ``if (mode <= 0) k = 1`` of INTEGER variables run none.
     """
     return (
@@ -1221,6 +1329,7 @@ def _may_redefine_or_finalize(
         or kind_of(statement) == "Deallocate_Stmt"
         or any(
             calls_function(node, node, scopes)
+            and _read_operand_type(node, statement, scopes) is None
             for part in parts
             for node in walk(part)
         )
@@ -1345,6 +1454,8 @@ def _read_operand_type(
     kind = kind_of(operand)
     if kind in _INTRINSIC_OPERATIONS:
         return _read_operation_type(operand, at, scopes)
+    if kind == "Intrinsic_Function_Reference":
+        return _read_intrinsic_result(operand, at, scopes)
     if kind in _LITERAL_CATEGORIES:
         if kind == "Char_Literal_Constant" and get_literal_kind(operand):
             return None
@@ -1374,6 +1485,43 @@ def _read_operand_type(
     if category is None or rank is None:
         return None
     return _OperandType(category, rank)
+
+
+def _read_intrinsic_result(
+    reference: Base, at: Base, scopes: Scopes
+) -> _OperandType | None:
+    """
+    Read the type and rank of the result of a reference at ``at`` to an
+    intrinsic function whose result has a fixed type: LOGICAL for
+    ``any(a > 0)``.
+
+    Returns None for another function, and where a scope of the sources, or
+    a module that no source holds, may give the name another meaning.
+    """
+    name = str(get_designator(reference)).lower()
+    category = _SCALAR_RESULTS.get(name)
+    if category is None and len(list_actual_arguments(reference)) == 1:
+        category = _REDUCED_RESULTS.get(name)
+    if category is None or not _means_intrinsic(name, at, scopes):
+        return None
+    return _OperandType(category, 0)
+
+
+def _means_intrinsic(name: str, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether ``name`` at ``at`` can only mean the intrinsic routine of
+    the name: where no scope names it but by an INTRINSIC statement, and no
+    module that no source holds may bring it.
+    """
+    found = find_meaning_at(name, at, scopes)
+    if found is None:
+        return True
+    if isinstance(found, Declared):
+        node = scopes.names.modules.resolver.find_declaring_node(found)
+        return found.name == name and _declares_intrinsic(found, node)
+
+    origins = find_origins_at(name, at, scopes)
+    return origins is not None and origins.is_empty()
 
 
 def _read_selected_rank(
@@ -1846,11 +1994,85 @@ def _resolve_declared(
     qualified = _read_qualified_name(found, lookup)
     if qualified is not None and qualified in routines.dummy_names:
         return Callees((Callee(qualified),))
+
+    declaration = _find_procedure_declaration(node, name)
+    if declaration is not None:
+        return _resolve_external(name, routines) or _resolve_declared_procedure(
+            name, declaration, lookup.enter(node), routines
+        )
     if not _declares_external(found, node, scope.variables.get(name)):
         return Callees(reason=f"calls {name}, which no source defines")
 
     return _resolve_external(name, routines) or _resolve_interface(
         name, _find_interface_body(node, name), routines
+    )
+
+
+def _find_procedure_declaration(node: Base, name: str) -> Base | None:
+    """
+    Find the PROCEDURE statement of a scope that declares an external routine
+    ``name``: ``procedure(work_i) :: work``, which no POINTER makes a
+    procedure pointer.
+    """
+    return next(
+        (
+            statement
+            for statement in _list_specification_statements(node)
+            if kind_of(statement) == "Procedure_Declaration_Stmt"
+            and name in list_declared_names(statement)
+            and not any(
+                attribute.lower() == "pointer"
+                for attribute in list_attributes(statement)
+            )
+        ),
+        None,
+    )
+
+
+def _resolve_declared_procedure(
+    name: str, declaration: Base, lookup: _Lookup, routines: SourceRoutines
+) -> Callees:
+    """
+    Resolve the name of an external routine that no source defines, which the
+    PROCEDURE statement ``declaration`` of the scope of ``lookup`` declares.
+
+    Where the description names it **Outside code**, the interface that the
+    statement names tells its **Dummy arguments**.
+    """
+    if not _is_listed_outside(name, routines):
+        return Callees(reason=f"calls {name}, which no source defines")
+
+    interface = get_procedure_interface(declaration)
+    found = None if interface is None else lookup.find_meaning(interface)
+    body = (
+        _find_interface_named(
+            lookup.modules.resolver.find_declaring_node(found), found.name
+        )
+        if isinstance(found, Declared)
+        else None
+    )
+    return Callees(outside=(OutsideCode(body, described=True),))
+
+
+def _find_interface_named(node: Base, name: str) -> Base | None:
+    """
+    Find the interface ``name`` that a scope declares: an interface body, also
+    an abstract one, or a routine that the scope writes.
+    """
+    bodies = (
+        body
+        for statement in _list_specification_statements(node)
+        if kind_of(statement) == "Interface_Block"
+        for body in list_children(statement)
+    )
+    return next(
+        (
+            body
+            for body in (*bodies, *list_written_in(node))
+            if (header := _find_header(body)) is not None
+            and get_routine_name(header) == name
+        ),
+        None,
     )
 
 
