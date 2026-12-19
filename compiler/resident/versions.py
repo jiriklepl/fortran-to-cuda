@@ -21,20 +21,31 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
+    find_part,
     get_routine_name,
     has_result_clause,
     kind_of,
+    list_children,
 )
-from compiler.resident.editing import Code, rename_in_lines
+from compiler.resident.editing import (
+    INDENT,
+    Code,
+    Edit,
+    read_indent,
+    rename_in_lines,
+)
 from compiler.resident.names import Unchanged
 from compiler.resident.procedures import (
     Procedure,
     has_entry_statement,
     read_declarations,
     read_heading,
+    read_line_span,
 )
 
 # What the declaration of a pointer at a routine keeps it by: SAVE, or the
@@ -136,3 +147,56 @@ def _keeps_values(node: Base) -> bool:
         for scope in scopes
         for declared in read_declarations(scope).values()
     )
+
+
+def declare_public(
+    lines: Sequence[str], callee: Procedure, version: str
+) -> Edit:
+    """
+    Declare a **Version** of a module routine PUBLIC, right before the
+    module's CONTAINS: ``public :: weighted_fort_1``.
+
+    ``lines`` are the lines of the routine's source.
+    """
+    first = read_line_span(
+        list_children(find_part(callee.hosts[-1], "Module_Subprogram_Part"))[0]
+    )[0]
+    return Edit.insert_before(
+        first, [f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"]
+    )
+
+
+def names_outside_use_statements(scope: Procedure, name: str) -> bool:
+    """
+    Tell whether a routine names ``name``, in lower case, anywhere but in its
+    USE statements.
+
+    A routine that has a variable ``walls`` cannot use a module ``walls``.
+    """
+    in_use_statements = {
+        id(item)
+        for statement in walk(scope.node, Fortran2003.Use_Stmt)
+        for item in walk(statement, Fortran2003.Name)
+    }
+    return any(
+        str(item).lower() == name and id(item) not in in_use_statements
+        for item in walk(scope.node, Fortran2003.Name)
+    )
+
+
+def add_use(
+    used: list[str], scope: Procedure, module: str, version: str
+) -> None:
+    """
+    Add to ``used`` the USE statement that brings ``version`` from ``module``.
+
+    ``used`` holds the USE statements that ``scope`` needs, such as
+    ``use walls, only: weighted_fort_1``.
+    A scope whose own USE statements bring the version needs none.
+    """
+    use = f"use {module}, only: {version}"
+    if use not in used and not any(
+        item.module == module and version in item.names
+        for item in read_imports(scope.node)
+    ):
+        used.append(use)

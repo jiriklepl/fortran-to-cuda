@@ -105,7 +105,6 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 from compiler.frontend.resolver import (
     Resolver,
     map_held_modules,
-    read_imports,
 )
 from compiler.frontend.syntax import (
     find_part,
@@ -178,7 +177,10 @@ from .names import (
 )
 from .specialize import Decider, Folder
 from .versions import (
+    add_use,
+    declare_public,
     find_reason_against_version,
+    names_outside_use_statements,
     rename_in_copy,
 )
 
@@ -2807,7 +2809,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
     In the same source only field versions are made across modules. Their
     edits wait with the caller's so both use the same line numbers.
     A call stays where ``scope`` names the module of the version otherwise
-    (see ``_names_outside_use_statements``).
+    (see ``versions.names_outside_use_statements``).
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
@@ -2841,7 +2843,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
         )
         if reason is not None:
             raise Unchanged(reason)
-        if _names_outside_use_statements(scope, definition.module):
+        if names_outside_use_statements(scope, definition.module):
             raise Unchanged(
                 f"{scope.qualified} names {definition.module} otherwise, and "
                 "could not use the module of a version"
@@ -2862,7 +2864,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             changed = bool(versioning.edits)
             if changed:
                 result.edits.extend(versioning.edits)
-                result.edits.append(_declare_public(lines, callee, version))
+                result.edits.append(declare_public(lines, callee, version))
         else:
             published = versioning.write_published(callee, version)
             changed = published != texts[other]
@@ -2872,7 +2874,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             result.changed.append(
                 _VersionElsewhere(other, f"{definition.module}::{version}")
             )
-        _add_use(result.used, scope, definition.module, version)
+        add_use(result.used, scope, definition.module, version)
         return version
 
     edits = version_element_calls(
@@ -2897,21 +2899,7 @@ def _publish_version(text: str, callee: Procedure, version: str) -> str:
         return text
 
     lines = text.splitlines(keepends=True)
-    return "".join(
-        apply_edits(lines, [_declare_public(lines, callee, version)])
-    )
-
-
-def _declare_public(
-    lines: Sequence[str], callee: Procedure, version: str
-) -> Edit:
-    """Declare the version PUBLIC before the module's CONTAINS."""
-    first = read_line_span(
-        list_children(find_part(callee.hosts[-1], "Module_Subprogram_Part"))[0]
-    )[0]
-    return Edit.insert_before(
-        first, [f"{read_indent(lines[first - 1])}{INDENT}public :: {version}\n"]
-    )
+    return "".join(apply_edits(lines, [declare_public(lines, callee, version)]))
 
 
 def _list_other_texts[Source: Hashable](
@@ -2955,42 +2943,6 @@ def _make_versioning_of[Source: Hashable](
         versions[source],
         _list_other_texts(texts, source),
     )
-
-
-def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
-    """
-    Tell whether a routine names ``name``, in lower case, anywhere but in its
-    USE statements.
-
-    A routine that has a variable ``walls`` cannot use a module ``walls``.
-    """
-    in_use_statements = {
-        id(item)
-        for statement in walk(scope.node, Fortran2003.Use_Stmt)
-        for item in walk(statement, Fortran2003.Name)
-    }
-    return any(
-        str(item).lower() == name and id(item) not in in_use_statements
-        for item in walk(scope.node, Fortran2003.Name)
-    )
-
-
-def _add_use(
-    used: list[str], scope: Procedure, module: str, version: str
-) -> None:
-    """
-    Add to ``used`` the USE statement that brings ``version`` from ``module``.
-
-    ``used`` holds the USE statements that ``scope`` needs, such as
-    ``use walls, only: weighted_fort_1``.
-    A scope whose own USE statements bring the version needs none.
-    """
-    use = f"use {module}, only: {version}"
-    if use not in used and not any(
-        item.module == module and version in item.names
-        for item in read_imports(scope.node)
-    ):
-        used.append(use)
 
 
 def prepare_helpers_across[Source: Hashable](
@@ -3174,7 +3126,7 @@ def prepare_helpers_across[Source: Hashable](
                         )
                     )
 
-                    _add_use(used, scope, module, version)
+                    add_use(used, scope, module, version)
                     keep(source, [{**record, "version": version}])
 
                 if used:
