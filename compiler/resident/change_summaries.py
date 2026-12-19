@@ -84,6 +84,7 @@ from compiler.resident.callees import (
     resolve_call,
     resolve_name_at,
     resolve_redefinitions,
+    takes_arguments,
 )
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
@@ -943,6 +944,9 @@ def _add_call(
     A routine whose **Dummy arguments** the actual arguments cannot match,
     by their number or their keywords, is none that the call runs: a
     generic interface may have such specific routines.
+    Where a routine of the sources takes the actual arguments by their
+    types, no **Outside code** that the name may also bring runs (see
+    ``callees.takes_arguments``).
     """
     qualified = scopes.routine.qualified
     callees = call.callees
@@ -975,6 +979,12 @@ def _add_call(
         )
         is not None
     ]
+    if call.receiver is None and any(
+        takes_arguments(callee.routine, found, at, scopes, routines)
+        for callee, found in matched
+    ):
+        # The routines of one generic interface take no call together.
+        outside = []
     if call.receiver is not None:
         # The object of a type-bound call of **Outside code** goes to it.
         for code, found in outside:

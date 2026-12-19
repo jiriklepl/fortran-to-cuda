@@ -11,7 +11,7 @@ Where it may run what the sources do not show, it gives the reason.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from fnmatch import fnmatchcase
 from typing import NamedTuple
@@ -37,6 +37,7 @@ from compiler.frontend.syntax import (
     get_generic_name,
     get_header_binding,
     get_initial_target,
+    get_keyword_argument,
     get_module_name,
     get_operator,
     get_result_name,
@@ -61,6 +62,7 @@ from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
+    Entity,
     Modules,
     Named,
     Names,
@@ -170,6 +172,13 @@ _ARITHMETIC = frozenset({"+", "-", "*", "/", "**"})
 _EQUALITY = frozenset({"==", "/=", ".eq.", ".ne."})
 _ORDERING = frozenset({"<", "<=", ">", ">=", ".lt.", ".le.", ".gt.", ".ge."})
 _LOGICAL_OPERATORS = frozenset({".not.", ".and.", ".or.", ".eqv.", ".neqv."})
+
+# An intrinsic type spec, in normalized text, with its kind: ``real(kind=rp)``.
+_TYPE_AND_KIND = re.compile(
+    r"(integer|real|complex|logical|doubleprecision)(?:\((?:kind=)?(\w+)\))?"
+)
+
+_OPTIONAL = re.compile(r"\boptional\b")
 
 # The type spec of an object of a derived type, in normalized text, with the
 # name of the type: ``class(grid)``.
@@ -364,6 +373,25 @@ class Callee(NamedTuple):
     passed: str | None = None
 
 
+class DummyType(NamedTuple):
+    """
+    The type, kind and rank of a **Dummy argument**, which an **Actual
+    argument** must have for a reference of a generic interface to take its
+    routine: ``DummyType("real(kinds::rp)", 1, False)`` for
+    ``real(rp), intent(out) :: to(:)``.
+    """
+
+    # The intrinsic type with its kind, which a named constant gives as
+    # ``module::name`` (see ``_read_type_key``).
+    # None for another type, and where the sources do not show it.
+    type_key: str | None
+
+    # None where the sources do not show it, as for an assumed-rank one.
+    rank: int | None
+
+    optional: bool
+
+
 class OutsideCode(NamedTuple):
     """**Outside code** that a call may run."""
 
@@ -435,6 +463,10 @@ class SourceRoutines(NamedTuple):
     # Whether a source gives a derived type a routine of defined input or
     # output, which a READ, WRITE or PRINT statement may run.
     defines_io: bool
+
+    # The type of each **Dummy argument** of each routine of the sources, by
+    # its name.
+    dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
     # The routines with BIND(C), which **Outside code** may call.
     bound_to_c: frozenset[str] = frozenset()
@@ -521,6 +553,13 @@ def read_source_routines(
             for scopes in routines
             if _has_pointer_result(scopes.names)
         ),
+        dummy_types={
+            scopes.routine.qualified: {
+                dummy: _read_dummy_type(dummy, scopes.names)
+                for dummy in list_dummy_names(scopes.routine.node)
+            }
+            for scopes in routines
+        },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
         bound_to_c=frozenset(
             scopes.routine.qualified
@@ -1281,6 +1320,157 @@ def _classify_type(type_spec: str) -> _TypeClass | None:
         if pattern.match(normalized):
             return type_class
     return None
+
+
+def takes_arguments(
+    routine: str,
+    matched: Mapping[str, Base],
+    at: Base,
+    scopes: Scopes,
+    routines: SourceRoutines,
+) -> bool:
+    """
+    Tell whether a routine of the sources takes the **Actual arguments**
+    ``matched``, by its **Dummy arguments**, of a call at ``at``: whether
+    each has the type, kind and rank of its dummy argument, and each dummy
+    argument that none is for is OPTIONAL.
+
+    The routines of one generic interface must differ so that no call may
+    take two: a call that a routine of the sources takes runs it, and no
+    routine that a module that no source holds adds to the interface.
+    Tells False where the sources do not show a type, kind or rank.
+    """
+    types = routines.dummy_types.get(routine)
+    if types is None or not matched.keys() <= types.keys():
+        return False
+
+    for dummy, wanted in types.items():
+        actual = matched.get(dummy)
+        if actual is None:
+            if not wanted.optional:
+                return False
+            continue
+
+        if wanted.type_key is None or wanted.rank is None:
+            return False
+        if _read_actual_type(actual, at, scopes) != (
+            wanted.type_key,
+            wanted.rank,
+        ):
+            return False
+    return True
+
+
+def _read_dummy_type(dummy: str, names: Names) -> DummyType:
+    """Read the type, kind and rank of a **Dummy argument** of a routine."""
+    declared = names.own.get(dummy)
+    if declared is None:
+        return DummyType(None, None, optional=False)
+    return DummyType(
+        _read_type_key(declared.dtype, names.find_module_variable),
+        _read_rank(declared.bounds),
+        optional=_OPTIONAL.search(declared.attributes) is not None,
+    )
+
+
+def _read_actual_type(
+    actual: Base, at: Base, scopes: Scopes
+) -> tuple[str | None, int | None]:
+    """
+    Read the type key and rank of an **Actual argument** at ``at`` that
+    names a whole variable (see ``DummyType``).
+
+    Returns ``(None, None)`` for any other actual argument, and where the
+    sources do not show the variable's declaration.
+    """
+    keyword = get_keyword_argument(actual)
+    value = actual if keyword is None else keyword.value
+    if kind_of(value) != "Name":
+        return None, None
+
+    name = str(value).lower()
+    modules = scopes.names.modules
+    found = scopes.find(name, at)
+    if isinstance(found, Named) and found.located is not None:
+        module, declared = found.located
+    else:
+        origins = find_origins_at(name, at, scopes)
+        if origins is None or len(origins.declared) != 1:
+            return None, None
+        origin = origins.declared[0]
+        declared = modules.read_declaring(origin).variables.get(origin.name)
+        module = origin.module
+        if declared is None:
+            return None, None
+
+    def resolve(kind: str) -> Entity | None:
+        if module is not None:
+            return modules.find_variable_within(module, kind)
+
+        # A host's variable takes its kind as the host sees it.
+        own = scopes.names.own
+        if name not in own and kind in own:
+            return None
+
+        # Beside a module that no source holds, the kind is the constant
+        # that the sources show.
+        found = scopes.names.find_module_variable(kind)
+        origins = find_origins_at(kind, at, scopes)
+        if found is not None or origins is None or len(origins.declared) != 1:
+            return found
+        origin = origins.declared[0]
+        return (
+            None
+            if origin.module is None
+            else Entity(origin.module, origin.name)
+        )
+
+    return (
+        _read_type_key(declared.dtype, resolve),
+        _read_rank(declared.bounds),
+    )
+
+
+def _read_type_key(
+    type_spec: str, resolve: Callable[[str], Entity | None]
+) -> str | None:
+    """
+    Read the intrinsic type and kind of a **Type spec**, a named kind by the
+    module variable that ``resolve`` finds for it: ``real(kinds::rp)`` for
+    ``real(rp)``, ``integer(8)`` for ``integer(kind=8)``.
+
+    Returns None for another type, and for a kind that ``resolve`` does not
+    find.
+    """
+    found = _TYPE_AND_KIND.fullmatch(normalize(type_spec))
+    if found is None:
+        return None
+
+    base, kind = found[1], found[2]
+    if kind is None or kind.isdigit():
+        return base if kind is None else f"{base}({kind})"
+
+    entity = resolve(kind)
+    if entity is None or entity.module is None:
+        return None
+    return f"{base}({entity.module}::{entity.name})"
+
+
+def _read_rank(bounds: str | None) -> int | None:
+    """
+    Read the rank that the bounds of a declaration give: 0 for a scalar,
+    2 for ``0:n+1,size(a,2)``, None for an assumed-rank ``..``.
+    """
+    if bounds is None:
+        return 0
+    if ".." in bounds:
+        return None
+
+    depth, rank = 0, 1
+    for character in bounds:
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        rank += character == "," and depth == 0
+    return rank
 
 
 def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:

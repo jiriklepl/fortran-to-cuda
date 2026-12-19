@@ -1724,6 +1724,68 @@ def test_operation_without_intrinsic_meaning_may_keep_targets_of_operands(
     assert not summaries.handed.may_keep(Variable("settings", "flag"), False)
 
 
+# A generic `set` of the sources, which a module that no source holds may
+# extend with routines of its own.
+ARRAYS_WITH_SET = dedent("""\
+    module kinds
+      implicit none
+      integer, parameter :: rp = kind(1.0d0)
+    end module
+    module arrays
+      use kinds
+      implicit none
+      interface set
+        module procedure set_1d
+      end interface
+    contains
+      subroutine set_1d(to, from)
+        real(rp), intent(out) :: to(:)
+        real(rp), intent(in) :: from
+        to = from
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("declarations", "kept"),
+    [
+        pytest.param(
+            "real(rp) :: field(4), value = 1",
+            False,
+            id="source routine matches",
+        ),
+        pytest.param("real :: field(4), value = 1", True, id="other kind"),
+        pytest.param(
+            "real(rp) :: field(4, 4), value = 1", True, id="other rank"
+        ),
+    ],
+)
+def test_generic_call_that_routine_of_sources_matches_runs_no_outside_code(
+    declarations, kept
+):
+    # Routines of one generic interface must differ in the type, kind or
+    # rank of an argument: where `set_1d` takes the call's arguments, no
+    # routine of `lib` that extends `set` takes them too.
+    source = dedent("""\
+        module app
+          use kinds
+          use arrays
+          use lib
+          implicit none
+          {declarations}
+        contains
+          subroutine s()
+            call set(field, value)
+          end subroutine
+        end module
+        """).format(declarations=declarations)
+
+    summaries = summarize_changes([ARRAYS_WITH_SET, source])
+
+    assert summaries.handed.may_keep(Variable("app", "value"), False) == kept
+
+
 def test_override_of_outside_type_is_called_by_outside_code():
     source = dedent("""\
         module app

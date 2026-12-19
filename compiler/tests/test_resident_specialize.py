@@ -2515,6 +2515,37 @@ OUTSIDE_CODE = [
         outside=(OUTSIDE_TARGET,),
         must_specialize=True,
     ),
+    # `put_int` takes the arguments of `put`: no routine of `outside` that
+    # extends `put` may take them too.
+    list_settings_program(
+        "generic call that a routine of the sources takes beside outside code",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use outside
+              integer, intent(out) :: k
+              call put(k, mode)
+            end subroutine
+            """),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer :: mode = 1
+              interface put
+                module procedure put_int
+              end interface
+            contains
+              subroutine put_int(to, from)
+                integer, intent(out) :: to
+                integer, intent(in) :: from
+                to = from
+              end subroutine
+            end module
+            """),
+        outside=(OUTSIDE_TARGET,),
+        must_specialize=True,
+    ),
 ]
 
 
