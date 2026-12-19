@@ -505,7 +505,7 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("outside_names", "hidden"),
+    ("outside_patterns", "hidden"),
     [
         pytest.param((), True, id="any name"),
         pytest.param(("mpi_*",), False, id="names of the patterns"),
@@ -513,7 +513,7 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
     ],
 )
 def test_module_no_source_holds_brings_only_names_of_its_patterns(
-    outside_names, hidden
+    outside_patterns, hidden
 ):
     # `mpi` may hide the host's `mode` in `step` only where it may bring the
     # name.
@@ -528,13 +528,9 @@ def test_module_no_source_holds_brings_only_names_of_its_patterns(
           end subroutine
         end module
         """)
-    step = next(
-        routine
-        for routine in list_procedures(parse_fortran(text))
-        if routine.qualified == "config::step"
-    )
+    step = _find_routine(text, "config::step")
 
-    origins = Resolver.read([text], outside_names).find_origins(
+    origins = Resolver.read([text], outside_patterns).find_origins(
         step.chain, "mode"
     )
 

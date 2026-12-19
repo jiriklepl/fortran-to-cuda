@@ -51,10 +51,13 @@ program = "elmm:src/main.f90"
 # until a later call completes it; it runs a routine of ELMM only where a call of one of them hands it that
 # routine. Any other routine without a body in the sources may change any variable. The serial build declares
 # none of these.
-# A module that no source holds, such as `mpi`, is taken to bring only names that these patterns match: any other
-# name is ELMM's own wherever such a module is used, also in a routine whose own USE of it could otherwise hide the
-# name of its host. Specialization relies on it, and a name of such a module that no pattern matches makes it unsound.
-outside_code = ["MPI_*"]
+# The LAPACK routines that module LAPACK of lapack.f declares by interfaces are outside code too: lapack.f is built
+# with ELMM but is no source that the compiler reads.
+# A module that no source holds, such as `mpi` or LAPACK, is taken to bring only names that these patterns match:
+# any other name is ELMM's own wherever such a module is used, also in a routine whose own USE of it could
+# otherwise hide the name of its host. Specialization relies on it, and a name of such a module that no pattern
+# matches makes it unsound.
+outside_code = ["MPI_*", "gesvx", "[sd]gesvx", "getr[fis]", "[sd]getr[fis]"]
 
 # ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the
 # program prints it at start-up: this build has none, and prints nothing of it.

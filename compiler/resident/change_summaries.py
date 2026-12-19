@@ -530,9 +530,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         outside_code = tuple(outside_code)
 
         # What the modules of the sources declare: what ``Names`` of their
-        # routines read.
-        # A module that no source holds brings only names of
-        # ``outside_code``, where it names any.
+        # routines read (see ``summarize_changes`` for ``outside_code``).
         self.modules = Modules(Resolver.read(texts, outside_code))
 
         named = [

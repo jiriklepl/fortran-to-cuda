@@ -735,7 +735,7 @@ class Resolver:
     def __init__(
         self,
         find_module_node: Callable[[str], Base | None],
-        outside_names: Iterable[str] = (),
+        outside_patterns: Iterable[str] = (),
     ):
         # The node of the module of a lower-case name, or None where no source
         # holds one.
@@ -743,10 +743,9 @@ class Resolver:
 
         # The patterns of the names that a module that no source holds may
         # bring by a USE statement that lists none, in lower case: ``mpi_*``.
-        # A description gives them as its ``outside_code``.
         # Where there are none, such a module may bring any name.
-        self._outside_names = tuple(
-            pattern.lower() for pattern in outside_names
+        self._outside_patterns = tuple(
+            pattern.lower() for pattern in outside_patterns
         )
 
         # Whether a source holds each module, by its name.
@@ -765,14 +764,15 @@ class Resolver:
 
     @classmethod
     def read(
-        cls, texts: Iterable[str], outside_names: Iterable[str] = ()
+        cls, texts: Iterable[str], outside_patterns: Iterable[str] = ()
     ) -> Resolver:
         """
         Make the resolver of the modules that the sources ``texts`` hold, each
         parsed when a lookup first leads into it.
 
-        ``outside_names`` bound what a module that no source holds may bring
-        to ``find_origins`` (see ``__init__``).
+        ``outside_patterns`` are the patterns of the only names that a module
+        that no source holds brings, for ``find_origins``: ``MPI_*``.
+        Without them, such a module may bring any name.
         """
         holding = map_held_modules({text: text for text in texts})
 
@@ -790,7 +790,7 @@ class Resolver:
                     return item
             return None
 
-        return cls(find_module_node, outside_names)
+        return cls(find_module_node, outside_patterns)
 
     def find_module(self, module: str) -> Base | None:
         """
@@ -1043,8 +1043,8 @@ class Resolver:
         Tell whether a USE statement that lists no names may bring ``name``
         from a module that no source holds (see ``__init__``).
         """
-        return not self._outside_names or any(
-            fnmatchcase(name, pattern) for pattern in self._outside_names
+        return not self._outside_patterns or any(
+            fnmatchcase(name, pattern) for pattern in self._outside_patterns
         )
 
     def _find_offered_origins(
