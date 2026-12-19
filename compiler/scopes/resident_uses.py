@@ -1538,6 +1538,7 @@ class _OptionalArrayKeys(TypedDict, total=False):
 
     section: bool
     object: str
+    object_rank: int
     pointer: bool
 
 
@@ -1590,10 +1591,10 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
                 else _OptionalArrayKeys()
             ),
             **(
-                {"object_rank": binding.component_object.rank}
+                _OptionalArrayKeys(object_rank=binding.component_object.rank)
                 if "element_field" in binding.attributes
                 and binding.component_object.rank > 1
-                else {}
+                else _OptionalArrayKeys()
             ),
             "exists": sorted(
                 EXISTS[name]
