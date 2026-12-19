@@ -123,9 +123,10 @@ def _parse_source(text: str, cut_from_module: bool = False) -> Program:
 
 class _KeepingIncludeLines(FortranReaderBase):
     """
-    A reader that gives each INCLUDE line as a line, which the parser reads as
-    an INCLUDE statement, and never reads the file that the line names.
+    A reader that keeps INCLUDE lines.
 
+    It gives each INCLUDE line as a line, which the parser reads as an INCLUDE
+    statement, and never reads the file that the line names.
     fparser's own readers read that file in where they find it: in the
     process's working directory or next to the source, whatever form they
     guess for it. What a tree shows would then depend on files that no source
@@ -134,7 +135,8 @@ class _KeepingIncludeLines(FortranReaderBase):
 
     def next(self, ignore_comments: bool | None = None) -> Line | Comment:
         # ``FortranReaderBase.next`` reads in the file of an INCLUDE line that
-        # ``_next`` gives. Like it, end the text at an error of the reading.
+        # ``_next`` gives.
+        # Like it, end the text at an error of the reading.
         if ignore_comments is None:
             ignore_comments = self._ignore_comments
         try:
@@ -155,17 +157,20 @@ class _FileReader(_KeepingIncludeLines, FortranFileReader):
 
 def open_text_reader(text: str) -> FortranReaderBase:
     """
-    Open a reader of the free-form Fortran ``text``, comments kept, that
-    reads no file an INCLUDE line names.
+    Open a reader of the free-form Fortran ``text``, comments kept.
+
+    The reader reads no file that an INCLUDE line names.
     """
     return _TextReader(text, ignore_comments=False)
 
 
 def open_file_reader(file: str | IO[str]) -> FortranReaderBase:
     """
-    Open a reader of the Fortran file ``file``, a path or an open file named
-    as one, comments kept, that reads no file an INCLUDE line names. The
-    file's name and text tell its form.
+    Open a reader of a Fortran file, comments kept.
+
+    ``file`` is a path or an open file named as one, whose name and text tell
+    its form.
+    The reader reads no file that an INCLUDE line names.
     """
     return _FileReader(file, ignore_comments=False)
 

@@ -30,7 +30,6 @@ from compiler.frontend.resolver import (
     Resolver,
     ScopeNames,
     Unknown,
-    find_include_line,
     list_listed_names,
 )
 from compiler.frontend.syntax import (
@@ -378,8 +377,8 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
-    # The first INCLUDE line of the scope's own, whose file may add attributes:
-    # ``INCLUDE 'shared.inc'``. None where it has none.
+    # The first INCLUDE line of the scope's own, whose file may add attributes
+    # (see ``resolver.ScopeNames``).
     include: str | None
 
 
@@ -561,12 +560,6 @@ def _read_exposures(
     return found
 
 
-def _read_include_line(node: Base) -> str | None:
-    """Read the first INCLUDE line of a scope's own, None where it has none."""
-    line = find_include_line(node)
-    return None if line is None else str(line)
-
-
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
     Read what a module, a routine or a BLOCK construct declares and brings, of
@@ -611,7 +604,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared),
-        include=_read_include_line(node),
+        include=names.include,
     )
 
 
@@ -1291,12 +1284,12 @@ class Names:
 
     def find_include(self, name: str) -> str | None:
         """
-        Find the INCLUDE line of the scope that declares the variable that the
-        lower-case ``name`` stands for, whose file may give it any attribute:
-        ``INCLUDE 'shared.inc'``.
+        Find the INCLUDE line of the scope that declares a variable.
 
-        Returns None where the scope has none, and where the sources do not
-        show where the variable is declared.
+        ``name`` is the variable's lower-case name in the routine.
+        The included file may give the variable any attribute.
+        Returns None where the scope has no INCLUDE line, and where the
+        sources do not show where the variable is declared.
         """
         found = self._find_declared(name)
         if found is None:

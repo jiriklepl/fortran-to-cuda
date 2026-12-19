@@ -308,11 +308,12 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
-def find_include_line(node: Base) -> Base | None:
+def _read_include_line(node: Base) -> str | None:
     """
-    Find the first INCLUDE line that a scope has of its own, None where it has
-    none.
+    Read the first INCLUDE line of a scope's own, as written:
+    ``INCLUDE 'shared.inc'``.
 
+    Returns None where it has none.
     In its specification part, the file may declare any name, give any
     attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
@@ -324,7 +325,7 @@ def find_include_line(node: Base) -> Base | None:
     )
     return next(
         (
-            item
+            str(item)
             for item in (*walk(find_part(node, "Specification_Part")), *written)
             if kind_of(item) == "Include_Stmt"
         ),
@@ -453,8 +454,8 @@ class ScopeNames(NamedTuple):
     itself: the names it gives a meaning of its own, which hides what an outer
     scope means by them.
 
-    Also the USE statements that may bring it other names, and whether it
-    includes a file, which may bring any name.
+    Also the USE statements that may bring it other names, and its INCLUDE
+    line, whose file may bring any name.
     """
 
     # What its specification part declares, gives an attribute, a value or
@@ -492,7 +493,15 @@ class ScopeNames(NamedTuple):
     namelists: Mapping[str, frozenset[str]]
 
     imports: list[Import]
-    includes: bool
+
+    # The first INCLUDE line of its own (see ``_read_include_line``).
+    # None where it has none.
+    include: str | None
+
+    @property
+    def includes(self) -> bool:
+        """Tell whether the scope includes a file."""
+        return self.include is not None
 
     def mentions(self, name: str) -> bool:
         """
@@ -583,7 +592,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         undecided=frozenset(undecided - named),
         namelists=namelists,
         imports=read_imports(node),
-        includes=find_include_line(node) is not None,
+        include=_read_include_line(node),
     )
 
 

@@ -5,7 +5,8 @@ folded away.
 
 import re
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from textwrap import dedent, indent
 
@@ -207,7 +208,8 @@ NO_BRANCH = "decide no branch of config::step"
             ]
         ),
         # An included file may declare any name, and in a module make any name
-        # public. In `step`, it may also give the tested dummy `mode` any
+        # public.
+        # In `step`, it may also give the tested **Dummy argument** `mode` any
         # attribute, which is refused first.
         pytest.param(
             "include 'names.inc'",
@@ -918,15 +920,15 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts, included=()):
+def run_program(directory, *texts, included=None):
     """
     Build and run the program with gfortran and return its output words.
 
-    The `included` files, pairs of a name and a text, sit next to the program.
+    The texts of `included`, by file name, sit next to the program.
     """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
-    for name, text in included:
+    for name, text in (included or {}).items():
         (directory / name).write_text(text)
     built = subprocess.run(
         [require_fortran(), "all.f90", "-o", "run"],
@@ -965,9 +967,9 @@ class Program:
     outside: tuple[str, ...] = ()
     must_specialize: bool = False
 
-    # The files that INCLUDE lines of the program name, as pairs of a name and
-    # a text: gfortran finds them next to the program, `specialize` never.
-    included: tuple[tuple[str, str], ...] = ()
+    # The text of each file that an INCLUDE line of the program names, by the
+    # file's name: gfortran finds them next to the program, `specialize` never.
+    included: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -2576,8 +2578,6 @@ OUTSIDE_CODE = [
 ]
 
 
-# The ways of changing a tested variable that #153 lists, but for VOLATILE,
-# which no program can show.
 # `config` includes the file `shared.inc`, which may put `mode` in COMMON,
 # where `poke_shared` changes it: the call of `poke` in `step` names no `mode`.
 INCLUDING_CONFIG = dedent("""\
@@ -2622,6 +2622,8 @@ CALL_INCLUDING_STEP = dedent("""\
     """)
 
 
+# The ways of changing a tested variable that #153 lists, but for VOLATILE,
+# which no program can show.
 HOLES_OF_153 = [
     list_settings_program(
         "internal function changes mode",
@@ -2679,7 +2681,7 @@ HOLES_OF_153 = [
         INCLUDING_CONFIG,
         prints="2",
         main=CALL_INCLUDING_STEP,
-        included=(("shared.inc", "common /shared/ mode\n"),),
+        included={"shared.inc": "common /shared/ mode\n"},
     ),
 ]
 
@@ -3097,15 +3099,19 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
 
 
 @pytest.mark.parametrize(
-    "included", ["common /shared/ mode", "volatile :: mode"]
+    "included",
+    [
+        pytest.param("common /shared/ mode", id="COMMON beside"),
+        pytest.param("volatile :: mode", id="VOLATILE beside"),
+        pytest.param(None, id="no file"),
+    ],
 )
-@pytest.mark.parametrize("beside", [True, False], ids=["beside", "elsewhere"])
 def test_tested_variable_of_scope_that_includes_file_is_refused(
-    tmp_path, monkeypatch, included, beside
+    tmp_path, monkeypatch, included
 ):
     # Whether the included file sits in the working directory or not, it
     # may give `mode` any attribute.
-    if beside:
+    if included is not None:
         (tmp_path / "shared.inc").write_text(included + "\n")
     monkeypatch.chdir(tmp_path)
     sources = [POKE_SHARED, INCLUDING_CONFIG]
