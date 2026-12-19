@@ -967,8 +967,11 @@ compiler assume: the program keeps the rules for **Actual arguments** that
 share storage, and no other thread changes a tested variable during the call.
 It assumes too that the bodies of the sources are the ones linked, and that
 **Outside code** reaches only what the program hands it, and COMMON blocks and
-BIND(C) variables by their names. The conditions are for values that are set
-before the time step, such as a configuration.
+BIND(C) variables by their names. Where the description's `outside_code` lists
+patterns, a module that no source holds, such as `mpi`, is taken to bring only
+names that they match: a name of such a module that no pattern matches would
+make the check unsound. The conditions are for values that are set before the
+time step, such as a configuration.
 
 Calls keep nests apart as well: a small routine that is called once per
 field, such as a halo update, gives each call its own entries. A selection

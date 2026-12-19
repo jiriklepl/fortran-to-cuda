@@ -944,6 +944,9 @@ class Program:
     The modules of `outside` come before `sources` in the program, but they are
     code that no source holds: `specialize` does not see them.
 
+    `outside_code` holds the patterns of the names that the modules of
+    `outside` may bring, as a description's `outside_code` gives them.
+
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
@@ -956,6 +959,7 @@ class Program:
     routine: str = "config::step"
     conditions: tuple[str, ...] = ("mode == 1",)
     outside: tuple[str, ...] = ()
+    outside_code: tuple[str, ...] = ()
     must_specialize: bool = False
     openmp: bool = False
 
@@ -1664,6 +1668,15 @@ OUTSIDE_MODE = dedent("""\
     end module
     """)
 
+# An external routine that no source holds, which changes its argument.
+POKE_MODE = dedent("""\
+    subroutine poke_mode(m)
+      implicit none
+      integer, intent(inout) :: m
+      m = 2
+    end subroutine
+    """)
+
 # A routine that no source holds, which changes the COMMON block `shared`.
 OUTSIDE_COMMON = dedent("""\
     subroutine change_shared()
@@ -1845,6 +1858,7 @@ def list_settings_program(
     routines="",
     settings=SETTINGS,
     outside=(),
+    outside_code=(),
     marks=(),
     must_specialize=False,
 ):
@@ -1861,6 +1875,7 @@ def list_settings_program(
         main=CALL_STEP_OF_SETTINGS,
         conditions=(condition,),
         outside=outside,
+        outside_code=outside_code,
         must_specialize=must_specialize,
         marks=marks,
     )
@@ -2529,6 +2544,53 @@ OUTSIDE_CODE = [
         outside=(OUTSIDE_TARGET,),
         must_specialize=True,
     ),
+    # `outside` brings only `ext`, as the patterns say: neither `put` nor
+    # `mode` of the host is hidden in `inspect`.
+    list_settings_program(
+        "names that the patterns of outside code leave to the host",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use outside
+              integer, intent(out) :: k
+              call put(k, mode)
+            end subroutine
+            """),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer :: mode = 1
+              interface put
+                module procedure put_int
+              end interface
+            contains
+              subroutine put_int(to, from)
+                integer, intent(out) :: to
+                integer, intent(in) :: from
+                to = from
+              end subroutine
+            end module
+            """),
+        outside=(OUTSIDE_TARGET,),
+        outside_code=("ext",),
+        must_specialize=True,
+    ),
+    # `outside` brings only `ext`, as the patterns say, so `poke_mode` is an
+    # external routine that no source holds, which may change its argument.
+    list_settings_program(
+        "external routine beside a module of outside code",
+        "call inspect()",
+        prints="2",
+        routines=dedent("""\
+            subroutine inspect()
+              use outside
+              call poke_mode(mode)
+            end subroutine
+            """),
+        outside=(OUTSIDE_TARGET, POKE_MODE),
+        outside_code=("ext",),
+    ),
     # `put_int` takes the arguments of `put`: no routine of `outside` that
     # extends `put` may take them too.
     # `settings` and `outside` are used in one scope: neither hides the
@@ -2756,7 +2818,9 @@ def write_inspecting_config(
     )
 
 
-def list_keeping_program(name, outside, config, settings=SETTINGS_WITH_TARGET):
+def list_keeping_program(
+    name, outside, config, settings=SETTINGS_WITH_TARGET, outside_code=()
+):
     """List a program where `outside` keeps `bc`, which then prints 2."""
     return list_program(
         name,
@@ -2766,6 +2830,7 @@ def list_keeping_program(name, outside, config, settings=SETTINGS_WITH_TARGET):
         main=CALL_STEP_OF_SETTINGS,
         conditions=("bc(1) == 1",),
         outside=(outside,),
+        outside_code=outside_code,
     )
 
 
@@ -2919,6 +2984,29 @@ OUTSIDE_ROUTINES_OF_OPERATIONS = [
                   end subroutine
                 """),
         ),
+    ),
+    # The patterns name each name of `outside`: its `foo` hides the host's.
+    list_keeping_program(
+        "routine of outside code that the patterns name hides the host's",
+        write_keeping_outside(
+            "",
+            dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in), target :: a(:)
+                    kept => a
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "",
+            "    call foo(bc)\n",
+            module_routines=dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in) :: a(:)
+                  end subroutine
+                """),
+        ),
+        outside_code=("foo", "poke", "kept"),
     ),
 ]
 
@@ -3296,7 +3384,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             [program.routine],
             program.conditions,
             collect_integer_constants(program.sources),
-            summarize_changes(program.sources),
+            summarize_changes(program.sources, program.outside_code),
         )
     except ValueError as refusal:
         if program.must_specialize:

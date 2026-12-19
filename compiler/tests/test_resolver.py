@@ -13,6 +13,7 @@ from typing import NamedTuple
 import pytest
 from fparser.two.utils import walk
 
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
 from compiler.resident.named_constants import collect_integer_constants
@@ -501,3 +502,37 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
     schema = analysis.derived_types.resolve(scope, "box")
     assert schema is not None
     assert schema.scope.module == "shapes"
+
+
+@pytest.mark.parametrize(
+    ("outside_patterns", "hidden"),
+    [
+        pytest.param((), True, id="any name"),
+        pytest.param(("mpi_*",), False, id="names of the patterns"),
+        pytest.param(("mpi_*", "mode"), True, id="pattern names it"),
+    ],
+)
+def test_module_no_source_holds_brings_only_names_of_its_patterns(
+    outside_patterns, hidden
+):
+    # `mpi` may hide the host's `mode` in `step` only where it may bring the
+    # name.
+    text = dedent("""\
+        module config
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step()
+            use mpi
+            mode = 2
+          end subroutine
+        end module
+        """)
+    step = _find_routine(text, "config::step")
+
+    origins = Resolver.read([text], outside_patterns).find_origins(
+        step.chain, "mode"
+    )
+
+    assert origins is not None
+    assert origins.hidden == hidden
