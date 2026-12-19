@@ -627,10 +627,9 @@ def specialize(
     The check assumes what the standard lets a compiler assume: that the
     program keeps the rules for **Actual arguments** that share storage,
     and that no other thread changes a tested variable during the call.
-    It assumes too that the bodies of the sources are the ones linked, that
-    **Outside code** reaches only what the program hands it, COMMON blocks
-    and BIND(C) variables by their names, and that the clauses of OpenMP
-    directives call no routine.
+    It assumes too that the bodies of the sources are the ones linked, and
+    that **Outside code** reaches only what the program hands it, COMMON
+    blocks and BIND(C) variables by their names.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
