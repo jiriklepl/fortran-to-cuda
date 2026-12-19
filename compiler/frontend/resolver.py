@@ -483,10 +483,16 @@ class ScopeNames(NamedTuple):
     # ``k`` after ``save :: k`` or ``data k /1/``.
     attributed: frozenset[str]
 
-    # The names that only VOLATILE and ASYNCHRONOUS statements and the objects
-    # of NAMELIST groups mention: they may be those of an outer scope or the
-    # scope's own, so what they mean the sources do not show.
+    # The names that only VOLATILE and ASYNCHRONOUS statements mention: they
+    # may be those of an outer scope or the scope's own, so what they mean the
+    # sources do not show.
     undecided: frozenset[str]
+
+    # The objects of its NAMELIST groups that it names in no other way.
+    # Each means what a reference to it means: what a USE statement brings,
+    # else what an outer scope means by it, and where none names it, an
+    # implicit variable of this scope.
+    listed: frozenset[str]
 
     # The objects of each namelist group that it declares, by the group's name:
     # ``{"settings": {"k", "x"}}`` for ``namelist /settings/ k, x``.
@@ -506,10 +512,12 @@ class ScopeNames(NamedTuple):
 
     def mentions(self, name: str) -> bool:
         """
-        Tell whether the scope mentions ``name`` itself: names it, or leaves
-        its meaning undecided.
+        Tell whether the scope mentions ``name`` itself: names it, leaves its
+        meaning undecided, or lists it in a namelist group.
         """
-        return name in self.named or name in self.undecided
+        return (
+            name in self.named or name in self.undecided or name in self.listed
+        )
 
 
 def _read_scope_names(node: Base) -> ScopeNames:
@@ -537,6 +545,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
     generics: set[str] = set()
     attributed: set[str] = set()
     undecided: set[str] = set()
+    listed: set[str] = set()
     namelists: dict[str, frozenset[str]] = {}
     for statement in _list_specification_statements(node):
         kind = kind_of(statement)
@@ -544,7 +553,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
             for group in list_namelist_groups(statement):
                 objects = frozenset(map(_read_first_name, group.objects))
                 not_variables.add(group.name)
-                undecided |= objects
+                listed |= objects
                 namelists[group.name] = (
                     namelists.get(group.name, frozenset()) | objects
                 )
@@ -591,6 +600,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         ),
         attributed=frozenset(attributed & named),
         undecided=frozenset(undecided - named),
+        listed=frozenset(listed - named - undecided),
         namelists=namelists,
         imports=read_imports(node),
         include=_read_include_line(node),
@@ -734,6 +744,15 @@ class _Module(NamedTuple):
 
     names: ScopeNames
     access: Access
+
+
+def _names_alone(module: _Module, name: str) -> bool:
+    """
+    Tell whether a module names ``name`` where it neither declares it nor
+    brings it: a PUBLIC or PRIVATE statement, or a NAMELIST group, makes it a
+    variable of the module.
+    """
+    return name in module.access.named or name in module.names.listed
 
 
 class Resolver:
@@ -893,11 +912,18 @@ class Resolver:
 
         The innermost scope that names the name decides (see
         ``find_in_scope``).
+        Where none does, a namelist object is an implicit variable of the
+        innermost scope that lists it (see ``ScopeNames.listed``).
         """
+        listing: Base | None = None
         for node in chain:
             found = self.find_in_scope(node, name, type_name=type_name)
             if found is not None:
                 return found
+            if listing is None and name in self.find_scope_names(node).listed:
+                listing = node
+        if listing is not None:
+            return Declared(module=None, name=name, node=listing)
         return None
 
     def find_declared(
@@ -923,6 +949,8 @@ class Resolver:
 
         Returns None where the scope does not name the name: it means what an
         outer scope means by it.
+        A namelist object that no USE statement brings is named by no scope
+        here (see ``find_meaning``).
         A ``type_name`` is looked for past a generic interface of its name,
         which may give a derived type of another scope its constructor
         (Fortran 2018, 15.4.3.4.1).
@@ -975,13 +1003,11 @@ class Resolver:
         where its module offers none.
         """
         origins = Origins()
+        listing: Declared | None = None
         for node in chain:
-            found = self._find_origins_in(
-                self.find_scope_names(node),
-                name,
-                Declared(module=None, name=name, node=node),
-                (),
-            )
+            names = self.find_scope_names(node)
+            own = Declared(module=None, name=name, node=node)
+            found = self._find_origins_in(names, name, own, ())
             if found is None:
                 return None
 
@@ -990,6 +1016,10 @@ class Resolver:
                     hidden=origins.hidden or bool(origins.outside)
                 )
             origins = origins.join(found)
+            if listing is None and name in names.listed:
+                listing = own
+        if listing is not None:
+            return origins.join(Origins((listing,)))
         return origins
 
     def find_brought_origins(
@@ -1082,8 +1112,7 @@ class Resolver:
 
         own = Declared(module=module, name=name)
         found = self._find_origins_in(read.names, name, own, seen)
-        if found is not None and found.is_empty() and name in read.access.named:
-            # Only a PUBLIC or PRIVATE statement names it.
+        if found is not None and found.is_empty() and _names_alone(read, name):
             return Origins((own,))
         return found
 
@@ -1253,8 +1282,9 @@ class Resolver:
         Find what ``module`` itself means by ``name``, public or not: what it
         names, or what its USE statements bring.
 
-        A name that only a PUBLIC or PRIVATE statement of the module names is a
-        variable of the module that no type declaration declares.
+        A name that only a PUBLIC or PRIVATE statement or a namelist group of
+        the module names is a variable of the module that no type declaration
+        declares.
         Returns None where the sources hold no such module, and where it does
         not name the name.
         """
@@ -1266,8 +1296,7 @@ class Resolver:
         found = self._find_named_or_brought(
             read.names, name, own, type_name=type_name
         )
-        if found is None and name in read.access.named:
-            # Only a PUBLIC or PRIVATE statement names it.
+        if found is None and _names_alone(read, name):
             return own
         return found
 
@@ -1289,6 +1318,7 @@ class Resolver:
 
         offered = {
             *read.names.named,
+            *read.names.listed,
             *read.access.named,
             *list_listed_names(read.names.imports),
             *(

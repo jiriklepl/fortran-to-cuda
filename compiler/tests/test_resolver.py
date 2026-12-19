@@ -152,7 +152,6 @@ def test_users_agree_on_use_forms(tmp_path, statements, expected):
     [
         "save :: x",
         "data x /3/",
-        "namelist /settings/ x",
         "parameter (x = 3)",
         "volatile :: x",
     ],
@@ -313,15 +312,20 @@ def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
     assert _read_kind(tmp_path, host) in {4, None}
 
 
-def test_name_that_namelist_lists_means_nothing_known(tmp_path):
-    # The group may read the variable of the module, or one of the routine.
-    host = HOST.replace("implicit none\n", "").format(
-        statements="use used\nnamelist /settings/ x"
-    )
-    routine = _find_routine(host, "host::s")
-    names = Names(routine, Modules.read(host, [MODULES]))
-    assert names.find_entity("x") is None
-    assert _ask(tmp_path, host) == NOTHING_KNOWN
+@pytest.mark.parametrize(
+    ("statements", "expected"),
+    [
+        ("use used\nnamelist /settings/ x", USED),
+        ("namelist /settings/ x", HOSTS),
+    ],
+)
+def test_namelist_object_means_what_scopes_give_its_name(
+    tmp_path, statements, expected
+):
+    # A namelist object is no declaration: it is what a USE statement brings,
+    # else what the host means by its name.
+    host = HOST.replace("implicit none\n", "").format(statements=statements)
+    assert _ask(tmp_path, host) == expected
 
 
 # Two NAMELIST statements of one group, a group that a USE statement brings
@@ -612,3 +616,63 @@ def test_arrays_that_held_module_brings_beside_outside_module_are_arrays(
     assert names.find_variable("w") == Variable("grid", "w")
     assert names.is_array("w")
     assert Scopes(total, names).is_array(["f", "a"], total.node)
+
+
+# Namelist objects that the scope of their group does not declare: one that a
+# USE statement of the module brings, one that a USE statement of the routine
+# brings, and one that nothing brings.
+NAMELIST_OBJECTS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    end module
+    module config
+      use settings, only: mode
+      implicit none
+      namelist /cfg/ mode
+    contains
+      subroutine bump()
+        mode = 2
+      end subroutine
+    end module
+    module reader
+      implicit none
+    contains
+      subroutine read_mode(u)
+        use settings, only: mode
+        integer, intent(in) :: u
+        namelist /own/ mode
+        read(u, nml=own)
+      end subroutine
+    end module
+    module implicit
+      namelist /grp/ k
+    contains
+      subroutine set_k()
+        k = 2
+      end subroutine
+      subroutine read_j(u)
+        integer, intent(in) :: u
+        namelist /local/ j
+        read(u, nml=local)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("qualified", "name", "variable"),
+    [
+        ("config::bump", "mode", Variable("settings", "mode")),
+        ("reader::read_mode", "mode", Variable("settings", "mode")),
+        # Where nothing brings it, it is an implicit variable of its scope.
+        ("implicit::set_k", "k", Variable("implicit", "k")),
+        ("implicit::read_j", "j", Variable("implicit::read_j", "j")),
+    ],
+)
+@pytest.mark.parametrize("outside_patterns", PATTERNS)
+def test_namelist_object_means_what_a_reference_means(
+    qualified, name, variable, outside_patterns
+):
+    names = _names_of(NAMELIST_OBJECTS, qualified, outside_patterns)
+    assert names.find_variable(name) == variable
