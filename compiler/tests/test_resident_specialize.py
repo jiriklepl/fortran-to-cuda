@@ -3,6 +3,7 @@ A procedure gets a second body with the branches that assumed conditions decide
 folded away.
 """
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -904,12 +905,18 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts):
-    """Build and run the program with gfortran and return its output words."""
+def run_program(directory, *texts, openmp=False):
+    """
+    Build and run the program with gfortran and return its output words.
+
+    With ``openmp``, gfortran builds it with ``-fopenmp`` and it runs on two
+    threads.
+    """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
+        [require_fortran(), "all.f90", "-o", "run"]
+        + (["-fopenmp"] if openmp else []),
         cwd=directory,
         check=False,
         capture_output=True,
@@ -918,7 +925,12 @@ def run_program(directory, *texts):
     if built.returncode != 0:
         pytest.fail(built.stderr)
     return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+        ["./run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "OMP_NUM_THREADS": "2"} if openmp else None,
     ).stdout.split()
 
 
@@ -935,6 +947,8 @@ class Program:
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
+    Where `openmp` is set, gfortran builds the program with `-fopenmp` and it
+    runs on two threads (see `run_program`).
     """
 
     sources: tuple[str, ...]
@@ -944,6 +958,7 @@ class Program:
     conditions: tuple[str, ...] = ("mode == 1",)
     outside: tuple[str, ...] = ()
     must_specialize: bool = False
+    openmp: bool = False
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -2909,6 +2924,259 @@ OUTSIDE_ROUTINES_OF_OPERATIONS = [
 ]
 
 
+def write_openmp_step(body, declarations="integer :: mode = 1", routines=""):
+    """
+    Write `config::step`, which runs `body` after `v = 0` and `s = 0`.
+
+    `declarations` are those of `config`, which uses `omp_lib`, and
+    `routines` the routines of `config` after `step`.
+    All three start at the first column; `write_openmp_step` indents them.
+    """
+    return dedent("""\
+        module config
+          use omp_lib
+          implicit none
+        {declarations}
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: i, s
+            v = 0
+            s = 0
+        {body}  end subroutine
+        {routines}end module
+        """).format(
+        declarations=indent(declarations, "  "),
+        body=indent(body, "    "),
+        routines=indent(routines, "  "),
+    )
+
+
+def list_openmp_program(
+    name,
+    body,
+    *,
+    prints,
+    declarations="integer :: mode = 1",
+    routines="",
+    **options,
+):
+    """
+    List the program of `config::step` of `write_openmp_step`, built with
+    `-fopenmp`.
+    """
+    return list_program(
+        name,
+        write_openmp_step(body, declarations, routines),
+        prints=prints,
+        openmp=True,
+        **{"main": CALL_STEP_OF_SETTINGS, **options},
+    )
+
+
+# The tail of `step` that sets `v` by `mode == 1`.
+SETTING_V = dedent("""\
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+    """)
+
+# A loop whose body adds to `s` by `mode == 1`.
+ADDING_BY_MODE = dedent("""\
+    do i = 1, 2
+      if (mode == 1) then
+        s = s + 1
+      else
+        s = s + 10
+      end if
+    end do
+    """)
+
+# A region whose body adds to `s` by `mode == 1`.
+REGION_ADDING_BY_MODE = dedent("""\
+    if (mode == 1) then
+      s = s + 1
+    else
+      s = s + 10
+    end if
+    """)
+
+# Clauses and directives that change their list items with no statement
+# doing it (#209), on two threads.
+# Where the IF is inside the construct, its name names the private copy.
+OPENMP_CLAUSES = [
+    list_openmp_program(
+        "linear changes mode after loop",
+        dedent("""\
+            !$omp parallel do linear(mode) reduction(+:s)
+            do i = 1, 4
+              s = s + mode
+            end do
+            !$omp end parallel do
+            """)
+        + SETTING_V,
+        prints="2",
+    ),
+    list_openmp_program(
+        "linear changes mode in loop",
+        dedent("""\
+            !$omp parallel do linear(mode) reduction(+:s)
+            do i = 1, 4
+              if (mode == 1) then
+                s = s + 1
+              else
+                s = s + 10
+              end if
+            end do
+            !$omp end parallel do
+            v = s
+            """),
+        prints="22",
+    ),
+    list_openmp_program(
+        "linear in called routine changes mode",
+        "call advance()\n" + SETTING_V,
+        prints="2",
+        routines=dedent("""\
+            subroutine advance()
+              integer :: i, s
+              s = 0
+              !$omp parallel do linear(mode) reduction(+:s)
+              do i = 1, 4
+                s = s + mode
+              end do
+              !$omp end parallel do
+            end subroutine
+            """),
+    ),
+    list_openmp_program(
+        "reduction of parallel starts mode at identity",
+        "!$omp parallel reduction(+:mode) reduction(+:s) num_threads(1)\n"
+        + REGION_ADDING_BY_MODE
+        + "!$omp end parallel\nv = s\n",
+        prints="10",
+    ),
+    list_openmp_program(
+        "max reduction of parallel do starts mode at identity",
+        "!$omp parallel do reduction(max:mode) reduction(+:s)\n"
+        + ADDING_BY_MODE
+        + "!$omp end parallel do\nv = s\n",
+        prints="20",
+    ),
+    list_openmp_program(
+        "reduction of simd starts mode at identity",
+        "!$omp simd reduction(+:mode)\n" + ADDING_BY_MODE + "v = s\n",
+        prints="20",
+    ),
+    list_openmp_program(
+        "reduction of scope starts mode at identity",
+        "!$omp parallel num_threads(1)\n!$omp scope reduction(+:mode)\n"
+        + REGION_ADDING_BY_MODE
+        + "!$omp end scope\n!$omp end parallel\nv = s\n",
+        prints="10",
+    ),
+    list_openmp_program(
+        "in_reduction of task starts mode at identity",
+        dedent("""\
+            !$omp parallel num_threads(1)
+            !$omp single
+            !$omp taskgroup task_reduction(+:mode)
+            !$omp task in_reduction(+:mode) shared(s)
+            """)
+        + REGION_ADDING_BY_MODE
+        + dedent("""\
+            !$omp end task
+            !$omp end taskgroup
+            !$omp end single
+            !$omp end parallel
+            v = s
+            """),
+        prints="10",
+    ),
+    list_openmp_program(
+        "depobj changes its object",
+        "!$omp depobj(o) depend(inout: x)\n"
+        + SETTING_V.replace("mode == 1", "o == 0"),
+        prints="2",
+        conditions=("o == 0",),
+        declarations=dedent("""\
+                integer(omp_depend_kind) :: o = 0
+                integer :: x = 0
+                """),
+    ),
+    list_openmp_program(
+        "depobj in called routine changes its object",
+        "call init()\n" + SETTING_V.replace("mode == 1", "o == 0"),
+        prints="2",
+        conditions=("o == 0",),
+        routines=dedent("""\
+            subroutine init()
+              !$omp depobj(o) depend(inout: x)
+            end subroutine
+            """),
+        declarations=dedent("""\
+                integer(omp_depend_kind) :: o = 0
+                integer :: x = 0
+                """),
+    ),
+    list_openmp_program(
+        "firstprivate copies mode",
+        "!$omp parallel firstprivate(mode) reduction(+:s)\n"
+        + REGION_ADDING_BY_MODE
+        + "!$omp end parallel\nv = s\n",
+        prints="2",
+        must_specialize=True,
+    ),
+    list_program(
+        "detach changes its event handle",
+        dedent("""\
+            module config
+              use omp_lib
+              implicit none
+            contains
+              subroutine step(e, done, v)
+                integer(omp_event_handle_kind), value :: e
+                integer(omp_event_handle_kind), intent(out) :: done
+                integer, intent(out) :: v
+                integer :: w
+                v = 0
+                !$omp task detach(e)
+                w = 1
+                !$omp end task
+                if (e == 0) then
+                  v = 1
+                else
+                  v = 2
+                end if
+                done = e
+              end subroutine
+            end module
+            """),
+        prints="2",
+        main=dedent("""\
+            program check
+              use omp_lib
+              use config
+              implicit none
+              integer :: v
+              integer(omp_event_handle_kind) :: done
+              !$omp parallel num_threads(2)
+              !$omp single
+              call step(0_omp_event_handle_kind, done, v)
+              call omp_fulfill_event(done)
+              !$omp end single
+              !$omp end parallel
+              print *, v
+            end program
+            """),
+        conditions=("e == 0",),
+        openmp=True,
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -2922,6 +3190,7 @@ PROGRAMS = [
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
+    *OPENMP_CLAUSES,
 ]
 
 
@@ -2930,7 +3199,11 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
     original = run_program(
-        tmp_path / "original", *program.outside, *program.sources, program.main
+        tmp_path / "original",
+        *program.outside,
+        *program.sources,
+        program.main,
+        openmp=program.openmp,
     )
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
@@ -2955,6 +3228,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         *program.sources[:-1],
         text,
         program.main,
+        openmp=program.openmp,
     )
     assert specialized == original
 
