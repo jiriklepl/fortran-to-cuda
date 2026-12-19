@@ -14,7 +14,7 @@ from compiler.tests.resident_kept_values_support import KEPT, MAIN
 pytestmark = pytest.mark.cuda
 
 
-def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(
+def test_kept_sum_comes_to_host_only_where_host_code_names_it(
     tmp_path, resident_builder
 ):
     module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"

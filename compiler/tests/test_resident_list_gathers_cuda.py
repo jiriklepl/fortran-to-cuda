@@ -122,7 +122,7 @@ def _count_launches(trace):
     )
 
 
-def test_interpolations_from_gathered_lists_are_the_native_ones(
+def test_interpolations_from_gathered_lists_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(tmp_path, resident_builder, WALLS)
@@ -134,7 +134,7 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
-def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
+def test_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     tmp_path,
     resident_builder,
 ):
@@ -179,7 +179,7 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     assert _count_launches(run.trace) == 0
 
 
-def test_rank_two_table_interpolations_are_the_native_ones(
+def test_rank_two_table_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(
@@ -195,7 +195,7 @@ def test_rank_two_table_interpolations_are_the_native_ones(
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
-def test_multiline_list_reference_interpolations_are_the_native_ones(
+def test_multiline_list_reference_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
     multiline = WALLS.replace(
@@ -216,7 +216,7 @@ def test_multiline_list_reference_interpolations_are_the_native_ones(
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
-def test_helper_list_read_interpolations_are_the_native_ones(
+def test_helper_list_read_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER)
@@ -229,7 +229,7 @@ def test_helper_list_read_interpolations_are_the_native_ones(
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
-def test_nested_element_version_helper_lists_are_the_native_ones(
+def test_nested_element_version_helper_lists_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(tmp_path, resident_builder, WALLS_NESTED_HELPER)
@@ -454,7 +454,7 @@ def test_dummy_table_refreshes_when_different_tables_passed(
     assert _count_launches(run.trace) == 2
 
 
-def test_table_built_anew_where_the_last_one_stood_is_gathered_again(
+def test_table_built_anew_where_last_one_stood_is_gathered_again(
     tmp_path, resident_builder
 ):
     # Each step builds its table while it has none, and the table goes at the

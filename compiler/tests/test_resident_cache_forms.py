@@ -153,7 +153,7 @@ def test_unfinished_directive_names_its_line():
         )
 
 
-def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_only():
+def test_what_parallel_construct_makes_private_reaches_loops_it_stands_in_only():
     text = serialize(STRIPS)
 
     # The construct's clause speaks for both loops: each name stands in them and
@@ -182,7 +182,7 @@ def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_
     )
 
 
-def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
+def test_scratch_array_is_read_as_what_defines_it_and_strips_are_joined():
     text, records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     assert records == [
         {
@@ -279,7 +279,7 @@ def test_user_function_named_kind_cannot_prove_unit_step():
     assert join_strips(source, ["tiles::diff"]) == (source, [])
 
 
-def test_a_joined_bound_keeps_the_quotient_it_multiplies():
+def test_joined_bound_keeps_quotient_it_multiplies():
     # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the
     # strips did.
     source = STRIPS.replace(
@@ -355,7 +355,7 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
         ),
     ],
 )
-def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_assigned(
+def test_scratch_array_stays_where_read_is_not_shown_to_be_what_nest_assigned(
     change, reason
 ):
     source = serialize(STRIPS.replace(*change))
@@ -369,7 +369,7 @@ def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_ass
     assert "line(li) =" in text or "line(2 * li) =" in text
 
 
-def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_was_not_free():
+def test_strips_stay_where_something_but_bounds_names_them_or_their_order_was_not_free():
     source, _records = forward_scratch_arrays(
         serialize(STRIPS), ["tiles::diff"]
     )
@@ -429,7 +429,7 @@ DRIVER = dedent("""\
     """)
 
 
-def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
+def test_rewritten_nest_computes_what_original_did(tmp_path):
     fortran = require_fortran()
     text, _records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     text, _records = join_strips(text, ["tiles::diff"])
@@ -461,7 +461,7 @@ def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
     assert "same" in result.stdout
 
 
-def test_a_preparation_compiles_the_nests_and_records_what_it_took_back(
+def test_preparation_compiles_nests_and_records_what_it_took_back(
     tmp_path,
 ):
     source = tmp_path / "tiles.f90"

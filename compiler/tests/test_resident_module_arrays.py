@@ -119,7 +119,7 @@ def prepared(tmp_path_factory):
     return record, text[text.index("module work") :]
 
 
-def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
+def test_call_gets_module_arrays_its_host_procedure_uses(prepared):
     record, text = prepared
     found = {
         item["text"]: (item["arrays"], item["access"])
@@ -149,7 +149,7 @@ def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
     assert "CALL relax" not in found
 
 
-def test_a_module_array_the_host_procedure_changes_belongs_to_the_host_for_the_call(
+def test_module_array_host_procedure_changes_belongs_to_host_for_call(
     prepared,
 ):
     record, text = prepared
@@ -166,7 +166,7 @@ def test_a_module_array_the_host_procedure_changes_belongs_to_the_host_for_the_c
     ) < tune.index("call tune()")
 
 
-def test_an_array_that_cannot_be_named_at_the_call_brings_every_value_back(
+def test_array_that_cannot_be_named_at_call_brings_every_value_back(
     prepared,
 ):
     record, text = prepared
@@ -181,7 +181,7 @@ def test_an_array_that_cannot_be_named_at_the_call_brings_every_value_back(
     assert "if (resident%active) call resident%publish()" in peek
 
 
-def test_a_host_procedure_that_deallocates_a_module_array_ends_the_stay_on_the_device(
+def test_host_procedure_that_deallocates_module_array_ends_stay_on_device(
     prepared,
 ):
     record, text = prepared
@@ -198,7 +198,7 @@ def test_a_host_procedure_that_deallocates_a_module_array_ends_the_stay_on_the_d
     ) < finish.index("call drop()")
 
 
-def test_a_call_under_a_condition_ends_the_stay_only_where_the_condition_holds(
+def test_call_under_condition_ends_stay_only_where_condition_holds(
     prepared,
 ):
     record, text = prepared
@@ -223,7 +223,7 @@ def test_a_call_under_a_condition_ends_the_stay_only_where_the_condition_holds(
     ) < unless.index("if (w(1) > 0) call drop()")
 
 
-def test_an_entry_binds_a_renamed_module_array_under_the_name_its_nest_uses(
+def test_entry_binds_renamed_module_array_under_name_its_nest_uses(
     prepared,
 ):
     _record, text = prepared
@@ -239,7 +239,7 @@ def test_an_entry_binds_a_renamed_module_array_under_the_name_its_nest_uses(
     assert "lbound(w,1)" in step
 
 
-def test_host_code_that_reads_a_field_of_a_list_gets_that_field_and_one_that_changes_it_every_value(
+def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes_it_every_value(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -343,7 +343,7 @@ KINDS = dedent("""\
     """)
 
 
-def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_values(
+def test_short_module_array_that_nests_only_read_is_given_to_entry_as_its_values(
     tmp_path,
 ):
     source = tmp_path / "flow.f90"
@@ -423,7 +423,7 @@ LIMITS = dedent("""\
     ("bound", "loops"),
     [("size(a, 2)", "i,j,k"), ("lim(k)", None), ("upto(k)", "k")],
 )
-def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_at_once(
+def test_values_of_module_array_are_set_where_all_loops_can_still_run_at_once(
     tmp_path, bound, loops
 ):
     source = tmp_path / "m.f90"
@@ -480,7 +480,7 @@ CELLS = dedent("""\
     """)
 
 
-def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blocks_own(
+def test_array_of_called_procedures_module_is_bound_under_name_of_blocks_own(
     tmp_path,
 ):
     def prepare_cells(name, public):
@@ -563,7 +563,7 @@ OBJECT = dedent("""\
     """)
 
 
-def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_handed_to_the_host(
+def test_component_of_module_object_that_called_procedure_changes_is_handed_to_host(
     tmp_path,
 ):
     # bump, of another module, changes state%total, which the entry of init
@@ -627,7 +627,7 @@ GASES = dedent("""\
     """)
 
 
-def test_host_code_names_an_element_field_of_another_module_through_its_array(
+def test_host_code_names_element_field_of_another_module_through_its_array(
     tmp_path,
 ):
     source = tmp_path / "forces.f90"
@@ -658,7 +658,7 @@ def test_host_code_names_an_element_field_of_another_module_through_its_array(
     assert "resident%held(fort_gases_species%eps)" not in host
 
 
-def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(
+def test_branch_decided_by_element_given_as_value_is_not_taken_out(
     tmp_path,
 ):
     # c(3) comes to the entry as a value, under a name the caller does not have:

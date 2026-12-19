@@ -14,7 +14,7 @@ from compiler.tests.resident_element_sums_support import MAIN, SUMS
 pytestmark = pytest.mark.cuda
 
 
-def test_a_profile_summed_through_partial_sums_is_the_native_one(
+def test_profile_summed_through_partial_sums_is_native_one(
     tmp_path, resident_builder
 ):
     module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"

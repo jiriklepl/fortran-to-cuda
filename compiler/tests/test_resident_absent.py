@@ -8,7 +8,7 @@ from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import require_fortran
 
 
-def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_stand_in(
+def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
     tmp_path,
 ):
     module = tmp_path / "heat.f90"

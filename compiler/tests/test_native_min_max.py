@@ -60,7 +60,7 @@ PROGRAM = dedent("""\
 @pytest.mark.parametrize(
     "options", [["-O0"], ["-O3"], ["-O3", "-ffp-contract=off", "-fopenmp"]]
 )
-def test_the_native_compiler_takes_the_operands_of_min_and_max_one_after_another(
+def test_native_compiler_takes_operands_of_min_and_max_one_after_another(
     tmp_path, options
 ):
     (tmp_path / "fold.f90").write_text(PROGRAM)

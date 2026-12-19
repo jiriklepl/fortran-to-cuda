@@ -83,7 +83,7 @@ def name_region_loops(plan: ExecutionPlan) -> list[RegionLoops]:
     ]
 
 
-def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
+def test_vector_made_in_one_part_and_summed_over_in_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
     function, plan = optimize_body(tmp_path, ATAX)
@@ -128,7 +128,7 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
+def test_report_names_distribution_before_interchange_of_its_loops(
     tmp_path: Path,
     opt_level: int,
     region_loops: list[RegionLoops],
@@ -159,7 +159,7 @@ def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
+def test_report_names_interchange_of_each_part_of_distribution(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # Each part runs i in parallel, and j inside each of its iterations.
@@ -186,7 +186,7 @@ def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
     )
 
 
-def test_the_statements_of_an_inner_loop_are_split_first(
+def test_statements_of_inner_loop_are_split_first(
     tmp_path: Path,
 ) -> None:
     # bicg: one loop over j sums into c(j) over i, and into b(i) over j.
@@ -219,7 +219,7 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     ],
     ids=["opt0", "opt1"],
 )
-def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_may_follow_it(
+def test_part_that_reads_what_earlier_part_wrote_in_earlier_iteration_may_follow_it(
     tmp_path: Path, opt_level: int, fusion_start: str
 ) -> None:
     # As one loop, each iteration reads what the one before wrote.
@@ -275,7 +275,7 @@ def test_parts_that_depend_on_each_other_stay_one_loop(
         optimize_body(tmp_path, body)
 
 
-def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
+def test_loop_whose_header_reads_what_its_body_writes_is_not_split(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ParallelizationError):
@@ -354,7 +354,7 @@ PRODUCTS_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_split_loops_run_on_the_device_as_the_source_runs(
+def test_split_loops_run_on_device_as_source_runs(
     tmp_path: Path,
     resident_builder,
 ) -> None:

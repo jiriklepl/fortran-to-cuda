@@ -58,7 +58,7 @@ def fold(text, procedure="masks::smooth"):
     return fold_constant_arrays(text, [procedure])
 
 
-def test_reads_become_the_constant_and_what_made_the_array_goes():
+def test_reads_become_constant_and_what_made_array_goes():
     text, records = fold(MASKS)
     assert [
         (record["array"], record.get("constant")) for record in records
@@ -83,7 +83,7 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
-def test_the_folded_procedure_computes_what_the_original_did(tmp_path):
+def test_folded_procedure_computes_what_original_did(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)
     (tmp_path / "masks.f90").write_text(MASKS)
@@ -140,7 +140,7 @@ def change_masks(old, new):
     return MASKS.replace(old, new)
 
 
-def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_whole():
+def test_array_stays_where_something_else_could_give_it_value_or_uses_it_whole():
     for text, array, reason in (
         (
             change_masks(
@@ -226,7 +226,7 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
         assert len(fold(text)[1]) == 1
 
 
-def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
+def test_array_of_caller_or_of_another_kind_is_not_looked_at():
     kept = MASKS.replace(
         "integer, allocatable :: use(:, :), act(:, :)",
         "integer(8), allocatable :: use(:, :), act(:, :)",
@@ -280,7 +280,7 @@ LINES = dedent("""\
     """)
 
 
-def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_would_have_set(
+def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     tmp_path,
 ):
     source = tmp_path / "lines.f90"

@@ -103,7 +103,7 @@ LAW = dedent("""\
     """)
 
 
-def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
+def test_flux_loop_of_wall_law_is_entry(tmp_path):
     source = tmp_path / "law.f90"
     source.write_text(LAW)
     prepared = prepare(
@@ -187,7 +187,7 @@ VISCOUS = dedent("""\
     """)
 
 
-def test_a_loop_that_sets_a_private_array_at_an_index_its_point_gives_is_an_entry(
+def test_loop_that_sets_private_array_at_index_its_point_gives_is_entry(
     tmp_path,
 ):
     source = tmp_path / "viscous.f90"

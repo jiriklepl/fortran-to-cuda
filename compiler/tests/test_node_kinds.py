@@ -18,7 +18,7 @@ COMPILER = Path(__file__).resolve().parents[1]
 _KIND = re.compile(r"[A-Z][a-z]+(?:_[A-Z][A-Za-z0-9]+)+")
 
 
-def test_every_node_kind_the_compiler_names_is_one_the_parser_has():
+def test_every_node_kind_compiler_names_is_one_parser_has():
     # A kind that no node has is a comparison that never holds, and nothing else
     # says so.
     known = {

@@ -168,7 +168,7 @@ def test_node_default_submission_and_full_case(sandbox):
     (("--case", "channel", "--precision", "sp", "--fast-fp", "--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0",
       "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"), "-sp-fast-scope_cuda_graphs-0-scope_graph_queue_work-65536"),
 ])
-def test_node_names_a_result_directory_after_what_the_run_is(sandbox, options, name):
+def test_node_names_result_directory_after_what_run_is(sandbox, options, name):
     _, _, _, _, invoke = sandbox
     workspace = fake_workspace(sandbox)
     result = invoke("run_node.sh", "bw01", "--dry-run", *options, overrides={"OUTPUT_DIR": ""})
@@ -185,7 +185,7 @@ def test_node_names_a_result_directory_after_what_the_run_is(sandbox, options, n
     assert f"Output directory: {directory}" in result.stdout
 
 
-def test_node_runs_the_development_branch_of_elmm_where_asked_and_no_other(sandbox):
+def test_node_runs_development_branch_of_elmm_where_asked_and_no_other(sandbox):
     _, _, capture, stub, invoke = sandbox
     fake_workspace(sandbox)
     stub("sbatch")
@@ -201,7 +201,7 @@ def test_node_runs_the_development_branch_of_elmm_where_asked_and_no_other(sandb
     assert "use --elmm before --" in result.stderr
 
 
-def test_node_runs_the_sphere_with_the_cut_cells_elmm_and_with_no_other(sandbox):
+def test_node_runs_sphere_with_cut_cells_elmm_and_with_no_other(sandbox):
     _, _, capture, stub, invoke = sandbox
     fake_workspace(sandbox)
     stub("sbatch")
@@ -227,7 +227,7 @@ def test_node_runs_the_sphere_with_the_cut_cells_elmm_and_with_no_other(sandbox)
         ("48 1 48 1", ("--cpus", "32", "--threads", "all"), "32", "32"),
     ],
 )
-def test_node_requests_the_whole_node_where_asked(sandbox, sinfo, options, cpus, threads):
+def test_node_requests_whole_node_where_asked(sandbox, sinfo, options, cpus, threads):
     _, _, capture, stub, invoke = sandbox
     fake_workspace(sandbox)
     stub("sinfo")
@@ -239,14 +239,14 @@ def test_node_requests_the_whole_node_where_asked(sandbox, sinfo, options, cpus,
     assert values(argv, "--threads") == [threads] and values(argv, "--jobs") == [cpus]
 
 
-def test_node_cannot_request_a_whole_node_it_does_not_know(sandbox):
+def test_node_cannot_request_whole_node_it_does_not_know(sandbox):
     _, _, _, _, invoke = sandbox
     fake_workspace(sandbox)
     result = invoke("run_node.sh", "bw01", "--dry-run", "--cpus", "all")
     assert result.returncode != 0 and "give --cpus N" in result.stderr
 
 
-def test_node_keeps_downloads_in_a_cache_between_runs(sandbox):
+def test_node_keeps_downloads_in_cache_between_runs(sandbox):
     tmp, env, capture, stub, invoke = sandbox
     workspace = fake_workspace(sandbox)
     stub("sbatch")
@@ -415,7 +415,7 @@ def test_native_resident_bootstraps_missing_tools_in_work_directory(sandbox):
     assert (tmp / "work/resident-python/bin/python").exists()
 
 
-def test_native_resident_keeps_its_tools_in_the_cache(sandbox):
+def test_native_resident_keeps_its_tools_in_cache(sandbox):
     tmp, env, capture, _, invoke = sandbox
     fake_workspace(sandbox)
     for name in ("flock", "rm", "sha256sum"):
@@ -516,7 +516,7 @@ def test_node_resident_missing_solver_source_fails_before_submission(sandbox):
 
 
 @pytest.mark.parametrize("case_name", ["channel-simple", "channel"])
-def test_root_launcher_forwards_each_named_preset_without_a_step_cap(sandbox, case_name):
+def test_root_launcher_forwards_each_named_preset_without_step_cap(sandbox, case_name):
     _, _, capture, _, invoke = sandbox
     fake_workspace(sandbox)
     result = invoke(
@@ -1138,7 +1138,7 @@ def test_apptainer_binds_explicit_solver_checkout_read_only(sandbox, sif_env):
     assert "SOLVER_ROOT=/solver-source" in values(argv, "--env")
 
 
-def test_apptainer_keeps_a_solver_inside_the_workspace_at_its_path_there(sandbox, sif_env):
+def test_apptainer_keeps_solver_inside_workspace_at_its_path_there(sandbox, sif_env):
     tmp, _, capture, stub, invoke = sandbox
     stub("apptainer")
     workspace = tmp / "workspace"
@@ -1167,7 +1167,7 @@ def test_apptainer_resident_binds_dependencies_and_enables_gpu(sandbox, sif_env)
     assert "--nv" in argv
 
 
-def test_apptainer_binds_the_cache_writable(sandbox, sif_env):
+def test_apptainer_binds_cache_writable(sandbox, sif_env):
     tmp, _, capture, stub, invoke = sandbox
     stub("apptainer")
     cache = tmp / "download cache"

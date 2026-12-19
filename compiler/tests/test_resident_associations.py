@@ -41,7 +41,7 @@ def write_out_associations(body):
     return expand_associations(HEAD + body + TAIL, ["lists::step"])
 
 
-def test_the_names_of_a_construct_in_a_loop_become_the_variables_they_stand_for():
+def test_names_of_construct_in_loop_become_variables_they_stand_for():
     text, records = write_out_associations("""    do j = 1, n
       associate(p => points(j), w => a(j))
         if (p%k > 0) flux(p%i) = flux(p%i) + p%weight * w ! p stays p in a comment
@@ -64,7 +64,7 @@ def test_the_names_of_a_construct_in_a_loop_become_the_variables_they_stand_for(
     ]
 
 
-def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
+def test_inner_construct_is_written_out_with_names_of_outer_one():
     text, records = write_out_associations("""    do j = 1, n
       associate(p => points(j))
         associate(c => p%x(m))
@@ -83,7 +83,7 @@ def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
     ]
 
 
-def test_a_name_that_an_inner_construct_hides_stands_for_the_inner_variable():
+def test_name_that_inner_construct_hides_stands_for_inner_variable():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
         associate(p => flux(j))
@@ -103,7 +103,7 @@ def test_a_name_that_an_inner_construct_hides_stands_for_the_inner_variable():
     )
 
 
-def test_an_inner_selector_that_names_the_outer_associate_name_reads_the_outer_one():
+def test_inner_selector_that_names_outer_associate_name_reads_outer_one():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => points(j))
         associate(p => p%x(m))
@@ -124,7 +124,7 @@ def test_an_inner_selector_that_names_the_outer_associate_name_reads_the_outer_o
 
 
 @pytest.mark.parametrize("inner", ["p", "c"])
-def test_a_construct_stays_where_an_inner_name_changes_what_its_selector_reads(
+def test_construct_stays_where_inner_name_changes_what_its_selector_reads(
     inner,
 ):
     text, records = write_out_associations(f"""    do j = 1, n
@@ -158,7 +158,7 @@ def test_a_construct_stays_where_an_inner_name_changes_what_its_selector_reads(
     ]
 
 
-def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
+def test_construct_whose_selector_reads_name_inner_one_hides_stays():
     text, records = write_out_associations("""    do j = 1, n
       associate(p => a(m))
         associate(m => j)
@@ -188,7 +188,7 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
     ]
 
 
-def test_an_associate_name_changes_only_the_variable_it_stands_for():
+def test_associate_name_changes_only_variable_it_stands_for():
     # The selector reads the routine's ``m``, which ``m = 9`` leaves as it is.
     text, records = write_out_associations("""    do j = 1, n
       associate(m => a(m))
@@ -208,7 +208,7 @@ def test_an_associate_name_changes_only_the_variable_it_stands_for():
     assert records == [{"procedure": "lists::step", "line": 15, "names": ["m"]}]
 
 
-def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
+def test_component_named_like_outer_associate_name_is_no_use_of_it():
     # Only ``m%k`` stands where the inner construct hides ``m``.
     text, records = write_out_associations("""    do j = 1, n
       associate(k => a(m))
@@ -380,7 +380,7 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
         ),
     ],
 )
-def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
+def test_construct_whose_names_inner_scope_hides_stays(body, reason):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert [record.get("reason") for record in records] == [reason]
@@ -403,7 +403,7 @@ COUNTERS = dedent("""\
         ("extlib", "an inner scope hides p"),
     ],
 )
-def test_a_construct_whose_names_an_inner_use_statement_may_hide_stays(
+def test_construct_whose_names_inner_use_statement_may_hide_stays(
     module, reason
 ):
     body = f"""    do j = 1, n
@@ -449,7 +449,7 @@ def test_a_construct_whose_names_an_inner_use_statement_may_hide_stays(
 """,
     ],
 )
-def test_a_construct_that_shares_a_line_with_a_statement_stays(body):
+def test_construct_that_shares_line_with_statement_stays(body):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert records[0] == {
@@ -459,7 +459,7 @@ def test_a_construct_that_shares_a_line_with_a_statement_stays(body):
     }
 
 
-def test_a_keyword_and_a_string_are_no_uses_of_a_name():
+def test_keyword_and_string_are_no_uses_of_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
         call report(p, p = 1, label = 'p')
@@ -469,7 +469,7 @@ def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     assert "        call report(a(j), p = 1, label = 'p')\n" in text
 
 
-def test_a_comment_before_a_construct_stays_before_its_statements():
+def test_comment_before_construct_stays_before_its_statements():
     text, records = write_out_associations("""    do j = 1, n
       ! The weight of the point.
       associate(w => a(j))
@@ -488,7 +488,7 @@ def test_a_comment_before_a_construct_stays_before_its_statements():
     assert records == [{"procedure": "lists::step", "line": 16, "names": ["w"]}]
 
 
-def test_a_component_after_a_blank_is_no_use_of_a_name():
+def test_component_after_blank_is_no_use_of_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => points(j), k => m)
         p % k = k
@@ -562,7 +562,7 @@ def test_a_component_after_a_blank_is_no_use_of_a_name():
         ),
     ],
 )
-def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
+def test_construct_whose_names_could_mean_other_variables_stays(body, reason):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert records == [
@@ -584,7 +584,7 @@ def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
         "m => j",
     ],
 )
-def test_a_construct_whose_specifier_or_allocation_changes_a_subscript_stays(
+def test_construct_whose_specifier_or_allocation_changes_subscript_stays(
     change,
 ):
     body = f"""    integer, pointer :: m
@@ -615,7 +615,7 @@ def test_a_construct_whose_specifier_or_allocation_changes_a_subscript_stays(
         ("a(m)", "flux(j) = take(m)", "m"),
     ],
 )
-def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
+def test_construct_whose_statement_changes_what_its_subscript_reads_stays(
     selector, change, changed
 ):
     body = indent(
@@ -675,7 +675,7 @@ def test_read_changes_variables_it_reads_into(read, reason):
     assert [record.get("reason") for record in records] == [reason]
 
 
-def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript():
+def test_function_that_is_handed_variable_of_loop_changes_no_subscript():
     text, records = write_out_associations(
         indent(
             dedent("""\
@@ -697,7 +697,7 @@ def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript
     assert [record.get("names") for record in records] == [["p"]]
 
 
-def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
+def test_construct_whose_inner_selector_calls_function_it_hides_stays():
     # The inner construct's selector calls the function ``take``, which its
     # associate name hides only in its body.
     body = indent(
@@ -727,7 +727,7 @@ def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
     ]
 
 
-def test_a_construct_stays_where_an_inner_selector_changes_the_name_it_hides():
+def test_construct_stays_where_inner_selector_changes_name_it_hides():
     # The inner selector hands ``bump`` the outer ``m``: the inner construct's
     # own ``m`` hides it only in the inner body.
     body = indent(
@@ -852,7 +852,7 @@ end module
         ),
     ],
 )
-def test_a_construct_whose_subscript_something_else_may_change_stays(
+def test_construct_whose_subscript_something_else_may_change_stays(
     body, reached
 ):
     text, records = expand_associations(
@@ -867,7 +867,7 @@ def test_a_construct_whose_subscript_something_else_may_change_stays(
 # No call changes a named constant, the variable of a loop around the
 # construct, a dummy argument or a variable of the routine's own.
 @pytest.mark.parametrize("subscript", ["two", "i", "n", "m"])
-def test_an_element_that_no_call_may_move_is_written_out(subscript):
+def test_element_that_no_call_may_move_is_written_out(subscript):
     body = f"""    m = 2
     do i = 1, 2
       associate (p => v({subscript}))
@@ -884,7 +884,7 @@ def test_an_element_that_no_call_may_move_is_written_out(subscript):
     assert [record.get("names") for record in records] == [["p"]]
 
 
-def test_a_subscript_that_a_dimension_statement_shapes_is_the_routine_s_own():
+def test_subscript_that_dimension_statement_shapes_is_routine_s_own():
     # ``idx`` is an array of the routine, which no call and no other name
     # changes.
     text = dedent("""\
@@ -909,7 +909,7 @@ def test_a_subscript_that_a_dimension_statement_shapes_is_the_routine_s_own():
     assert [record.get("names") for record in records] == [["p"]]
 
 
-def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
+def test_element_that_only_call_may_move_is_written_out_where_none_runs():
     body = """    do i = 1, 2
       associate (p => v(k))
         a(i) = p
@@ -967,7 +967,7 @@ contains
         ("q(i)", "a(i) = repointed()"),
     ],
 )
-def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
+def test_construct_whose_pointer_call_may_point_elsewhere_stays(
     selector, change
 ):
     text = (
@@ -994,7 +994,7 @@ def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
 @pytest.mark.parametrize(
     "change", ["hp%q => t2", "nullify(hp%q)", "allocate(hp%q(2))", "h = g"]
 )
-def test_a_construct_that_may_point_its_selector_s_pointer_elsewhere_stays(
+def test_construct_that_may_point_its_selector_s_pointer_elsewhere_stays(
     change,
 ):
     text = dedent("""\
@@ -1033,7 +1033,7 @@ def test_a_construct_that_may_point_its_selector_s_pointer_elsewhere_stays(
     ("assignment", "written_out"),
     [("a(i) = a(i) + p", "a(i) = a(i) + q(i)"), ("p = a(i)", "q(i) = a(i)")],
 )
-def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
+def test_element_through_pointer_is_written_out_where_no_call_runs(
     assignment, written_out
 ):
     text = (
@@ -1051,7 +1051,7 @@ def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
     assert [record.get("names") for record in records] == [["p"]]
 
 
-def test_the_parent_component_of_an_object_is_no_pointer():
+def test_parent_component_of_object_is_no_pointer():
     # ``e%holder`` is the part of ``e`` that ``holder`` declares, which no call
     # points elsewhere.
     text = dedent("""\
@@ -1110,7 +1110,7 @@ ASSIGNED = dedent("""\
     """)
 
 
-def test_a_construct_whose_assignment_may_call_a_routine_stays():
+def test_construct_whose_assignment_may_call_routine_stays():
     # The assignment of ``d`` to ``c`` calls ``assign_counted``.
     body = """    type(counted) :: c, d
     do i = 1, 2
@@ -1191,7 +1191,7 @@ REPEATED_CALLS = """    do i = 1, 2
         ),
     ],
 )
-def test_a_construct_whose_selector_calls_a_function_stays(body, selector):
+def test_construct_whose_selector_calls_function_stays(body, selector):
     text = COUNTER + body + COUNTER_TAIL
     assert expand_associations(text, ["counter::step"]) == (
         text,
@@ -1209,7 +1209,7 @@ def test_a_construct_whose_selector_calls_a_function_stays(body, selector):
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_preparation_keeps_a_construct_whose_selector_calls_a_function(
+def test_preparation_keeps_construct_whose_selector_calls_function(
     tmp_path: Path,
 ):
     # Neither this pass nor the rewrites of helpers, which rewrite the selected
@@ -1230,7 +1230,7 @@ def test_a_preparation_keeps_a_construct_whose_selector_calls_a_function(
     )
 
 
-def test_an_element_of_an_outer_associate_name_is_written_out():
+def test_element_of_outer_associate_name_is_written_out():
     # The outer construct stands outside the loop and stays: its associate
     # name is the array it stands for.
     text, records = write_out_associations("""    associate (list => points)
@@ -1245,7 +1245,7 @@ def test_an_element_of_an_outer_associate_name_is_written_out():
     assert records == [{"procedure": "lists::step", "line": 16, "names": ["k"]}]
 
 
-def test_a_construct_of_an_internal_routine_reads_the_names_of_that_routine():
+def test_construct_of_internal_routine_reads_names_of_that_routine():
     # The array is a dummy argument of the internal routine alone.
     text, records = write_out_associations(
         indent(
@@ -1295,7 +1295,7 @@ SCALED = dedent("""\
     """)
 
 
-def test_an_element_of_an_array_of_another_source_is_written_out():
+def test_element_of_array_of_another_source_is_written_out():
     text, records = expand_associations(SCALED, ["scaled::step"], [TABLES])
     assert "        a(i) = weights(i) * a(i)\n" in text
     assert records == [
@@ -1319,7 +1319,7 @@ def test_an_element_of_an_array_of_another_source_is_written_out():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
+def test_preparation_writes_out_element_of_array_of_another_source(
     tmp_path: Path,
 ):
     tables, scaled = tmp_path / "tables.f90", tmp_path / "scaled.f90"
@@ -1376,13 +1376,13 @@ def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
 """,
     ],
 )
-def test_an_element_of_an_array_that_a_statement_shapes_is_written_out(body):
+def test_element_of_array_that_statement_shapes_is_written_out(body):
     text, records = write_out_associations(body)
     assert "        w(j) = 0\n" in text
     assert [record.get("names") for record in records] == [["p"]]
 
 
-def test_an_element_of_a_target_array_of_another_source_is_written_out():
+def test_element_of_target_array_of_another_source_is_written_out():
     targets = dedent("""\
         module tables
           implicit none
@@ -1597,7 +1597,7 @@ PRIVATE_V = dedent("""\
             """),
     ],
 )
-def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
+def test_construct_whose_selector_nearer_scope_makes_call_stays(text):
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, FUNCTION_V, PRIVATE_V]
     )
@@ -1607,7 +1607,7 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
     ]
 
 
-def test_an_array_that_a_use_statement_renames_hides_no_function():
+def test_array_that_use_statement_renames_hides_no_function():
     # The routine's USE statements bring the array of ``arrays`` as ``w``
     # alone, the one without a list too: ``v`` is the function of the module.
     text = dedent("""\
@@ -1659,7 +1659,7 @@ end module
     "statement",
     ["include 'functions.inc'", "use including", "use including_routines"],
 )
-def test_a_selector_stays_where_an_included_file_may_name_its_names(statement):
+def test_selector_stays_where_included_file_may_name_its_names(statement):
     text = dedent("""\
         module m
           use arrays
@@ -1686,7 +1686,7 @@ def test_a_selector_stays_where_an_included_file_may_name_its_names(statement):
     ]
 
 
-def test_a_selector_stays_where_a_file_included_after_contains_may_write_it():
+def test_selector_stays_where_file_included_after_contains_may_write_it():
     # The included file may write an internal function ``v``.
     text = dedent("""\
         module m
@@ -1713,7 +1713,7 @@ def test_a_selector_stays_where_a_file_included_after_contains_may_write_it():
     ]
 
 
-def test_a_construct_whose_body_includes_a_file_stays():
+def test_construct_whose_body_includes_file_stays():
     # The included statements may change ``m``, or name ``p``.
     body = """    do j = 1, n
       associate(p => a(m))
@@ -1770,7 +1770,7 @@ def write_step_using(module, selector):
         ("v(count(i))", "v(COUNT(i))"),
     ],
 )
-def test_a_selector_stays_where_a_module_outside_the_sources_may_hide_its_names(
+def test_selector_stays_where_module_outside_sources_may_hide_its_names(
     selector, reason
 ):
     text = write_step_using("extlib", selector)
@@ -1788,7 +1788,7 @@ def test_a_selector_stays_where_a_module_outside_the_sources_may_hide_its_names(
 @pytest.mark.parametrize(
     "module", ["iso_fortran_env", "iso_c_binding", "ieee_arithmetic"]
 )
-def test_a_use_of_an_intrinsic_module_hides_no_array(module):
+def test_use_of_intrinsic_module_hides_no_array(module):
     text = write_step_using(module, "v(i)")
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, HOLDERS]
@@ -1811,9 +1811,7 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
         ("use arrays", "use, intrinsic :: omp_lib"),
     ],
 )
-def test_a_use_statement_means_the_module_of_its_nature(
-    module_line, routine_line
-):
+def test_use_statement_means_module_of_its_nature(module_line, routine_line):
     environment = dedent("""\
         module iso_fortran_env
           implicit none
@@ -1892,7 +1890,7 @@ BOUND_X = dedent("""\
         ),
     ],
 )
-def test_a_component_is_looked_up_in_the_type_of_the_innermost_declaration(
+def test_component_is_looked_up_in_type_of_innermost_declaration(
     loop, selector
 ):
     text = dedent("""\
@@ -1917,7 +1915,7 @@ def test_a_component_is_looked_up_in_the_type_of_the_innermost_declaration(
     ]
 
 
-def test_a_selector_that_calls_a_function_named_like_an_intrinsic_one_stays():
+def test_selector_that_calls_function_named_like_intrinsic_one_stays():
     # MAX is the intrinsic function, which gives the same value at each use.
     # The parser writes the name of an intrinsic function in upper case, and
     # that of the module's function `count` as the source has it.
@@ -2393,7 +2391,7 @@ def test_construct_whose_selector_goes_through_whole_array_stays(
     ]
 
 
-def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
+def test_construct_outside_every_loop_and_other_procedures_are_left_alone():
     body = """    associate(p => points(1))
       p%k = 0
     end associate
@@ -2416,7 +2414,7 @@ def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_loop_over_points_that_associates_each_is_an_entry(tmp_path: Path):
+def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
     source = tmp_path / "lists.f90"
     source.write_text(
         HEAD
@@ -2463,7 +2461,7 @@ MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_a_loop_over_points_that_associates_each_runs_on_the_device(
+def test_loop_over_points_that_associates_each_runs_on_device(
     tmp_path: Path,
     resident_builder,
 ):

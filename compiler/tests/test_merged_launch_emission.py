@@ -187,7 +187,7 @@ def test_regions_that_may_depend_on_each_other_keep_their_own_launches(body):
             enddo"""),
     ],
 )
-def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_launch(
+def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_launch(
     body,
 ):
     plan, emitted = emit(body)
@@ -218,7 +218,7 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
             enddo"""),
     ],
 )
-def test_a_region_whose_bounds_read_an_array_runs_where_it_stands(body):
+def test_region_whose_bounds_read_array_runs_where_it_stands(body):
     plan, emitted = emit(
         body,
         declarations=dedent("""\
@@ -231,7 +231,7 @@ def test_a_region_whose_bounds_read_an_array_runs_where_it_stands(body):
     assert "fort_scope_graph_enqueue_v1(" not in emitted.cuda
 
 
-def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
+def test_dependent_region_splits_run_and_later_regions_regroup():
     body = dedent("""\
         do i=1,n
         u(i)=x(i)
@@ -252,7 +252,7 @@ def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
     assert emitted.cuda.count("fort_scope_graph_enqueue_members_v1(") == 1
 
 
-def test_members_keep_their_own_code_as_the_fallback():
+def test_members_keep_their_own_code_as_fallback():
     _plan, emitted = emit(
         dedent("""\
             do i=1,n

@@ -51,7 +51,7 @@ FORTRAN = dedent("""
 
 
 @pytest.mark.cuda
-def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
+def test_budget_follows_device_unless_it_is_stated(tmp_path):
     nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
     host = shutil.which("g++-14") or shutil.which("g++")
     fc = shutil.which("gfortran-15") or shutil.which("gfortran")

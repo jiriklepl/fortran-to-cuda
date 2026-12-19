@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for_the_call(
+def test_part_of_kept_array_that_followed_host_code_changes_is_hosts_for_call(
     tmp_path,
     resident_builder,
 ):
@@ -206,7 +206,7 @@ FIELDS = dedent("""\
     """)
 
 
-def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last(
+def test_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last(
     tmp_path,
     resident_builder,
 ):
@@ -392,7 +392,7 @@ BUOYANT = dedent("""\
     """)
 
 
-def test_host_code_finds_the_kept_element_fields_that_the_routines_it_calls_reach(
+def test_host_code_finds_kept_element_fields_that_routines_it_calls_reach(
     tmp_path,
     resident_builder,
 ):

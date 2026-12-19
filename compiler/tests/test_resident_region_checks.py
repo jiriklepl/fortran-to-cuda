@@ -47,7 +47,7 @@ def read_reason(tmp_path, module: str, local: str, body: str) -> str:
     return rejected["reason"]
 
 
-def test_a_reason_names_the_first_scalar_of_another_owner_in_alphabetical_order(
+def test_reason_names_first_scalar_of_another_owner_in_alphabetical_order(
     tmp_path,
 ):
     body = (
@@ -61,7 +61,7 @@ def test_a_reason_names_the_first_scalar_of_another_owner_in_alphabetical_order(
     )
 
 
-def test_a_reason_names_the_first_uncertain_private_array_in_alphabetical_order(
+def test_reason_names_first_uncertain_private_array_in_alphabetical_order(
     tmp_path,
 ):
     local = "real(8), volatile :: " + ", ".join(f"{name}(2)" for name in NAMES)
@@ -78,7 +78,7 @@ def test_a_reason_names_the_first_uncertain_private_array_in_alphabetical_order(
     )
 
 
-def test_an_element_under_a_condition_counts_as_such_beside_an_equal_nest(
+def test_element_under_condition_counts_as_such_beside_equal_nest(
     tmp_path,
 ):
     # The second nest is written as the one under the condition in the first:
@@ -134,7 +134,7 @@ def test_an_element_under_a_condition_counts_as_such_beside_an_equal_nest(
 
 
 @pytest.mark.parametrize("bound", ["nwhile", "nk"])
-def test_a_counted_loop_around_a_nest_reads_its_bounds_once(tmp_path, bound):
+def test_counted_loop_around_nest_reads_its_bounds_once(tmp_path, bound):
     # ``do k = 1, nwhile`` is no DO WHILE: the nest may change the bound, which
     # the loop does not read again.
     body = f"""{bound} = 3
@@ -170,7 +170,7 @@ end do"""
     assert entry["source_loop_spans"] == [[9, 12]]
 
 
-def test_a_do_while_around_a_nest_asks_its_condition_again(tmp_path):
+def test_do_while_around_nest_asks_its_condition_again(tmp_path):
     source = tmp_path / "input.f90"
     source.write_text(
         dedent("""\
@@ -260,7 +260,7 @@ PRIVATE_ARRAYS = dedent("""\
         (", callback", "external :: callback", "call apply(callback)"),
     ],
 )
-def test_an_array_of_the_procedure_that_what_follows_may_read_is_live(
+def test_array_of_procedure_that_what_follows_may_read_is_live(
     tmp_path, dummies, declarations, after
 ):
     source = tmp_path / "input.f90"
@@ -291,7 +291,7 @@ def test_an_array_of_the_procedure_that_what_follows_may_read_is_live(
             a(1) = tmp(1) + n"""),
     ],
 )
-def test_an_array_that_what_follows_sets_before_it_reads_it_is_no_longer_live(
+def test_array_that_what_follows_sets_before_it_reads_it_is_no_longer_live(
     tmp_path, after
 ):
     # Each branch of the IF sets tmp whole: what reads it afterwards reads that.

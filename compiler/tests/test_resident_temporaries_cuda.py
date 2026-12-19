@@ -43,7 +43,7 @@ MAIN = dedent("""
     """)
 
 
-def test_a_temporary_keeps_its_device_storage_from_call_to_call(
+def test_temporary_keeps_its_device_storage_from_call_to_call(
     tmp_path, resident_builder
 ):
     module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
@@ -107,7 +107,7 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(
     )
 
 
-def test_host_code_may_write_a_lent_temporary_before_any_entry_does(
+def test_host_code_may_write_lent_temporary_before_any_entry_does(
     tmp_path, resident_builder
 ):
     # Host code that may read and change the array anywhere reads nothing of

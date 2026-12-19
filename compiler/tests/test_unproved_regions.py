@@ -12,7 +12,7 @@ from compiler.ir import CompilationError
 from compiler.tests.test_language import lower
 
 
-def test_conflict_is_rejected_with_a_witness(tmp_path):
+def test_conflict_is_rejected_with_witness(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\
@@ -32,7 +32,7 @@ def test_conflict_is_rejected_with_a_witness(tmp_path):
     assert not error.value.conservative
 
 
-def test_initialized_recurrence_with_scalar_liveout_is_a_proof_failure(
+def test_initialized_recurrence_with_scalar_liveout_is_proof_failure(
     tmp_path,
 ):
     function = lower(
@@ -49,7 +49,7 @@ def test_initialized_recurrence_with_scalar_liveout_is_a_proof_failure(
         build_execution_plan(function)
 
 
-def test_uninitialized_recurrence_is_a_semantic_error(tmp_path):
+def test_uninitialized_recurrence_is_semantic_error(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\
@@ -80,7 +80,7 @@ def test_possibly_empty_loop_does_not_define_liveout(tmp_path):
     assert not isinstance(error.value, ParallelizationError)
 
 
-def test_known_nonempty_loop_defines_liveout_and_is_a_proof_failure(tmp_path):
+def test_known_nonempty_loop_defines_liveout_and_is_proof_failure(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\

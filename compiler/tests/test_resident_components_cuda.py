@@ -18,7 +18,7 @@ from compiler.tests.resident_components_support import (
 pytestmark = pytest.mark.cuda
 
 
-def test_profiles_kept_in_the_arrays_of_an_object_are_the_native_ones(
+def test_profiles_kept_in_arrays_of_object_are_native_ones(
     tmp_path, resident_builder
 ):
     module, source = tmp_path / "profiling.f90", tmp_path / "profiled.f90"

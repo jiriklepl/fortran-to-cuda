@@ -77,7 +77,7 @@ MAIN = dedent("""
     """)
 
 
-def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_others(
+def test_entry_runs_for_values_it_was_compiled_for_and_host_for_others(
     tmp_path,
     resident_builder,
 ):

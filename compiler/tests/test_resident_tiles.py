@@ -64,7 +64,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_tiles_cover_the_points(
+def test_tiled_nest_without_directive_is_one_entry_that_runs_only_while_its_tiles_cover_points(
     tmp_path,
 ):
     source = tmp_path / "tiled.f90"
@@ -90,7 +90,7 @@ def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_
 
 
 @pytest.mark.cuda
-def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_step_is_not_positive(
+def test_tiled_nest_runs_on_device_and_its_original_statements_where_step_is_not_positive(
     tmp_path,
     resident_builder,
 ):

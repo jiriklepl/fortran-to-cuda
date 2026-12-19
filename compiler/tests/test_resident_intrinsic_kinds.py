@@ -56,7 +56,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_nest_that_converts_to_a_kind_of_an_intrinsic_module_is_an_entry(
+def test_nest_that_converts_to_kind_of_intrinsic_module_is_entry(
     tmp_path,
 ):
     source = tmp_path / "fills.f90"
@@ -73,7 +73,7 @@ def test_a_nest_that_converts_to_a_kind_of_an_intrinsic_module_is_an_entry(
 
 
 @pytest.mark.cuda
-def test_a_conversion_to_a_kind_of_an_intrinsic_module_runs_on_the_device(
+def test_conversion_to_kind_of_intrinsic_module_runs_on_device(
     tmp_path,
     resident_builder,
 ):

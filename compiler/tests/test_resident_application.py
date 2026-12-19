@@ -39,7 +39,7 @@ def box(tmp_path_factory):
     )
 
 
-def test_the_box_is_prepared_from_its_description(box):
+def test_box_is_prepared_from_its_description(box):
     directory, prepared = box
     assert json.loads((directory / "prepared.json").read_text()) == prepared
     assert prepared["selection"] == {"entries": 12, "nests": 16, "rejected": []}
@@ -100,7 +100,7 @@ def test_the_box_is_prepared_from_its_description(box):
     )
 
 
-def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
+def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
     box,
 ):
     directory, _prepared = box
@@ -151,7 +151,7 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
     assert "fort_resident = fort_status /= FORT_SCOPE_DECLINED" in boundaries
 
 
-def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
+def test_directives_in_source_place_epoch_and_host_reads(box):
     directory, _prepared = box
     main = (directory / "sources/main.f90").read_text()
 
@@ -198,7 +198,7 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
     assert "fort_device_run" not in report
 
 
-def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_a_host_fold(
+def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
     box,
 ):
     directory, prepared = box
@@ -270,9 +270,7 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_a_host_fold(
     )
 
 
-def test_the_prepared_fortran_compiles_against_the_runtime_modules(
-    box, tmp_path
-):
+def test_prepared_fortran_compiles_against_runtime_modules(box, tmp_path):
     _directory, prepared = box
     fortran = require_fortran()
     units = [
@@ -352,7 +350,7 @@ def prepare_pair(tmp_path, *, between="", inside="", **selection):
     return prepared, Path(prepared["sources"][0]["resident"]).read_text()
 
 
-def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first(
+def test_adjacent_nests_share_entry_and_rejected_nest_gets_its_arrays_first(
     tmp_path,
 ):
     # The assignment to n ends the group, so the loop-carried nest is compiled,
@@ -380,7 +378,7 @@ def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first
     assert "host_done" not in text
 
 
-def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_place(
+def test_directive_between_two_nests_separates_their_entries_and_stays_in_place(
     tmp_path,
 ):
     prepared, text = prepare_pair(
@@ -399,7 +397,7 @@ def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_plac
     )
 
 
-def test_a_nest_with_a_directive_inside_is_left_to_the_host(tmp_path):
+def test_nest_with_directive_inside_is_left_to_host(tmp_path):
     prepared, text = prepare_pair(tmp_path, inside="!$fort observe(a)")
     summary = prepared["selection"]
 
@@ -444,7 +442,7 @@ def test_rejected_nests_may_be_declared_unreachable_and_coverage_is_enforced(
         prepare_pair(tmp_path / "floor", minimum_nests=3)
 
 
-def test_a_description_that_cannot_be_followed_is_refused(tmp_path):
+def test_description_that_cannot_be_followed_is_refused(tmp_path):
     source = tmp_path / "pair.f90"
     source.write_text(PAIR.format(between="", inside=""))
     selection = Selection(("pair::both",))
@@ -460,7 +458,7 @@ def test_a_description_that_cannot_be_followed_is_refused(tmp_path):
         )
 
 
-def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(
+def test_edit_can_add_directives_to_sources_application_does_not_own(
     tmp_path,
 ):
     source = tmp_path / "pair.f90"
@@ -574,7 +572,7 @@ def list_audit_findings(tmp_path, procedures, *, before="", **options):
     ]
 
 
-def test_the_audit_reports_host_statements_that_touch_arrays_an_entry_binds(
+def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
     tmp_path,
 ):
     first, second = list_audit_findings(tmp_path, ("audited::step",))
@@ -624,7 +622,7 @@ def test_the_audit_reports_host_statements_that_touch_arrays_an_entry_binds(
     ] == [("c(1) = 0", ["c"])]
 
 
-def test_a_directive_or_a_selected_callee_answers_a_finding(tmp_path):
+def test_directive_or_selected_callee_answers_finding(tmp_path):
     # With finish selected, the call hands the array to code that manages it;
     # the copy remains.
     (finding,) = list_audit_findings(
@@ -644,7 +642,7 @@ def test_a_directive_or_a_selected_callee_answers_a_finding(tmp_path):
     )
 
 
-def test_a_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
+def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
     wrapped = AUDITED.replace("call finish(a)", "call twice(a)").replace(
         "subroutine untouched(c)",
         dedent("""\
@@ -752,7 +750,7 @@ def test_host_statements_get_their_access_generated(tmp_path):
     )
 
 
-def test_a_call_into_host_code_hands_over_what_the_callee_may_change(tmp_path):
+def test_call_into_host_code_hands_over_what_callee_may_change(tmp_path):
     first, second = list_audit_findings(tmp_path, ("audited::step",))
     assert (first["access"], second["access"], second["calls"]) == (
         "arrays",
@@ -770,7 +768,7 @@ def test_a_call_into_host_code_hands_over_what_the_callee_may_change(tmp_path):
     )
 
 
-def test_an_array_assignment_whose_nest_does_not_compile_is_the_host_statement_it_was(
+def test_array_assignment_whose_nest_does_not_compile_is_host_statement_it_was(
     tmp_path,
 ):
     source = tmp_path / "sums.f90"
@@ -824,7 +822,7 @@ def test_an_array_assignment_whose_nest_does_not_compile_is_the_host_statement_i
     ) > text.rindex("fort_host = resident%active", 0, nest)
 
 
-def test_an_array_assignment_that_stays_on_the_host_changes_the_array_its_dummy_is_associated_with(
+def test_array_assignment_that_stays_on_host_changes_array_its_dummy_is_associated_with(
     tmp_path,
 ):
     source = tmp_path / "scale.f90"
@@ -875,7 +873,7 @@ def test_an_array_assignment_that_stays_on_the_host_changes_the_array_its_dummy_
     ) < tail.index("a(fort_arr1_1) = b(")
 
 
-def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
+def test_fields_of_array_of_derived_type_are_bound_through_domain(box):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
     sense = text[
@@ -956,7 +954,7 @@ def test_write_through_indices_is_checked_per_write_version_and_falls_back(
     assert "publish" not in inject
 
 
-def test_a_call_into_host_code_that_reaches_entries_ends_the_stay_on_the_device(
+def test_call_into_host_code_that_reaches_entries_ends_stay_on_device(
     tmp_path,
 ):
     source = tmp_path / "mixed.f90"
@@ -1010,7 +1008,7 @@ def test_a_call_into_host_code_that_reaches_entries_ends_the_stay_on_the_device(
     assert "host_modify" not in step
 
 
-def test_generated_access_asks_whether_an_array_exists_and_knows_a_component_from_an_array(
+def test_generated_access_asks_whether_array_exists_and_knows_component_from_array(
     tmp_path,
 ):
     source = tmp_path / "sums.f90"
@@ -1068,7 +1066,7 @@ def test_generated_access_asks_whether_an_array_exists_and_knows_a_component_fro
     assert "if (fort_host1) call resident%observe([ &\n" in access
 
 
-def test_host_statements_that_shared_a_line_have_their_own_access(tmp_path):
+def test_host_statements_that_shared_line_have_their_own_access(tmp_path):
     source = tmp_path / "pair.f90"
     source.write_text(
         dedent("""\
@@ -1152,7 +1150,7 @@ def prepare_march(tmp_path, more=""):
     return prepared, (tmp_path / "prepared/sources/march.f90").read_text()
 
 
-def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
+def test_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
     tmp_path,
 ):
     prepared, text = prepare_march(tmp_path)
@@ -1187,7 +1185,7 @@ enddo
 enddo"""
 
 
-def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
+def test_host_runs_sweep_through_planes_that_each_use_one_before(
     tmp_path,
 ):
     prepared, text = prepare_march(tmp_path, more=SWEEP)
@@ -1219,7 +1217,7 @@ def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
     )
 
 
-def test_a_loop_is_rejected_as_a_whole_when_nothing_inside_it_compiles(
+def test_loop_is_rejected_as_whole_when_nothing_inside_it_compiles(
     tmp_path,
 ):
     # The plane depends on the row before as well: neither the sweep nor what it
@@ -1248,7 +1246,7 @@ enddo""",
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
-def test_a_scalar_only_a_branch_reads_is_read_at_the_call_when_it_is_always_there(
+def test_scalar_only_branch_reads_is_read_at_call_when_it_is_always_there(
     tmp_path,
 ):
     # Only a branch of the nest divides by rate.
@@ -1326,7 +1324,7 @@ LEVELS = dedent("""\
     """)
 
 
-def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_when_it_is_called(
+def test_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_when_it_is_called(
     tmp_path,
 ):
     source = tmp_path / "levels.f90"
@@ -1375,7 +1373,7 @@ def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_w
     assert "publish" not in call
 
 
-def test_a_condition_that_only_says_a_loop_is_too_short_is_no_condition(
+def test_condition_that_only_says_loop_is_too_short_is_no_condition(
     tmp_path,
 ):
     source = tmp_path / "levels.f90"
@@ -1401,7 +1399,7 @@ def test_a_condition_that_only_says_a_loop_is_too_short_is_no_condition(
     )
 
 
-def test_a_condition_under_which_the_work_that_conflicts_never_runs_is_no_condition(
+def test_condition_under_which_work_that_conflicts_never_runs_is_no_condition(
     tmp_path,
 ):
     source = tmp_path / "transposed.f90"
@@ -1472,7 +1470,7 @@ PRODUCTS = dedent("""\
     """)
 
 
-def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parallel(
+def test_nest_one_of_whose_loops_sums_into_element_runs_other_in_parallel(
     tmp_path,
 ):
     def prepare_products(name, text):
@@ -1519,7 +1517,7 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
     )
 
 
-def test_an_entry_takes_an_assumed_shape_array_only_when_it_is_contiguous(
+def test_entry_takes_assumed_shape_array_only_when_it_is_contiguous(
     tmp_path,
 ):
     source = tmp_path / "strides.f90"
@@ -1650,7 +1648,7 @@ FRAMES = dedent("""\
     """)
 
 
-def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
+def test_call_through_type_bound_procedure_is_what_bound_procedures_are(
     tmp_path,
 ):
     source = tmp_path / "frames.f90"
@@ -1715,7 +1713,7 @@ def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
     )
 
 
-def test_a_call_through_a_component_is_bound_in_the_type_the_component_is_declared_with(
+def test_call_through_component_is_bound_in_type_component_is_declared_with(
     tmp_path,
 ):
     source = tmp_path / "stores.f90"
@@ -1789,7 +1787,7 @@ def test_a_call_through_a_component_is_bound_in_the_type_the_component_is_declar
     )
 
 
-def test_nests_left_to_the_host_together_get_their_arrays_only_where_one_of_them_runs(
+def test_nests_left_to_host_together_get_their_arrays_only_where_one_of_them_runs(
     tmp_path,
 ):
     source = tmp_path / "lists.f90"
@@ -1846,7 +1844,7 @@ def test_nests_left_to_the_host_together_get_their_arrays_only_where_one_of_them
     assert "counts(1)) >=" not in text
 
 
-def test_a_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
+def test_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
     tmp_path,
 ):
     source = tmp_path / "apart.f90"
@@ -1891,7 +1889,7 @@ def test_a_procedure_whose_only_nest_is_rejected_still_gets_its_arrays(
     )
 
 
-def test_a_loop_around_calls_is_run_by_the_host_and_what_it_calls_is_followed(
+def test_loop_around_calls_is_run_by_host_and_what_it_calls_is_followed(
     tmp_path,
 ):
     source = tmp_path / "reach.f90"
@@ -2023,7 +2021,7 @@ STAGES = dedent("""\
     """)
 
 
-def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(
+def test_element_that_is_one_value_for_entry_is_read_at_call(
     tmp_path,
 ):
     source = tmp_path / "stages.f90"
@@ -2062,7 +2060,7 @@ def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(
     assert "call resident%observe([resident%held(rho)])" not in third
 
 
-def test_nests_that_share_an_entry_with_one_that_does_not_compile_are_entries_of_their_own(
+def test_nests_that_share_entry_with_one_that_does_not_compile_are_entries_of_their_own(
     tmp_path,
 ):
     source = tmp_path / "three.f90"
@@ -2163,7 +2161,7 @@ GIVEN = dedent("""\
     """)
 
 
-def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_give_it(
+def test_call_through_dummy_procedure_is_what_calls_of_its_procedure_give_it(
     tmp_path,
 ):
     def list_findings(name, more):
@@ -2235,7 +2233,7 @@ WEIGHTED = dedent("""\
     """)
 
 
-def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_selected_too(
+def test_version_of_selected_procedure_without_its_optional_arguments_is_selected_too(
     tmp_path,
 ):
     def prepare_weighted(name, more):
@@ -2438,7 +2436,7 @@ CALLED = dedent("""\
 
 
 @pytest.mark.parametrize("threads", [False, True])
-def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(
+def test_procedure_that_loop_over_points_or_threads_call_is_not_followed(
     tmp_path, threads
 ):
     source = tmp_path / "sweeps.f90"
@@ -2493,7 +2491,7 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(
     assert not any(procedure == "sweeps::weight" for procedure, _text in found)
 
 
-def test_a_nest_of_a_followed_procedure_gets_its_arrays_once_around_all_its_loops(
+def test_nest_of_followed_procedure_gets_its_arrays_once_around_all_its_loops(
     tmp_path,
 ):
     source = tmp_path / "planes.f90"
@@ -2550,7 +2548,7 @@ def test_a_nest_of_a_followed_procedure_gets_its_arrays_once_around_all_its_loop
     )
 
 
-def test_a_construct_of_a_followed_procedure_whose_loops_do_not_run_takes_no_array(
+def test_construct_of_followed_procedure_whose_loops_do_not_run_takes_no_array(
     tmp_path,
 ):
     source = tmp_path / "fills.f90"
@@ -2612,7 +2610,7 @@ def test_a_construct_of_a_followed_procedure_whose_loops_do_not_run_takes_no_arr
     assert "SIZE(cells)) >=" not in second
 
 
-def test_a_loop_in_which_nothing_becomes_an_entry_is_host_code_as_a_whole(
+def test_loop_in_which_nothing_becomes_entry_is_host_code_as_whole(
     tmp_path,
 ):
     source = tmp_path / "strain.f90"
@@ -2678,7 +2676,7 @@ def test_a_loop_in_which_nothing_becomes_an_entry_is_host_code_as_a_whole(
     assert "publish" not in text
 
 
-def test_a_branch_that_only_the_host_can_run_is_left_out_of_the_entry_and_guards_its_call(
+def test_branch_that_only_host_can_run_is_left_out_of_entry_and_guards_its_call(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -2842,7 +2840,7 @@ def test_nests_that_cannot_be_exported_are_tried_without_each_branch_that_scalar
     assert "publish" not in text
 
 
-def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermost_of_them(
+def test_what_directive_makes_private_to_collapsed_loops_is_set_in_innermost_of_them(
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"
@@ -2924,7 +2922,7 @@ def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermo
     )
 
 
-def test_only_a_loop_in_which_entries_run_is_entered(tmp_path):
+def test_only_loop_in_which_entries_run_is_entered(tmp_path):
     source = tmp_path / "passes.f90"
     source.write_text(
         dedent("""\
@@ -3047,7 +3045,7 @@ def test_only_a_loop_in_which_entries_run_is_entered(tmp_path):
     ]
 
 
-def test_moving_an_allocation_moves_what_is_kept_of_it_and_needs_no_values(
+def test_moving_allocation_moves_what_is_kept_of_it_and_needs_no_values(
     tmp_path,
 ):
     source = tmp_path / "swaps.f90"
@@ -3100,7 +3098,7 @@ def test_moving_an_allocation_moves_what_is_kept_of_it_and_needs_no_values(
     )
 
 
-def test_the_cases_of_a_select_construct_are_looked_at_each_for_itself(
+def test_cases_of_select_construct_are_looked_at_each_for_itself(
     tmp_path,
 ):
     source = tmp_path / "kinds.f90"
@@ -3162,7 +3160,7 @@ def test_the_cases_of_a_select_construct_are_looked_at_each_for_itself(
     assert "resident" not in edge[edge.index("case default") :]
 
 
-def test_a_loop_through_a_table_or_through_the_fields_it_hands_on_is_run_by_the_host(
+def test_loop_through_table_or_through_fields_it_hands_on_is_run_by_host(
     tmp_path,
 ):
     source = tmp_path / "stages.f90"
@@ -3228,7 +3226,7 @@ def test_a_loop_through_a_table_or_through_the_fields_it_hands_on_is_run_by_the_
     ]
 
 
-def test_the_conditions_of_a_construct_do_not_take_what_its_branches_use(
+def test_conditions_of_construct_do_not_take_what_its_branches_use(
     tmp_path,
 ):
     source = tmp_path / "sides.f90"
@@ -3274,7 +3272,7 @@ def test_the_conditions_of_a_construct_do_not_take_what_its_branches_use(
     )
 
 
-def test_a_field_read_through_the_lists_of_a_table_is_brought_up_to_date(
+def test_field_read_through_lists_of_table_is_brought_up_to_date(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -3361,7 +3359,7 @@ def test_a_field_read_through_the_lists_of_a_table_is_brought_up_to_date(
     )
 
 
-def test_a_field_of_every_element_of_the_lists_of_a_table_is_brought_up_to_date(
+def test_field_of_every_element_of_lists_of_table_is_brought_up_to_date(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -3446,7 +3444,7 @@ GHOSTS = dedent("""\
     """)
 
 
-def test_an_optional_array_is_an_entrys_where_an_if_around_the_nest_asks_that_it_is_present(
+def test_optional_array_is_entrys_where_if_around_nest_asks_that_it_is_present(
     tmp_path,
 ):
     source = tmp_path / "ghosts.f90"

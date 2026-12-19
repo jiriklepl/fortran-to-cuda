@@ -61,9 +61,7 @@ MAIN = dedent("""\
 @pytest.mark.parametrize(
     "bounds", ["1, size(up)", "1, size(up, 1)", "lbound(up, 1), ubound(up, 1)"]
 )
-def test_a_nest_over_a_list_that_asks_for_its_bounds_is_an_entry(
-    tmp_path, bounds
-):
+def test_nest_over_list_that_asks_for_its_bounds_is_entry(tmp_path, bounds):
     source = tmp_path / "scatter.f90"
     source.write_text(SCATTER.replace("lbound(up, 1), ubound(up, 1)", bounds))
     result = prepare(
@@ -78,7 +76,7 @@ def test_a_nest_over_a_list_that_asks_for_its_bounds_is_an_entry(
 
 
 @pytest.mark.cuda
-def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(
+def test_bounds_of_list_that_starts_at_zero_reach_device(
     tmp_path, resident_builder
 ):
     module, source = tmp_path / "scatter.f90", tmp_path / "main.f90"

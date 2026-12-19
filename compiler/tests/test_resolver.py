@@ -661,7 +661,7 @@ NAMELIST_OBJECTS = dedent("""\
         ("implicit::read_j", "j", Variable("implicit::read_j", "j")),
     ],
 )
-def test_namelist_object_means_what_a_reference_means(
+def test_namelist_object_means_what_reference_means(
     qualified, name, variable, mpi_patterns
 ):
     names = _read_names(NAMELIST_OBJECTS, qualified, mpi_patterns)

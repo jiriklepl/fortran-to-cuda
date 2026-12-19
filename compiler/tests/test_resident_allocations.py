@@ -51,7 +51,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
+def test_allocation_after_shape_of_kept_array_reads_none_of_it(
     tmp_path,
 ):
     source = tmp_path / "molds.f90"
@@ -69,7 +69,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
 
 
 @pytest.mark.cuda
-def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
+def test_allocation_after_shape_of_kept_array_leaves_it_on_device(
     tmp_path,
     resident_builder,
 ):

@@ -1040,7 +1040,7 @@ def test_read_only_fragmentation_reconciliation_retains_original_current_copy(
 
 
 @pytest.mark.native
-def test_definition_change_cannot_cancel_a_prepared_operation(runtime):
+def test_definition_change_cannot_cancel_prepared_operation(runtime):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])

@@ -62,7 +62,7 @@ def find_rate_body(text: str) -> str:
     return text[text.index("subroutine rate") : text.index("end subroutine")]
 
 
-def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_order():
+def test_reduction_of_run_time_extent_is_loop_that_adds_elements_in_order():
     text, records = lower_section_operations(FLOWS, ["flows::rate"])
     assert records == [
         {"procedure": "flows::rate", "line": line, "loops": loops}
@@ -213,7 +213,7 @@ def test_masked_sums_products_and_logical_reductions_are_loops_too(
         ),
     ],
 )
-def test_what_the_loops_could_not_compute_as_the_statement_does_stays_with_its_reason(
+def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     old, new, reason
 ):
     changed = FLOWS.replace(old, new)
@@ -226,7 +226,7 @@ def test_what_the_loops_could_not_compute_as_the_statement_does_stays_with_its_r
     assert "  r = r + " + new + " * dz(k)\n" in find_rate_body(text)
 
 
-def test_a_loop_that_calls_a_procedure_is_host_code_and_keeps_its_statements():
+def test_loop_that_calls_procedure_is_host_code_and_keeps_its_statements():
     called = FLOWS.replace(
         "  r = r + sum(a(:,k)) * dz(k)\n",
         """\
@@ -378,7 +378,7 @@ def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
     assert "MAXVAL(" not in text
 
 
-def test_a_maxval_of_reals_in_a_nest_stays_and_one_of_integers_is_its_loops():
+def test_maxval_of_reals_in_nest_stays_and_one_of_integers_is_its_loops():
     nested = NORMS.replace(
         "    r(i,1,1) = 2 * r(i,1,1)\n",
         "    r(i,1,1) = maxval(abs(r(1:n,i,1:n)))\n",
@@ -445,9 +445,7 @@ def test_a_maxval_of_reals_in_a_nest_stays_and_one_of_integers_is_its_loops():
         ),
     ],
 )
-def test_a_maxval_the_loops_could_not_compute_stays_with_its_reason(
-    old, new, reason
-):
+def test_maxval_loops_could_not_compute_stays_with_its_reason(old, new, reason):
     changed = NORMS.replace(old, new)
     text, records = lower_section_operations(changed, ["norms::maxabs"])
     assert records == [
@@ -456,7 +454,7 @@ def test_a_maxval_the_loops_could_not_compute_stays_with_its_reason(
     assert "res = " + new + "\n" in text
 
 
-def test_the_maximum_of_a_dummy_called_with_a_section_is_a_reduction_on_the_device(
+def test_maximum_of_dummy_called_with_section_is_reduction_on_device(
     tmp_path,
 ):
     fortran = find_fortran_compiler()
@@ -531,7 +529,7 @@ MAIN = dedent("""\
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
+def test_flow_rate_through_planes_is_entry(tmp_path):
     module = tmp_path / "plane.f90"
     module.write_text(PLANE)
     prepared = prepare(
@@ -559,9 +557,7 @@ def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_device_gives_the_flow_rate_the_host_gives(
-    tmp_path, resident_builder
-):
+def test_device_gives_flow_rate_host_gives(tmp_path, resident_builder):
     module, source = tmp_path / "plane.f90", tmp_path / "main.f90"
     module.write_text(PLANE)
     source.write_text(MAIN)
@@ -608,7 +604,7 @@ def test_the_device_gives_the_flow_rate_the_host_gives(
     )
 
 
-def test_a_bound_of_a_kind_and_one_that_names_a_constant_are_read_as_the_front_end_reads_them():
+def test_bound_of_kind_and_one_that_names_constant_are_read_as_front_end_reads_them():
     text = dedent("""\
         module m
         integer, parameter :: n = 8

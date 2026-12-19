@@ -89,9 +89,7 @@ def list_events(trace):
     ]
 
 
-def test_the_resident_run_matches_the_native_run_byte_for_byte(
-    binaries, tmp_path
-):
+def test_resident_run_matches_native_run_byte_for_byte(binaries, tmp_path):
     arguments = (48, 40, 32, 30, 10)
     native_output, _, native_field = run(
         binaries["box-native"], tmp_path / "native", *arguments
@@ -151,7 +149,7 @@ def test_the_resident_run_matches_the_native_run_byte_for_byte(
     )
 
 
-def test_a_long_accumulating_loop_folds_its_partial_results_on_the_device(
+def test_long_accumulating_loop_folds_its_partial_results_on_device(
     binaries, tmp_path
 ):
     # More cells than one direct pass takes: 65536 slots store partial results
@@ -170,9 +168,7 @@ def test_a_long_accumulating_loop_folds_its_partial_results_on_the_device(
     assert list_events(trace).count("queue_enqueue") == 6 * 7 + 2 * 5
 
 
-def test_host_reads_do_not_send_the_field_back_to_the_device(
-    binaries, tmp_path
-):
+def test_host_reads_do_not_send_field_back_to_device(binaries, tmp_path):
     quiet = list_events(
         run(
             binaries["box"],
@@ -200,7 +196,7 @@ def test_host_reads_do_not_send_the_field_back_to_the_device(
     assert chatty.count("download") > quiet.count("download")
 
 
-def test_below_the_guarded_extent_the_same_binary_runs_its_original_loops(
+def test_below_guarded_extent_same_binary_runs_its_original_loops(
     binaries, tmp_path
 ):
     arguments = (1, 6, 6, 5, 1)
@@ -215,7 +211,7 @@ def test_below_the_guarded_extent_the_same_binary_runs_its_original_loops(
     assert "launch" not in list_events(trace)
 
 
-def test_sources_that_share_a_cell_are_injected_on_the_host_with_the_same_result(
+def test_sources_that_share_cell_are_injected_on_host_with_same_result(
     binaries, tmp_path
 ):
     arguments = (24, 20, 16, 12, 4, -6)
@@ -253,7 +249,7 @@ def test_sources_that_share_a_cell_are_injected_on_the_host_with_the_same_result
     assert distinct.count("upload") < list_events(trace).count("upload")
 
 
-def test_an_empty_source_list_leaves_its_entries_out(binaries, tmp_path):
+def test_empty_source_list_leaves_its_entries_out(binaries, tmp_path):
     arguments = (24, 20, 16, 12, 4, 0)
     native_output, _, native_field = run(
         binaries["box-native"], tmp_path / "native", *arguments
@@ -290,7 +286,7 @@ def test_an_empty_source_list_leaves_its_entries_out(binaries, tmp_path):
         ),
     ],
 )
-def test_a_budget_that_is_too_small_costs_time_and_says_so_once(
+def test_budget_that_is_too_small_costs_time_and_says_so_once(
     binaries, tmp_path, budget, consequence, launches
 ):
     arguments = (48, 40, 32, 30, 10)

@@ -88,7 +88,7 @@ def make_package(tmp_path, *, rejected=()):
     }
 
 
-def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallback(
+def test_compiled_span_becomes_guarded_entry_call_with_original_as_fallback(
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
@@ -151,7 +151,7 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     ]
 
 
-def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_need_as_host_code(
+def test_where_device_does_not_run_entry_its_statements_get_what_they_need_as_host_code(
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
@@ -218,7 +218,7 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
         )
 
 
-def test_a_rejected_span_publishes_first_unless_the_caller_supplies_its_text(
+def test_rejected_span_publishes_first_unless_caller_supplies_its_text(
     tmp_path,
 ):
     source = str(tmp_path / "example.f90")
@@ -395,7 +395,7 @@ CONFORMING = dedent("""\
     """)
 
 
-def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
+def test_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     tmp_path,
 ):
     # The source whose arrays are bound declares the interfaces; another holds
@@ -430,7 +430,7 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
 @pytest.mark.parametrize(
     "line", ["if (n > 0) a(1) = 1; n = n + 1", "10 if (n > 0) a(1) = 1"]
 )
-def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
+def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     tmp_path, line
 ):
     # Inside the condition the access writes the IF anew, which would lose its
@@ -484,7 +484,7 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
         )
 
 
-def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():
+def test_statements_that_share_lines_bring_fields_of_both_their_tables_up_to_date():
     from compiler.scopes.resident_splice import _merge_on_shared_lines
 
     def make_statement(table, line):

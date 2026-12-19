@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_an_external_procedure_is_prepared_like_a_module_procedure(tmp_path):
+def test_external_procedure_is_prepared_like_module_procedure(tmp_path):
     source = tmp_path / "legacy.f90"
     source.write_text(
         dedent("""\
@@ -61,7 +61,7 @@ def test_an_external_procedure_is_prepared_like_a_module_procedure(tmp_path):
     ] == [("$external::relax", True)]
 
 
-def test_the_passes_find_external_procedures_and_named_main_programs():
+def test_passes_find_external_procedures_and_named_main_programs():
     source = dedent("""\
         program drive
           implicit none
@@ -106,7 +106,7 @@ def test_the_passes_find_external_procedures_and_named_main_programs():
     assert list_procedures_found("drive", "apart", "other::apart") == []
 
 
-def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
+def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     prepared = prepare(
         make_relax_project(), tmp_path / "prepared", fortran=require_fortran()
     )
@@ -163,7 +163,7 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     assert "ALLOCATABLE, TARGET :: u" in text
 
 
-def test_a_call_in_a_main_program_finds_its_procedure(tmp_path):
+def test_call_in_main_program_finds_its_procedure(tmp_path):
     source = tmp_path / "drive.f90"
     source.write_text(
         dedent("""\
@@ -212,7 +212,7 @@ def test_a_call_in_a_main_program_finds_its_procedure(tmp_path):
     ]
 
 
-def test_an_accumulation_inside_a_loop_is_rewritten_only_where_its_order_is_stated():
+def test_accumulation_inside_loop_is_rewritten_only_where_its_order_is_stated():
     source = dedent("""\
         module sums
         contains

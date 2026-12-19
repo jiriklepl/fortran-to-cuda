@@ -416,7 +416,7 @@ def test_integer_vector_helper_broadcast_retains_transitive_float_environment(
         ),
     ],
 )
-def test_integer_vector_helper_loops_carry_the_float_environment_of_their_bodies(
+def test_integer_vector_helper_loops_carry_float_environment_of_their_bodies(
     tmp_path, work, floating
 ):
     function = lower_file(
@@ -569,7 +569,7 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
     assert used == [0, 3]
 
 
-def test_a_loop_around_a_point_of_the_loop_it_stands_in_is_written_out_iteration_by_iteration(
+def test_loop_around_point_of_loop_it_stands_in_is_written_out_iteration_by_iteration(
     tmp_path,
 ):
     weights = "real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]\ninteger::ii"
