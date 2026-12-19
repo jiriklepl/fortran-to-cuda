@@ -591,7 +591,7 @@ PATTERNS = [
 ]
 
 
-def _names_of(text: str, qualified: str, outside_patterns) -> Names:
+def _read_names(text: str, qualified: str, outside_patterns) -> Names:
     """Make the names of the routine ``qualified`` of ``text``."""
     routine = _find_routine(text, qualified)
     return Names(routine, Modules(Resolver.read([text], outside_patterns)))
@@ -601,7 +601,7 @@ def _names_of(text: str, qualified: str, outside_patterns) -> Names:
 def test_name_that_held_module_brings_beside_outside_module_is_its_own(
     outside_patterns,
 ):
-    names = _names_of(BESIDE_OUTSIDE, "stepping::step", outside_patterns)
+    names = _read_names(BESIDE_OUTSIDE, "stepping::step", outside_patterns)
     assert names.find_variable("mode") == Variable("settings", "mode")
 
 
@@ -674,7 +674,7 @@ NAMELIST_OBJECTS = dedent("""\
 def test_namelist_object_means_what_a_reference_means(
     qualified, name, variable, outside_patterns
 ):
-    names = _names_of(NAMELIST_OBJECTS, qualified, outside_patterns)
+    names = _read_names(NAMELIST_OBJECTS, qualified, outside_patterns)
     assert names.find_variable(name) == variable
 
 
