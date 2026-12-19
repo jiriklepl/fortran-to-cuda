@@ -6,7 +6,7 @@ following its calls.
 import os
 import tomllib
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 from fparser.two.utils import walk
@@ -757,6 +757,190 @@ def test_line_that_only_openmp_compiles_in_module_gives_reason():
     }
 
 
+# ``step`` sets ``v`` by what ``mode`` is after the OpenMP directive
+# ``{directive}``.
+# ``nt`` sets ``mode`` to 2.
+STEP_AFTER_DIRECTIVE = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    contains
+      integer function nt()
+        mode = 2
+        nt = 2
+      end function
+    end module
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        integer :: n, s
+        logical :: nan
+        n = 2
+        s = 0
+        nan = .false.
+    {directive}
+        !$omp end parallel
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+# A directive whose lines go on, with a comment between them.
+CONTINUED = indent(
+    dedent("""\
+        !$omp parallel & ! threads
+        ! of the region
+        !$omp& num_threads(nt())"""),
+    "    ",
+)
+
+
+@pytest.mark.parametrize(
+    ("directive", "written"),
+    [
+        # gfortran -fopenmp prints 2 for `v`, gfortran without it prints 1.
+        pytest.param(
+            "    !$omp parallel num_threads(nt())",
+            "parallel num_threads(nt())",
+            id="num_threads",
+        ),
+        # As for `num_threads`.
+        pytest.param(
+            "    !$omp parallel if(nt() > 0)",
+            "parallel if(nt() > 0)",
+            id="if",
+        ),
+        # As for `num_threads`.
+        pytest.param(CONTINUED, "parallel num_threads(nt())", id="continued"),
+    ],
+)
+def test_openmp_directive_that_may_run_routine_gives_reason(directive, written):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "config::step",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has an OpenMP directive that may run a routine: !$omp " + written,
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "    !$omp parallel num_threads(n) if(n > 1)",
+        "    !$omp parallel do schedule(dynamic, 1000) collapse(3)",
+        "    !$omp parallel reduction(max: s) reduction(.or.: nan)",
+        "    !$omp parallel reduction(task, +: s) proc_bind(close)",
+        "    !$omp parallel default(shared) private(v) copyin(/shared/)",
+        "    !$omp parallel if(parallel: n >= 2 .and. .true.) num_threads(2_8)",
+        "    !$omp critical (update)",
+    ],
+)
+def test_openmp_directive_of_literals_and_names_changes_nothing(directive):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert not summary.variables
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        pytest.param("    !$omp parallel reduction(.myop.: s)", id="operator"),
+        pytest.param("    !$omp parallel reduction(join: s)", id="identifier"),
+        pytest.param("    !$omp parallel if(n .add. 1)", id="defined operator"),
+        pytest.param(
+            "    !$omp declare reduction(join : integer : omp_out = omp_out)",
+            id="declared",
+        ),
+    ],
+)
+def test_openmp_directive_that_summary_cannot_tell_gives_reason(directive):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_openmp_directive_that_does_not_end_gives_reason():
+    directive = dedent("""\
+            !$omp parallel num_threads(2) &
+            n = 1""")
+    source = STEP_AFTER_DIRECTIVE.format(directive=indent(directive, "    "))
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "config::step",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has an OpenMP directive that does not end: "
+            "!$omp parallel num_threads(2) &",
+        )
+    }
+
+
+def test_operator_of_generic_interface_in_clause_gives_reason():
+    source = dedent("""\
+        module config
+          implicit none
+          interface operator(==)
+            module procedure same
+          end interface
+        contains
+          logical function same(a, b)
+            logical, intent(in) :: a, b
+            same = a .eqv. b
+          end function
+          subroutine step(on)
+            logical, intent(in) :: on
+            !$omp parallel if(on == .true.)
+            !$omp end parallel
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_reduction_where_source_declares_reduction_gives_reason():
+    declaring = dedent("""\
+        module reductions
+          implicit none
+          !$omp declare reduction(+ : logical : omp_out = omp_out .or. omp_in)
+        end module
+        """)
+    source = STEP_AFTER_DIRECTIVE.format(
+        directive="    !$omp parallel reduction(+: s)"
+    )
+
+    summary = summarize_changes([declaring, source])["config::step"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
 def test_literal_substring_as_actual_argument_designates_nothing():
     source = dedent("""\
         module m
@@ -802,6 +986,23 @@ def test_statement_changes_follow_calls():
 
     assert changes.variables == {Variable("ping", "a"), Variable("ping", "b")}
     assert not changes.reasons
+
+
+def test_openmp_directive_changes_by_line_opening_it():
+    source = STEP_AFTER_DIRECTIVE.format(directive=CONTINUED)
+    summaries = summarize_changes([source])
+    (step,) = (
+        routine
+        for routine in list_procedures(parse_fortran(source))
+        if routine.qualified == "config::step"
+    )
+    scopes = Scopes(step, Names(step, summaries.modules))
+    opening, _, continuing, _ = (
+        node for node in walk(step.node) if kind_of(node) == "Comment"
+    )
+
+    assert summaries.list_statement_changes(opening, scopes).reasons
+    assert not summaries.list_statement_changes(continuing, scopes).reasons
 
 
 @pytest.mark.skipif(

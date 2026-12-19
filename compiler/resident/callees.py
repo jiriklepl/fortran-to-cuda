@@ -199,6 +199,14 @@ _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 # ``interface read(unformatted)``.
 _DEFINED_IO = re.compile(r"(?i)\b(?:read|write)\s*\(\s*(?:un)?formatted\s*\)")
 
+# A line of an OpenMP directive that may declare a reduction: it names
+# ``declare``, but not as ``declare simd`` or another declaration.
+# The lines of ``!$omp declare reduction`` may go on past ``declare``.
+_DECLARED_REDUCTION = re.compile(
+    r"(?im)^[ \t]*!\$omp\b[^!\n]*\bdeclare\b"
+    r"(?![ \t]*(?:simd|target|variant|mapper)\b)"
+)
+
 
 class IntrinsicRoutine(NamedTuple):
     """An intrinsic subroutine, or a function of an intrinsic module."""
@@ -485,6 +493,10 @@ class SourceRoutines(NamedTuple):
     # its name.
     dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
+    # Whether a source may declare a reduction for OpenMP, whose combiner a
+    # reduction clause may run (see ``_DECLARED_REDUCTION``).
+    declares_reductions: bool = False
+
     # The routines with BIND(C), which **Outside code** may call.
     bound_to_c: frozenset[str] = frozenset()
 
@@ -578,6 +590,9 @@ def read_source_routines(
             for scopes in routines
         },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
+        declares_reductions=any(
+            _DECLARED_REDUCTION.search(text) for text in texts
+        ),
         bound_to_c=frozenset(
             scopes.routine.qualified
             for scopes in routines
