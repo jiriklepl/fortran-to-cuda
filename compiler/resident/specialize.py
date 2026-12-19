@@ -52,7 +52,6 @@ from compiler.resident.change_summaries import (
     FollowedChanges,
     Handed,
     list_own_statements,
-    read_openmp_directive,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -69,6 +68,7 @@ from compiler.resident.names import (
     list_path_parts,
     read_path,
 )
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     LOOP,
     Procedure,
@@ -110,7 +110,7 @@ _SYMBOLS = {
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 # An OpenMP directive that only declares, as read by
-# ``change_summaries.read_openmp_directive``: `` threadprivate(t)``.
+# ``openmp_directives.read_directive``: `` threadprivate(t)``.
 _DECLARATIVE_DIRECTIVE = re.compile(
     r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
     r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant)|assumes)\b"
@@ -1037,7 +1037,7 @@ def _is_executable_directive(comment: Base) -> bool | None:
 
     None for a directive that has both forms or that does not end.
     """
-    directive = read_openmp_directive(comment)
+    directive = read_directive(comment)
     if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
         return None
 
