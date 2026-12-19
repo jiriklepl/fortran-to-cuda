@@ -236,10 +236,9 @@ class HostStatement(HostCode):
 
 class ListChoiceReason(str):
     """
-    A rejection because the statements or a helper choose a list.
+    The reason for rejecting a List choice by the statements or a Helper.
 
-    Gather settlement recognizes the reason by its type in memory. In JSON
-    it remains the same text as any other reason.
+    The type distinguishes these reasons in memory. JSON keeps just the text.
     """
 
 
