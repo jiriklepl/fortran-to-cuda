@@ -2038,7 +2038,9 @@ def _resolve_declared_procedure(
     PROCEDURE statement ``declaration`` of the scope of ``lookup`` declares.
 
     Where the description names it **Outside code**, the interface that the
-    statement names tells its **Dummy arguments**.
+    statement names tells its **Dummy arguments** (see
+    ``_resolve_interface``).
+    No binding label of that interface is the routine's.
     """
     if not _is_listed_outside(name, routines):
         return Callees(reason=f"calls {name}, which no source defines")
@@ -2052,7 +2054,7 @@ def _resolve_declared_procedure(
         if isinstance(found, Declared)
         else None
     )
-    return Callees(outside=(OutsideCode(body, described=True),))
+    return _resolve_interface(name, body, routines)
 
 
 def _find_interface_named(node: Base, name: str) -> Base | None:
