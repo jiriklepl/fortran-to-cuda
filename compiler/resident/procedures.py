@@ -229,8 +229,7 @@ def read_unit_name(node: Base) -> str:
     if kind_of(node) == "Module":
         return get_module_name(node)
 
-    names = get_submodule_names(node)
-    return f"{names.ancestor}:{names.name}"
+    return get_submodule_names(node).write_unit_name()
 
 
 def map_units(trees: Iterable[Base]) -> dict[str, Base]:
@@ -584,7 +583,7 @@ def list_unit_chain(
     names = get_submodule_names(unit)
     hosts = [unit]
     while names.parent is not None:
-        parent = units.get(f"{names.ancestor}:{names.parent}")
+        parent = units.get(names.write_parent_name())
         if parent is None or parent in hosts:
             return None
         hosts.append(parent)

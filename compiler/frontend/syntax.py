@@ -800,6 +800,19 @@ class SubmoduleNames(NamedTuple):
 
     name: str
 
+    def write_unit_name(self) -> str:
+        """Write the name of the submodule among units: ``flow:step``."""
+        return f"{self.ancestor}:{self.name}"
+
+    def write_parent_name(self) -> str:
+        """
+        Write the name of its parent among units: ``flow:base``, or ``flow``
+        where the parent is the module.
+        """
+        if self.parent is None:
+            return self.ancestor
+        return f"{self.ancestor}:{self.parent}"
+
 
 def get_submodule_names(submodule: Base) -> SubmoduleNames:
     """Read the names of a submodule and of its parent."""
