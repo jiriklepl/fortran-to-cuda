@@ -31,7 +31,7 @@ pytestmark = pytest.mark.cuda
         (POINTS, POINTS_MAIN, "grads::subgridstresses"),
     ],
 )
-def test_a_helper_reads_the_elements_of_the_array_it_is_handed(
+def test_helper_reads_elements_of_array_it_is_handed(
     tmp_path, routines, program, selected, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

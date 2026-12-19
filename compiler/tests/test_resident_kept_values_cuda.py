@@ -19,7 +19,7 @@ from compiler.tests.resident_kept_values_support import KEPT, MAIN
 pytestmark = pytest.mark.cuda
 
 
-def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(
+def test_kept_sum_comes_to_host_only_where_host_code_names_it(
     tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

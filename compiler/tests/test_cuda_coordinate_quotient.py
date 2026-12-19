@@ -277,7 +277,7 @@ def test_generated_coordinates_cover_each_signed_work_item_once(
 
 @pytest.mark.native
 @pytest.mark.parametrize(("rank", "order", "reverse"), CASES)
-def test_empty_extent_at_each_schedule_position_skips_the_decoder(
+def test_empty_extent_at_each_schedule_position_skips_decoder(
     coordinate_program, rank, order, reverse
 ):
     library, cases = coordinate_program
@@ -396,7 +396,7 @@ print(lib.product(*(int(value) for value in sys.argv[2:])))
         assert "Iteration size product overflows size_t" in result.stderr
 
 
-def test_only_the_final_axis_uses_the_quotient_and_launch_policy_is_preserved():
+def test_only_final_axis_uses_quotient_and_launch_policy_is_preserved():
     for identifier, parameter in enumerate(CASES):
         rank, order, reverse = parameter.values
         region, _bounds, _counts = _build_case(rank, order, reverse, identifier)

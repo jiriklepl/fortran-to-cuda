@@ -51,9 +51,7 @@ MAIN = dedent("""
     """)
 
 
-def test_the_wall_law_runs_on_the_device_with_the_host_bits(
-    tmp_path, build_cache
-):
+def test_wall_law_runs_on_device_with_host_bits(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "law.f90", tmp_path / "run_law.f90"
     module.write_text(LAW)

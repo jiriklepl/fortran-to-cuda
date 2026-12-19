@@ -180,6 +180,7 @@ def test_summary_counts_violations_and_files(
         "fparser parent reads                   1      1\n"
         "Fortran built without dedent           1      1\n"
         "glossary terms                         0      0\n"
+        "articles in test names                 0      0\n"
         "total                                  6      4\n"
         "files scanned: 5\n"
     )
@@ -206,6 +207,7 @@ def test_clean_scan_passes(
             "fparser parent reads                   0      0\n"
             "Fortran built without dedent           0      0\n"
             "glossary terms                         0      0\n"
+            "articles in test names                 0      0\n"
             "total                                  0      0\n"
             f"files scanned: {modules}\n"
         )
@@ -868,6 +870,7 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
         "fparser parent reads                   0      0\n"
         "Fortran built without dedent           0      0\n"
         "glossary terms                         0      0\n"
+        "articles in test names                 0      0\n"
         "total                                  1      1\n"
         "files scanned: 1\n"
     )
@@ -1098,3 +1101,64 @@ def test_docstring_continuation_keeps_physical_line(repository: Repository):
         'compiler/code.py:2: use Header instead of "heading"',
         'compiler/code.py:3: use Header instead of "heading"',
     ]
+
+
+@pytest.mark.parametrize("arguments", [[], ["--all"]])
+def test_reports_articles_in_test_names(
+    repository: Repository, arguments: list[str]
+):
+    repository.stage(
+        "compiler/tests/test_first.py", "def test_a_loop(): pass\n"
+    )
+    repository.stage(
+        "scripts/tests/test_middle.py",
+        LONG_COMMENT + "async def test_reads_an_array(): pass\n",
+    )
+    repository.stage(
+        "containers/tests/test_last.py",
+        "class TestNames:\n"
+        "    def test_ends_in_the(self): pass\n"
+        "    def test_another_then(self): pass\n"
+        "    def read_the_file(self): pass\n",
+    )
+    repository.stage("compiler/code.py", "def test_the_helper(): pass\n")
+
+    result = repository.run_check(*arguments)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        "compiler/tests/test_first.py:1: drop articles from test name",
+        "containers/tests/test_last.py:2: drop articles from test name",
+        "scripts/tests/test_middle.py:2: drop articles from test name",
+    ]
+
+
+def test_summary_counts_only_new_test_names_with_articles(
+    repository: Repository,
+):
+    path = "scripts/tests/test_loops.py"
+    previous = "def test_a_loop(): pass\n"
+    repository.stage(path, previous)
+    repository.commit()
+    repository.stage(
+        path, "def test_the_loop_in_a_routine(): pass\n" + previous
+    )
+
+    result = repository.run_check("--summary")
+
+    assert result.returncode == 1, result.stderr
+    assert "articles in test names                 1      1\n" in result.stdout
+
+
+def test_moving_module_into_tests_exposes_articles(repository: Repository):
+    repository.stage("compiler/loops.py", "def test_a_loop(): pass\n")
+    repository.commit()
+    repository.run_git("rm", "compiler/loops.py")
+    repository.stage(
+        "compiler/tests/test_loops.py", "def test_a_loop(): pass\n"
+    )
+
+    result = repository.run_check()
+
+    assert result.returncode == 1, result.stderr
+    assert "compiler/tests/test_loops.py:1: drop articles" in result.stdout

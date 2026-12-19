@@ -54,7 +54,7 @@ def find_lines_taking_the_first_listed(source: str) -> list[int]:
     )
 
 
-def test_no_test_takes_the_first_file_that_a_directory_lists():
+def test_no_test_takes_first_file_that_directory_lists():
     # Which file a directory lists first is up to its file system, so it differs
     # from one host to another.
     #
@@ -81,7 +81,5 @@ def test_no_test_takes_the_first_file_that_a_directory_lists():
         ('(only,) = path.glob("*.f90")', []),
     ],
 )
-def test_only_the_first_file_taken_directly_from_a_listing_is_found(
-    source, lines
-):
+def test_only_first_file_taken_directly_from_listing_is_found(source, lines):
     assert find_lines_taking_the_first_listed(source) == lines

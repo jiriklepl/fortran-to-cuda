@@ -29,7 +29,7 @@ def find_routine(text, name):
     )[0]
 
 
-def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where_they_stand(
+def test_nests_bind_arrays_of_object_and_host_code_asks_for_them_by_where_they_stand(
     tmp_path,
 ):
     prepared, text = prepare_text(tmp_path, PROFILING)
@@ -83,7 +83,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     )
 
 
-def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
+def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
     tmp_path,
 ):
     text = PROFILING.replace(
@@ -147,7 +147,7 @@ BOUND = dedent("""\
     """)
 
 
-def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(
+def test_type_bound_call_receives_object_with_its_arrays(
     tmp_path,
 ):
     source = tmp_path / "types.f90"
@@ -200,7 +200,7 @@ ASSOCIATING = dedent("""\
     """)
 
 
-def test_what_host_code_does_through_an_associate_name_it_does_to_the_array(
+def test_what_host_code_does_through_associate_name_it_does_to_array(
     tmp_path,
 ):
     source = tmp_path / "m.f90"

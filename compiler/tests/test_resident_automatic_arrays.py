@@ -38,7 +38,7 @@ def write_columns(declared="real(8) :: az(0:n+1)", *, prefix="", marker=""):
     return COLUMNS.format(declared=declared, prefix=prefix, marker=marker)
 
 
-def test_the_array_is_allocated_with_the_bounds_of_the_call_and_kept():
+def test_array_is_allocated_with_bounds_of_call_and_kept():
     text, records = keep_automatic_arrays(write_columns(), ["columns::diffuse"])
     assert records == [
         {"procedure": "columns::diffuse", "array": "az", "line": 9}
@@ -62,7 +62,7 @@ az = 1 / dz
     )
 
 
-def test_each_array_of_a_declaration_is_judged_for_itself():
+def test_each_array_of_declaration_is_judged_for_itself():
     declared = (
         "real(8) :: az(0:n+1), weights(levels), plane(n, 2:n), idle(n), s"
     )
@@ -102,7 +102,7 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
         {"prefix": "pure "},
     ],
 )
-def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
+def test_array_that_is_not_one_calls_own_storage_of_real_values_stays(
     changes,
 ):
     source = write_columns(**changes)
@@ -121,7 +121,7 @@ SIZES = dedent("""\
     """)
 
 
-def test_a_bound_names_a_constant_only_where_the_routine_sees_one():
+def test_bound_names_constant_only_where_routine_sees_one():
     source = SIZES + write_columns()
     text, records = keep_automatic_arrays(
         source, ["columns::diffuse"], collect_integer_constants([source])
@@ -221,7 +221,7 @@ def prepare_transport(directory, fortran):
     )
 
 
-def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_entries(
+def test_step_with_automatic_array_shorter_reference_and_mask_becomes_entries(
     tmp_path,
 ):
     _module, prepared = prepare_transport(tmp_path, require_fortran())
@@ -270,7 +270,7 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
     )
 
 
-def test_a_function_result_stays_and_a_product_in_a_bound_is_no_assumed_size():
+def test_function_result_stays_and_product_in_bound_is_no_assumed_size():
     source = dedent("""\
         module m
         contains

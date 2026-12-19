@@ -89,7 +89,7 @@ class Filter(NamedTuple):
         ),
     ],
 )
-def test_the_filtered_field_is_the_native_one(
+def test_filtered_field_is_native_one(
     tmp_path, module_text, name, selection, buffers, launches, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

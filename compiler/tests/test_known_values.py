@@ -95,7 +95,7 @@ def lower_source(tmp_path: Path, source: str):
     return lower_file(path, "entry")
 
 
-def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
+def test_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     function = lower_source(tmp_path, write_fill_source())
     text = format_ir(drop_dead_assignments(function))
 
@@ -113,7 +113,7 @@ def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     ) == drop_dead_assignments(unchanged)
 
 
-def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
+def test_nest_that_writes_where_mask_reads_elsewhere_is_one_region(
     tmp_path: Path,
 ) -> None:
     _function, plan = optimize_function(
@@ -135,7 +135,7 @@ def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
         write_fill_source(extra="          mask(i,j,k) = 1\n"),
     ],
 )
-def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
+def test_what_does_not_tell_elements_apart_leaves_nest_dependent(
     tmp_path: Path, source: str
 ) -> None:
     with pytest.raises(ParallelizationError, match="Cannot parallelize"):
@@ -166,7 +166,7 @@ def write_dead_assignment_source(value: str) -> str:
 
 
 @pytest.mark.parametrize("opt_level", [0, 1])
-def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
+def test_dead_assignment_that_reads_undefined_scalar_is_error(
     tmp_path: Path, opt_level: int
 ) -> None:
     function = lower_source(tmp_path, write_dead_assignment_source("k"))
@@ -182,7 +182,7 @@ def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
     assert str(preparing.value) == str(planning.value)
 
 
-def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
+def test_valid_dead_assignment_is_dropped_before_nest_is_proved(
     tmp_path: Path,
 ) -> None:
     # Each iteration reads the element that the next one writes: as written, the
@@ -271,7 +271,7 @@ MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_the_device_fills_the_masked_cells_as_the_source_does(
+def test_device_fills_masked_cells_as_source_does(
     tmp_path: Path,
     build_cache,
 ) -> None:

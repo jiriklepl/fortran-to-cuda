@@ -65,7 +65,7 @@ def list_read_checked_tuples(tmp_path):
     ]
 
 
-def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
+def test_nest_that_reads_beside_its_index_writes_checks_reads_too(
     tmp_path,
 ):
     prepared = prepare_source(tmp_path, FILL, "walls::fill")
@@ -93,7 +93,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     assert "fort_seen_1(points(i) % xi) = fort_count" in text
 
 
-def test_a_tuple_read_in_a_helper_is_checked(tmp_path):
+def test_tuple_read_in_helper_is_checked(tmp_path):
     # The check follows the helper's read into the caller's terms.
     with_helper = FILL.replace(
         "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
@@ -148,7 +148,7 @@ PASSES = dedent("""\
     [WRITE_PASS + READ_PASS, READ_PASS + WRITE_PASS],
     ids=["read after", "read before"],
 )
-def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
+def test_nest_that_only_reads_array_is_not_joined_to_one_that_writes_it(
     tmp_path, nests
 ):
     prepared = prepare_source(
@@ -260,7 +260,7 @@ PUT_AFTER = PUT.replace(
     [(PUT, []), (PUT_AFTER, [[["points(i) % xi"]]])],
     ids=["beside the write", "in a nest of its own"],
 )
-def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
+def test_element_passed_to_helper_is_no_read(tmp_path, source, checked):
     # No check would find two points that pass one cell: the nest that passes
     # it stays on the host.
     prepared = prepare_source(tmp_path, source, "walls::fill")
@@ -300,7 +300,7 @@ SCATTER = dedent("""\
     """)
 
 
-def test_a_tuple_that_only_a_helper_writes_through_stays_unchecked(tmp_path):
+def test_tuple_that_only_helper_writes_through_stays_unchecked(tmp_path):
     # The check covers the tuples of the nest's own statements: the nest stays
     # on the host.
     prepared = prepare_source(tmp_path, SCATTER, "walls::fill")
@@ -333,7 +333,7 @@ GUARDED = dedent("""\
     """)
 
 
-def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
+def test_read_is_checked_in_iterations_that_reach_it(tmp_path):
     # A point that reads no cell may name none.
     prepare_source(tmp_path, GUARDED, "walls::fill")
     (read,) = list_read_checked_tuples(tmp_path)
@@ -422,9 +422,7 @@ OTHER_CHANGES = {
     [*CHANGES.values(), *OTHER_CHANGES.values()],
     ids=[*CHANGES, *OTHER_CHANGES],
 )
-def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
-    tmp_path, body
-):
+def test_nest_that_changes_what_its_check_reads_stays_on_host(tmp_path, body):
     # The check before the nest would see the values from before it.
     prepared = prepare_source(
         tmp_path, CHANGING.format(body=body), "walls::fill"
@@ -476,7 +474,7 @@ NAMESAKES = {
 @pytest.mark.parametrize(
     ("body", "named"), NAMESAKES.values(), ids=list(NAMESAKES)
 )
-def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
+def test_field_of_name_of_forwarded_scalar_stays_in_check(
     tmp_path, body, named
 ):
     # The scalar stands for its value in the check, and the field for itself.
@@ -511,7 +509,7 @@ HALVED = dedent("""\
     """)
 
 
-def test_a_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
+def test_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
     # The value is a REAL, of which the integer scalar keeps the whole part.
     prepare_source(tmp_path, HALVED, "walls::fill")
     (read,) = list_read_checked_tuples(tmp_path)
@@ -542,7 +540,7 @@ PRIVATE_INDEX = dedent("""\
     """)
 
 
-def test_a_read_through_a_private_array_stays_on_the_host(tmp_path):
+def test_read_through_private_array_stays_on_host(tmp_path):
     # The check would read the host's copy of the array, which the nest does
     # not set.
     prepared = prepare_source(tmp_path, PRIVATE_INDEX, "walls::fill")
@@ -780,7 +778,7 @@ UNKEYED = {
     ],
     ids=[name for table in UNKEYED.values() for name in table],
 )
-def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
+def test_read_through_what_check_does_not_key_stays_on_host(
     tmp_path, module, unkeyed
 ):
     # The check reads the value on the host and keeps its answer while the
@@ -808,9 +806,7 @@ def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
         "an element passed as a value",
     ],
 )
-def test_a_read_through_what_the_check_keys_is_checked(
-    tmp_path, declaration, value
-):
+def test_read_through_what_check_keys_is_checked(tmp_path, declaration, value):
     prepare_source(
         tmp_path,
         OFFSET.format(declaration=declaration, value=value),
@@ -850,7 +846,7 @@ KEYS_OF_FLAGS = {
 
 
 @pytest.mark.parametrize("name", KEYED_FLAGS)
-def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
+def test_what_condition_of_read_reads_is_keyed_like_its_subscripts(
     tmp_path, name
 ):
     prepare_source(
@@ -915,9 +911,7 @@ KEYS_BESIDE = {
 
 
 @pytest.mark.parametrize("name", KEYED_FLAGS)
-def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
-    tmp_path, name
-):
+def test_what_check_of_array_beside_read_reads_is_keyed_too(tmp_path, name):
     # Only the check of the read lets the nest run, so the array beside it
     # keeps to the rules for reads.
     prepare_source(
@@ -936,7 +930,7 @@ def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
 @pytest.mark.parametrize(
     "unkeyed", UNKEYED_FLAGS.values(), ids=list(UNKEYED_FLAGS)
 )
-def test_a_write_beside_a_read_through_what_no_check_keys_stays_on_the_host(
+def test_write_beside_read_through_what_no_check_keys_stays_on_host(
     tmp_path, unkeyed
 ):
     prepared = prepare_source(
@@ -985,7 +979,7 @@ SHADOWS = {
 
 
 @pytest.mark.parametrize("source", SHADOWS.values(), ids=list(SHADOWS))
-def test_a_read_through_a_name_that_a_construct_declares_stays_on_the_host(
+def test_read_through_name_that_construct_declares_stays_on_host(
     tmp_path, source
 ):
     # In the routine's scope the name is an integer, which the check would key
@@ -1172,7 +1166,7 @@ READ_BY_DUMMY = {
     ],
     ids=["in the routine", "in another routine", *MOVED_BY_DUMMY],
 )
-def test_a_nest_whose_reads_another_entry_moves_keeps_them(
+def test_nest_whose_reads_another_entry_moves_keeps_them(
     tmp_path, source, routines
 ):
     # The check runs again after the runtime accepts the other entry's write
@@ -1190,7 +1184,7 @@ def test_a_nest_whose_reads_another_entry_moves_keeps_them(
 @pytest.mark.parametrize(
     "moved", MOVED_BY_DUMMY.values(), ids=list(MOVED_BY_DUMMY)
 )
-def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
+def test_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
     # The routine that moves the reads is host code, whose change the check
     # notices.
     prepare_source(
@@ -1224,7 +1218,7 @@ PAIRED = dedent("""\
     """)
 
 
-def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
+def test_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     tmp_path,
 ):
     # The check of the array beside the reads runs again with theirs.
@@ -1237,7 +1231,7 @@ def test_a_nest_whose_writes_beside_reads_another_entry_moves_keeps_them(
     ) == [("v", False), ("v", True), ("w", False)]
 
 
-def test_a_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
+def test_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
     tmp_path,
 ):
     # The routine that pairs the points is host code, whose change the check
@@ -1334,9 +1328,7 @@ POINTED_AT = {
 
 
 @pytest.mark.parametrize("pointed", POINTED_AT.values(), ids=list(POINTED_AT))
-def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
-    tmp_path, pointed
-):
+def test_read_through_what_pointer_may_change_stays_on_host(tmp_path, pointed):
     # No host access announces a change through a pointer, so no write version
     # moves: the check would keep its answer and the device its copy of the
     # index values.
@@ -1463,9 +1455,7 @@ STEPPED = dedent("""\
         "a scalar that a routine the outer loop calls may set",
     ],
 )
-def test_a_check_that_would_run_at_every_point_stays_on_the_host(
-    tmp_path, source
-):
+def test_check_that_would_run_at_every_point_stays_on_host(tmp_path, source):
     # The nest that the points loop over cannot be checked before it runs.
     # Its inner loop alone would be an entry whose check runs again at every
     # point.
@@ -1473,7 +1463,7 @@ def test_a_check_that_would_run_at_every_point_stays_on_the_host(
     assert prepared["selection"]["entries"] == 0
 
 
-def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
+def test_nest_in_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
     # Nothing that the steps set makes the check run again.
     prepare_source(
         tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"

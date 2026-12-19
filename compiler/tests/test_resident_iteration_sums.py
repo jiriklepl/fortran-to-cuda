@@ -42,7 +42,7 @@ PROFILE = dedent("""\
     """)
 
 
-def test_the_sums_of_all_iterations_go_into_arrays_that_a_nest_adds_to():
+def test_sums_of_all_iterations_go_into_arrays_that_nest_adds_to():
     text, records = lower_iteration_sums(
         PROFILE, ["prof::planes"], unordered=["prof::planes"]
     )
@@ -105,7 +105,7 @@ end do
     ]
 
 
-def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
+def test_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     def is_left_as_it_is(old, new):
         assert PROFILE.count(old) == 1
         return (
@@ -174,7 +174,7 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     )
 
 
-def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
+def test_planes_of_profile_are_summed_by_many_threads_each(tmp_path):
     source = tmp_path / "prof.f90"
     source.write_text(PROFILE)
     result = prepare(

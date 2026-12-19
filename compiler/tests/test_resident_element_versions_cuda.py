@@ -41,7 +41,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_samples_that_a_routine_takes_of_each_element_are_the_native_ones(
+def test_samples_that_routine_takes_of_each_element_are_native_ones(
     tmp_path,
     build_cache,
 ):

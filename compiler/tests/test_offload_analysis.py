@@ -143,7 +143,7 @@ RANK2 = dedent("""\
         ),
     ],
 )
-def test_same_iteration_definition_does_not_require_an_incoming_replica(
+def test_same_iteration_definition_does_not_require_incoming_replica(
     tmp_path, body, incoming
 ):
     loop = f"""\
@@ -226,7 +226,7 @@ def test_reverse_unit_stride_preserves_physical_bounds(tmp_path):
     ) == {(i,) for i in range(1, 6)}
 
 
-def test_nonunit_stride_is_a_full_array_footprint_not_a_legality_rejection(
+def test_nonunit_stride_is_full_array_footprint_not_legality_rejection(
     tmp_path,
 ):
     analysis = analyze(
@@ -340,7 +340,7 @@ def test_zero_divisor_is_rejected(tmp_path):
         )
 
 
-def test_descriptor_minimum_bound_limits_the_box(tmp_path):
+def test_descriptor_minimum_bound_limits_box(tmp_path):
     analysis = analyze(
         tmp_path,
         RANK1,
@@ -354,7 +354,7 @@ def test_descriptor_minimum_bound_limits_the_box(tmp_path):
     ) == {(1,), (2,), (3,), (4,)}
 
 
-def test_unused_loop_axis_still_guards_a_read_box(tmp_path):
+def test_unused_loop_axis_still_guards_read_box(tmp_path):
     declarations = dedent("""\
         real, intent(inout) :: a(:,:)
         real, intent(in) :: b(:)
@@ -387,7 +387,7 @@ def test_imperfect_sequential_loop_uses_full_footprints(tmp_path):
     assert find_footprint(analysis, "a").full_write
 
 
-def test_repeated_iterator_in_array_axes_is_not_a_rectangle(tmp_path):
+def test_repeated_iterator_in_array_axes_is_not_rectangle(tmp_path):
     analysis = analyze(
         tmp_path,
         RANK2,

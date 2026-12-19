@@ -64,7 +64,7 @@ HOST = dedent("""\
     """)
 
 
-def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
+def test_name_means_what_innermost_scope_that_holds_it_says():
     names = _read_names(HOST, "host::s", [COUNTERS])
 
     # The routine's USE statements bring the function tick and the array
@@ -162,7 +162,7 @@ USES = dedent("""\
     """)
 
 
-def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
+def test_name_that_scope_holds_as_no_variable_hides_hosts():
     names = _read_names(USES, "host::s", [OFFERS])
 
     # A function, a generic interface, an interface body and a derived type
@@ -231,7 +231,7 @@ LISTED = dedent("""\
     """)
 
 
-def test_a_group_an_enumerator_and_an_entry_hide_the_hosts_variables():
+def test_group_enumerator_and_entry_hide_hosts_variables():
     # The names that a USE statement brings.
     names = _read_names(LISTED, "host::uses", [LISTS])
     for name in ("settings", "red", "green", "second"):
@@ -282,7 +282,7 @@ USER = dedent("""\
     """)
 
 
-def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
+def test_component_is_of_type_that_module_of_its_object_sees():
     names = _read_names(USER, "user::s", [TYPED])
 
     # Neither type is a name of the routine.
@@ -314,7 +314,7 @@ RENAMED = dedent("""\
     """)
 
 
-def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
+def test_name_that_use_statement_renames_comes_by_new_name_alone():
     names = _read_names(RENAMED, "host::s", [])
 
     # The statement without a list brings no dx either: dx is the host's.
@@ -339,7 +339,7 @@ SHARED = dedent("""\
     """)
 
 
-def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
+def test_variable_in_common_block_is_one_its_declaration_does_not_tell():
     names = _read_names(SHARED, "host::s", [])
 
     # Another routine may name the storage of t and u through the block.
@@ -370,7 +370,7 @@ SHAPED = dedent("""\
     """)
 
 
-def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
+def test_dimension_statement_or_save_makes_variable_more_than_its_type():
     names = _read_names(SHAPED, "host::s", [])
 
     # The DIMENSION statement gives w the bounds that its type declaration
@@ -434,7 +434,7 @@ STORED = dedent("""\
     """)
 
 
-def test_a_variable_that_a_statement_stores_is_none_of_one_call():
+def test_variable_that_statement_stores_is_none_of_one_call():
     names = _read_names(STORED, "host::s", [])
 
     # A pointer may reach t, another routine names the storage of c, and e may

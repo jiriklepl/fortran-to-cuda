@@ -60,7 +60,7 @@ def sources(tmp_path):
     return upstream, tmp_path / "prepared", description, git
 
 
-def test_takes_a_checkout_based_on_the_described_revision_as_it_is_and_reuses_a_clean_basis(sources):
+def test_takes_checkout_based_on_described_revision_as_it_is_and_reuses_clean_basis(sources):
     upstream, output, description, git = sources
     assert basis.prepare_application_basis(upstream, output, description=description) == output
     assert git(output / "elmm", "rev-parse", "HEAD") == git(upstream / "elmm", "rev-parse", "HEAD")
@@ -79,7 +79,7 @@ def test_takes_a_checkout_based_on_the_described_revision_as_it_is_and_reuses_a_
     assert receipt.read_bytes() == before
 
 
-def test_a_checkout_that_is_not_based_on_the_described_revision_is_refused(sources):
+def test_checkout_that_is_not_based_on_described_revision_is_refused(sources):
     upstream, output, description, git = sources
     elmm = upstream / "elmm"
     git(elmm, "checkout", "-q", "--orphan", "elsewhere")
@@ -89,7 +89,7 @@ def test_a_checkout_that_is_not_based_on_the_described_revision_is_refused(sourc
     assert json.loads(basis.preparation_receipt(output).read_text())["status"] == "failed"
 
 
-def test_changes_that_are_not_committed_are_refused_because_a_clone_would_leave_them_out(sources):
+def test_changes_that_are_not_committed_are_refused_because_clone_would_leave_them_out(sources):
     upstream, output, description, _git = sources
     (upstream / "elmm/src/pressure.f90").write_text("an edit in progress\n")
     with pytest.raises(ValueError, match="changes that are not committed: elmm"):
@@ -120,7 +120,7 @@ def test_existing_unrelated_directory_is_not_reset_or_overwritten(sources):
     assert not basis.preparation_receipt(output).exists()
 
 
-def test_the_revisions_are_those_of_a_description_of_elmm_and_of_its_master_unless_another_is_named():
+def test_revisions_are_those_of_description_of_elmm_and_of_its_master_unless_another_is_named():
     for name, described in (
         ("master", basis.revisions()),
         ("dev", basis.revisions(CONTAINERS.parent / "benchmarks/elmm/dev.toml")),
@@ -133,7 +133,7 @@ def test_the_revisions_are_those_of_a_description_of_elmm_and_of_its_master_unle
     assert basis.revisions()["elmm"] != basis.revisions(CONTAINERS.parent / "benchmarks/elmm/dev.toml")["elmm"]
 
 
-def test_a_source_name_cannot_escape_its_checkout(tmp_path):
+def test_source_name_cannot_escape_its_checkout(tmp_path):
     with pytest.raises(ValueError, match="invalid application source name"):
         basis.tracked_path({"elmm": tmp_path}, "elmm/../outside.f90")
 

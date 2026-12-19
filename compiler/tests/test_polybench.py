@@ -140,7 +140,7 @@ def descriptions(archive, tmp_path_factory):
     return describe.describe(archive, tmp_path_factory.mktemp("descriptions"))
 
 
-def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
+def test_suite_has_benchmarks_tests_expect(descriptions):
     assert set(descriptions) == set(COVERAGE)
     assert set(COVERAGE) >= ON_DEVICE
 
@@ -150,7 +150,7 @@ def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
     reason="GNU Fortran is required for preprocessing",
 )
 @pytest.mark.parametrize("name", sorted(COVERAGE))
-def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
+def test_every_benchmark_prepares_what_compiler_takes_of_its_kernel(
     name, archive, descriptions, tmp_path
 ):
     prepare(
@@ -172,7 +172,7 @@ def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", sorted(COVERAGE))
-def test_every_benchmark_prints_its_native_checksums_from_the_device(
+def test_every_benchmark_prints_its_native_checksums_from_device(
     name, archive, descriptions, tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

@@ -96,7 +96,7 @@ MAIN = dedent("""\
 @pytest.mark.parametrize(
     "compiler_name", [None, "gfortran-11"], ids=["default", "gfortran-11"]
 )
-def test_arrays_handed_through_copies_get_the_native_results(
+def test_arrays_handed_through_copies_get_native_results(
     tmp_path, compiler_name, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

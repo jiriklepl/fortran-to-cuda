@@ -57,7 +57,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_the_advected_field_is_the_native_one(tmp_path, build_cache):
+def test_advected_field_is_native_one(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "transport.f90", tmp_path / "advecting.f90"
     module.write_text(TRANSPORT)

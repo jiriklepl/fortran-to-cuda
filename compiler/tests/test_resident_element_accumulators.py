@@ -56,7 +56,7 @@ FACES = dedent("""\
     """)
 
 
-def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
+def test_element_becomes_scalar_that_nest_accumulates_in():
     text, records = lower_element_accumulators(FACES, ["faces::through"])
     assert records == [
         {"procedure": "faces::through", "line": 14, "elements": ["flux(We)"]},
@@ -147,7 +147,7 @@ def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
         ("real(8) :: flux(6)", "real(8), target :: flux(6)"),
     ],
 )
-def test_a_nest_that_does_more_with_the_array_stays_as_it_is(old, new):
+def test_nest_that_does_more_with_array_stays_as_it_is(old, new):
     first = FACES.split("!$fort")[0] + dedent("""\
         flows = flux(1:2)
         end subroutine
@@ -161,7 +161,7 @@ def test_a_nest_that_does_more_with_the_array_stays_as_it_is(old, new):
     )
 
 
-def test_a_nest_in_a_loop_takes_a_directive_and_an_array_of_the_module_stays():
+def test_nest_in_loop_takes_directive_and_array_of_module_stays():
     # The loop around the first nest does more than accumulate.
     looped = FACES.replace(
         "if (nx > 1) then", "do nx = 1, 2\n  flows(nx) = 0"
@@ -206,7 +206,7 @@ MAIN = dedent("""\
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
+def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
     module = tmp_path / "faces.f90"
     module.write_text(FACES)
     prepared = prepare(
@@ -224,7 +224,7 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_device_sums_the_faces_as_the_host_does(tmp_path, build_cache):
+def test_device_sums_faces_as_host_does(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
@@ -322,7 +322,7 @@ MEAN = dedent("""\
 DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
 
 
-def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_element():
+def test_small_array_that_nest_sums_into_whole_gets_scalar_for_each_element():
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s) private(i, j, k)")
     text, records = lower_element_accumulators(text, ["masked::remove_mean"])
     assert records == [
@@ -368,7 +368,7 @@ def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_elemen
     assert rewritten["variables"] == ["fort_elt1", "fort_elt2"]
 
 
-def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_for_each_element():
+def test_small_array_that_nest_sums_into_element_by_element_gets_scalar_for_each_element():
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)").replace(
         "if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]",
         "s(2) = s(2) + dz(k)\n      s(1) = s(1) + a(i,j,k) * dz(k)",
@@ -411,7 +411,7 @@ def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_fo
         ("real(knd) :: s(2)", "real(knd), target :: s(2)"),
     ],
 )
-def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
+def test_nest_that_does_more_with_small_array_stays_as_it_is(old, new):
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)")
     assert text.count(old) == 1
     changed = text.replace(old, new)
@@ -425,7 +425,7 @@ def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
+def test_openmp_reduction_over_small_array_becomes_entry(tmp_path):
     source = tmp_path / "mean.f90"
     source.write_text(MEAN)
     prepared = prepare(

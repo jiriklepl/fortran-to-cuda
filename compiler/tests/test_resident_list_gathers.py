@@ -94,7 +94,7 @@ INTERPOLATING = dedent("""\
     """)
 
 
-def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
+def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
     tmp_path,
 ):
     source = tmp_path / "walls.f90"
@@ -148,7 +148,7 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
     ) in text
 
 
-def test_a_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
+def test_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
     tmp_path,
 ):
     # No entry takes a BLOCK construct.
@@ -475,7 +475,7 @@ VECTORS = {
         ),
     ],
 )
-def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
+def test_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
     edits, reason
 ):
     text = WALLS
@@ -517,7 +517,7 @@ TYPES = dedent("""\
         ("real(kind(0.0_wp)) :: coef", "REAL(KIND = KIND(0.0_wp))"),
     ],
 )
-def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
+def test_copy_is_declared_where_its_kind_is_that_of_its_field(
     declaration, type_spec
 ):
     # The copy is declared with the field's type spec in the routine.
@@ -574,7 +574,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
         ("use iso_fortran_env\n", "integer :: xi", "integer(int32) :: xi"),
     ],
 )
-def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
+def test_field_of_kind_that_no_name_of_sources_gives_is_gathered(
     brought, declaration, replacement
 ):
     # An intrinsic function or module gives the kind.
@@ -584,7 +584,7 @@ def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
     assert [record.get("lists") for record in records] == [["points%ip"]]
 
 
-def test_a_field_whose_kind_an_enumerator_of_the_routine_hides_is_left_alone():
+def test_field_whose_kind_enumerator_of_routine_hides_is_left_alone():
     # The copy would be declared in the routine, where wp is 4.
     hiding = (
         WALLS.replace(
@@ -613,7 +613,7 @@ def test_a_field_whose_kind_an_enumerator_of_the_routine_hides_is_left_alone():
     ]
 
 
-def test_a_character_constant_holds_no_read():
+def test_character_constant_holds_no_read():
     named = WALLS.replace(
         "real(8) :: s\n",
         dedent("""\
@@ -632,7 +632,7 @@ def test_a_character_constant_holds_no_read():
     assert "note = 'points(i)%ip(j)%coef'\n" in changed
 
 
-def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
+def test_list_whose_element_nest_does_not_choose_is_left_alone():
     # The element is the same in every iteration: it is bound as it is.
     fixed = WALLS.replace(
         "subroutine interpolate()\n",
@@ -644,7 +644,7 @@ def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
     assert _gather_one(fixed, ["walls::interpolate"]) == (fixed, [])
 
 
-def test_a_list_that_a_pointer_component_holds_is_left_alone():
+def test_list_that_pointer_component_holds_is_left_alone():
     # Gathering asks every element whether its list is there, and a pointer
     # whose target went has no answer.
     pointed = WALLS.replace(
@@ -654,7 +654,7 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
     assert _gather_one(pointed, ["walls::interpolate"]) == (pointed, [])
 
 
-def test_a_table_of_assumed_size_is_left_alone():
+def test_table_of_assumed_size_is_left_alone():
     # Gathering goes to the last element, which such a table does not know.
     assumed = WALLS.replace(
         "subroutine interpolate()\n",
@@ -686,7 +686,7 @@ def test_lists_are_counted_in_wide_kind():
     ) in changed
 
 
-def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
+def test_gathering_nest_computes_what_original_did(tmp_path):
     # The table has the name of a variable that the routines which gather could
     # declare, the fields have the names of the variables that say where each
     # list stands in the copies, and one field is DOUBLE PRECISION.
@@ -890,7 +890,7 @@ def test_gathers_list_reference_split_over_lines_with_comments():
     ) in changed
 
 
-def test_gathered_reads_across_several_lines_match_the_original(
+def test_gathered_reads_across_several_lines_match_original(
     tmp_path,
 ):
     source = WALLS.replace(
@@ -1035,7 +1035,7 @@ def _check_helper_compiles(tmp_path, source):
     )
 
 
-def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
+def test_copy_arguments_do_not_fill_omitted_optional_argument(tmp_path):
     source = WALLS_HELPER.replace("interp(p)", "interp(p, scale)").replace(
         "  integer :: j",
         "  real(8), optional, intent(in) :: scale\n  integer :: j",
@@ -1057,7 +1057,7 @@ def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
 
 
-def test_long_helper_name_leaves_room_for_the_version(tmp_path):
+def test_long_helper_name_leaves_room_for_version(tmp_path):
     source = WALLS_HELPER.replace("interp(", "interp" + "x" * 57 + "(")
     _check_helper_compiles(tmp_path, source)
 
@@ -1175,7 +1175,7 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
 
 
 @pytest.mark.parametrize("renamed", [False, True])
-def test_device_writer_matches_the_declared_list_type(tmp_path, renamed):
+def test_device_writer_matches_declared_list_type(tmp_path, renamed):
     declaration = (
         "use walls, only: sample => stencil_point"
         if renamed
@@ -1407,7 +1407,7 @@ def test_guard_list_gathers_does_not_cache_unallocated_module_table():
     )
 
 
-def test_forwarding_helper_must_see_the_same_field_kind():
+def test_forwarding_helper_must_see_same_field_kind():
     wrapper = dedent("""\
         pure real(8) function outer(p) result(s)
           integer, parameter :: wp = 4

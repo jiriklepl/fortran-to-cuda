@@ -145,7 +145,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_of_each_slot():
+def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot():
     text, records = lower_scattered_sums(
         STRESS, ["kernels::stress_profiles"], unordered=["*"]
     )
@@ -212,7 +212,7 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
 @pytest.mark.skipif(
     find_fortran_compiler() is None, reason="GNU Fortran is required"
 )
-def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
+def test_sums_into_copies_give_what_loops_give(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
     outputs = []
@@ -289,7 +289,7 @@ GRID = dedent("""\
 @pytest.mark.skipif(
     find_fortran_compiler() is None, reason="GNU Fortran is required"
 )
-def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_variables_as_the_loops_do(
+def test_slots_take_iterations_of_all_loops_and_leave_loop_variables_as_loops_do(
     tmp_path,
 ):
     rewritten, records = lower_scattered_sums(GRID, ["cells::count_cells"])
@@ -322,7 +322,7 @@ def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_varia
     assert outputs[0].split()[:2] == ["8", "-1"]
 
 
-def test_a_directive_leaves_the_order_of_a_histogram_and_of_a_sum_of_reals_free():
+def test_directive_leaves_order_of_histogram_and_of_sum_of_reals_free():
     text, records = lower_scattered_sums(HISTOGRAM, ["counts::histogram"])
     assert [record["arrays"] for record in records] == [["hist"], ["sums"]]
     assert "  INTEGER, allocatable, save :: fort_sct1_p1(:, :)\n" in text
@@ -339,7 +339,7 @@ def test_a_directive_leaves_the_order_of_a_histogram_and_of_a_sum_of_reals_free(
     assert "!$fort reduction" not in text
 
 
-def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
+def test_sum_in_order_nothing_leaves_free_stays_as_it_is():
     assert lower_scattered_sums(STRESS, ["kernels::stress_profiles"]) == (
         STRESS,
         [],
@@ -407,7 +407,7 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         ),
     ],
 )
-def test_a_histogram_that_does_more_stays_as_it_is(old, new):
+def test_histogram_that_does_more_stays_as_it_is(old, new):
     assert lower_scattered_sums(COUNTS, ["counts::histogram"], unordered=["*"])[
         1
     ]
@@ -436,7 +436,7 @@ def test_a_histogram_that_does_more_stays_as_it_is(old, new):
         ("lower(l)%fluxp * dz(k)", "lower(l)%flux(1) * dz(k)", [48]),
     ],
 )
-def test_a_sum_into_a_component_that_does_more_stays_as_it_is(old, new, taken):
+def test_sum_into_component_that_does_more_stays_as_it_is(old, new, taken):
     assert STRESS.count(old) == 1
     changed = STRESS.replace(old, new)
     records = lower_scattered_sums(
@@ -464,7 +464,7 @@ def test_copies_are_omitted_when_routine_sees_different_kind():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_the_loops_over_the_wall_points_become_entries(tmp_path):
+def test_loops_over_wall_points_become_entries(tmp_path):
     source = tmp_path / "stress.f90"
     source.write_text(STRESS)
     prepared = prepare(
@@ -494,7 +494,7 @@ def test_the_loops_over_the_wall_points_become_entries(tmp_path):
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
+def test_openmp_reduction_into_histogram_becomes_entries(tmp_path):
     source = tmp_path / "counts.f90"
     source.write_text(
         HISTOGRAM.replace(
@@ -611,7 +611,7 @@ WALLS = dedent("""\
     """)
 
 
-def test_a_split_nest_may_call_functions_that_only_compute_their_results():
+def test_split_nest_may_call_functions_that_only_compute_their_results():
     with_face = WITH_FUNCTIONS.replace(
         """\
 module forcing
@@ -659,7 +659,7 @@ wall = wall + 1
     ) == (with_face, [])
 
 
-def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
+def test_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
     text, records = lower_scattered_sums(
         SOURCES, ["forcing::sources"], unordered=["*"]
     )
@@ -738,7 +738,7 @@ do i = 1, last  !$fort private(xi, yj, zk)
         ("u(xi,yj,zk) / dx(xi+1)", "peek(xi) / dx(xi+1)"),
     ],
 )
-def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
+def test_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     assert old in WITH_FUNCTIONS
     changed = WITH_FUNCTIONS.replace(old, new)
     assert lower_scattered_sums(
@@ -746,7 +746,7 @@ def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     ) == (changed, [])
 
 
-def test_a_nest_whose_bound_another_name_changes_is_not_split():
+def test_nest_whose_bound_another_name_changes_is_not_split():
     # p is another name for last: the first nest leaves last at 1, and the
     # second would count to that.
     changed = WITH_FUNCTIONS
@@ -785,7 +785,7 @@ do i = 1, last  !$fort private(xi, yj, zk)
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
+def test_each_nest_of_split_checks_only_its_own_elements(tmp_path):
     source = tmp_path / "forcing.f90"
     source.write_text(SOURCES)
     prepared = prepare(

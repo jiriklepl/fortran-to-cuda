@@ -10,7 +10,7 @@ from compiler.resident.reductions import lower_reductions
 from compiler.tests.resident_kept_values_support import KEPT, MAIN
 
 
-def test_a_sum_that_nests_use_is_folded_changed_and_asked_on_the_device():
+def test_sum_that_nests_use_is_folded_changed_and_asked_on_device():
     text, records = lower_reductions(KEPT, ["kept::fix"])
     assert [
         (record.get("variables"), record.get("kept"), record.get("nests"))
@@ -80,7 +80,7 @@ def test_a_sum_that_nests_use_is_folded_changed_and_asked_on_the_device():
     )
 
 
-def test_a_value_stays_a_variable_where_keeping_it_would_not_be_the_same_or_would_not_pay():
+def test_value_stays_variable_where_keeping_it_would_not_be_same_or_would_not_pay():
     def list_kept_values(source):
         return [
             record.get("kept")
@@ -157,7 +157,7 @@ def test_a_value_stays_a_variable_where_keeping_it_would_not_be_the_same_or_woul
     )
 
 
-def test_the_nests_of_a_kept_value_are_entries_and_the_host_asks_only_where_it_names_it(
+def test_nests_of_kept_value_are_entries_and_host_asks_only_where_it_names_it(
     tmp_path,
 ):
     module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"

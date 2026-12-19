@@ -117,7 +117,7 @@ def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
     }
 
 
-def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_is_better():
+def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
     before: Yield = {
         "compiled": {"m::step": 3, "m::walls": 1, "m::moved": 2},
         "host": {"m::step": 1, "m::walls": 1},
@@ -378,7 +378,7 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
     )
 
 
-def test_entry_keys_match_across_the_package_key_rename():
+def test_entry_keys_match_across_package_key_rename():
     earlier = {
         "region": {
             "procedure": "m::walls",
@@ -613,7 +613,7 @@ def test_collect_entry_sequential_reads_legacy_region_key():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_on_request(
+def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_request(
     tmp_path, capsys
 ):
     application = load(ROOT / "benchmarks/cdu/cdu.toml")

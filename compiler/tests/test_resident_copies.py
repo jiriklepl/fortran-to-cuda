@@ -197,7 +197,7 @@ def packs_array(code):
     return "_gfortran_internal_pack" in code or "__builtin_malloc" in code
 
 
-def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguous(
+def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
     tmp_path,
 ):
     # Whatever the callers hand middle, its call of scale asks when it runs.
@@ -293,7 +293,7 @@ def test_arrays_handed_whole_are_tested_together(tmp_path):
     assert "call both(fort_copy1, fort_copy2)" in pair
 
 
-def test_an_array_that_is_neither_a_pointer_nor_a_target_keeps_its_temporary_alone(
+def test_array_that_is_neither_pointer_nor_target_keeps_its_temporary_alone(
     tmp_path,
 ):
     # A dummy without INTENT gets no TARGET in the resident source: no pointer
@@ -312,7 +312,7 @@ def test_an_array_that_is_neither_a_pointer_nor_a_target_keeps_its_temporary_alo
     assert "unless" not in result["audit"][0]
 
 
-def test_a_dummy_that_hands_on_to_such_a_dummy_is_left_as_it_is(tmp_path):
+def test_dummy_that_hands_on_to_such_dummy_is_left_as_it_is(tmp_path):
     # top hands middle an array of assumed shape, which middle takes as it
     # stands: only middle's call is tested.
     more = indent(
@@ -352,7 +352,7 @@ def test_each_call_of_one_text_is_written_anew(tmp_path):
     assert "call scale(fort_contig2)" in middle
 
 
-def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
+def test_pointer_is_pointed_at_and_its_temporary_follows_dummy(tmp_path):
     # A pointer may point at a section with a stride.
     # Where it does, a callee that only reads gets a temporary it does not give
     # back, one that only defines it one that takes nothing in, and the
@@ -520,7 +520,7 @@ def test_section_only_read_by_routine_with_entries_is_copied_and_released(
     assert "call reader(w(:, 2:5), total)" in sections
 
 
-def test_where_no_temporary_can_stand_in_the_stay_ends_where_the_test_fails(
+def test_where_no_temporary_can_stand_in_stay_ends_where_test_fails(
     tmp_path,
 ):
     # A function reference is written once with a pointer and once after the end
@@ -593,7 +593,7 @@ def test_where_no_temporary_can_stand_in_the_stay_ends_where_the_test_fails(
     dump_compiled_tree(result, tmp_path, "work.f90")
 
 
-def test_a_statement_with_two_references_that_hand_copies_is_not_tested(
+def test_statement_with_two_references_that_hand_copies_is_not_tested(
     tmp_path,
 ):
     # Each reference would be written anew in a branch of its own: the statement

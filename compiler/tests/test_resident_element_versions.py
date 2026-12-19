@@ -115,7 +115,7 @@ def _prepare(tmp_path, texts, *selected):
     return prepared, records
 
 
-def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
+def test_call_that_hands_element_calls_version_that_takes_its_index(
     tmp_path,
 ):
     prepared, records = _prepare(
@@ -368,7 +368,7 @@ def _list_reasons(records):
     ]
 
 
-def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_index(
+def test_version_reads_element_of_call_where_routine_moves_index(
     tmp_path,
 ):
     texts, records = prepare_helpers_across(
@@ -412,7 +412,7 @@ def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_ind
         ),
     ],
 )
-def test_a_call_that_goes_on_over_lines_calls_the_version(
+def test_call_that_goes_on_over_lines_calls_version(
     tmp_path, statement, written
 ):
     continued = WALLS.replace("    w(i) = weighted(points(i), u)\n", statement)
@@ -466,7 +466,7 @@ NESTED_MAIN = dedent("""\
     """)
 
 
-def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
+def test_call_inside_another_call_of_its_routine_calls_version_too(
     tmp_path,
 ):
     texts, records = prepare_helpers_across(
@@ -485,7 +485,7 @@ def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
     assert printed == [["1.0", "4.0", "9.0"]] * 2
 
 
-def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_own(
+def test_version_in_another_source_hands_element_on_to_version_of_its_own(
     tmp_path,
 ):
     prepared, records = _prepare(
@@ -520,7 +520,7 @@ def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_ow
     assert "    w(i) = weighted_fort_1(i, u)\n" in user
 
 
-def test_a_version_names_the_array_by_the_name_the_routine_sees_it_by(
+def test_version_names_array_by_name_routine_sees_it_by(
     tmp_path,
 ):
     # The caller names the array, and the routine, by names of its own.
@@ -704,7 +704,7 @@ end function
         ),
     ],
 )
-def test_a_call_whose_element_no_version_can_take_stays(
+def test_call_whose_element_no_version_can_take_stays(
     tmp_path, old, new, reason
 ):
     assert WALLS.count(old) == 1
@@ -723,7 +723,7 @@ def test_a_call_whose_element_no_version_can_take_stays(
     assert prepared["selection"]["entries"] == 0
 
 
-def test_a_routine_with_a_c_name_gets_no_version(tmp_path):
+def test_routine_with_c_name_gets_no_version(tmp_path):
     # A version would have the same C name.
     walls = dedent("""\
         module walls
@@ -807,7 +807,7 @@ SPARE_MAIN = dedent("""\
         ("use spare", "a BLOCK of walls::weighted uses a module without ONLY"),
     ],
 )
-def test_a_routine_whose_block_may_bring_another_array_of_the_name_gets_no_version(
+def test_routine_whose_block_may_bring_another_array_of_name_gets_no_version(
     tmp_path, use, reason
 ):
     walls = dedent("""\
@@ -934,7 +934,7 @@ NEGATED = dedent("""\
         ),
     ],
 )
-def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
+def test_call_in_construct_that_may_rebind_its_names_stays(
     tmp_path, around, reasons, expected
 ):
     # The construct gives a name of the call another meaning: that of the
@@ -969,7 +969,7 @@ def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
     assert printed == [expected] * 2
 
 
-def test_a_routine_that_names_the_dummy_as_a_keyword_over_lines_gets_no_version(
+def test_routine_that_names_dummy_as_keyword_over_lines_gets_no_version(
     tmp_path,
 ):
     # A version would write the element in place of the keyword.
@@ -1046,7 +1046,7 @@ SELF_NAMED = dedent("""\
     """)
 
 
-def test_a_version_keeps_its_routine_s_name_in_a_character_constant(tmp_path):
+def test_version_keeps_its_routine_s_name_in_character_constant(tmp_path):
     walls = SELF_NAMED.format(
         statement="  if (mode == 'linear') linear = p%dist"
     )
@@ -1064,7 +1064,7 @@ def test_a_version_keeps_its_routine_s_name_in_a_character_constant(tmp_path):
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_a_function_that_names_itself_as_a_keyword_gets_no_version(tmp_path):
+def test_function_that_names_itself_as_keyword_gets_no_version(tmp_path):
     # A version would write its own name in place of the keyword.
     walls = SELF_NAMED.format(statement="  linear = keep(linear=linear)")
     texts = {"spare": SPARE, "walls": walls}
@@ -1098,7 +1098,7 @@ def test_a_function_that_names_itself_as_a_keyword_gets_no_version(tmp_path):
         ),
     ],
 )
-def test_a_routine_whose_code_has_the_dummy_s_name_as_no_name_gets_no_version(
+def test_routine_whose_code_has_dummy_s_name_as_no_name_gets_no_version(
     tmp_path, dummy, statements, reason
 ):
     # A version would write the element there.
@@ -1167,9 +1167,7 @@ def test_a_routine_whose_code_has_the_dummy_s_name_as_no_name_gets_no_version(
     p""",
     ],
 )
-def test_a_routine_that_splits_a_token_over_lines_gets_no_version(
-    tmp_path, body
-):
+def test_routine_that_splits_token_over_lines_gets_no_version(tmp_path, body):
     walls = dedent("""\
         module walls
         use spare, only: point, spare_points => points
@@ -1209,7 +1207,7 @@ def test_a_routine_that_splits_a_token_over_lines_gets_no_version(
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_a_call_whose_statement_splits_a_token_over_lines_stays(tmp_path):
+def test_call_whose_statement_splits_token_over_lines_stays(tmp_path):
     # The keyword of the element in two parts.
     walls = dedent("""\
         module walls
@@ -1266,7 +1264,7 @@ def test_a_call_whose_statement_splits_a_token_over_lines_stays(tmp_path):
         ),
     ],
 )
-def test_a_call_whose_statement_has_its_routine_s_name_otherwise_stays(
+def test_call_whose_statement_has_its_routine_s_name_otherwise_stays(
     tmp_path, routine, statement, reason, expected
 ):
     walls = dedent("""\
@@ -1317,7 +1315,7 @@ def test_a_call_whose_statement_has_its_routine_s_name_otherwise_stays(
     assert printed == [expected] * 2
 
 
-def test_a_call_whose_statement_shares_a_line_with_another_stays(tmp_path):
+def test_call_whose_statement_shares_line_with_another_stays(tmp_path):
     # The line holds a call that hands a spare point too, in the BLOCK.
     walls = dedent("""\
         module walls
@@ -1399,7 +1397,7 @@ POINTED_MAIN = dedent("""\
         "  call swap()",
     ],
 )
-def test_a_call_that_hands_an_element_of_a_pointer_stays(tmp_path, statement):
+def test_call_that_hands_element_of_pointer_stays(tmp_path, statement):
     geometry = dedent("""\
         module geometry
         use walls, only: point, points, pts => points, first, second, w
@@ -1483,7 +1481,7 @@ def test_a_call_that_hands_an_element_of_a_pointer_stays(tmp_path, statement):
         ),
     ],
 )
-def test_a_call_whose_caller_names_another_routine_so_stays(
+def test_call_whose_caller_names_another_routine_so_stays(
     tmp_path, routines, reasons
 ):
     walls = dedent("""\
@@ -1770,7 +1768,7 @@ end module
         ),
     ],
 )
-def test_a_call_by_a_name_that_may_mean_another_routine_stays(
+def test_call_by_name_that_may_mean_another_routine_stays(
     tmp_path, sources, reasons
 ):
     texts = {"spare": SPARE, "fields": FIELDS, **sources}
@@ -1835,7 +1833,7 @@ INSIDE = indent(
         ),
     ],
 )
-def test_a_call_of_a_routine_written_inside_the_caller_or_its_host_stays(
+def test_call_of_routine_written_inside_caller_or_its_host_stays(
     tmp_path, routines, caller
 ):
     # The module brings a routine of the name from another module, which
@@ -1946,7 +1944,7 @@ implicit none"""
         ),
     ],
 )
-def test_a_call_in_a_forall_or_where_that_assigns_to_its_array_stays(
+def test_call_in_forall_or_where_that_assigns_to_its_array_stays(
     tmp_path, declarations, prefix, statements, reason, expected
 ):
     # The compiler computes every value before it assigns one where it sees
@@ -1982,7 +1980,7 @@ def test_a_call_in_a_forall_or_where_that_assigns_to_its_array_stays(
     assert printed == [expected] * 2
 
 
-def test_a_call_in_a_forall_that_assigns_to_an_associate_name_stays(tmp_path):
+def test_call_in_forall_that_assigns_to_associate_name_stays(tmp_path):
     walls = dedent("""\
         module walls
         use spare, only: point
@@ -2080,7 +2078,7 @@ COPIED = dedent("""\
         ),
     ],
 )
-def test_a_call_that_may_give_many_values_to_its_array_stays(
+def test_call_that_may_give_many_values_to_its_array_stays(
     tmp_path, function, statement, expected
 ):
     walls = dedent("""\
@@ -2111,7 +2109,7 @@ def test_a_call_that_may_give_many_values_to_its_array_stays(
     assert printed == [expected] * 2
 
 
-def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_version(
+def test_call_in_forall_or_where_that_assigns_to_another_array_calls_version(
     tmp_path,
 ):
     walls = dedent("""\
@@ -2158,7 +2156,7 @@ def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_ver
     assert printed == [["2.0", "1.0", "4.0"]] * 2
 
 
-def test_a_call_whose_caller_gives_the_array_s_name_another_meaning_stays(
+def test_call_whose_caller_gives_array_s_name_another_meaning_stays(
     tmp_path,
 ):
     # The name is a dummy argument of the caller, a function whose type is
@@ -2265,7 +2263,7 @@ FLIPPED = dedent("""\
             end subroutine"""),
     ],
 )
-def test_a_call_whose_index_would_go_through_another_int_stays(
+def test_call_whose_index_would_go_through_another_int_stays(
     tmp_path, routines
 ):
     # A version's call would hand ``int(4 - i)``, which is ``i`` there.
@@ -2339,9 +2337,7 @@ def test_trailing_openmp_comment_cannot_make_array_private():
         ),
     ],
 )
-def test_a_call_whose_array_a_directive_may_copy_stays(
-    tmp_path, directive, reason
-):
+def test_call_whose_array_directive_may_copy_stays(tmp_path, directive, reason):
     # Each thread doubles the distances of a copy of the points of its own,
     # whose elements the calls hand on: a version would read the points.
     walls = dedent("""\
@@ -2383,7 +2379,7 @@ def test_a_call_whose_array_a_directive_may_copy_stays(
     assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
-def test_a_call_whose_array_a_directive_names_otherwise_stays(tmp_path):
+def test_call_whose_array_directive_names_otherwise_stays(tmp_path):
     # The routine sees the points by two names, and each thread's copy too.
     walls = dedent("""\
         module walls
@@ -2442,7 +2438,7 @@ def test_a_call_whose_array_a_directive_names_otherwise_stays(tmp_path):
         ),
     ],
 )
-def test_a_call_in_a_routine_with_a_line_that_no_check_reads_stays(
+def test_call_in_routine_with_line_that_no_check_reads_stays(
     tmp_path, opening, closing, flag, reason
 ):
     # With the compiler's flag, the points of the call are the spare ones.
@@ -2607,7 +2603,7 @@ end function; function unused() result(r)
         ),
     ],
 )
-def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
+def test_routine_that_version_could_not_copy_whole_gets_no_version(
     tmp_path, body, reason, expected
 ):
     # The routine is called with an element, and with an object that is no
@@ -2662,7 +2658,7 @@ def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
   type(point), intent(in) :: others(p%xi)""",
     ],
 )
-def test_a_routine_whose_declarations_name_the_dummy_otherwise_gets_no_version(
+def test_routine_whose_declarations_name_dummy_otherwise_gets_no_version(
     tmp_path, declarations
 ):
     # A version declares the dummy as an index.
@@ -2700,7 +2696,7 @@ def test_a_routine_whose_declarations_name_the_dummy_otherwise_gets_no_version(
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_a_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
+def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
     # Its caller does not see how it takes its arguments: a version takes the
     # index by value, which the caller would have to see.
     outside = dedent("""\
@@ -2811,7 +2807,7 @@ def test_a_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
         ),
     ],
 )
-def test_a_routine_to_which_the_array_s_name_means_another_gets_no_version(
+def test_routine_to_which_array_s_name_means_another_gets_no_version(
     tmp_path, implicit, routines, reason, expected
 ):
     # A version would name the points where the routine names the dummy.
@@ -3024,7 +3020,7 @@ TALLYING = dedent("""\
         ),
     ],
 )
-def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
+def test_version_takes_name_that_no_source_has(tmp_path, texts, selected):
     rewritten, records = prepare_helpers_across(texts, selected)
     called = {}
     for _source, record in records:
@@ -3058,7 +3054,7 @@ USER_MAIN = dedent("""\
     """)
 
 
-def test_a_version_made_before_is_public_for_a_caller_in_another_source(
+def test_version_made_before_is_public_for_caller_in_another_source(
     tmp_path,
 ):
     # The module keeps to itself what it does not declare PUBLIC.
@@ -3086,7 +3082,7 @@ public :: point, points, weighted, report
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_a_call_stays_where_its_routine_could_not_use_the_version_s_module(
+def test_call_stays_where_its_routine_could_not_use_version_s_module(
     tmp_path,
 ):
     # The routine has a variable of the name of the points' module.
@@ -3128,7 +3124,7 @@ def test_a_call_stays_where_its_routine_could_not_use_the_version_s_module(
         ),
     ],
 )
-def test_a_call_that_stays_leaves_no_version_in_another_source(
+def test_call_that_stays_leaves_no_version_in_another_source(
     tmp_path, statement, reason
 ):
     user = dedent("""\
@@ -3160,7 +3156,7 @@ def test_a_call_that_stays_leaves_no_version_in_another_source(
         )
 
 
-def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
+def test_call_of_routine_of_another_module_of_same_source_stays(
     tmp_path,
 ):
     prepared, records = _prepare(
@@ -3181,7 +3177,7 @@ def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
     assert prepared["selection"]["entries"] == 0
 
 
-def test_optional_arguments_get_versions_where_an_element_stays(tmp_path):
+def test_optional_arguments_get_versions_where_element_stays(tmp_path):
     shapes = SHAPES.replace(
         "end module\n",
         dedent("""
@@ -3279,7 +3275,7 @@ FORCES = dedent("""\
     """)
 
 
-def test_a_function_of_a_nest_calls_a_version_of_a_routine_of_another_source(
+def test_function_of_nest_calls_version_of_routine_of_another_source(
     tmp_path,
 ):
     prepared, records = _prepare(
@@ -3307,7 +3303,7 @@ def test_a_function_of_a_nest_calls_a_version_of_a_routine_of_another_source(
     )
 
 
-def test_an_array_whose_bound_holds_a_comma_is_of_rank_one(tmp_path):
+def test_array_whose_bound_holds_comma_is_of_rank_one(tmp_path):
     bounded = WALLS.replace(
         "type(point), allocatable :: points(:)\n",
         """\
@@ -3575,7 +3571,7 @@ def test_routine_of_another_source_is_found_past_line_in_its_header(gap):
     ],
     ids=["keyword split", "name split"],
 )
-def test_routine_of_another_source_is_found_where_a_word_goes_on(
+def test_routine_of_another_source_is_found_where_word_goes_on(
     tmp_path, header
 ):
     texts = {

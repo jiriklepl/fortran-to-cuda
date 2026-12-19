@@ -53,7 +53,7 @@ def _find_routine(text, name):
     return text[start : text.index("end " + name.split()[0], start)]
 
 
-def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_every_name(
+def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_every_name(
     tmp_path,
 ):
     module, source = tmp_path / "lists.f90", tmp_path / "listing.f90"
@@ -182,7 +182,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     )
 
 
-def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
+def test_what_one_binding_of_list_does_not_cover_stays_with_host(
     tmp_path,
 ):
     module, rules = tmp_path / "lists.f90", tmp_path / "rules.f90"

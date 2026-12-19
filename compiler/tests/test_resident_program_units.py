@@ -106,7 +106,7 @@ def test_passes_find_external_routines_and_named_main_programs():
     assert list_procedures_found("drive", "apart", "other::apart") == []
 
 
-def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
+def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     prepared = prepare(
         make_relax_project(), tmp_path / "prepared", fortran=require_fortran()
     )
@@ -212,7 +212,7 @@ def test_call_in_main_program_finds_its_routine(tmp_path):
     ]
 
 
-def test_an_accumulation_inside_a_loop_is_rewritten_only_where_its_order_is_stated():
+def test_accumulation_inside_loop_is_rewritten_only_where_its_order_is_stated():
     source = dedent("""\
         module sums
         contains

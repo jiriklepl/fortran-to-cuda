@@ -22,7 +22,7 @@ do i = 1, n
 """
 
 
-def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iteration():
+def test_sum_into_element_goes_through_partial_sum_of_each_outer_iteration():
     text, (record,) = lower_element_sums(SUMS, ["sums::exchange"])
     assert record == {
         "procedure": "sums::exchange",
@@ -110,7 +110,7 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
         ),
     ],
 )
-def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
+def test_nest_that_does_anything_else_with_array_stays_as_it_is(old, new):
     changed = SUMS.replace(old, new)
     if new.startswith("do k"):
         changed = changed.replace(
@@ -127,7 +127,7 @@ def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
     assert lower_element_sums(changed, ["sums::exchange"]) == (changed, [])
 
 
-def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_directive():
+def test_where_description_leaves_order_of_sums_free_nest_needs_no_directive():
     plain = SUMS.replace("!$fort reduction(+: profile)\n", "")
 
     # In the loop over l, the nest may be one that each iteration of an outer
@@ -171,7 +171,7 @@ def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_dir
     )
 
 
-def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
+def test_difference_and_sum_written_other_way_round_are_sums_too():
     for line in (
         "profile(k) = part + profile(k)",
         "profile(k) = profile(k) - part + 1",
@@ -188,7 +188,7 @@ def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
-def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
+def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     tmp_path,
 ):
     source = tmp_path / "sums.f90"

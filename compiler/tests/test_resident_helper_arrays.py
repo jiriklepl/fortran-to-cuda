@@ -13,7 +13,7 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.resident_helper_arrays_support import GRADS, POINTS
 
 
-def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
+def test_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
     tmp_path,
 ):
     source = tmp_path / "grads.f90"

@@ -39,7 +39,7 @@ def lower_statement(statement):
     return body, records
 
 
-def test_a_whole_array_statement_becomes_a_nest_over_the_assigned_array():
+def test_whole_array_statement_becomes_nest_over_assigned_array():
     body, records = lower_statement("a = a + b * w")
     assert records == [
         {
@@ -95,7 +95,7 @@ def test_sections_run_over_their_own_bounds_and_scalar_subscripts_stay():
     assert "total(fort_arr1_1, fort_arr1_2) = 0\n" in body
 
 
-def test_a_one_line_if_keeps_its_condition_around_the_nest():
+def test_one_line_if_keeps_its_condition_around_nest():
     body, _records = lower_statement("if (w > 0) a(:, 1) = b(:, 1)")
     assert body == (
         """\
@@ -109,7 +109,7 @@ def test_a_one_line_if_keeps_its_condition_around_the_nest():
     )
 
 
-def test_a_where_statement_asks_its_mask_of_each_element():
+def test_where_statement_asks_its_mask_of_each_element():
     body, records = lower_statement(
         "where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)"
     )
@@ -174,9 +174,7 @@ def test_a_where_statement_asks_its_mask_of_each_element():
         ),
     ],
 )
-def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(
-    statement, reason
-):
+def test_statement_that_nest_would_not_repeat_exactly_stays(statement, reason):
     body, records = lower_statement(statement)
     assert body == "    " + statement + "\n"
     assert records == [
@@ -184,7 +182,7 @@ def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(
     ]
 
 
-def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_element():
+def test_copy_between_sections_of_one_array_is_nest_where_they_share_no_element():
     # The layers at one side of a field, copied to the ghost layers at the
     # other: the statement reads all of them first, and a nest reads what it has
     # not assigned as long as the two sections are apart.
@@ -229,7 +227,7 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
     )
 
 
-def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_too(
+def test_such_copy_gives_what_statement_gives_where_sections_overlap_too(
     tmp_path,
 ):
     fortran = find_fortran_compiler()
@@ -281,7 +279,7 @@ def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_t
     assert len(set(printed[0].splitlines())) == 4
 
 
-def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its_shape():
+def test_allocatable_array_that_source_declares_with_its_bounds_keeps_its_shape():
     # Such an array was an automatic one: what a statement assigns to it as a
     # whole has its shape.
     source = HEAD + "    total = other * w\n" + TAIL
@@ -304,7 +302,7 @@ def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its
     ) in text
 
 
-def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_shape_it_gets():
+def test_allocatable_array_assigned_as_whole_is_nest_where_it_has_shape_it_gets():
     # Assigned as a whole, an allocatable array gets the shape of the right-hand
     # side, allocated anew where it has another or none.
     # The nest runs where it is allocated with that shape; the statement as it
@@ -413,7 +411,7 @@ def test_routine_working_storage_is_ignored():
     assert records[0]["lowered"]
 
 
-def test_a_name_from_another_module_is_looked_up_where_it_is_declared():
+def test_name_from_another_module_is_looked_up_where_it_is_declared():
     data = dedent("""\
         module store
           use sizes, only: count => n
@@ -467,7 +465,7 @@ def test_a_name_from_another_module_is_looked_up_where_it_is_declared():
     )
 
 
-def test_a_module_with_a_type_bound_procedure_is_looked_up_whole():
+def test_module_declarations_after_type_bindings_are_found():
     fields = dedent("""\
         module fields
           integer, parameter :: m = 4
@@ -549,7 +547,7 @@ MASKED = dedent("""\
     """)
 
 
-def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_shape_holds(
+def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
     fortran = find_fortran_compiler()

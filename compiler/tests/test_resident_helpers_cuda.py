@@ -58,7 +58,7 @@ MAIN = dedent("""
 @pytest.mark.parametrize(
     "walls", [WALLS, COUNTED, VECTORS], ids=["capped", "counted", "vectors"]
 )
-def test_the_wall_law_runs_on_the_device_with_the_host_results(
+def test_wall_law_runs_on_device_with_host_results(
     tmp_path, walls, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()

@@ -182,7 +182,7 @@ def test_overlapping_union_preserves_its_holes(regions):
     assert regions([], boxes) == result
 
 
-def test_difference_preserves_an_interior_hole_and_coalesces_touching_pieces(
+def test_difference_preserves_interior_hole_and_coalesces_touching_pieces(
     regions,
 ):
     full, cut = [((0, 0), (4, 4))], [((1, 1), (3, 3))]

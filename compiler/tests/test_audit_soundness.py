@@ -177,7 +177,7 @@ def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(
 # component_bindings.
 
 
-def test_pure_copy_back_goes_to_the_element_passed_when_the_call_changes_its_subscript(
+def test_pure_copy_back_goes_to_element_passed_when_call_changes_its_subscript(
     tmp_path: Path,
 ):
     fn = _lower(
@@ -392,7 +392,7 @@ def test_unsupported_associate_alias_hides_routine_of_same_name(
     assert se._list_candidates(routine.scope, "take") == ["m::take"]
 
 
-def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
+def test_associate_alias_of_component_is_refused_as_call_actual(
     tmp_path: Path,
 ):
     """
@@ -433,7 +433,7 @@ def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
             resolve_original_call(se, scope, call)
 
 
-def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(
+def test_kind_parameter_is_one_of_nearest_scope_that_declares_it(
     tmp_path: Path,
 ):
     # The host routine's n hides the module's for its internal routine.
@@ -462,7 +462,7 @@ def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(
     assert inner.scope.bindings["y"].kind == 8
 
 
-def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(
+def test_name_that_begins_like_ieee_name_is_still_modules_own(
     tmp_path: Path,
 ):
     source = tmp_path / "m.f90"
@@ -491,7 +491,7 @@ def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(
     )
 
 
-def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
+def test_rank_of_component_is_number_of_its_dimensions(
     tmp_path: Path,
 ):
     from compiler.frontend.component_bindings import Member, find_member
@@ -611,7 +611,7 @@ def test_rename_in_lines_renames_names_next_to_dotted_operators_and_keeps_number
     ]
 
 
-def test_an_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
+def test_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
     src = dedent("""\
         module m
         contains
@@ -877,7 +877,7 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
 # Section 5: what the first pass left, regressions and incomplete fixes.
 
 
-def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_one():
+def test_specialize_writes_each_line_once_and_refuses_decided_if_that_shares_one():
     src = dedent("""\
         module m
         contains
@@ -928,7 +928,7 @@ def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_o
         )
 
 
-def test_select_case_writes_a_continued_statement_once_and_leaves_a_case_that_shares_its_line():
+def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares_its_line():
     src = dedent("""\
         module m
         contains
@@ -965,7 +965,7 @@ def test_select_case_writes_a_continued_statement_once_and_leaves_a_case_that_sh
     )
 
 
-def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant():
+def test_specialize_does_not_fold_host_variable_that_shadows_named_constant():
     src = dedent("""\
         module m2
           integer, parameter :: mode = 1
@@ -1001,7 +1001,7 @@ def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant(
     )
 
 
-def test_inlining_keeps_an_integer_local_whose_value_the_assignment_converts():
+def test_inlining_keeps_integer_local_whose_value_assignment_converts():
     src = dedent("""\
         module m
         contains
@@ -1026,7 +1026,7 @@ def test_inlining_keeps_an_integer_local_whose_value_the_assignment_converts():
     assert re.search(r"(\w+) = x \* 2\n\s*a\(1\) = \1 \* 0\.5", out)
 
 
-def test_lower_array_statements_rejects_an_element_of_the_target_inside_a_subscript():
+def test_lower_array_statements_rejects_element_of_target_inside_subscript():
     src = dedent("""\
         module m
         contains
@@ -1043,7 +1043,7 @@ def test_lower_array_statements_rejects_an_element_of_the_target_inside_a_subscr
     assert "scalar elements of x" in records[0]["reason"]
 
 
-def test_element_pointer_leaves_a_pointer_that_is_the_function_result():
+def test_element_pointer_leaves_pointer_that_is_function_result():
     src = dedent("""\
         module m
           type :: pt
@@ -1071,7 +1071,7 @@ def test_element_pointer_leaves_a_pointer_that_is_the_function_result():
     )
 
 
-def test_a_dummy_without_intent_that_only_reads_a_read_only_private_array_keeps_its_nest_parallel(
+def test_dummy_without_intent_that_only_reads_read_only_private_array_keeps_its_nest_parallel(
     tmp_path: Path,
 ):
     source = dedent("""\
@@ -1107,7 +1107,7 @@ def test_a_dummy_without_intent_that_only_reads_a_read_only_private_array_keeps_
     assert len(plan.regions) == 1
 
 
-def test_a_copied_element_goes_back_to_the_element_the_call_was_given(
+def test_copied_element_goes_back_to_element_call_was_given(
     tmp_path: Path,
 ):
     fn = _lower(
@@ -1138,7 +1138,7 @@ def test_a_copied_element_goes_back_to_the_element_the_call_was_given(
     assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
 
 
-def test_scoped_footprints_do_not_take_a_loop_variable_from_before_the_loop(
+def test_scoped_footprints_do_not_take_loop_variable_from_before_loop(
     tmp_path: Path,
 ):
     fn = _lower(
@@ -1172,7 +1172,7 @@ def test_scoped_footprints_do_not_take_a_loop_variable_from_before_the_loop(
     )
 
 
-def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_shadows(
+def test_nest_inside_unsupported_associate_is_not_exported_as_dummy_it_shadows(
     tmp_path: Path,
 ):
     source = tmp_path / "assoc.f90"
@@ -1199,7 +1199,7 @@ def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_
     assert len(exported["rejected"]) == 1
 
 
-def test_a_subscript_divided_by_a_literal_is_one_value_the_entry_checks(
+def test_subscript_divided_by_literal_is_one_value_entry_checks(
     tmp_path: Path,
 ):
     source = dedent("""\
@@ -1238,7 +1238,7 @@ def test_a_subscript_divided_by_a_literal_is_one_value_the_entry_checks(
         build_execution_plan(_lower(tmp_path, source.replace("m / 2", "2 / m")))
 
 
-def test_a_call_that_may_change_a_component_array_is_a_host_write_of_it(
+def test_call_that_may_change_component_array_is_host_write_of_it(
     tmp_path: Path,
 ):
     source = tmp_path / "flows.f90"
@@ -1285,7 +1285,7 @@ def test_a_call_that_may_change_a_component_array_is_a_host_write_of_it(
     ]
 
 
-def test_a_character_length_is_no_kind(tmp_path: Path):
+def test_character_length_is_no_kind(tmp_path: Path):
     # The selector of a CHARACTER says its length, and its kind only where it
     # names one: all of these are of the default kind, as a comparison of the
     # types of two declarations needs.
@@ -1357,7 +1357,7 @@ def test_long_routine_exports_nests_in_either_order(
     assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]
 
 
-def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
+def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     tmp_path: Path,
 ):
     from compiler.scopes.resident_calls import list_given_procedures
