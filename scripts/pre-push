@@ -119,7 +119,12 @@ while read -r local_ref local_object _remote_ref remote_object; do
                     say "pre-push: $local_ref replaces $(printf '%.8s' "$remote_commit"):"
                     say "$report"
                     if [ "$check_status" -ne 2 ]; then
-                        say "pre-push: run 'python scripts/check_rebase.py $(printf '%.8s' "$remote_commit") --base $remote/main --each' to check each commit."
+                        head_commit=$(git rev-parse --verify --quiet "HEAD^{commit}")
+                        tip_option=
+                        if [ "$commit" != "$head_commit" ]; then
+                            tip_option=" --tip $(printf '%.8s' "$commit")"
+                        fi
+                        say "pre-push: run 'python scripts/check_rebase.py $(printf '%.8s' "$remote_commit") --base $remote/main$tip_option --each' to check each commit."
                     fi
                 fi
             fi

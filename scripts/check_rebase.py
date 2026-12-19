@@ -19,7 +19,9 @@ branch), it computes the plain merge of its parents with
 `git merge-tree --write-tree`, conflict markers included, and diffs that tree
 against the merge commit.
 Each hunk is matched to the first rebased commit, counting from the base, that
-adds any line the hunk removed in the same file, or else to the tip.
+adds any non-marker line the hunk removed in the same file.
+If no commit matches a removed line, it matches the first commit that adds all
+non-marker lines the hunk added, or else the tip.
 A hunk is missing when that file in its target commit lacks the hunk's added
 lines.
 
@@ -93,6 +95,14 @@ class CheckFailure(NamedTuple):
 
     name: str
     output: str
+
+
+class Subcheck(NamedTuple):
+    """One command to run on an exported rebased commit."""
+
+    name: str
+    command: list[str]
+    env: dict[str, str]
 
 
 class CommitFailure(NamedTuple):
@@ -177,6 +187,7 @@ def list_commits(
         # rev-list --format prints a `commit <sha>` header before each record.
         if "\0" not in line:
             continue
+
         sha, short, subject = line.split("\0", 2)
         commits.append(Commit(sha, short, subject))
     return commits
@@ -210,11 +221,13 @@ def compute_merge_tree(
         errors="replace",
         check=False,
     )
+
     # Exit code 1 means conflicts, but stdout line 0 still names the tree.
     if result.returncode not in (0, 1) or not result.stdout.strip():
         raise SetupError(
             f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}"
         )
+
     return result.stdout.splitlines()[0].strip()
 
 
@@ -573,13 +586,13 @@ def check_single_commit(
         standards_env = index_env | {"STANDARDS_BASE": new_base.sha}
         failures: list[CheckFailure] = []
 
-        commands: list[tuple[str, list[str], dict[str, str]]] = [
-            (
+        commands: list[Subcheck] = [
+            Subcheck(
                 "ruff check .",
                 [sys.executable, "-m", "ruff", "check", "."],
                 clean_env,
             ),
-            (
+            Subcheck(
                 "ruff format --check .",
                 [sys.executable, "-m", "ruff", "format", "--check", "."],
                 clean_env,
@@ -588,7 +601,7 @@ def check_single_commit(
 
         if (export_dir / "GLOSSARY.md").is_file():
             commands.append(
-                (
+                Subcheck(
                     "check_glossary.py",
                     [
                         sys.executable,
@@ -604,7 +617,7 @@ def check_single_commit(
             )
 
         commands.append(
-            (
+            Subcheck(
                 "check_standards.py",
                 [sys.executable, str(SCRIPTS_DIR / "check_standards.py")],
                 standards_env,
@@ -614,15 +627,17 @@ def check_single_commit(
         changed_tests = list_changed_tests(root, commit, export_dir)
         if changed_tests:
             commands.append(
-                (
+                Subcheck(
                     "pytest",
                     [sys.executable, "-m", "pytest", "-q", *changed_tests],
                     clean_env,
                 )
             )
 
-        for name, command, env in commands:
-            failure = run_subcheck(name, command, export_dir, env)
+        for subcheck in commands:
+            failure = run_subcheck(
+                subcheck.name, subcheck.command, export_dir, subcheck.env
+            )
             if failure is not None:
                 failures.append(failure)
 
@@ -703,7 +718,7 @@ def check_rebase(
             f"Tip differs from plain merge of {old_tip.short} "
             f"and {new_base.short}:"
         )
-        print(tip_diff, end="" if tip_diff.endswith("\n") else "\n")
+        print(tip_diff, end="")
 
     commit_failures = (
         check_each_commit(root, new_base, rebased_commits) if each else []

@@ -61,12 +61,10 @@ class Repository:
         for path, text in (edits or {}).items():
             self.write(path, text)
             self.run_git("add", path)
-        self.run_git(
-            "commit",
-            "-q",
-            "--no-edit" if message is None else "-m",
-            *([message] if message is not None else []),
-        )
+        if message is None:
+            self.run_git("commit", "-q", "--no-edit")
+        else:
+            self.run_git("commit", "-q", "-m", message)
         return self.run_git("rev-parse", "HEAD")
 
     def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -160,15 +158,15 @@ def test_unrelated_histories_exit_2(repository: Repository):
     assert "common ancestor" in result.stderr
 
 
-def build_renamed_key_branch(repo: Repository) -> tuple[str, str]:
+def build_renamed_key_branch(repo: Repository) -> str:
     """
     Build a branch that merges `main` and renames a key beyond a plain merge.
 
-    Returns `(old_tip, base_commit)`.
+    Returns the old tip before rebasing.
     """
     repo.commit("compiler/project.py", "def read(entry):\n    return 1\n")
     start = repo.run_git("rev-parse", "HEAD")
-    base = repo.commit(
+    repo.commit(
         "compiler/schema.py", 'KEY = "entry_nests"\n', "Rename schema key"
     )
 
@@ -179,7 +177,7 @@ def build_renamed_key_branch(repo: Repository) -> tuple[str, str]:
         "Read entry region",
     )
     repo.commit("compiler/other.py", "OTHER = 1\n", "Add unrelated file")
-    old_tip = repo.merge(
+    return repo.merge(
         "main",
         edits={
             "compiler/project.py": (
@@ -188,11 +186,10 @@ def build_renamed_key_branch(repo: Repository) -> tuple[str, str]:
         },
         message="Merge main and rename key",
     )
-    return old_tip, base
 
 
 def test_reports_dropped_merge_edit_as_missing(repository: Repository):
-    old_tip, _ = build_renamed_key_branch(repository)
+    old_tip = build_renamed_key_branch(repository)
     repository.run_git("switch", "-q", "-c", "rebased", "topic")
     repository.run_git("rebase", "-q", "main")
     first_rebased = repository.run_git("rev-parse", "--short", "HEAD~1")
@@ -208,7 +205,7 @@ def test_reports_dropped_merge_edit_as_missing(repository: Repository):
 
 
 def test_folded_merge_edit_exits_0_and_names_commit(repository: Repository):
-    old_tip, _ = build_renamed_key_branch(repository)
+    old_tip = build_renamed_key_branch(repository)
     repository.run_git("switch", "-q", "-c", "rebased", "main")
     first_rebased = repository.commit(
         "compiler/project.py",
@@ -366,7 +363,7 @@ def test_branch_without_merges_reports_only_tip_difference(
 def test_tip_difference_does_not_fail_when_merge_edits_present(
     repository: Repository,
 ):
-    old_tip, _ = build_renamed_key_branch(repository)
+    old_tip = build_renamed_key_branch(repository)
     repository.run_git("switch", "-q", "-c", "rebased", "main")
     repository.commit(
         "compiler/project.py",
