@@ -96,6 +96,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import UNKNOWN, Declared, Unknown
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -133,6 +134,7 @@ from compiler.resident.names import (
     Named,
     Names,
     Reach,
+    Variable,
     list_path_parts,
     list_subscripts,
     read_path,
@@ -1076,18 +1078,6 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
-    def may_designate_equivalenced(self, reference: Base, at: Base) -> bool:
-        """
-        Tell whether what ``reference`` at ``at`` designates may appear in an
-        EQUIVALENCE statement, following associate names to their selectors.
-        """
-        start = self._follow_reference(reference, at)
-        return (
-            start is None
-            or start.named is None
-            or self.names.may_be_equivalenced(start.named)
-        )
-
     def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
         """
         Follow a designator reference at ``at`` through any associate names.
@@ -1152,6 +1142,34 @@ class Scopes:
             return Reach.ANYTHING
         return self.names.find_reach(name)
 
+    def find_variable(self, name: str, at: Base) -> Variable | Unknown | None:
+        """
+        Find the ``Variable`` that the lower-case ``name`` stands for at
+        ``at``.
+
+        An associate name stands for the variable that its selector starts
+        from, named around its construct: ``mode`` for ``p`` in
+        ``associate (p => mode)``.
+        A name that a BLOCK construct brings by a USE statement stands for
+        the module's variable.
+        Any other name stands for what the routine makes it (see
+        ``Names.find_variable``).
+        Returns None for a name that a BLOCK construct declares itself, as for
+        one that no scope names, and UNKNOWN where the sources do not show
+        what the name means.
+        """
+        found = self._find_construct_naming(name, at)
+        while isinstance(found, _Associated):
+            name = _read_base(found.selector)
+            found = self._find_construct_naming(name, found.construct)
+        if found is None:
+            return self.names.find_variable(name)
+
+        brought = self.names.resolver.find_in_scope(found, name)
+        if isinstance(brought, Declared) and brought.module is not None:
+            return Variable(brought.module, brought.name)
+        return UNKNOWN if brought is UNKNOWN else None
+
     def resolve(self, name: str, at: Base, construct: Base) -> str:
         """
         Resolve a name at ``at``, a node of ``construct``, to the name of the
@@ -1214,6 +1232,19 @@ class Scopes:
         if isinstance(around, _Associated):
             return frozenset()
         return self.names.list_namelist_objects(group, around)
+
+    def list_namelist_variables(
+        self, group: str, at: Base
+    ) -> frozenset[Variable | Unknown | None]:
+        """
+        List the variables that a READ statement at ``at`` of the namelist
+        group ``group`` changes, as ``list_namelist_objects`` finds the group
+        (see ``Names.list_namelist_variables``).
+        """
+        around = self._find_construct_naming(group, at)
+        if isinstance(around, _Associated):
+            return frozenset()
+        return self.names.list_namelist_variables(group, around)
 
     def may_call(self, construct: Base) -> bool:
         """
@@ -1678,6 +1709,10 @@ class Changes(NamedTuple):
     # do not show, sorted.
     unknown_groups: list[str]
 
+    # The variables of ``objects``, also of those that the routine sees by no
+    # name (see ``Names.list_namelist_variables``).
+    object_variables: frozenset[Variable | Unknown | None]
+
     def describe_unknown_groups(self) -> str | None:
         """
         Describe the namelist groups whose objects the sources do not show:
@@ -1719,6 +1754,7 @@ def _list_changes(statement: Base, scopes: Scopes) -> Changes:
     # The READ statements of namelist groups.
     objects: set[str] = set()
     unknown: set[str] = set()
+    variables: set[Variable | Unknown | None] = set()
     for read in walk(statement, Read_Stmt):
         group = _read_namelist_group(read)
         if group is None:
@@ -1729,7 +1765,10 @@ def _list_changes(statement: Base, scopes: Scopes) -> Changes:
             unknown.add(group)
         else:
             objects |= found
-    return Changes(named, frozenset(objects), sorted(unknown))
+            variables |= scopes.list_namelist_variables(group, read)
+    return Changes(
+        named, frozenset(objects), sorted(unknown), frozenset(variables)
+    )
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:

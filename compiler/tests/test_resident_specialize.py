@@ -1564,6 +1564,35 @@ OUTSIDE_MODE = dedent("""\
     end module
     """)
 
+# A routine that no source holds, which changes the COMMON block `shared`.
+OUTSIDE_COMMON = dedent("""\
+    subroutine change_shared()
+      implicit none
+      integer :: other
+      common /shared/ other
+      other = 2
+    end subroutine
+    """)
+
+# The tested `mode` is in the COMMON block `shared`.
+STEP_WITH_COMMON = dedent("""\
+    module config
+      implicit none
+      integer :: mode
+      common /shared/ mode
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        call change_shared()
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
 # `ext` of `outside` may point at `mode` or be its target.
 STEP_CHANGING_OUTSIDE = dedent("""\
     module config
@@ -1714,16 +1743,17 @@ def list_settings_program(
     use="use settings",
     internal="",
     routines="",
+    settings=SETTINGS,
     marks=(),
     must_specialize=False,
 ):
     """
-    List the program of `SETTINGS` and `config::step` of
-    `write_settings_step`.
+    List the program of `settings`, a variant of `SETTINGS`, and
+    `config::step` of `write_settings_step`.
     """
     return list_program(
         name,
-        SETTINGS,
+        settings,
         write_settings_step(statement, condition, use, internal, routines),
         prints=prints,
         main=CALL_STEP_OF_SETTINGS,
@@ -1956,6 +1986,23 @@ NAMELIST_READS = [
     list_program(
         "NAMELIST read of a module's group",
         NAMELIST_OF_MODULE,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        conditions=("chosen == 1",),
+    ),
+    list_program(
+        "NAMELIST read of an object renamed in another module",
+        NAMELIST_OF_MODULE.replace(
+            "module config\n  use settings, only: inputs, chosen => mode\n",
+            dedent("""\
+                module mid
+                  use settings, only: chosen => mode
+                end module
+                module config
+                  use settings, only: inputs
+                  use mid
+                """),
+        ),
         prints="2",
         main=CALL_STEP_OF_SETTINGS,
         conditions=("chosen == 1",),
@@ -2267,7 +2314,6 @@ OTHER_NAMES_OF_MODE = [
         STEP_WITH_EQUIVALENCE.format(statement="v = 0"),
         prints="1",
         main=SET_MODE_AND_CALL_STEP,
-        must_specialize=True,
     ),
     list_select_type_program("SELECT TYPE name changes mode", "m%mode = 2"),
     list_select_type_program("SELECT TYPE name to function", "k = bump(m)"),
@@ -2276,6 +2322,39 @@ OTHER_NAMES_OF_MODE = [
         INDEX_HIDING,
         prints="10 20",
         main=CALL_STEP_WITH_INDEX,
+    ),
+    list_settings_program(
+        "USE rename as actual argument",
+        "call twice(m2)",
+        prints="2",
+        use="use settings, only: mode, m2 => mode",
+        routines=dedent("""\
+            subroutine twice(x)
+              integer, intent(inout) :: x
+              x = 2 * x
+            end subroutine
+            """),
+    ),
+    list_settings_program(
+        "USE rename as pointer target",
+        dedent("""\
+            block
+                  integer, pointer :: p
+                  p => m2
+                  p = 2
+                end block"""),
+        prints="2",
+        use="use settings, only: mode, m2 => mode",
+        settings=SETTINGS.replace("integer :: mode", "integer, target :: mode"),
+    ),
+    list_settings_program(
+        "USE rename in BLOCK changes mode",
+        dedent("""\
+            block
+                  use settings, only: m3 => mode
+                  m3 = 2
+                end block"""),
+        prints="2",
     ),
 ]
 
@@ -2322,7 +2401,13 @@ OUTSIDE_CODE = [
         prints="2",
         main=CALL_STEP_WITH_POINTER_TO_MODE,
         outside=(OUTSIDE_MODE,),
-        marks=fail_until(154),
+    ),
+    list_program(
+        "COMMON partner in outside code changes mode",
+        STEP_WITH_COMMON,
+        prints="2",
+        main=SET_MODE_AND_CALL_STEP,
+        outside=(OUTSIDE_COMMON,),
     ),
 ]
 
@@ -2360,7 +2445,6 @@ HOLES_OF_153 = [
         "m2 = 2",
         prints="2",
         use="use settings, only: mode, m2 => mode",
-        marks=fail_until(154),
     ),
     # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
@@ -2385,13 +2469,13 @@ HOLES_OF_153 = [
         "mode = 2",
         prints="2",
         condition="get_mode() == 1",
-        marks=fail_until(154),
     ),
 ]
 
 
-# Routines that only read `mode` or change a variable of their own, and a
-# store through a pointer where `mode` is no TARGET.
+# Routines that only read `mode` or change a variable of their own, a store
+# through a pointer where `mode` is no TARGET, and a condition that calls an
+# intrinsic function.
 ROUTINES_READING_MODE = [
     list_settings_program(
         "internal function reads mode",
@@ -2436,6 +2520,23 @@ ROUTINES_READING_MODE = [
                   p = 2
                 end block"""),
         prints="1",
+        must_specialize=True,
+    ),
+    list_settings_program(
+        "BLOCK changes its own mode",
+        dedent("""\
+            block
+                  integer :: mode
+                  mode = 2
+                end block"""),
+        prints="1",
+        must_specialize=True,
+    ),
+    list_settings_program(
+        "condition calls an intrinsic function",
+        "k = 0",
+        prints="1",
+        condition="abs(mode) == 1",
         must_specialize=True,
     ),
 ]
@@ -2488,3 +2589,105 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         program.main,
     )
     assert specialized == original
+
+
+@pytest.mark.parametrize(
+    ("declarations", "use"),
+    [
+        pytest.param("integer, volatile :: mode = 1", "", id="VOLATILE"),
+        pytest.param(
+            "integer :: mode = 1\n  volatile :: mode",
+            "",
+            id="VOLATILE statement",
+        ),
+        pytest.param(
+            "integer :: mode = 1",
+            "volatile :: mode",
+            id="VOLATILE statement in config",
+        ),
+        pytest.param(
+            "integer, asynchronous :: mode = 1", "", id="ASYNCHRONOUS"
+        ),
+        pytest.param(
+            "integer :: mode = 1\n  asynchronous :: mode",
+            "",
+            id="ASYNCHRONOUS statement",
+        ),
+        pytest.param(
+            "integer :: mode\n  common /shared/ mode", "", id="COMMON"
+        ),
+        pytest.param(
+            "integer :: mode = 1, other\n  equivalence (mode, other)",
+            "",
+            id="EQUIVALENCE",
+        ),
+        pytest.param("integer, bind(c) :: mode = 1", "", id="BIND(C)"),
+        pytest.param(
+            "integer :: mode = 1\n  bind(c) :: mode", "", id="BIND statement"
+        ),
+        pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
+    ],
+)
+def test_tested_variable_reached_unnamed_is_refused(declarations, use):
+    settings = SETTINGS.replace("integer :: mode = 1", declarations)
+    config = write_settings_step(
+        statement="k = 0",
+        condition="mode == 1",
+        use=f"use settings\n  {use}",
+        internal="",
+        routines="",
+    )
+    with pytest.raises(ValueError, match="tests mode"):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([settings, config]),
+        )
+
+
+# Statements after which nothing that a program prints changes, but a store
+# through the pointer, or code that no source shows, could change `mode`.
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param(
+            """\
+            block
+                  integer, pointer :: p
+                  p => m2
+                end block""",
+            id="pointer assignment to a rename",
+        ),
+        pytest.param(
+            """\
+            block
+                  volatile :: mode
+                end block""",
+            id="VOLATILE statement in BLOCK",
+        ),
+        pytest.param(
+            """\
+            block
+                  asynchronous :: m2
+                end block""",
+            id="ASYNCHRONOUS statement in BLOCK",
+        ),
+    ],
+)
+def test_statement_reaching_tested_variable_is_refused(statement):
+    settings = SETTINGS.replace("integer :: mode", "integer, target :: mode")
+    config = write_settings_step(
+        statement=dedent(statement),
+        condition="mode == 1",
+        use="use settings, only: mode, m2 => mode",
+        internal="",
+        routines="",
+    )
+    with pytest.raises(ValueError, match="may change what"):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([settings, config]),
+        )
