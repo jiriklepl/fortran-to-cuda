@@ -225,6 +225,29 @@ def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     return reasons
 
 
+def _collect_access_statements(
+    audit: Iterable[Mapping[str, Any]], *, gather: bool
+) -> dict[str, list[str]]:
+    """
+    Collect non-``leave``, non-``publish`` host statements that take arrays from
+    the device, either for generated gather routines or for all other routines.
+    """
+    statements: dict[str, list[str]] = {}
+    for finding in audit:
+        if finding["access"] in {"leave", "publish"}:
+            continue
+
+        procedure = _drop_module(finding["procedure"])
+        owner = _read_gather_owner(procedure)
+        if gather != (owner is not None):
+            continue
+
+        key = owner if owner is not None else procedure
+        statements.setdefault(key, []).append(" ".join(finding["text"].split()))
+
+    return statements
+
+
 def collect_statements(
     audit: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[str]]:
@@ -235,18 +258,7 @@ def collect_statements(
     A statement of several lines is written on one, with a single blank between
     its words.
     """
-    statements: dict[str, list[str]] = {}
-    for finding in audit:
-        procedure = _drop_module(finding["procedure"])
-        if (
-            finding["access"] not in {"leave", "publish"}
-            and _read_gather_owner(procedure) is None
-        ):
-            statements.setdefault(procedure, []).append(
-                " ".join(finding["text"].split())
-            )
-
-    return statements
+    return _collect_access_statements(audit, gather=False)
 
 
 def collect_gather_statements(
@@ -256,16 +268,7 @@ def collect_gather_statements(
     Collect host statements of generated gather routines that take arrays from
     the device, keyed by owning routine.
     """
-    statements: dict[str, list[str]] = {}
-    for finding in audit:
-        procedure = _drop_module(finding["procedure"])
-        owner = _read_gather_owner(procedure)
-        if finding["access"] not in {"leave", "publish"} and owner is not None:
-            statements.setdefault(owner, []).append(
-                " ".join(finding["text"].split())
-            )
-
-    return statements
+    return _collect_access_statements(audit, gather=True)
 
 
 def compare(
@@ -302,13 +305,11 @@ def compare(
     before_accesses = _normalize_accesses(before)
     found_accesses = _normalize_accesses(found)
 
-    added_routines: set[str] | None = None
+    routines_with_added_entry: set[str] | None = None
     if before_entries is not None and found_entries is not None:
-        added_routines = {
-            _drop_module(key.routine)
-            for key, loops in found_entries.items()
-            if len(loops) > len(before_entries.get(key, ()))
-        }
+        routines_with_added_entry = _find_routines_with_more_entries(
+            found_entries, before_entries
+        )
 
     def compare_counts(
         now: Mapping[str, int],
@@ -354,9 +355,6 @@ def compare(
             for statement in source.get(procedure, ())[:12]
         )
 
-    def write_statements(procedure: str) -> str:
-        return format_statements(statements, procedure)
-
     compare_counts(
         found["host"],
         before["host"],
@@ -367,14 +365,15 @@ def compare(
     # A loop that no longer runs its iterations at once costs time and nothing
     # else: no nest is lost.
     if before_entries is not None and found_entries is not None:
-        now_sequential, earlier_sequential, added_sequential = (
-            _compare_entry_sequential(
-                before["sequential"],
-                found["sequential"],
-                before_entries,
-                found_entries,
-            )
+        compared_sequential = _compare_entry_sequential(
+            before["sequential"],
+            found["sequential"],
+            before_entries,
+            found_entries,
         )
+        now_sequential = compared_sequential.now
+        earlier_sequential = compared_sequential.earlier
+        added_sequential = compared_sequential.added_sequential
     else:
         now_sequential = found["sequential"]
         earlier_sequential = before["sequential"]
@@ -389,7 +388,7 @@ def compare(
         found_accesses.accesses,
         before_accesses.accesses,
         "{now} host statements take arrays from the device, {earlier} before",
-        write_statements,
+        lambda procedure: format_statements(statements, procedure),
     )
 
     for procedure in sorted(
@@ -406,7 +405,10 @@ def compare(
         )
         if count < before_count:
             better.append(sentence)
-        elif added_routines is not None and procedure in added_routines:
+        elif (
+            routines_with_added_entry is not None
+            and procedure in routines_with_added_entry
+        ):
             gather_costs.append(sentence)
         else:
             worse.append(
@@ -577,10 +579,35 @@ def list_added_entries(
     return added
 
 
+class _SequentialComparison(NamedTuple):
+    """Per-routine sequential totals for comparison, plus added-entry notes."""
+
+    earlier: dict[str, int]
+    now: dict[str, int]
+    added_sequential: list[str]
+
+
+def _find_routines_with_more_entries(
+    more: Mapping[EntryKey, Sequence[int]],
+    fewer: Mapping[EntryKey, Sequence[int]],
+) -> set[str]:
+    """
+    Find unqualified **Routine** names where ``more`` has higher multiplicity
+    than ``fewer`` for at least one ``EntryKey``.
+    """
+    return {
+        _drop_module(key.routine)
+        for key, loops in more.items()
+        if len(loops) > len(fewer.get(key, ()))
+    }
+
+
 def _group_keys_by_routine(
     entries: Mapping[EntryKey, Sequence[int]],
 ) -> dict[str, list[EntryKey]]:
-    """Group ``EntryKey`` values by routine name with module prefix dropped."""
+    """
+    Group ``EntryKey`` values by the unqualified name of their **Routine**.
+    """
     grouped: dict[str, list[EntryKey]] = {}
     for key in entries:
         grouped.setdefault(_drop_module(key.routine), []).append(key)
@@ -592,18 +619,16 @@ def _compare_entry_sequential(
     found_totals: Mapping[str, int],
     before_entries: Mapping[EntryKey, Sequence[int]],
     found_entries: Mapping[EntryKey, Sequence[int]],
-) -> tuple[dict[str, int], dict[str, int], list[str]]:
+) -> _SequentialComparison:
     """
     Build per-routine sequential totals for matched **Entries**, falling back to
     routine totals when a routine lost at least one **Entry**.
     """
     before_by_routine = _group_keys_by_routine(before_entries)
     found_by_routine = _group_keys_by_routine(found_entries)
-    removed_routines = {
-        _drop_module(key.routine)
-        for key, loops in before_entries.items()
-        if len(loops) > len(found_entries.get(key, ()))
-    }
+    routines_with_removed_entry = _find_routines_with_more_entries(
+        before_entries, found_entries
+    )
 
     now: dict[str, int] = {}
     earlier: dict[str, int] = {}
@@ -616,7 +641,7 @@ def _compare_entry_sequential(
         }
     )
     for procedure in routines:
-        if procedure in removed_routines or (
+        if procedure in routines_with_removed_entry or (
             procedure not in before_by_routine
             and procedure not in found_by_routine
         ):
@@ -639,9 +664,9 @@ def _compare_entry_sequential(
         entry.format()
         for entry in list_added_entries(before_entries, found_entries)
         if entry.sequential_loops
-        and _drop_module(entry.key.routine) not in removed_routines
+        and _drop_module(entry.key.routine) not in routines_with_removed_entry
     ]
-    return now, earlier, added_sequential
+    return _SequentialComparison(earlier, now, added_sequential)
 
 
 def count_entry_keys(

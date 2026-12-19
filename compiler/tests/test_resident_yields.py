@@ -3,6 +3,7 @@
 import json
 import shutil
 from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
@@ -165,7 +166,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
     assert compare(before, reworded, {}) == Comparison([], [], [], [])
 
 
-def test_gather_accesses_filed_under_owner_and_helper_versions_stay_regular():
+def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular():
     audit = [
         {
             "procedure": "immersed::scalar_ib::fort_gath1",
@@ -747,24 +748,30 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
         fortran=require_fortran(),
     )
 
-    anchor = "    !$OMP END PARALLEL DO\n  end subroutine set\n"
-    assert anchor in source.read_text()
-    source.write_text(
-        source.read_text().replace(
-            anchor,
-            "    !$OMP END PARALLEL DO\n"
-            "    call start_hot()\n"
-            "    do k = 2, Unz + 1\n"
-            "      do j = 2, Uny + 1\n"
-            "        do i = 2, Unx + 1\n"
-            "          arr(i,j,k) = val + 0 * arr(i-1,j,k)\n"
-            "        end do\n"
-            "      end do\n"
-            "    end do\n"
-            "  end subroutine set\n",
-            1,
-        )
+    anchor = indent(
+        dedent("""\
+              !$OMP END PARALLEL DO
+            end subroutine set
+            """),
+        "  ",
     )
+    assert anchor in source.read_text()
+    replacement = indent(
+        dedent("""\
+              !$OMP END PARALLEL DO
+              call start_hot()
+              do k = 2, Unz + 1
+                do j = 2, Uny + 1
+                  do i = 2, Unx + 1
+                    arr(i,j,k) = val + 0 * arr(i-1,j,k)
+                  end do
+                end do
+              end do
+            end subroutine set
+            """),
+        "  ",
+    )
+    source.write_text(source.read_text().replace(anchor, replacement, 1))
 
     capsys.readouterr()
     prepare(

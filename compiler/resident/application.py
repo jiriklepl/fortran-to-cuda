@@ -2019,7 +2019,10 @@ class _EarlierPreparation(NamedTuple):
     """Yield and optional per-entry sequential counts of an earlier run."""
 
     yields: Yield
-    entries: dict[EntryKey, list[int]] | None
+
+    # Sequential loop counts per **Entry** key.
+    # None when the earlier preparation has no ``packages.json``.
+    entry_sequential: dict[EntryKey, list[int]] | None
 
 
 def _read_earlier_preparation(earlier: Path) -> _EarlierPreparation:
@@ -2038,12 +2041,12 @@ def _read_earlier_preparation(earlier: Path) -> _EarlierPreparation:
         )
 
     packages = earlier / PACKAGES
-    entries = (
+    entry_sequential = (
         collect_entry_sequential(json.loads(packages.read_text()))
         if packages.is_file()
         else None
     )
-    return _EarlierPreparation(before, entries)
+    return _EarlierPreparation(before, entry_sequential)
 
 
 def _compare_yield(
@@ -2057,12 +2060,12 @@ def _compare_yield(
     found_entries: Mapping[EntryKey, Sequence[int]],
 ) -> None:
     """
-    Print what a preparation yields better than an earlier one and notes for
-    newly added **Entries**.
+    Print what a preparation yields better than an earlier one, gather-cost
+    notes, and sequential-loop notes for newly added **Entries**.
 
     Raises ValueError with what it yields worse. ``found`` is what the
-    preparation yields and ``before`` what the one in the directory
-    ``earlier`` does.
+    preparation yields and ``before`` holds the yield and optional per-entry
+    sequential counts of the preparation in ``earlier``.
     """
     comparison = compare(
         before.yields,
@@ -2070,7 +2073,7 @@ def _compare_yield(
         reasons,
         statements,
         gather_statements=gather_statements,
-        before_entries=before.entries,
+        before_entries=before.entry_sequential,
         found_entries=found_entries,
     )
     for line in comparison.better:
