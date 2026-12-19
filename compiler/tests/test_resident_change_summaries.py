@@ -1810,7 +1810,7 @@ def test_dummy_procedure_handed_to_outside_code_makes_its_calls_unknown():
 def test_procedure_pointer_target_is_called_by_outside_code():
     source = dedent("""\
         module app
-          use lib
+          use lib, only: lib_run
           implicit none
           integer :: mode = 1
           procedure(callback), pointer :: hook => callback
@@ -1832,7 +1832,7 @@ def test_procedure_pointer_target_is_called_by_outside_code():
 def test_bind_c_routine_is_called_by_outside_code():
     source = dedent("""\
         module app
-          use lib
+          use lib, only: lib_run
           implicit none
           integer :: mode = 1
           character(*), parameter :: label = 'on_event'
@@ -2813,7 +2813,10 @@ FUNCS = dedent("""\
         pytest.param("use funcs", True, id="any of a source"),
     ],
 )
-def test_operand_of_intrinsic_function_has_its_result_type(uses, runs):
+@pytest.mark.parametrize("outside_code", [(), ("lib_*",)])
+def test_operand_of_intrinsic_function_has_its_result_type(
+    uses, runs, outside_code
+):
     # `any` gives a LOGICAL, so `.and.` is the intrinsic operator, which runs
     # no routine of `lib`; a function of the sources may give another type.
     source = dedent("""\
@@ -2836,7 +2839,7 @@ def test_operand_of_intrinsic_function_has_its_result_type(uses, runs):
         """).format(uses=uses)
 
     summaries = summarize_changes(
-        [SETTINGS_BESIDE_LIB, FUNCS, source], outside_code=["lib_*"]
+        [SETTINGS_BESIDE_LIB, FUNCS, source], outside_code
     )
 
     anyuse = next(
