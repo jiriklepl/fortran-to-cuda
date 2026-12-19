@@ -299,7 +299,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from textwrap import dedent
 from textwrap import indent as indent_text
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
@@ -330,7 +330,10 @@ from compiler.resident.project import (
 )
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import (
+    EntryKey,
     Yield,
+    collect_entry_sequential,
+    collect_gather_statements,
     collect_reasons,
     collect_statements,
     compare,
@@ -2013,8 +2016,21 @@ class _SourceNames:
         return found[0]
 
 
-def _read_earlier_yield(earlier: Path) -> Yield:
-    """Read what the preparation in a directory yields, from its record."""
+class _EarlierPreparation(NamedTuple):
+    """Yield and optional per-entry sequential counts of an earlier run."""
+
+    yields: Yield
+
+    # Sequential loop counts per **Entry** key.
+    # None when the earlier preparation has no ``packages.json``.
+    entry_sequential: dict[EntryKey, list[int]] | None
+
+
+def _read_earlier_preparation(earlier: Path) -> _EarlierPreparation:
+    """
+    Read what the preparation in a directory yields, and its entries when
+    ``packages.json`` is present.
+    """
     record = earlier / PREPARED
     if not record.is_file():
         raise ValueError(f"No preparation to compare with: {record} is missing")
@@ -2024,34 +2040,61 @@ def _read_earlier_yield(earlier: Path) -> Yield:
         raise ValueError(
             f"{record} does not say what its preparation yields: prepare it again"
         )
-    return before
+
+    packages = earlier / PACKAGES
+    entry_sequential = (
+        collect_entry_sequential(json.loads(packages.read_text()))
+        if packages.is_file()
+        else None
+    )
+    return _EarlierPreparation(before, entry_sequential)
 
 
 def _compare_yield(
     found: Yield,
     earlier: Path,
-    before: Yield,
+    before: _EarlierPreparation,
     reasons: Mapping[str, list[str]],
     statements: Mapping[str, list[str]],
+    *,
+    gather_statements: Mapping[str, list[str]],
+    found_entries: Mapping[EntryKey, Sequence[int]],
 ) -> None:
     """
-    Print what a preparation yields better than an earlier one.
+    Print what a preparation yields better than an earlier one, gather-cost
+    notes, and sequential-loop notes for newly added **Entries**.
 
     Raises ValueError with what it yields worse. ``found`` is what the
-    preparation yields and ``before`` what the one in the directory
-    ``earlier`` does.
+    preparation yields and ``before`` holds the yield and optional per-entry
+    sequential counts of the preparation in ``earlier``.
     """
-    worse, better = compare(before, found, reasons, statements)
-    for line in better:
+    comparison = compare(
+        before.yields,
+        found,
+        reasons,
+        statements,
+        gather_statements=gather_statements,
+        before_entries=before.entry_sequential,
+        found_entries=found_entries,
+    )
+    for line in comparison.better:
         print(f"Better than in {earlier}:", line, flush=True)
+    for line in comparison.gather_costs:
+        print("Gather cost:", line, flush=True)
+    for line in comparison.added_sequential:
+        print("Added entry:", line, flush=True)
 
-    if worse:
+    if comparison.worse:
         raise ValueError(
             f"The preparation yields less than the one in {earlier}:\n"
-            + "".join(f"  {line}\n" for line in worse).rstrip("\n")
+            + "".join(f"  {line}\n" for line in comparison.worse).rstrip("\n")
         )
 
-    if not better:
+    if (
+        not comparison.better
+        and not comparison.gather_costs
+        and not comparison.added_sequential
+    ):
         print(
             "The preparation yields what the one in",
             earlier,
@@ -2088,7 +2131,7 @@ def prepare(
         )
 
     # Before the work, not after it.
-    before = _read_earlier_yield(earlier) if earlier is not None else None
+    before = _read_earlier_preparation(earlier) if earlier is not None else None
 
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -2181,6 +2224,8 @@ def prepare(
             before,
             collect_reasons(prepared["selection"]),
             collect_statements(prepared["audit"]),
+            gather_statements=collect_gather_statements(prepared["audit"]),
+            found_entries=collect_entry_sequential(packages),
         )
     return result
 
