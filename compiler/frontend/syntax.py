@@ -1003,14 +1003,17 @@ def list_equivalence_objects(statement: Base) -> list[Base]:
     List the objects that an EQUIVALENCE statement makes share storage:
     ``[u, t(1), v, w]`` for ``equivalence (u, t(1)), (v, w)``, in order.
     """
+    return [
+        item for group in list_equivalence_sets(statement) for item in group
+    ]
+
+
+def list_equivalence_sets(statement: Base) -> list[list[Base]]:
+    """List each set of objects that an EQUIVALENCE makes share storage."""
     _keyword, sets = statement.items
     return [
-        item
+        [equivalence.items[0], *list_children(equivalence.items[1])]
         for equivalence in list_children(sets)
-        for item in (
-            equivalence.items[0],
-            *list_children(equivalence.items[1]),
-        )
     ]
 
 
@@ -1209,14 +1212,22 @@ def read_generic_binding(binding: Base) -> GenericBinding:
     )
 
 
-def list_common_objects(statement: Base) -> list[Base]:
-    """
-    List the objects that a COMMON statement puts in its blocks.
+class CommonBlock(NamedTuple):
+    """A COMMON block with its lower-case name, empty for blank COMMON."""
 
-    ``[t, u]`` for ``common /work/ t /more/ u``; the blocks' names are left
-    out.
-    """
-    return [objects for _block, objects in statement.items[0]]
+    name: str
+    objects: list[Base]
+
+
+def list_common_blocks(statement: Base) -> list[CommonBlock]:
+    """List each block and its objects in a COMMON statement."""
+    return [
+        CommonBlock(
+            "" if block is None else str(block).lower(),
+            list(list_children(objects)),
+        )
+        for block, objects in statement.items[0]
+    ]
 
 
 def get_array_specs(statement: Base) -> dict[str, Base | None]:
@@ -1229,8 +1240,8 @@ def get_array_specs(statement: Base) -> dict[str, Base | None]:
     entities = (
         [
             entity
-            for objects in list_common_objects(statement)
-            for entity in list_children(objects)
+            for block in list_common_blocks(statement)
+            for entity in block.objects
         ]
         if kind_of(statement) == "Common_Stmt"
         else list_children(statement.items[-1])
@@ -1329,6 +1340,15 @@ def get_header_binding(statement: Base) -> HeaderBinding | None:
     return HeaderBinding(binding.items[0])
 
 
+def _get_source_item(node: Base) -> Line | Comment:
+    """Get the reader item of a statement or comment from a source."""
+    if node.item is None:
+        raise ValueError(
+            f"A {kind_of(node)} that was not read from a source has no source lines"
+        )
+    return node.item
+
+
 def get_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.
@@ -1338,11 +1358,14 @@ def get_item_span(node: Base) -> tuple[int, int]:
     from its statements), nor does a node made from a string: both raise
     ``ValueError``.
     """
-    if node.item is None:
-        raise ValueError(
-            f"A {kind_of(node)} that was not read from a source has no source lines"
-        )
-    return node.item.span
+    return _get_source_item(node).span
+
+
+def get_source_line(node: Base) -> str:
+    """Read the first physical line of a statement or comment, in full."""
+    item = _get_source_item(node)
+    first, _ = item.span
+    return item.reader.source_lines[first - 1]
 
 
 def get_first_line(node: object) -> int | None:

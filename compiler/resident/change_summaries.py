@@ -101,6 +101,7 @@ from compiler.resident.callees import (
     resolve_name_at,
     takes_arguments,
 )
+from compiler.resident.directives import read_active_variable
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
@@ -112,6 +113,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
+    INPUT_OUTPUT_STATEMENTS,
     Procedure,
     collapse_blanks,
     collect_escaping_names,
@@ -450,6 +452,15 @@ class ChangeSummary(NamedTuple):
         """Tell whether the summary names all that the routine may change."""
         return not self.reasons
 
+    def changes_nothing(self) -> bool:
+        """Tell whether the routine is known to change nothing."""
+        return (
+            self.is_known()
+            and not self.variables
+            and not self.changed_dummies
+            and not self.stores_aliased
+        )
+
     def may_change(self, variable: Variable, aliased: bool) -> bool:
         """
         Tell whether the routine may change ``variable``.
@@ -478,13 +489,58 @@ class FollowedChanges(NamedTuple):
 
 
 class _Sought(NamedTuple):
-    """A change that a trace looks for (see ``trace_statement_changes``)."""
+    """A change or a variable handed to **Outside code** that a trace seeks."""
 
-    is_sought: Callable[[FollowedChanges], bool]
+    is_sought: Callable[[_Changes | ChangeSummary], bool]
 
     # The **Dummy argument** whose change it is, keyed as a variable of its
     # routine, or None for the change that the trace started with.
     variable: Variable | None = None
+
+    # Follow the arguments handed to **Outside code** instead of changes.
+    handing: bool = False
+
+    def list_calls(self, read: _Changes) -> list[_Call]:
+        """List the calls to trace from this statement."""
+        if not self.handing:
+            return read.calls
+
+        # Any call of **Outside code** may run any callback it has kept.
+        # Trace through the statement that hands it the callback.
+        calls = [call for call in read.calls if not call.calls_outside()]
+        callbacks = read.handed.routines | read.handed.described_routines
+        calls.extend(_Call(name, {}) for name in callbacks)
+        return sorted(calls, key=lambda call: call.callee)
+
+    def follow_argument(
+        self, variable: Variable, actual: _Actual, summary: ChangeSummary
+    ) -> _Sought | None:
+        """Find what to trace through this dummy argument, if anything."""
+        passed = _Changes()
+        if self.handing:
+            if variable not in summary.handed.variables:
+                return None
+            passed.hand(actual)
+            follow = _hands_variable
+        else:
+            if variable.name not in summary.changed_dummies:
+                return None
+            passed.change(actual)
+            follow = _changes_variable
+
+        if not self.is_sought(passed):
+            return None
+
+        return _Sought(partial(follow, variable), variable, self.handing)
+
+    def follows_callee(self, summary: ChangeSummary) -> bool:
+        """Tell whether to follow the call apart from its arguments."""
+        # Start where the variable is named, even when the caller
+        # inherits what its callee hands to **Outside code**.
+        if self.handing and self.variable is None:
+            return False
+
+        return self.is_sought(summary)
 
 
 class ChangeStep(NamedTuple):
@@ -537,6 +593,10 @@ class _Call(NamedTuple):
 
     # Each **Actual argument**, by the **Dummy argument** it is for.
     actuals: Mapping[str, _Actual]
+
+    def calls_outside(self) -> bool:
+        """Tell whether this call runs **Outside code**."""
+        return self.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
 
 
 @dataclass
@@ -730,6 +790,12 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for routine in routines
         }
 
+        self._calling_outside = {
+            routine.qualified
+            for routine in routines
+            if any(call.calls_outside() for call in routine.own_changes.calls)
+        }
+
         # What all the routines of the sources hand to **Outside code**.
         self.handed = Handed(variables=self.routines.bound_variables)
         for summary in self.values():
@@ -758,6 +824,69 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         """
         return self._called[qualified]
 
+    def find_common_block(self, variable: Variable) -> str | None:
+        """Find the COMMON block of a variable, empty for blank COMMON."""
+        scopes = self._scopes.get(variable.scope)
+        node = (
+            scopes.routine.node
+            if scopes is not None
+            else self.modules.find_module(variable.scope)
+        )
+        if node is None:
+            return None
+
+        return self.modules.read_scope(node).common_blocks.get(variable.name)
+
+    def is_module_or_common(self, variable: Variable) -> bool:
+        """Tell whether a variable belongs to a module or stands in COMMON."""
+        return (
+            variable.scope not in self._scopes
+            or self.find_common_block(variable) is not None
+        )
+
+    def may_stop_or_do_io(self, qualified: str) -> bool:
+        """
+        Tell whether a routine may stop or do input or output, calls followed.
+
+        For a known summary, only **Outside code** has no body to inspect.
+        """
+        seen: set[str] = set()
+        pending = [qualified]
+        while pending:
+            routine = pending.pop()
+            if routine in seen:
+                continue
+
+            seen.add(routine)
+            if routine in self._calling_outside or any(
+                kind_of(statement)
+                in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
+                for statement in list_own_statements(
+                    self._scopes[routine].routine
+                )
+            ):
+                return True
+            pending.extend(self.list_called_routines(routine))
+        return False
+
+    def list_functions(
+        self, expression: Base, scopes: Scopes
+    ) -> frozenset[str] | None:
+        """
+        List the non-intrinsic functions an expression may call.
+
+        Return None if a call may run a routine the sources do not show.
+        """
+        found = _Changes()
+        _add_calls(expression, [expression], scopes, self.routines, found)
+        if found.reasons or any(call.calls_outside() for call in found.calls):
+            return None
+        return frozenset(
+            call.callee
+            for call in found.calls
+            if not call.callee.startswith(INTRINSIC)
+        )
+
     def list_statement_changes(
         self, statement: Base, scopes: Scopes
     ) -> FollowedChanges:
@@ -777,6 +906,22 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                 self._callees,
             )
         )
+
+    def trace_handed(self, variable: Variable | None) -> tuple[ChangeStep, ...]:
+        """
+        Trace ``variable`` from a statement that names it to **Outside code**.
+
+        With None, trace any pointer handed to **Outside code**.
+        Where several routines hand it, try them in order of qualified name.
+        """
+        sought = _Sought(partial(_hands_variable, variable), handing=True)
+        entered: set[tuple[str, Variable | None]] = set()
+        for qualified in sorted(self):
+            if sought.is_sought(self[qualified]):
+                traced = self._enter(self._scopes[qualified], sought, entered)
+                if traced is not None:
+                    return traced
+        return ()
 
     def trace_statement_changes(
         self,
@@ -800,7 +945,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         such as **Outside code**.
         Returns the statement alone where no statement shows the change.
         """
-        traced = self._trace(statement, scopes, _Sought(is_sought), set())
+        sought = _Sought(lambda changes: is_sought(_freeze(changes)))
+        traced = self._trace(statement, scopes, sought, set())
         return traced or (_write_step(statement, scopes),)
 
     def _trace(
@@ -821,40 +967,32 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         read = _read_statement(
             statement, scopes, self.routines, self.compiles_openmp
         )
-        if not sought.is_sought(_freeze(_apply_calls(read, self._callees))):
+        if not sought.is_sought(_apply_calls(read, self._callees)):
             return None
 
         step = _write_step(statement, scopes)
-        if sought.is_sought(_freeze(read)):
+        if sought.is_sought(read):
             return (step,)
 
-        for call in read.calls:
+        for call in sought.list_calls(read):
             summary = self._callees[call.callee]
             callee = self._scopes.get(call.callee)
 
-            # A change of an **Actual argument** is a change of its **Dummy
-            # argument** in the callee.
+            # Follow an **Actual argument** as its **Dummy argument**.
             for dummy, actual in call.actuals.items():
-                passed = _Changes()
-                passed.change(actual)
-                if dummy not in summary.changed_dummies or not sought.is_sought(
-                    _freeze(passed)
-                ):
+                variable = Variable(call.callee, dummy)
+                follow = sought.follow_argument(variable, actual, summary)
+                if follow is None:
                     continue
 
                 if callee is None:
                     return (step,)
 
-                changed = Variable(call.callee, dummy)
-                inner = self._enter(
-                    callee,
-                    _Sought(partial(_changes_variable, changed), changed),
-                    entered,
-                )
+                inner = self._enter(callee, follow, entered)
                 if inner is not None:
                     return (step, *inner)
 
-            if not sought.is_sought(_freeze(summary)):
+            if not sought.follows_callee(summary):
                 continue
 
             if callee is None:
@@ -949,7 +1087,7 @@ def _read_routine(
     escaping = frozenset(collect_escaping_names(names.node))
 
     # A variable of a BLOCK construct that keeps its value counts as the
-    # routine's own (see ``_find_variable_at``).
+    # routine's own (see ``find_variable_at``).
     blocks = {
         name
         for block in walk(find_part(names.node, "Execution_Part"))
@@ -1108,15 +1246,7 @@ def _read_statement(
         if kind in _HOLDING
         else [statement]
     )
-    for part in parts:
-        for node in walk(part):
-            if kind_of(node) == "Call_Stmt" or calls_function(
-                node, node, scopes
-            ):
-                for call in list_calls(node, scopes, routines):
-                    _add_call(call, node, scopes, routines, changes)
-    for call in list_hidden_calls(statement, parts, scopes, routines):
-        _add_call(call, statement, scopes, routines, changes)
+    _add_calls(statement, parts, scopes, routines, changes)
 
     if kind in _HOLDING:
         return changes
@@ -1184,6 +1314,7 @@ def _read_comment(
     """
     Read what a comment of the routine of ``scopes`` may change.
 
+    ``!$fort active(s%on)`` changes ``s`` as an assignment to ``s%on`` does.
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_read_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
@@ -1205,6 +1336,27 @@ def _read_comment(
         changes.reasons.add(
             Reason(qualified, ReasonKind.UNRECOGNIZED_STATEMENT, text)
         )
+        return changes
+
+    def add_item(designator: str, at: Base) -> None:
+        reference = Fortran2003.Data_Ref(designator)
+        name = list_names_in(reference)[0]
+        _add_change(scopes.find_standing_for(name, at), scopes, changes)
+        if scopes.may_designate_pointer(
+            reference, at
+        ) or scopes.may_designate_target(reference, at):
+            changes.stores_aliased = True
+
+    try:
+        active = read_active_variable(comment)
+    except ValueError:
+        return add_reason(
+            "has a residency directive that the summary does not recognize: "
+            + collapse_blanks(comment)
+        )
+
+    if active is not None:
+        add_item(active, comment)
         return changes
 
     if _OTHER_DIRECTIVE.match(str(comment)):
@@ -1261,12 +1413,7 @@ def _read_comment(
         ]
 
     for name, at in named:
-        _add_change(scopes.find_standing_for(name, at), scopes, changes)
-        reference = Fortran2003.Name(name)
-        if scopes.may_designate_pointer(
-            reference, at
-        ) or scopes.may_designate_target(reference, at):
-            changes.stores_aliased = True
+        add_item(name, at)
     return changes
 
 
@@ -1582,6 +1729,30 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
     )
 
 
+def list_explicit_calls(part: Base, scopes: Scopes) -> Iterator[Base]:
+    """Yield CALL statements and function references in a syntax tree."""
+    for node in walk(part):
+        if kind_of(node) == "Call_Stmt" or calls_function(node, node, scopes):
+            yield node
+
+
+def _add_calls(
+    node_at: Base,
+    parts: Sequence[Base],
+    scopes: Scopes,
+    routines: SourceRoutines,
+    changes: _Changes,
+) -> None:
+    """Add the calls of a statement or expression, looking in its parts."""
+    for part in parts:
+        for node in list_explicit_calls(part, scopes):
+            for call in list_calls(node, scopes, routines):
+                _add_call(call, node, scopes, routines, changes)
+
+    for call in list_hidden_calls(node_at, parts, scopes, routines):
+        _add_call(call, node_at, scopes, routines, changes)
+
+
 def _add_call(
     call: Call,
     at: Base,
@@ -1796,7 +1967,7 @@ def _read_actual(
         return _Actual(None, False)
 
     standing = scopes.find_standing_for(named[0], at)
-    variable = _find_variable_at(standing.name, standing.at, scopes)
+    variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(
         actual, at
     ) or scopes.may_designate_target(actual, at)
@@ -1811,14 +1982,14 @@ def _add_change(change: Change, scopes: Scopes, changes: _Changes) -> None:
     Add the change of the variable that a name stands for (see
     ``Scopes.find_standing_for``), or why the sources do not show it.
     """
-    variable = _find_variable_at(change.name, change.at, scopes)
+    variable = find_variable_at(change.name, change.at, scopes)
     if isinstance(variable, Reason):
         changes.reasons.add(variable)
     elif variable is not None:
         changes.variables.add(variable)
 
 
-def _find_variable_at(
+def find_variable_at(
     name: str, at: Base, scopes: Scopes
 ) -> Variable | Reason | None:
     """
@@ -1935,7 +2106,18 @@ def _write_step(statement: Base, scopes: Scopes) -> ChangeStep:
     return ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
 
 
-def _changes_variable(variable: Variable, changes: FollowedChanges) -> bool:
+def _hands_variable(
+    variable: Variable | None, changes: _Changes | ChangeSummary
+) -> bool:
+    """Tell whether statements hand a variable, or any pointer for None."""
+    if variable is None:
+        return changes.handed.aliased
+    return variable in changes.handed.variables
+
+
+def _changes_variable(
+    variable: Variable, changes: _Changes | ChangeSummary
+) -> bool:
     """Tell whether ``changes`` name a change of ``variable``."""
     return variable in changes.variables
 

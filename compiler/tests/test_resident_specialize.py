@@ -862,6 +862,52 @@ def test_prepare_specializes_test_of_array_of_another_source(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
+def test_prepare_observes_array_before_specialized_entry_test(tmp_path):
+    source = tmp_path / "config.f90"
+    source.write_text(
+        dedent("""\
+            module config
+              implicit none
+            contains
+              subroutine step(v, flags)
+                integer, intent(out) :: v(:)
+                integer, intent(in) :: flags(:)
+                integer :: i
+                v(1) = 0
+                !$fort observe(flags)
+                if (flags(1) == 1) then
+                  do i = 1, 2
+                    v(i) = flags(i)
+                  end do
+                end if
+              end subroutine
+            end module
+            """)
+    )
+    prepared = prepare(
+        ResidentProject(
+            (source,),
+            Selection(
+                ("config::step",),
+                assumptions=(
+                    Assumption(("config::step",), ("flags(1) == 1",)),
+                ),
+            ),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    before = text[: text.index("if ((flags(1) == 1)) then")]
+    assert (
+        "call resident%observe([ &\n          resident%held(flags)])" in before
+    )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
 def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test(
     tmp_path,
 ):
@@ -4410,6 +4456,82 @@ def test_statement_reaching_tested_variable_is_refused(statement):
         )
 
 
+def specialize_active_step(directive, tested="on"):
+    """Specialize `config::step` for the negation of `tested`."""
+    source = dedent(f"""\
+        module config
+          implicit none
+          type settings
+            logical :: on
+          end type
+          type(settings) :: s
+          logical :: on = .false.
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            v = 0
+            {directive}
+            if ({tested}) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+        end module
+        """)
+    return specialize(
+        source,
+        ["config::step"],
+        (f".not. {tested}",),
+        collect_integer_constants([source]),
+        summarize_changes([source]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("directive", "tested"),
+    [
+        ("!$fort active(on)", "on"),
+        ("!$FORT ACTIVE(ON)", "on"),
+        ("!$fort active(s%on)", "s%on"),
+    ],
+)
+def test_active_directive_setting_tested_variable_is_refused(directive, tested):
+    with pytest.raises(ValueError, match=re.escape(directive)):
+        specialize_active_step(directive, tested)
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$fort active",
+        "!$fort active(a, b)",
+        "!$fort active(f(x))",
+        "!$fort active(on) if(on)",
+    ],
+)
+def test_malformed_active_directive_is_refused(directive):
+    with pytest.raises(
+        ValueError, match="does not recognize: " + re.escape(directive)
+    ):
+        specialize_active_step(directive)
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$fort active(s%on)",
+        "!$fort private(v)",
+        "v=0 !$fort active(on)",
+        "v=0 !$fort active(a,b)",
+    ],
+)
+def test_directive_leaving_tested_variable_unchanged_allows_specialization(
+    directive,
+):
+    assert "if ((.not. on)) then" in specialize_active_step(directive)
+
+
 def test_refusal_names_each_call_to_change():
     config = write_settings_step(
         statement="call reset()",
@@ -4469,19 +4591,117 @@ def test_refusal_names_external_routine_beside_outside_code_without_patterns():
         )
 
 
-def test_tested_variable_that_outside_code_may_keep_is_refused():
+@pytest.mark.parametrize(
+    ("declaration", "routines", "detail"),
+    [
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL send(mode)",
+            id="direct",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  use transport, only: send
+                  integer :: x
+                  call send(x)
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL send(x)",
+            id="through dummy argument",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine second()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                subroutine first()
+                  use transport, only: send
+                  call send(mode)
+                end subroutine
+                """),
+            "which outside code may keep: settings::first: CALL send(mode)",
+            id="two routines",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  integer :: x
+                  call forward()
+                contains
+                  subroutine forward()
+                    use transport, only: send
+                    call send(x)
+                  end subroutine
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL forward"
+            " -> settings::pass::forward: CALL send(x)",
+            id="through internal routine",
+        ),
+        pytest.param(
+            "integer :: mode",
+            dedent("""\
+                subroutine share()
+                  call pass(mode)
+                end subroutine
+                subroutine pass(x)
+                  use transport, only: ping, invoke
+                  integer :: x
+                  call ping()
+                  call invoke(forward)
+                contains
+                  subroutine forward()
+                    use transport, only: send
+                    call send(x)
+                  end subroutine
+                end subroutine
+                """),
+            "which outside code may keep: settings::share: CALL pass(mode)"
+            " -> settings::pass: CALL invoke(forward)"
+            " -> settings::pass::forward: CALL send(x)",
+            id="through callback",
+        ),
+        pytest.param(
+            "integer, target :: mode",
+            dedent("""\
+                subroutine share(p)
+                  use transport, only: send
+                  integer, pointer :: p
+                  call send(p)
+                end subroutine
+                """),
+            "which a pointer may reach. Outside code may keep a pointer: "
+            "settings::share: CALL send(p)",
+            id="through pointer",
+        ),
+    ],
+)
+def test_tested_variable_that_outside_code_may_keep_is_refused(
+    declaration, routines, detail
+):
     # `send` of a module that no source holds may keep `mode` and change it
     # during any later call of outside code.
-    settings = SETTINGS.replace(
-        "contains\n",
-        dedent("""\
-            contains
-              subroutine share()
-                use transport, only: send
-                call send(mode)
-              end subroutine
-            """),
-    )
+    settings = SETTINGS.replace("end module", routines + "end module")
+    settings = settings.replace("integer :: mode", declaration)
     config = write_settings_step(
         statement="k = 0",
         condition="mode == 1",
@@ -4489,7 +4709,8 @@ def test_tested_variable_that_outside_code_may_keep_is_refused():
         internal="",
         routines="",
     )
-    with pytest.raises(ValueError, match="tests mode, which outside code"):
+    message = f"An assumed condition of config::step tests mode, {detail}"
+    with pytest.raises(ValueError, match=rf"^{re.escape(message)}$"):
         specialize(
             config,
             ["config::step"],

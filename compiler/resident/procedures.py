@@ -68,6 +68,23 @@ class Kept(Place):
 SMALL_ARRAY_ELEMENTS = 16
 
 
+INPUT_OUTPUT_STATEMENTS = frozenset(
+    {
+        "Read_Stmt",
+        "Write_Stmt",
+        "Print_Stmt",
+        "Open_Stmt",
+        "Close_Stmt",
+        "Inquire_Stmt",
+        "Backspace_Stmt",
+        "Endfile_Stmt",
+        "Rewind_Stmt",
+        "Flush_Stmt",
+        "Wait_Stmt",
+    }
+)
+
+
 def read_constant_bounds(
     text: str | None,
 ) -> tuple[tuple[int, int], ...] | None:

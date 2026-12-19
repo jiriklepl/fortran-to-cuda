@@ -5,6 +5,7 @@ class Line:
 
     line: str
     span: tuple[int, int]
+    reader: FortranReaderBase
     label: int | None
     name: str | None
 
@@ -16,11 +17,13 @@ class Comment:
 
     comment: str
     span: tuple[int, int]
+    reader: FortranReaderBase
 
 class FortranReaderBase:
     """Reads the statements and comments of a text, one at a time."""
 
     _ignore_comments: bool
+    source_lines: list[str]
 
     def __iter__(self) -> Self: ...
     def __next__(self) -> Line | Comment: ...

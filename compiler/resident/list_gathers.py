@@ -174,6 +174,7 @@ from compiler.resident.names import (
     read_path,
 )
 from compiler.resident.procedures import (
+    INPUT_OUTPUT_STATEMENTS,
     LOOP,
     Declaration,
     Procedure,
@@ -478,25 +479,6 @@ _CHANGING_STATEMENTS = frozenset(
         "Deallocate_Stmt",
         "Nullify_Stmt",
         "Pointer_Assignment_Stmt",
-    }
-)
-
-# The statements of input and output.
-# They may write what they name, such as the items of a READ, and an entry
-# takes none of them.
-_INPUT_OUTPUT_STATEMENTS = frozenset(
-    {
-        "Read_Stmt",
-        "Write_Stmt",
-        "Print_Stmt",
-        "Open_Stmt",
-        "Close_Stmt",
-        "Inquire_Stmt",
-        "Backspace_Stmt",
-        "Endfile_Stmt",
-        "Rewind_Stmt",
-        "Flush_Stmt",
-        "Wait_Stmt",
     }
 )
 
@@ -1115,7 +1097,7 @@ def _check_only_reads(
                 + _read_first_line(item)
             )
 
-        if kind in _INPUT_OUTPUT_STATEMENTS:
+        if kind in INPUT_OUTPUT_STATEMENTS:
             raise Unchanged(
                 "the nest does input or output: " + _read_first_line(item)
             )

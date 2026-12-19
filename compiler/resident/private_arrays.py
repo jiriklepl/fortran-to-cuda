@@ -136,9 +136,25 @@ from compiler.scopes.segments import (
 )
 
 from .array_statements import write_nest
-from .associations import Scopes, list_changes
+from .associations import Change, Scopes, list_changes
+from .change_summaries import (
+    ChangeSummaries,
+    find_variable_at,
+    list_explicit_calls,
+    summarize_changes,
+    write_openmp_source,
+)
 from .forms import counts_by_one
-from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
+from .names import (
+    ELEMENTAL,
+    Modules,
+    Names,
+    Reach,
+    Unchanged,
+    Variable,
+    list_subscripts,
+    read_path,
+)
 
 # The intrinsic functions that ask an array for its bounds or its size and read
 # none of its elements.
@@ -419,6 +435,184 @@ def _is_stable(
     )
 
 
+class _MarkedLoops(NamedTuple):
+    """The marked loops in a selected routine, each with its private names."""
+
+    scope: Procedure
+    execution: Base
+    loops: list[tuple[Base, set[str]]]
+
+
+def _list_selected_loops(rewrite: Rewrite) -> Iterator[_MarkedLoops]:
+    """List the selected routines that hold marked loops."""
+    for scope, execution in rewrite.list_procedures():
+        marked = list(_list_marked_loops(execution.content, rewrite.lines))
+        if marked:
+            yield _MarkedLoops(scope, execution, marked)
+
+
+class _OpenMPLoop(NamedTuple):
+    """A marked loop and its scopes as a compiler with OpenMP reads them."""
+
+    loop: Base
+    scopes: Scopes
+
+
+def _read_openmp_loops(
+    text: str, selected: Selected, summaries: ChangeSummaries
+) -> dict[tuple[int, int], _OpenMPLoop]:
+    """
+    Read marked loops by source span, keeping lines that only OpenMP compiles.
+
+    Use the current source, which may have changed since specialization.
+    Leave the table empty where either reading suffices or parsing failed.
+    """
+    openmp = summaries.with_openmp
+    if openmp is summaries or openmp.unreadable_lines:
+        return {}
+
+    source = write_openmp_source(text)
+    if source is None:
+        return {}
+
+    rewrite = Rewrite(source, selected)
+    found: dict[tuple[int, int], _OpenMPLoop] = {}
+    for routine, _, marked in _list_selected_loops(rewrite):
+        scopes = Scopes(routine, Names(routine, openmp.modules))
+        for loop, _ in marked:
+            found[read_line_span(loop)] = _OpenMPLoop(loop, scopes)
+    return found
+
+
+class _LoopChanges:
+    """What a loop may change, its calls followed."""
+
+    def __init__(self, loop: Base, scopes: Scopes, summaries: ChangeSummaries):
+        self.names = scopes.names
+        self.scopes = scopes
+        self.summaries = summaries
+        self.variables: set[Variable] = set()
+        self.stores_aliased = False
+        self.unknown = False
+        self.loop = loop
+
+        # Names in calls in statements whose changes are not all known,
+        # including what their associate names stand for.
+        self.possible_arguments: set[str] = set()
+
+        for statement in walk(loop):
+            kind = kind_of(statement)
+            if not (kind.endswith("_Stmt") or kind == "Comment"):
+                continue
+
+            changes = summaries.list_statement_changes(statement, scopes)
+            self.variables.update(changes.variables)
+            self.stores_aliased |= changes.stores_aliased
+            if changes.reasons:
+                # An unknown call may change even a local passed to it.
+                self.unknown = True
+                self.possible_arguments.update(
+                    scopes.find_standing_for(name, call).name
+                    for call in list_explicit_calls(statement, scopes)
+                    for name in list_names_in(call)
+                )
+
+    def find_bound_obstacle(self, lines: Sequence[str]) -> str | None:
+        """Find why a loop bound cannot give the array a dimension."""
+        for level in Loop(self.loop).list_chain():
+            if not counts_by_one(level, self.scopes):
+                return "a loop around it does not count by one"
+
+            if not _has_own_line(lines, level.statement) or not _has_own_line(
+                lines, level.end
+            ):
+                return "a loop around it does not open and close on lines of their own"
+
+            if any(self.calls_unsafe_function(bound) for bound in level.limits):
+                return "a bound of a loop around it calls a function"
+
+            if any(self.may_change_bound(bound) for bound in level.limits):
+                return (
+                    "the bounds of a loop around it change while the loops run"
+                )
+        return None
+
+    def calls_unsafe_function(self, bound: Base) -> bool:
+        """Tell whether evaluating a bound again may change the program."""
+        functions = self.summaries.list_functions(bound, self.scopes)
+        if functions is None:
+            return True
+
+        # Summaries do not list what a function reads.
+        # It may read any module or COMMON variable and its actual arguments.
+        if functions and (
+            self.unknown
+            or self.stores_aliased
+            or any(
+                self.summaries.is_module_or_common(variable)
+                for variable in self.variables
+            )
+            or self.may_change_bound(bound)
+        ):
+            return True
+
+        for function in functions:
+            summary = self.summaries[function]
+            if (
+                function.startswith(self.scopes.routine.qualified + "::")
+                or not summary.changes_nothing()
+                or self.summaries.may_stop_or_do_io(function)
+            ):
+                return True
+        return False
+
+    def may_change_bound(self, bound: Base) -> bool:
+        """Tell whether the loop may change a variable in this bound."""
+        if self.stores_aliased or self.unknown:
+            aliasing = self.names.read_aliasing(
+                path
+                for item in walk(bound)
+                if kind_of(item) in {"Name", "Data_Ref"}
+                and (path := read_path(item))
+            )
+            if aliasing.pointer or aliasing.target:
+                return True
+
+        return any(
+            self.may_change(self.scopes.find_standing_for(name, bound))
+            for name in list_names_in(bound)
+        )
+
+    def may_change(self, bound: Change) -> bool:
+        """Tell whether the loop may change what this name stands for."""
+        name = bound.name
+        variable = find_variable_at(name, bound.at, self.scopes)
+
+        # Summaries omit locals that live only for a BLOCK.
+        # Their assignments and uses as arguments still count inside it.
+        if variable is None:
+            return name in _collect_changed_names(
+                (self.loop,), self.scopes.routine, self.names
+            )
+
+        # Two routines may name the same COMMON storage differently.
+        if isinstance(variable, Variable):
+            block = self.summaries.find_common_block(variable)
+            if block is not None and any(
+                self.summaries.find_common_block(changed) == block
+                for changed in self.variables
+            ):
+                return True
+
+        return variable in self.variables or (
+            self.unknown
+            and (
+                name in self.possible_arguments
+                or self.names.find_reach(name) != Reach.NOTHING
+            )
+        )
+
+
 class _Private:
     """
     A routine whose loops an OpenMP directive gave private names: the loops, and
@@ -427,12 +621,14 @@ class _Private:
 
     def __init__(
         self,
-        scope: Procedure,
-        execution: Base,
+        marked_loops: _MarkedLoops,
         lines: Sequence[str],
-        loops: Sequence[tuple[Base, set[str]]],
-        modules: Modules,
+        summaries: ChangeSummaries,
+        openmp_loops: Mapping[tuple[int, int], _OpenMPLoop],
     ) -> None:
+        scope, execution, loops = marked_loops
+        self.openmp_loops = openmp_loops
+        self.summaries = summaries
         self.scope, self.execution, self.lines = scope, execution, lines
 
         # The names of each loop's comment, by the loop's id.
@@ -456,7 +652,7 @@ class _Private:
             read_declarations(scope.node),
             set(list_dummy_names(scope.node)),
         )
-        self.names = Names(scope, modules)
+        self.names = Names(scope, summaries.modules)
         self.specification = find_part(scope.node, "Specification_Part")
 
         # How often the statements and the specifications name each name.
@@ -483,17 +679,33 @@ class _Private:
                     _collect_changed_names((item,), scope, self.names) - theirs
                 )
 
-        # What ``collect_changed_within`` found for each loop it was asked
-        # about, by the loop's id.
-        self._within: dict[int, set[str]] = {}
+        # Why a bound is unsafe, by the loop's id.
+        self._within: dict[int, str | None] = {}
 
-    def collect_changed_within(self, loop: Base) -> set[str]:
-        """Collect the names that the statements of a loop may give a value."""
-        if id(loop) not in self._within:
-            self._within[id(loop)] = _collect_changed_names(
-                (loop,), self.scope, self.names
-            )
-        return self._within[id(loop)]
+    def find_bound_obstacle(self, loop: Base) -> str | None:
+        """Check each bound with and without OpenMP, following calls."""
+        changes = _LoopChanges(
+            loop, Scopes(self.scope, self.names), self.summaries
+        )
+        reason = changes.find_bound_obstacle(self.lines)
+        openmp = self.summaries.with_openmp
+        if reason is not None or openmp is self.summaries:
+            return reason
+
+        # The allocation uses the loops of the first reading.
+        # Each dimension must come from the same loop in both.
+        other = self.openmp_loops.get(read_line_span(loop))
+        if other is None or [
+            read_line_span(level.node) for level in Loop(loop).list_chain()
+        ] != [
+            read_line_span(level.node)
+            for level in Loop(other.loop).list_chain()
+        ]:
+            return "the loops around it cannot be matched with OpenMP"
+
+        return _LoopChanges(
+            other.loop, other.scopes, openmp
+        ).find_bound_obstacle(self.lines)
 
     def find_dimensions(self, name: str) -> list[_Dimension] | None:
         """
@@ -549,20 +761,10 @@ class _Private:
             return "its loops do not stand as deep in one another everywhere"
 
         for loop in mine:
-            for level in Loop(loop).list_chain():
-                limits = level.limits
-                if not counts_by_one(level, Scopes(self.scope, self.names)):
-                    return "a loop around it does not count by one"
-
-                if not _has_own_line(
-                    self.lines, level.statement
-                ) or not _has_own_line(self.lines, level.end):
-                    return "a loop around it does not open and close on lines of their own"
-
-                if {
-                    item for bound in limits for item in list_names_in(bound)
-                } & self.collect_changed_within(loop):
-                    return "the bounds of a loop around it change while the loops run"
+            if id(loop) not in self._within:
+                self._within[id(loop)] = self.find_bound_obstacle(loop)
+            if reason := self._within[id(loop)]:
+                return reason
 
             if any(
                 kind_of(item) in {"Exit_Stmt", "Cycle_Stmt"}
@@ -832,7 +1034,7 @@ class _Extended(NamedTuple):
 def _extend(
     text: str,
     selected: Selected,
-    modules: Modules,
+    summaries: ChangeSummaries,
     refused: dict[str, dict[str, str]],
 ) -> _Extended:
     """
@@ -844,17 +1046,15 @@ def _extend(
     An array that is noted there already is left as it is.
     """
     rewrite = Rewrite(text, selected)
+    openmp_loops = _read_openmp_loops(text, selected, summaries)
     lines, edits = rewrite.lines, rewrite.edits
     plans: dict[str, _Plan] = {}
     records: list[PrivateArrayRecord] = []
     numbers = Numbered(Prefix.PRIVATE_BOUND)
-    for scope, execution in rewrite.list_procedures():
-        marked_loops = list(_list_marked_loops(execution.content, lines))
-        if not marked_loops:
-            continue
-
+    for marked_loops in _list_selected_loops(rewrite):
         # Choose the arrays that can get the dimensions.
-        private = _Private(scope, execution, lines, marked_loops, modules)
+        scope = marked_loops.scope
+        private = _Private(marked_loops, lines, summaries, openmp_loops)
         chosen: dict[str, list[_Dimension]] = {}
         for name in sorted(
             {name for _loop, marked in private.loops for name in marked}
@@ -890,7 +1090,7 @@ def _extend(
             first = read_line_span(
                 next(
                     item
-                    for item in execution.content
+                    for item in marked_loops.execution.content
                     if kind_of(item) != "Comment"
                 )
             )[0]
@@ -1612,7 +1812,11 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 
 def expand_private_arrays(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str,
+    procedures: RoutinePatterns,
+    sources: Sequence[str] = (),
+    *,
+    summaries: ChangeSummaries | None = None,
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
     Expand the private arrays of run-time size in one source.
@@ -1621,6 +1825,8 @@ def expand_private_arrays(
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, where names that
     reach a routine through USE statements are declared.
+    Pass ``summaries`` instead when the change summaries of all the sources
+    are already available.
 
     Returns the new text and the records of its arrays: ``procedure`` and
     ``array``, and either, for each nest, the nest's ``line`` with
@@ -1631,13 +1837,18 @@ def expand_private_arrays(
     if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
 
+    if summaries is None:
+        summaries = summarize_changes([text, *sources])
+    modules = summaries.modules
+
     # An array that a later step refuses is left out, and the source is
     # rewritten from the start without it.
-    modules = Modules.read(text, sources)
     refused: dict[str, dict[str, str]] = {}
     while True:
         try:
-            extended, plans, records = _extend(text, selected, modules, refused)
+            extended, plans, records = _extend(
+                text, selected, summaries, refused
+            )
             if plans:
                 extended = _split(
                     _keep_logicals_as_integers(
