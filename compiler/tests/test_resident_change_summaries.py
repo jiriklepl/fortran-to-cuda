@@ -2626,3 +2626,32 @@ def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
     assert summary.is_known()
     assert summary.handed.may_keep(Variable("m", "buf"), False)
     assert not summary.may_change(Variable("m", "buf"), aliased=False)
+
+
+def test_procedure_pointer_of_procedure_declaration_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          abstract interface
+            real function f_i(x)
+              real, intent(in) :: x
+            end function
+          end interface
+          procedure(f_i), pointer :: gp => null()
+          real :: y = 0
+        contains
+          subroutine s()
+            y = gp(1.0)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.reasons == {
+        Reason(
+            "m::s",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls the procedure pointer gp",
+        )
+    }

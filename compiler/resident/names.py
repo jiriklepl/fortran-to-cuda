@@ -39,6 +39,7 @@ from compiler.frontend.syntax import (
     get_module_name,
     get_reference_name,
     kind_of,
+    list_attributes,
     list_children,
     list_declared_names,
     list_entity_names,
@@ -524,6 +525,23 @@ def _collect_attributed(
     )
 
 
+def _collect_procedure_pointers(node: Base) -> frozenset[str]:
+    """
+    Collect the procedure pointers that the PROCEDURE statements of a scope
+    declare: ``gp`` of ``procedure(f_i), pointer :: gp => null()``.
+    """
+    return frozenset(
+        name
+        for statement in list_children(find_part(node, "Specification_Part"))
+        if kind_of(statement) == "Procedure_Declaration_Stmt"
+        and any(
+            attribute.lower() == "pointer"
+            for attribute in list_attributes(statement)
+        )
+        for name in list_declared_names(statement)
+    )
+
+
 def _read_exposures(
     node: Base, declared: Mapping[str, Declaration]
 ) -> dict[str, str]:
@@ -606,7 +624,8 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         attributed=names.attributed,
         pointers=_collect_attributed(
             declared, elsewhere, "pointer", "Pointer_Stmt"
-        ),
+        )
+        | _collect_procedure_pointers(node),
         targets=_collect_attributed(
             declared, elsewhere, "target", "Target_Stmt"
         ),

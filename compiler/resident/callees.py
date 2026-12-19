@@ -1867,7 +1867,7 @@ def _find_procedure_declaration(node: Base, name: str) -> Base | None:
             if kind_of(statement) == "Procedure_Declaration_Stmt"
             and name in list_declared_names(statement)
             and not any(
-                _POINTER.search(attribute.lower())
+                attribute.lower() == "pointer"
                 for attribute in list_attributes(statement)
             )
         ),
