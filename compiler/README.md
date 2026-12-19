@@ -953,7 +953,12 @@ call, its internal routines and the routines of other sources among them.
 The change summaries of all sources tell, by variable and not by name, so a
 USE rename or a host's variable counts as what it is, and an OpenMP clause
 that changes its list items, such as `linear(k)` or `reduction(+: s)`, counts
-as a change of them. A routine is refused where a summary shows such a change,
+as a change of them. A line that only OpenMP compiles, such as `!$ tid = 0`,
+is a comment to a compiler without OpenMP and the statement it holds to one
+with OpenMP: the routine is checked as each reads it, and is refused where
+either check refuses it or where the conditions decide other branches with
+OpenMP, as where a `!$ use` gives a named constant another value. A routine is
+refused where a summary shows such a change,
 where a summary is unknown, as for a call of a routine that no source defines
 or a directive of another sentinel than OpenMP's, such as `!$acc`, and where a tested variable is one that **Outside code** may keep; the error
 names the calls on the way to the change. Refused as well are a routine that

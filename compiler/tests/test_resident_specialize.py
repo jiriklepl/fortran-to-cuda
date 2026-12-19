@@ -3421,6 +3421,160 @@ OPENMP_CLAUSES = [
 ]
 
 
+def write_openmp_line_step(specification, body, routines="", use=""):
+    """
+    Write `config::step`, whose specification part starts with `use`, ends
+    with `specification`, and whose body runs `body` before it sets `v` by
+    `mode`.
+
+    `routines` are those of `config` after `step`.
+    All four start at the first column; this indents them.
+    """
+    return dedent("""\
+        module config
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step(v)
+        {use}    integer, intent(out) :: v
+        {specification}{body}    if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+        {routines}end module
+        """).format(
+        specification=indent(specification, "    "),
+        body=indent(body, "    "),
+        routines=indent(routines, "  "),
+        use=indent(use, "    "),
+    )
+
+
+CALL_STEP_IN_MODE_2 = dedent("""\
+    program check
+      use config
+      implicit none
+      integer :: v
+      mode = 2
+      call step(v)
+      print *, v
+    end program
+    """)
+
+# `count` calls a function of `omp_lib`, with OpenMP.
+# `step` cannot use `omp_lib` itself: a module that no source holds may give
+# `mode` another meaning there.
+COUNT_THREAD = dedent("""\
+    subroutine count()
+      !$ use omp_lib
+      integer :: tid
+      tid = 0
+      !$ tid = omp_get_thread_num()
+    end subroutine
+    """)
+
+# `kinds` and `other` give `fast` values of their own.
+FAST_CONSTANTS = dedent("""\
+    module kinds
+      integer, parameter :: fast = 1
+    end module
+    module other
+      integer, parameter :: fast = 2
+    end module
+    """)
+
+# Lines that only OpenMP compiles are their statements, built with OpenMP
+# (#219).
+OPENMP_ONLY_LINES = [
+    list_program(
+        "declaration and assignment",
+        write_openmp_line_step("!$ integer :: tid\n", "!$ tid = 0\n"),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        must_specialize=True,
+    ),
+    list_program(
+        "declaration and assignment in mode 2",
+        write_openmp_line_step("!$ integer :: tid\n", "!$ tid = 0\n"),
+        prints="2",
+        main=CALL_STEP_IN_MODE_2,
+        openmp=True,
+        must_specialize=True,
+    ),
+    list_program(
+        "assignment in called routine",
+        write_openmp_line_step(
+            "",
+            "call count()\n",
+            dedent("""\
+                subroutine count()
+                  integer :: tid
+                  tid = 1
+                  !$ tid = 0
+                end subroutine
+                """),
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        must_specialize=True,
+    ),
+    list_program(
+        "function of omp_lib that outside code names",
+        write_openmp_line_step("", "call count()\n", COUNT_THREAD),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        outside_code=("omp_*",),
+        must_specialize=True,
+    ),
+    list_program(
+        "assignment of mode",
+        write_openmp_line_step("", "!$ mode = 2\n"),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
+    list_program(
+        "assignment of mode in called routine",
+        write_openmp_line_step(
+            "",
+            "call reset()\n",
+            dedent("""\
+                subroutine reset()
+                  !$ mode = 2
+                end subroutine
+                """),
+        ),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
+    # With OpenMP, the IF tests the local `mode`.
+    list_program(
+        "declaration hides mode",
+        write_openmp_line_step("!$ integer :: mode\n", "!$ mode = 2\n"),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
+    # With OpenMP, `fast` is 2 and `mode == fast` is false.
+    list_program(
+        "USE gives constant another value",
+        FAST_CONSTANTS,
+        write_openmp_line_step("", "", use="!$ use other, only: fast\n")
+        .replace("if (mode == 1)", "if (mode == fast)")
+        .replace("  implicit none\n", "  use kinds\n  implicit none\n", 1),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
+]
+
+
 # A task that `step` opens may run after `step` returns, when `check` has
 # changed what the conditions test (#219).
 DEFERRED_TASKS = [
@@ -3489,6 +3643,7 @@ PROGRAMS = [
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
     *DEFERRED_TASKS,
+    *OPENMP_ONLY_LINES,
 ]
 
 
@@ -3959,6 +4114,46 @@ def test_routine_that_runs_directive_of_other_sentinel_is_refused(
         specialize_step(source)
 
 
+@pytest.mark.parametrize(
+    ("body", "routines", "outside_code", "statement"),
+    [
+        pytest.param("!$ mode = 2\n", "", (), "mode = 2", id="assignment"),
+        pytest.param(
+            "call count()\n",
+            COUNT_THREAD,
+            ("MPI_*",),
+            "omp_get_thread_num",
+            id="function that outside code does not name",
+        ),
+    ],
+)
+def test_line_that_only_openmp_compiles_is_refused_with_openmp(
+    body, routines, outside_code, statement
+):
+    source = write_openmp_line_step("", body, routines)
+    with pytest.raises(
+        ValueError, match=re.escape(statement) + ".*with OpenMP"
+    ):
+        specialize(
+            source,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([source]),
+            summarize_changes([source], outside_code),
+        )
+
+
+def test_constant_of_other_value_with_openmp_is_refused():
+    source = write_openmp_line_step(
+        "", "", use="!$ use other, only: fast\n"
+    ).replace("if (mode == 1)", "if (mode == fast)")
+    source = FAST_CONSTANTS + source.replace(
+        "  implicit none\n", "  use kinds\n  implicit none\n", 1
+    )
+    with pytest.raises(ValueError, match="decide other branches.*with OpenMP"):
+        specialize_step(source)
+
+
 # `step` loops in parallel over `i` before it tests `mode`; its specification
 # part ends with `{specification}`, and `{opening}` opens the loop.
 STEP_OPENING_WITH_DIRECTIVE = dedent("""\
@@ -4092,9 +4287,9 @@ def read_opening_line(specification, opening):
     return source.splitlines()[read_body_span(routine).first - 1].strip()
 
 
-# The change summaries do not recognize a line that only OpenMP compiles, so
-# `specialize` refuses a routine with one before it reads where the body
-# starts.
+# `specialize` reaches these only where the routine names no tested variable
+# that `omp_lib` may hide; the program case "declaration and assignment" builds
+# the first with OpenMP.
 @pytest.mark.parametrize(
     ("specification", "opening", "line"),
     [

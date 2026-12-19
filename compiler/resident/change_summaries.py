@@ -29,6 +29,11 @@ them: ``ChangeSummaries.handed`` lists what the sources hand it, which it may
 change during any later call.
 Where the routine may change what the summary cannot name, the summary gives a
 reason and is unknown.
+
+The summaries read the sources as a compiler without OpenMP does, a line that
+only OpenMP compiles a comment: ``!$ mode = 2`` changes nothing.
+``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
+each such line the statement it holds (see ``compile_openmp_lines``).
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from functools import partial
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.arguments import (
     MisplacedArgument,
@@ -588,11 +593,27 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     """
     The summary of each routine of the sources, by its qualified name as
     ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
+
+    With ``compiles_openmp``, the summaries read each source as
+    ``compile_openmp_lines`` writes it.
     """
 
-    def __init__(self, texts: Iterable[str], outside_code: Iterable[str] = ()):
+    def __init__(
+        self,
+        texts: Iterable[str],
+        outside_code: Iterable[str] = (),
+        compiles_openmp: bool = False,
+    ):
         texts = list(texts)
         outside_code = tuple(outside_code)
+
+        # Whether a line that only OpenMP compiles is the statement it holds,
+        # or a comment.
+        # Such a line that is left gives a reason: its source does not parse
+        # with its statements.
+        self.compiles_openmp = compiles_openmp
+        if compiles_openmp:
+            texts = [compile_openmp_lines(text) for text in texts]
 
         # What the modules of the sources declare: what ``Names`` of their
         # routines read (see ``summarize_changes`` for ``outside_code``).
@@ -619,7 +640,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             texts, named, self.modules, outside_code
         )
 
-        routines = [_read_routine(scopes, self.routines) for scopes in named]
+        routines = [
+            _read_routine(scopes, self.routines, compiles_openmp)
+            for scopes in named
+        ]
 
         # The scopes of each routine of the sources, whose statements
         # ``trace_statement_changes`` reads.
@@ -655,6 +679,14 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         for summary in self.values():
             self.handed = self.handed.join(summary.handed)
 
+        # The summaries of the sources as a compiler with OpenMP reads them:
+        # these where no source has a line that only OpenMP compiles.
+        self.with_openmp = (
+            self
+            if compiles_openmp or not any(map(_holds_openmp_only_line, texts))
+            else ChangeSummaries(texts, outside_code, compiles_openmp=True)
+        )
+
     def __getitem__(self, qualified: str) -> ChangeSummary:
         return self._summaries[qualified]
 
@@ -683,7 +715,9 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         """
         return _freeze(
             _apply_calls(
-                _read_statement(statement, scopes, self.routines),
+                _read_statement(
+                    statement, scopes, self.routines, self.compiles_openmp
+                ),
                 self._callees,
             )
         )
@@ -728,7 +762,9 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         Returns None where the statement makes no such change, or makes it
         only through a routine entered before.
         """
-        read = _read_statement(statement, scopes, self.routines)
+        read = _read_statement(
+            statement, scopes, self.routines, self.compiles_openmp
+        )
         if not sought.is_sought(_freeze(_apply_calls(read, self._callees))):
             return None
 
@@ -812,8 +848,42 @@ def summarize_changes(
     return ChangeSummaries(texts, outside_code)
 
 
-def _read_routine(scopes: Scopes, routines: SourceRoutines) -> _Routine:
-    """Read what a routine's own body changes, and which variables it keeps."""
+def compile_openmp_lines(text: str) -> str:
+    """
+    Write a source as a compiler with OpenMP reads it: each line that only
+    OpenMP compiles loses its sentinel, its columns kept, and ``!$ tid = 0``
+    becomes ``   tid = 0``.
+
+    Returns the text as it is where it does not parse so.
+    """
+    lines = text.splitlines(keepends=True)
+    for place, line in enumerate(lines):
+        if OPENMP_ONLY_LINE.match(line):
+            lines[place] = line.replace("!$", "  ", 1)
+    compiled = "".join(lines)
+    if compiled == text:
+        return text
+
+    try:
+        parse_fortran(compiled)
+    except FortranSyntaxError:
+        return text
+    return compiled
+
+
+def _holds_openmp_only_line(text: str) -> bool:
+    """Tell whether a source has a line that only OpenMP compiles."""
+    return any(OPENMP_ONLY_LINE.match(line) for line in text.splitlines())
+
+
+def _read_routine(
+    scopes: Scopes, routines: SourceRoutines, compiles_openmp: bool
+) -> _Routine:
+    """
+    Read what a routine's own body changes, and which variables it keeps.
+
+    ``compiles_openmp`` is as ``ChangeSummaries.compiles_openmp``.
+    """
     names = scopes.names
     escaping = frozenset(collect_escaping_names(names.node))
 
@@ -841,14 +911,18 @@ def _read_routine(scopes: Scopes, routines: SourceRoutines) -> _Routine:
         )
         - escaping,
         saves_all=names.program or names.saving,
-        own_changes=_collect_own_changes(scopes, routines),
+        own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
     )
 
 
-def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
+def _collect_own_changes(
+    scopes: Scopes, routines: SourceRoutines, compiles_openmp: bool
+) -> _Changes:
     """
     Collect what a routine's own statements may change, and the calls they
     make.
+
+    ``compiles_openmp`` is as ``ChangeSummaries.compiles_openmp``.
     """
     routine = scopes.routine
     execution = find_part(routine.node, "Execution_Part")
@@ -874,7 +948,9 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
     )
 
     for statement in list_own_statements(routine):
-        direct.add(_read_statement(statement, scopes, routines))
+        direct.add(
+            _read_statement(statement, scopes, routines, compiles_openmp)
+        )
     return direct
 
 
@@ -904,19 +980,23 @@ def list_own_statements(routine: Procedure) -> Iterator[Base]:
 
 
 def _read_statement(
-    statement: Base, scopes: Scopes, routines: SourceRoutines
+    statement: Base,
+    scopes: Scopes,
+    routines: SourceRoutines,
+    compiles_openmp: bool,
 ) -> _Changes:
     """
     Read what a statement, or a comment, may change by itself, and the calls
     it makes.
 
-    A comment changes nothing, unless it is an OpenMP directive (see
-    ``_read_comment``).
+    A comment changes nothing, unless it is a directive (see
+    ``_read_comment``, and ``ChangeSummaries.compiles_openmp`` for
+    ``compiles_openmp``).
     """
     qualified = scopes.routine.qualified
     kind = kind_of(statement)
     if kind == "Comment":
-        return _read_comment(statement, scopes, routines)
+        return _read_comment(statement, scopes, routines, compiles_openmp)
 
     changes = _Changes()
 
@@ -1032,7 +1112,10 @@ def _read_statement(
 
 
 def _read_comment(
-    comment: Base, scopes: Scopes, routines: SourceRoutines
+    comment: Base,
+    scopes: Scopes,
+    routines: SourceRoutines,
+    compiles_openmp: bool,
 ) -> _Changes:
     """
     Read what a comment of the routine of ``scopes`` may change.
@@ -1040,8 +1123,10 @@ def _read_comment(
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_list_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
-    The summary does not recognize a line that only OpenMP compiles, a
-    directive of another sentinel, such as ``!$acc update self(mode)``, nor
+    A line that only OpenMP compiles changes nothing without
+    ``compiles_openmp`` (see ``ChangeSummaries.compiles_openmp``).
+    With it, the summary does not recognize such a line, nor a directive of
+    another sentinel, such as ``!$acc update self(mode)``, nor
     an OpenMP directive that may run a routine (see ``_may_run_routine``),
     whose last line goes on, or whose clauses it does not know.
     The line that opens a directive tells for the lines that continue it.
@@ -1061,6 +1146,8 @@ def _read_comment(
         )
 
     if OPENMP_ONLY_LINE.match(str(comment)):
+        if not compiles_openmp:
+            return changes
         return add_reason(
             "has a line that only OpenMP compiles: " + collapse_blanks(comment)
         )
