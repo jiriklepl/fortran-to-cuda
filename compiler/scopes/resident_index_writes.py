@@ -29,8 +29,10 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_assignment_value,
     get_designator,
+    get_keyword_argument,
     get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     list_reference_parts,
     require_part,
@@ -50,11 +52,9 @@ from compiler.scopes.resident_syntax import (
     EXISTS,
     collect_inquired_arguments,
     collect_other_names,
-    list_actual_arguments,
     list_subscripts_of,
     read_counted_loop,
     read_do_statement,
-    read_keyword_argument,
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
@@ -1474,7 +1474,7 @@ def _list_names_set_otherwise(
     for call in walk(loop, Call_Stmt):
         callee = _find_callee(analysis, routine, call)
         for position, argument in enumerate(list_actual_arguments(call)):
-            keyword = read_keyword_argument(argument)
+            keyword = get_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
             if kind_of(value) != "Name":
                 continue
@@ -1531,7 +1531,7 @@ def _list_arrays_set(loop: Base) -> set[str]:
     }
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
-            keyword = read_keyword_argument(argument)
+            keyword = get_keyword_argument(argument)
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Part_Ref":
                 found.add(get_reference_name(value))

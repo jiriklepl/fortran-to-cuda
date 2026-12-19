@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable
 from hashlib import sha256
-from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
@@ -210,37 +209,6 @@ def list_subscripts_of(reference: Base) -> tuple[Base, ...]:
     """
     listed = reference.items[1]
     return tuple(listed.items) if kind_of(listed) == SUBSCRIPTS else (listed,)
-
-
-def list_actual_arguments(reference: Base) -> list[Base]:
-    """
-    List the actual arguments of a reference with arguments.
-
-    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
-    """
-    return list(getattr(reference.items[1], "items", ()))
-
-
-class KeywordArgument(NamedTuple):
-    """An actual argument given by keyword: ``n=3``."""
-
-    # The keyword, in lower case: ``n``.
-    name: str
-
-    value: Base
-
-
-def read_keyword_argument(argument: Base) -> KeywordArgument | None:
-    """
-    Read an actual argument given by keyword.
-
-    ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
-    """
-    # fparser reads ``f(n=3)`` as a structure constructor where it does not
-    # know ``f``.
-    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
-        return None
-    return KeywordArgument(str(argument.items[0]).lower(), argument.items[1])
 
 
 def collect_other_names(node: Base) -> set[int]:
