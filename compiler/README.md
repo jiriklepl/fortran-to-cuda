@@ -958,7 +958,8 @@ where a summary is unknown, as for a call of a routine that no source defines,
 and where a tested variable is one that **Outside code** may keep; the error
 names the calls on the way to the change. Refused as well are a routine that
 uses a tested name for an index or for an associate name of another variable,
-conditions that decide no branch of a routine, conditions that call a function
+a routine that opens an OpenMP task (`!$omp task`, `!$omp taskloop`), whose
+body may run after the call returns, conditions that decide no branch of a routine, conditions that call a function
 other than an intrinsic one, and tested variables that the routine's
 statements cannot speak for: one whose declaration no source shows, and one
 that is VOLATILE, ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in

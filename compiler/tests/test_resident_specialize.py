@@ -3421,6 +3421,59 @@ OPENMP_CLAUSES = [
 ]
 
 
+# A task that `step` opens may run after `step` returns, when `check` has
+# changed what the conditions test (#219).
+DEFERRED_TASKS = [
+    list_program(
+        "task runs after call",
+        dedent("""\
+            module config
+              use omp_lib
+              implicit none
+              integer :: mode = 1
+              integer :: result = 0
+              integer :: flag = 0
+            contains
+              subroutine step()
+                integer :: f
+                !$omp task
+                do
+                  !$omp atomic read
+                  f = flag
+                  if (f == 1) exit
+                end do
+                !$omp flush
+                if (mode == 1) then
+                  result = 1
+                else
+                  result = 2
+                end if
+                !$omp end task
+              end subroutine
+            end module
+            """),
+        prints="2",
+        main=dedent("""\
+            program check
+              use config
+              implicit none
+              !$omp parallel num_threads(2)
+              !$omp single
+              call step()
+              mode = 2
+              !$omp flush
+              !$omp atomic write
+              flag = 1
+              !$omp end single
+              !$omp end parallel
+              print *, result
+            end program
+            """),
+        openmp=True,
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -3435,6 +3488,7 @@ PROGRAMS = [
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
+    *DEFERRED_TASKS,
 ]
 
 
@@ -3796,6 +3850,71 @@ def test_refusal_traces_argument_only_where_callee_changes_it(
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
         )
+
+
+@pytest.mark.parametrize(
+    ("body", "directive"),
+    [
+        pytest.param(
+            dedent("""\
+                !$omp task
+                if (mode == 1) v = 1
+                !$omp end task
+                """),
+            "!$omp task",
+            id="task",
+        ),
+        pytest.param(
+            dedent("""\
+                !$omp taskloop
+                do i = 1, 4
+                  if (mode == 1) s = s + 1
+                end do
+                !$omp end taskloop
+                !$omp taskwait
+                """),
+            "!$omp taskloop",
+            id="taskloop then taskwait",
+        ),
+        pytest.param(
+            dedent("""\
+                !$omp taskloop simd
+                do i = 1, 4
+                  s = s + i
+                end do
+                !$omp end taskloop simd
+                if (mode == 1) v = 1
+                """),
+            "!$omp taskloop simd",
+            id="taskloop simd before IF",
+        ),
+        pytest.param(
+            dedent("""\
+                !$omp parallel master taskloop
+                do i = 1, 4
+                  s = s + i
+                end do
+                !$omp end parallel master taskloop
+                if (mode == 1) v = 1
+                """),
+            "!$omp parallel master taskloop",
+            id="combined",
+        ),
+    ],
+)
+def test_routine_that_opens_task_is_refused(body, directive):
+    # A task's body may run after the routine returns, when what the
+    # conditions test has changed.
+    source = write_openmp_step(
+        dedent("""\
+            if (mode == 1) then
+              v = 1
+            end if
+            """)
+        + body
+    )
+    with pytest.raises(ValueError, match=re.escape(directive)):
+        specialize_step(source)
 
 
 # `step` loops in parallel over `i` before it tests `mode`; its specification

@@ -123,6 +123,13 @@ _AMBIGUOUS_DIRECTIVE = re.compile(
     r"(?i)\s*(?:allocate|(?:begin[\s_]*)?metadirective|error)\b"
 )
 
+# An OpenMP directive that creates a task, as read by
+# ``openmp_directives.read_directive``: `` task``, `` parallel master
+# taskloop``, but not `` taskwait``.
+_OPENING_TASK = re.compile(
+    r"(?i)\s*(?:(?:parallel|master|masked)\s+)*task(?:loop)?\b"
+)
+
 # The statements that may stand in the specification part as well as among
 # the executable ones.
 _STATEMENTS_OF_EITHER_PART = frozenset(
@@ -673,7 +680,8 @@ def specialize(
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
     the message names the statements on the way, from the routine's own.
     Raises it as well when a statement gives a tested name to an index or to
-    an associate name of another variable, when the body cannot be written
+    an associate name of another variable, when the routine opens an OpenMP
+    task, which may run after it returns, when the body cannot be written
     twice, or when an OpenMP line before it may belong to it or not (see
     ``read_body_span``).
     """
@@ -852,6 +860,25 @@ def _refuse_changing_statement(
         raise _make_refusal(name, _write_steps(steps))
 
 
+def _refuse_opening_task(routine: Procedure, name: str) -> None:
+    """
+    Refuse the routine ``name`` where its own lines open an OpenMP directive
+    that creates a task, ``!$omp task`` or ``!$omp taskloop`` among others.
+
+    A task may run after the routine returns, when what the conditions test
+    may have changed, whatever ``taskwait`` follows.
+    The parser may put the first directive of the body among the
+    specification statements, so every comment of the routine counts.
+    """
+    for comment in list_own_statements(routine):
+        directive = kind_of(comment) == "Comment" and read_directive(comment)
+        if directive and _OPENING_TASK.match(directive):
+            raise ValueError(
+                f"Procedure {name} opens a task, which may run after it"
+                f" returns: {collapse_blanks(comment)}"
+            )
+
+
 def _make_refusal(name: str, detail: str) -> ValueError:
     """
     Make the error that refuses the routine ``name`` for what ``detail``
@@ -920,6 +947,8 @@ def _specialize_procedure(
             if not item.whole
         ):
             raise _make_refusal(name, collapse_blanks(node))
+
+    _refuse_opening_task(routine, name)
 
     # The conditions are tested once, at entry: nothing that the body runs
     # may change them.
