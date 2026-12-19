@@ -958,6 +958,89 @@ def test_default_firstprivate_changes_nothing():
     assert summary.changed_dummies == {"v"}
 
 
+# ``reset`` sets only its dummy, beside the OpenMP directives
+# ``{in_module}`` of its module and ``{in_routine}`` of its own.
+RESET_BESIDE_DIRECTIVES = dedent("""\
+    module kernels
+      implicit none
+      integer :: table(4) = 0
+    {in_module}
+    contains
+      subroutine reset(v)
+        integer, intent(out) :: v
+    {in_routine}
+        v = 0
+      end subroutine
+      subroutine other(v)
+        integer, intent(out) :: v
+        v = 1
+        table = 1
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("in_module", "in_routine"),
+    [
+        pytest.param("  !$omp declare target(table)", "", id="declare target"),
+        pytest.param(
+            "  !$omp declare target enter(table) device_type(host)",
+            "",
+            id="declare target clauses",
+        ),
+        pytest.param("", "    !$omp declare target", id="declare target own"),
+        pytest.param(
+            "", "    !$omp declare simd(reset) notinbranch", id="declare simd"
+        ),
+        pytest.param(
+            "  !$omp requires atomic_default_mem_order(seq_cst)",
+            "",
+            id="requires",
+        ),
+        pytest.param(
+            "  !$omp requires reverse_offload", "", id="requires flag"
+        ),
+    ],
+)
+def test_declaring_directive_changes_nothing(in_module, in_routine):
+    source = RESET_BESIDE_DIRECTIVES.format(
+        in_module=in_module, in_routine=in_routine
+    )
+
+    summary = summarize_changes([source])["kernels::reset"]
+
+    assert summary.is_known()
+    assert not summary.variables
+
+
+@pytest.mark.parametrize(
+    ("in_module", "in_routine"),
+    [
+        pytest.param(
+            "",
+            "    !$omp declare variant(other) match(construct={parallel})",
+            id="routine",
+        ),
+        pytest.param(
+            "  !$omp declare variant(reset: other) match(construct={parallel})",
+            "",
+            id="module",
+        ),
+    ],
+)
+def test_declare_variant_gives_reason(in_module, in_routine):
+    source = RESET_BESIDE_DIRECTIVES.format(
+        in_module=in_module, in_routine=in_routine
+    )
+
+    summary = summarize_changes([source])["kernels::reset"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
 def test_openmp_directive_that_does_not_end_gives_reason():
     directive = dedent("""\
             !$omp parallel num_threads(2) &

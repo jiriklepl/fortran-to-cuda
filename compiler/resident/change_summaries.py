@@ -228,19 +228,28 @@ _OPENMP_CONSTRUCTS = frozenset(
         *("ordered", "scope", "loop", "parallel loop"),
     }
 )
+# The directives of a specification part that change nothing on the host,
+# whatever their clauses: they tell what a device or a SIMD loop may run, or
+# what the program needs of the implementation.
+# ``declare variant`` is none: it may run another routine in place of one.
+_DECLARING = frozenset({"declare target", "declare simd", "requires"})
 _OPENMP_DIRECTIVES = frozenset(
     {
         *_OPENMP_CONSTRUCTS,
         *(f"end {construct}" for construct in _OPENMP_CONSTRUCTS),
         *("section", "barrier", "taskwait", "taskyield", "flush", "scan"),
         *("depobj", "threadprivate"),
+        *_DECLARING,
     }
 )
 
 # The directives whose names take an argument: ``critical (update)``.
 # ``depobj(o)`` changes ``o``.
 _TAKING_ARGUMENT = frozenset(
-    {"critical", "end critical", "flush", "depobj", "threadprivate"}
+    {
+        *("critical", "end critical", "flush", "depobj", "threadprivate"),
+        *("declare target", "declare simd"),
+    }
 )
 
 
@@ -1099,6 +1108,7 @@ def _list_changed_items(directive: str) -> list[str] | None:
     ``parallel do private(k) reduction(+: s) schedule(static)`` changes ``k``
     and ``s``: in the construct, they name copies that start undefined or at
     the identity of the reduction, and ``s`` gets its result after it.
+    A directive of ``_DECLARING`` changes nothing: ``declare target(table)``.
     Returns None where the summary does not know the directive or one of its
     clauses (see ``_OPENMP_DIRECTIVES`` and ``_CLAUSES``), and where a list
     item is no name.
@@ -1118,6 +1128,9 @@ def _list_changed_items(directive: str) -> list[str] | None:
     )
     if length is None:
         return None
+
+    if " ".join(part.word for part in parts[:length]) in _DECLARING:
+        return []
 
     named = parts[length - 1]
     items = (

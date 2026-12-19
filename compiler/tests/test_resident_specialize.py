@@ -3421,6 +3421,15 @@ OPENMP_CLAUSES = [
 ]
 
 
+# `step` sets `v` by `mode`.
+STEP_BY_MODE = dedent("""\
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+    """)
+
 # Clauses and directives that change nothing, or only what their construct
 # names (#220).
 OPENMP_DEFAULTS_AND_DECLARATIONS = [
@@ -3437,6 +3446,50 @@ OPENMP_DEFAULTS_AND_DECLARATIONS = [
             v = s
             """),
         prints="2",
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "declare target of module changes nothing",
+        STEP_BY_MODE,
+        prints="1",
+        declarations=dedent("""\
+            integer :: mode = 1
+            integer :: table(2) = 0
+            !$omp declare target(table)
+            """),
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "requires of module changes nothing",
+        STEP_BY_MODE,
+        prints="1",
+        declarations=dedent("""\
+            integer :: mode = 1
+            !$omp requires atomic_default_mem_order(seq_cst)
+            """),
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "declare simd of function changes nothing",
+        dedent("""\
+            !$omp simd reduction(+:s)
+            do i = 1, 2
+              s = s + twice(i)
+            end do
+            if (mode == 1) then
+              v = s
+            else
+              v = s + 100
+            end if
+            """),
+        prints="6",
+        routines=dedent("""\
+            integer function twice(k)
+              !$omp declare simd(twice) notinbranch
+              integer, value :: k
+              twice = 2 * k
+            end function
+            """),
         must_specialize=True,
     ),
 ]
