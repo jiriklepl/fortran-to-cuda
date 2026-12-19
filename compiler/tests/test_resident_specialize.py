@@ -1654,6 +1654,15 @@ OUTSIDE_MODE = dedent("""\
     end module
     """)
 
+# An external routine that no source holds, which changes its argument.
+POKE_MODE = dedent("""\
+    subroutine poke_mode(m)
+      implicit none
+      integer, intent(inout) :: m
+      m = 2
+    end subroutine
+    """)
+
 # A routine that no source holds, which changes the COMMON block `shared`.
 OUTSIDE_COMMON = dedent("""\
     subroutine change_shared()
@@ -2552,6 +2561,21 @@ OUTSIDE_CODE = [
         outside=(OUTSIDE_TARGET,),
         outside_code=("ext",),
         must_specialize=True,
+    ),
+    # `outside` brings only `ext`, as the patterns say, so `poke_mode` is an
+    # external routine that no source holds, which may change its argument.
+    list_settings_program(
+        "external routine beside a module of outside code",
+        "call inspect()",
+        prints="2",
+        routines=dedent("""\
+            subroutine inspect()
+              use outside
+              call poke_mode(mode)
+            end subroutine
+            """),
+        outside=(OUTSIDE_TARGET, POKE_MODE),
+        outside_code=("ext",),
     ),
     # `put_int` takes the arguments of `put`: no routine of `outside` that
     # extends `put` may take them too.

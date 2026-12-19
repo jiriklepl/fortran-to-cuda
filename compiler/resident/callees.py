@@ -1720,11 +1720,12 @@ def _resolve_name(
             Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
             # Where no scope names it, those modules may bring no such name:
             # it is an intrinsic or an external routine.
+            # Where none of them may bring it, it is one of those alone.
             Callees()
             if origins.declared
-            else _resolve_undeclared(name, routines, call)._replace(
-                reason=None
-            ),
+            else _resolve_undeclared(name, routines, call)._replace(reason=None)
+            if origins.outside or origins.intrinsic
+            else _resolve_undeclared(name, routines, call),
         ]
     )
 
