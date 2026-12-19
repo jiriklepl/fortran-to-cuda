@@ -87,11 +87,14 @@ from compiler.resident.procedures import (
     collapse_blanks,
     list_dummy_names,
     list_names_in,
+    list_unit_chain,
+    map_units,
     normalize,
     read_chain_scope_name,
     read_declarations,
     read_heading,
     read_routine_name,
+    read_unit_name,
 )
 
 # The qualified name that stands for all **Outside code**.
@@ -570,6 +573,7 @@ def read_source_routines(
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
+    units = map_units(map(parse_fortran, texts))
     known = SourceRoutines(
         dummy_names={
             **{
@@ -605,10 +609,8 @@ def read_source_routines(
         labels=_collect_labels(scopes.routine for scopes in routines),
         bound_variables=frozenset(
             variable
-            for text in texts
-            for module in parse_fortran(text).content
-            if kind_of(module) == "Module"
-            for variable in _list_bound_variables(module)
+            for unit in units.values()
+            for variable in _list_bound_variables(unit)
         ),
         outside_types=any(
             modules.resolver.may_bring_any_name(read_use_statement(statement))
@@ -623,10 +625,9 @@ def read_source_routines(
         known,
         [
             *(
-                _Lookup.look_in_module(module, modules)
-                for text in texts
-                for module in parse_fortran(text).content
-                if kind_of(module) == "Module"
+                _Lookup((), chain, read_unit_name(unit), modules)
+                for unit in units.values()
+                if (chain := list_unit_chain(unit, units)) is not None
             ),
             *(_Lookup.look_in_routine(scopes.names) for scopes in routines),
         ],
@@ -770,10 +771,10 @@ def _extends_outside(name: str, parents: Mapping[str, str | None]) -> bool:
 
 def _list_bound_variables(module: Base) -> Iterator[Variable]:
     """
-    List the variables of a module that BIND(C) gives a binding label, by an
-    attribute or by a BIND statement.
+    List the variables of a module or a submodule that BIND(C) gives a
+    binding label, by an attribute or by a BIND statement.
     """
-    name = get_module_name(module)
+    name = read_unit_name(module)
     for variable, declared in read_declarations(module).items():
         if "bind(" in normalize(declared.attributes):
             yield Variable(name, variable)

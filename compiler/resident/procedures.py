@@ -539,7 +539,7 @@ def list_procedures(
     for submodule in (
         node for node in tree.content if kind_of(node) == "Submodule"
     ):
-        hosts = _list_submodule_hosts(submodule, units)
+        hosts = list_unit_chain(submodule, units)
         container = find_part(submodule, "Module_Subprogram_Part")
         if hosts is not None and container is not None:
             yield from list_subprograms(
@@ -559,17 +559,21 @@ def list_procedures(
             yield from list_internal(scope)
 
 
-def _list_submodule_hosts(
-    submodule: Base, units: Mapping[str, Base]
+def list_unit_chain(
+    unit: Base, units: Mapping[str, Base]
 ) -> tuple[Base, ...] | None:
     """
-    List a submodule, then its ancestors up to its module: the hosts of its
-    routines.
+    List a module, or a submodule then its ancestors up to its module: the
+    scopes of its names, which host its routines.
 
-    None where ``units`` leaves out one of them.
+    ``units`` maps the ancestors by name (see ``map_units``); None where it
+    leaves out one of them.
     """
-    names = get_submodule_names(submodule)
-    hosts = [submodule]
+    if kind_of(unit) == "Module":
+        return (unit,)
+
+    names = get_submodule_names(unit)
+    hosts = [unit]
     while names.parent is not None:
         parent = units.get(f"{names.ancestor}:{names.parent}")
         if parent is None or parent in hosts:

@@ -2655,3 +2655,30 @@ def test_procedure_pointer_of_procedure_declaration_gives_reason():
             "calls the procedure pointer gp",
         )
     }
+
+
+def test_binding_of_type_of_submodule_runs_its_routine():
+    submodule = dedent("""\
+        submodule (settings) settings_impl
+          implicit none
+          type :: setter
+          contains
+            procedure, nopass :: apply
+          end type
+        contains
+          subroutine apply()
+            mode = 2
+          end subroutine
+          module subroutine set()
+            type(setter) :: s
+            call s%apply()
+          end subroutine
+        end submodule
+        """)
+
+    summary = summarize_changes([SEPARATE_SETTINGS + submodule])[
+        "settings::set"
+    ]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
