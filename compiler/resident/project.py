@@ -28,6 +28,10 @@ from compiler.resident.array_statements import (
 )
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
+from compiler.resident.change_summaries import (
+    ChangeSummaries,
+    summarize_changes,
+)
 from compiler.resident.configure import configure_sources
 from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.copies import CopyWriter
@@ -789,10 +793,15 @@ def _qualify(
 
 
 def _specialize_procedures(
-    sources: _Sources, assumption: Assumption, constants: IntegerConstants
+    sources: _Sources,
+    assumption: Assumption,
+    constants: IntegerConstants,
+    summaries: ChangeSummaries,
 ) -> None:
     """
-    Give the routines of an assumption their specializations for its conditions.
+    Give the routines of an assumption their specializations for its
+    conditions, where ``summaries`` show that nothing they run changes what
+    the conditions test.
 
     Raises ``ValueError`` for a name that does not name exactly one routine.
     """
@@ -818,7 +827,11 @@ def _specialize_procedures(
         sources.update(
             original,
             specialize(
-                sources.texts[original], names, assumption.conditions, constants
+                sources.texts[original],
+                names,
+                assumption.conditions,
+                constants,
+                summaries,
             ),
         )
 
@@ -1308,8 +1321,14 @@ def rewrite_sources(
         )
         sources.update(original, text)
         inlined += records
-    for assumption in selection.assumptions:
-        _specialize_procedures(sources, assumption, constants)
+    if selection.assumptions:
+        # A specialization changes nothing that a summary counts: the
+        # summaries of the sources hold for each assumption.
+        summaries = summarize_changes(
+            sources.texts.values(), selection.outside_code
+        )
+        for assumption in selection.assumptions:
+            _specialize_procedures(sources, assumption, constants, summaries)
 
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.

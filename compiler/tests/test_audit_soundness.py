@@ -42,6 +42,7 @@ from compiler.resident.build import (
     write_cmake_lists,
     write_cmake_path,
 )
+from compiler.resident.change_summaries import summarize_changes
 from compiler.resident.editing import rename_in_lines
 from compiler.resident.helpers import (
     _replace_element_pointer,
@@ -529,7 +530,9 @@ def test_specialize_fold_does_not_duplicate_inline_comments_or_semicolons():
           end subroutine
         end module
         """)
-    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
+    out = specialize(
+        src, ["m::s"], ("flag == 1",), NO_CONSTANTS, summarize_changes([src])
+    )
     then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
     assert then_part.count("x = x + 2.0; x = x + 3.0") == 1
@@ -557,7 +560,9 @@ def test_specialize_does_not_fold_runtime_dummy_shadowing_global_parameter():
         end module
         """)
     constants = collect_integer_constants([src])
-    out = specialize(src, ["m2::step"], ("flag == 1",), constants)
+    out = specialize(
+        src, ["m2::step"], ("flag == 1",), constants, summarize_changes([src])
+    )
     then_part = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -890,7 +895,9 @@ def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_o
           end subroutine
         end module
         """)
-    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
+    out = specialize(
+        src, ["m::s"], ("flag == 1",), NO_CONSTANTS, summarize_changes([src])
+    )
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -911,6 +918,7 @@ def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_o
             ["m::s"],
             ("flag == 1",),
             NO_CONSTANTS,
+            summarize_changes([src]),
         )
 
 
@@ -975,6 +983,7 @@ def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant(
         ["m2::outer::step"],
         ("flag == 1",),
         collect_integer_constants([src]),
+        summarize_changes([src]),
     )
     assert (
         "if (mode == 1) then"

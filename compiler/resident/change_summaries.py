@@ -18,7 +18,7 @@ For::
 
 the summaries of ``settings::set`` and ``settings::reset`` both name
 ``Variable("settings", "mode")``.
-They are meant for **Specialization**, to tell whether a call may change what
+**Specialization** reads them to tell whether a call may change what
 its conditions test.
 
 The summary counts a change wherever the routine's body has it.
@@ -852,6 +852,21 @@ def _read_statement(
             changes.reasons.add(variable)
         elif variable is not None:
             changes.variables.add(variable)
+
+    # A namelist READ changes the objects of its group also where the
+    # routine sees them by another name or by none.
+    for variable in found.object_variables:
+        if isinstance(variable, Variable):
+            changes.variables.add(variable)
+        elif variable is not None:
+            changes.reasons.add(
+                Reason(
+                    qualified,
+                    ReasonKind.UNSEEN_VARIABLE,
+                    "reads a namelist group of an object that the sources"
+                    " do not show: " + collapse_blanks(statement),
+                )
+            )
 
     # A call stores into what its callee and its arguments do.
     references = (

@@ -11,6 +11,7 @@ from textwrap import dedent, indent
 import pytest
 
 from compiler.frontend.syntax import parse_fortran
+from compiler.resident.change_summaries import summarize_changes
 from compiler.resident.named_constants import (
     NO_CONSTANTS,
     collect_integer_constants,
@@ -154,6 +155,7 @@ def specialize_step(source):
         ["config::step"],
         ("mode == 1",),
         collect_integer_constants([source]),
+        summarize_changes([source]),
     )
 
 
@@ -360,7 +362,11 @@ def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
     config = write_config("integer, parameter :: flag = 2", "use unrelated")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
         specialize(
-            UNRELATED + config, ["config::step"], ("mode == 1",), NO_CONSTANTS
+            UNRELATED + config,
+            ["config::step"],
+            ("mode == 1",),
+            NO_CONSTANTS,
+            summarize_changes([UNRELATED + config]),
         )
 
 
@@ -371,6 +377,7 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
         ["faces::apply"],
         ("bc(west) == PERIODIC", "bc(east) == PERIODIC"),
         constants,
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     head, rest = result.split("""\
     if ((bc(west) == PERIODIC) .and. &
@@ -429,7 +436,11 @@ end module
 def test_an_else_if_that_becomes_the_first_branch_is_an_if():
     constants = collect_integer_constants([CONSTANTS])
     result = specialize(
-        SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
+        SOURCE,
+        ["faces::apply"],
+        ("bc(west) == WALL",),
+        constants,
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     folded = result.split("    if ((bc(west) == WALL)) then\n")[1].split(
         """\
@@ -465,6 +476,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         ["faces::apply"],
         ("mode == 2",),
         collect_integer_constants([CONSTANTS]),
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     folded = result.split("    if ((mode == 2)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET"
@@ -482,7 +494,11 @@ def test_an_order_comparison_of_known_values_is_decided_too():
     )
     constants = collect_integer_constants([CONSTANTS])
     folded = specialize(
-        source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
+        source,
+        ["faces::apply"],
+        ("bc(west) == PERIODIC",),
+        constants,
+        summarize_changes([CONSTANTS, source]),
     ).split("    else\n    if (bc(west)==INLET")[0]
     assert (
         """\
@@ -499,6 +515,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         ["faces::apply"],
         ("bc(west) == PERIODIC",),
         constants,
+        summarize_changes([CONSTANTS, source]),
     ).split("    else\n    if (bc(west)==INLET")[0]
     assert (
         """\
@@ -533,6 +550,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
             ["faces::apply"],
             conditions,
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, SOURCE]),
         )
 
 
@@ -555,6 +573,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             ["faces::apply"],
             ("bc(west) == PERIODIC",),
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, named]),
         )
 
     with pytest.raises(
@@ -565,6 +584,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             ["faces::missing"],
             ("bc(west) == PERIODIC",),
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, SOURCE]),
         )
 
 
@@ -581,7 +601,7 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
             do i = 1, n   ! every point
 
               if (viscosity <= 0) then
-                call stop_run()
+                stop 1
               else if (u(i) > 0) then
                 u(i) = viscosity * u(i)
               end if
@@ -590,7 +610,13 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
           end subroutine
         end module
         """)
-    text = specialize(source, ["walls::visc"], ("viscosity > 0",), NO_CONSTANTS)
+    text = specialize(
+        source,
+        ["walls::visc"],
+        ("viscosity > 0",),
+        NO_CONSTANTS,
+        summarize_changes([source]),
+    )
     folded = text[
         text.index("if ((viscosity > 0)) then") : text.index(
             "    else\n    do i"
@@ -599,7 +625,7 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
 
     # The bound settles the first comparison, not the second; what lies between
     # the statements stays.
-    assert "stop_run" not in folded
+    assert "stop 1" not in folded
     assert (
         """\
       if (u(i) > 0) then
@@ -638,7 +664,13 @@ def test_a_logical_variable_or_its_negation_decides_the_branches_on_it():
           end subroutine
         end module
         """)
-    text = specialize(source, ["flags::step"], (".not. buoyant",), NO_CONSTANTS)
+    text = specialize(
+        source,
+        ["flags::step"],
+        (".not. buoyant",),
+        NO_CONSTANTS,
+        summarize_changes([source]),
+    )
     folded = text[
         text.index("if ((.not. buoyant)) then") : text.index(
             "    else\n    do i"
@@ -771,6 +803,60 @@ def test_prepare_specializes_test_of_array_of_another_source(
         )
     ).read_text()
     assert "if ((bc(west) == PERIODIC)) then" in text
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test(
+    tmp_path,
+):
+    kinds = tmp_path / "kinds.f90"
+    kinds.write_text(
+        dedent("""\
+            module kinds
+              implicit none
+              integer, parameter :: west = 1, PERIODIC = 3
+              integer :: bc(2)
+            contains
+              subroutine reset()
+                bc = 0
+              end subroutine
+            end module
+            """)
+    )
+    faces = tmp_path / "faces.f90"
+    faces.write_text(
+        dedent("""\
+            module faces
+              use kinds
+              implicit none
+            contains
+              subroutine apply(u)
+                real, intent(inout) :: u(:)
+                call reset()
+                if (bc(west) == PERIODIC) then
+                  u = 1.0
+                end if
+              end subroutine
+            end module
+            """)
+    )
+    with pytest.raises(ValueError, match="kinds::reset: bc = 0"):
+        prepare(
+            ResidentProject(
+                (kinds, faces),
+                Selection(
+                    ("*::apply",),
+                    assumptions=(
+                        Assumption(("*::apply",), ("bc(west) == PERIODIC",)),
+                    ),
+                ),
+            ),
+            tmp_path / "prepared",
+            fortran=require_fortran(),
+        )
 
 
 # Soundness of **Specialization**: each program below changes, only reads, or
@@ -2426,7 +2512,6 @@ HOLES_OF_153 = [
                 inner = 0
               end function
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "internal subroutine changes mode",
@@ -2438,7 +2523,6 @@ HOLES_OF_153 = [
                 mode = 2
               end subroutine
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "USE rename changes mode",
@@ -2446,12 +2530,10 @@ HOLES_OF_153 = [
         prints="2",
         use="use settings, only: mode, m2 => mode",
     ),
-    # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
         "routine of another module changes mode",
         "call set()",
         prints="2",
-        marks=fail_until(157),
     ),
     list_settings_program(
         "routine of the same module changes mode",
@@ -2462,7 +2544,6 @@ HOLES_OF_153 = [
               mode = 2
             end subroutine
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "condition calls a function",
@@ -2503,7 +2584,6 @@ ROUTINES_READING_MODE = [
             """),
         must_specialize=True,
     ),
-    # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
         "routine of another module reads mode",
         "k = get_mode()",
@@ -2567,14 +2647,14 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
 
-    # As `prepare` does, give `specialize` the text of the routine's source
-    # alone.
+    # As `prepare` does, give `specialize` the summaries of all sources.
     try:
         text = specialize(
             program.sources[-1],
             [program.routine],
             program.conditions,
             collect_integer_constants(program.sources),
+            summarize_changes(program.sources),
         )
     except ValueError as refusal:
         if program.must_specialize:
@@ -2643,22 +2723,15 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
             ["config::step"],
             ("mode == 1",),
             collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
         )
 
 
-# Statements after which nothing that a program prints changes, but a store
-# through the pointer, or code that no source shows, could change `mode`.
+# Statements after which nothing that a program prints changes, but code that
+# no source shows could change `mode`.
 @pytest.mark.parametrize(
     "statement",
     [
-        pytest.param(
-            """\
-            block
-                  integer, pointer :: p
-                  p => m2
-                end block""",
-            id="pointer assignment to a rename",
-        ),
         pytest.param(
             """\
             block
@@ -2690,4 +2763,61 @@ def test_statement_reaching_tested_variable_is_refused(statement):
             ["config::step"],
             ("mode == 1",),
             collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
+        )
+
+
+def test_a_refusal_names_each_call_on_the_way_to_the_change():
+    config = write_settings_step(
+        statement="call reset()",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=dedent("""\
+            subroutine reset()
+              call set()
+            end subroutine
+            """),
+    )
+    with pytest.raises(
+        ValueError,
+        match="tests: CALL reset -> config::reset: CALL set -> settings::set: "
+        "mode = 2$",
+    ):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
+        )
+
+
+def test_tested_variable_that_outside_code_may_keep_is_refused():
+    # `send` of a module that no source holds may keep `mode` and change it
+    # during any later call of outside code.
+    settings = SETTINGS.replace(
+        "contains\n",
+        dedent("""\
+            contains
+              subroutine share()
+                use transport, only: send
+                call send(mode)
+              end subroutine
+            """),
+    )
+    config = write_settings_step(
+        statement="k = 0",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines="",
+    )
+    with pytest.raises(ValueError, match="tests mode, which outside code"):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
         )
