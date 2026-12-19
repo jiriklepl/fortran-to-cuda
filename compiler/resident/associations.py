@@ -56,7 +56,7 @@ with those of an ASSOCIATE construct inside it.
 What a statement may change, which names it gives anew, which nodes may call
 a function, and what a call is passed are read here for **Specialization** too
 (``list_changes``, ``list_changed_references``, ``list_given_names``,
-``calls_function``, ``list_call_argument_references``).
+``calls_function``).
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.resolver import UNKNOWN, Declared, Unknown
+from compiler.frontend.resolver import Unknown
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -127,7 +127,6 @@ from compiler.resident.editing import (
 )
 from compiler.resident.names import (
     ALWAYS_CALLING,
-    DEFINED_OPERATIONS,
     ELEMENTAL,
     ELEMENTWISE_OPERATIONS,
     Modules,
@@ -1142,34 +1141,6 @@ class Scopes:
             return Reach.ANYTHING
         return self.names.find_reach(name)
 
-    def find_variable(self, name: str, at: Base) -> Variable | Unknown | None:
-        """
-        Find the ``Variable`` that the lower-case ``name`` stands for at
-        ``at``.
-
-        An associate name stands for the variable that its selector starts
-        from, named around its construct: ``mode`` for ``p`` in
-        ``associate (p => mode)``.
-        A name that a BLOCK construct brings by a USE statement stands for
-        the module's variable.
-        Any other name stands for what the routine makes it (see
-        ``Names.find_variable``).
-        Returns None for a name that a BLOCK construct declares itself, as for
-        one that no scope names, and UNKNOWN where the sources do not show
-        what the name means.
-        """
-        found = self._find_construct_naming(name, at)
-        while isinstance(found, _Associated):
-            name = _read_base(found.selector)
-            found = self._find_construct_naming(name, found.construct)
-        if found is None:
-            return self.names.find_variable(name)
-
-        brought = self.names.resolver.find_in_scope(found, name)
-        if isinstance(brought, Declared) and brought.module is not None:
-            return Variable(brought.module, brought.name)
-        return UNKNOWN if brought is UNKNOWN else None
-
     def resolve(self, name: str, at: Base, construct: Base) -> str:
         """
         Resolve a name at ``at``, a node of ``construct``, to the name of the
@@ -1599,49 +1570,6 @@ def _list_passed_references(call: Base) -> list[ChangedReference]:
         value = argument if keyword is None else keyword.value
         if isinstance(value, Base):
             found.extend(_collect_passed_references(value))
-    return found
-
-
-def list_call_argument_references(
-    expr: Base, scopes: Scopes
-) -> list[ChangedReference]:
-    """
-    List the expressions passed to a function reference or defined operation
-    ``expr`` that may carry storage or a pointer.
-
-    Handles passed-object receivers in ``obj%mutate()``, ``obj%mutate(a=1)``
-    and ``objs(1)%mutate(x)``.
-    """
-    kind = kind_of(expr)
-    if kind in DEFINED_OPERATIONS:
-        return [
-            ref
-            for item in list_children(expr)
-            if isinstance(item, Base)
-            for ref in _collect_passed_references(item)
-        ]
-
-    if kind != "Data_Ref":
-        return _list_passed_references(expr)
-
-    parts = list_path_parts(expr)
-    path = read_path(expr)
-    receiver: Base | None = None
-    call_nodes: list[Base] = []
-    for place, part in enumerate(parts):
-        if kind_of(part) != "Part_Ref":
-            continue
-
-        if path is not None and scopes.is_array(path[: place + 1], expr):
-            continue
-
-        if place > 0 and receiver is None:
-            receiver = parts[0]
-        call_nodes.append(part)
-
-    found = _collect_passed_references(receiver) if receiver is not None else []
-    for call in call_nodes:
-        found.extend(_list_passed_references(call))
     return found
 
 
