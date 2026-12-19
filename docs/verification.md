@@ -12,6 +12,7 @@ Run every command from the repository root, in the virtual environment of the [R
 | Compiler code, while you work | The tests of the area, such as `python -m pytest compiler/tests/test_language.py`; `-n auto` runs them in parallel | GNU Fortran, a C++ compiler or CUDA for some tests, see [Passed or skipped](#passed-or-skipped) |
 | Compiler code, before a pull request | The pyright errors it adds: `python scripts/check_pyright.py main` | `main` fetched |
 | Compiler code, all of it | The coding standards of the whole tree: `python scripts/check_standards.py --all`, see [Coding standards](#coding-standards) | Nothing |
+| A rebased branch | Dropped merge edits and tip differences: `python scripts/check_rebase.py <old-tip>`; add `--base <rev>` for a stacked branch and `--each` to check every commit | `<old-tip>` and the base present locally |
 | Scripts under `scripts/` | `python -m pytest scripts/tests` | Nothing |
 | The ELMM node runner under `containers/` | `python -m pytest containers/tests` | Nothing |
 | What the compiler does with PolyBench | `python -m pytest compiler/tests/test_polybench.py -n auto` | The PolyBench archive and the CUDA tools, see [Supplying inputs](#supplying-inputs) |

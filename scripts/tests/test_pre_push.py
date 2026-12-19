@@ -27,12 +27,16 @@ WORKERS_LINE = re.compile(
 )
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
+# Passes `check_rebase.py` invocations through to the real script.
 STAND_IN = """\
 #!{python}
 import json
 import os
 import sys
 from pathlib import Path
+
+if len(sys.argv) > 1 and sys.argv[1].endswith("check_rebase.py"):
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 
 record = {{
     "folder": os.getcwd(),
@@ -647,3 +651,130 @@ def test_stopped_hook_stops_test_workers(repository, tmp_path):
     while is_running(worker) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not is_running(worker)
+
+
+class RebasedBranch(NamedTuple):
+    """Commits before and after rebasing away a merge edit."""
+
+    old_remote: str
+    pushed: str
+
+
+def rebase_dropped_merge_edit(repository: Repository) -> RebasedBranch:
+    """Create a rebased branch whose dropped merge renamed a call."""
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/schema.py", 'KEY = "new"\n')
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    repository.commit("compiler/code.py", 'read("old")\n')
+    subprocess.run(
+        ["git", "-C", str(repository.folder), "merge", "--no-commit", "main"],
+        check=False,
+        capture_output=True,
+        env=read_environment(),
+    )
+    (repository.folder / "compiler/code.py").write_text('read("new")\n')
+    repository.run_git("add", "compiler/code.py")
+    repository.run_git("commit", "-q", "-m", "Merge main and rename key")
+    old_remote = repository.run_git("rev-parse", "HEAD")
+
+    repository.run_git("switch", "-q", "-c", "rebased", "topic")
+    repository.run_git("rebase", "-q", "main")
+    pushed = repository.run_git("rev-parse", "HEAD")
+    return RebasedBranch(old_remote, pushed)
+
+
+def test_warns_about_dropped_merge_edit_on_force_push(repository):
+    branch = rebase_dropped_merge_edit(repository)
+
+    result = repository.push(
+        f"refs/heads/topic {branch.pushed} refs/heads/topic {branch.old_remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    for output in (result.stderr, hook_log):
+        assert (
+            f"pre-push: refs/heads/topic replaces {branch.old_remote[:8]}:"
+            in output
+        )
+        assert '-read("old")' in output
+        assert '+read("new")' in output
+        assert "Missing merge edits:" in output
+        assert "--each" in output
+    (run,) = repository.read_runs()
+    assert run.code == 'read("old")\n'
+
+
+def test_replacing_commits_without_findings_skips_each_suggestion(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/schema.py", "MAIN = 1\n")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    old_remote = repository.commit("compiler/code.py", "TOPIC = 1\n")
+    repository.run_git("rebase", "-q", "main")
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {old_remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "--each" not in result.stderr
+    assert "replaces" not in result.stderr
+
+
+def test_force_push_skips_rebase_check_when_remote_main_unknown(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    old_remote = repository.commit("compiler/code.py", "old")
+    repository.run_git("switch", "-q", "-c", "rebased", start)
+    pushed = repository.commit("compiler/code.py", "new")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {old_remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    skip = "pre-push: origin/main is unknown; skipping rebase check for refs/heads/topic."
+    assert skip in result.stderr
+    assert skip in (repository.folder / ".git/pre-push.log").read_text()
+
+
+def test_fast_forward_and_new_branch_and_tag_skip_rebase_check(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/code.py", "next")
+    repository.run_git("tag", "v2", pushed)
+
+    for line in (
+        f"refs/heads/topic {pushed} refs/heads/topic {start}",
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}",
+        f"refs/tags/v2 {pushed} refs/tags/v2 {start}",
+    ):
+        result = repository.push(line)
+        assert result.returncode == 0, result.stderr
+        assert "replaces" not in result.stderr
+        assert "--each" not in result.stderr
+        assert "skipping rebase check" not in result.stderr
+
+
+def test_checks_replaced_non_head_branch(repository):
+    branch = rebase_dropped_merge_edit(repository)
+    # Switch HEAD away so pre-push must pass --tip to check `branch.pushed`.
+    repository.run_git("switch", "-q", "main")
+
+    result = repository.push(
+        f"refs/heads/topic {branch.pushed} refs/heads/topic {branch.old_remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        f"pre-push: refs/heads/topic replaces {branch.old_remote[:8]}:"
+        in result.stderr
+    )
+    assert "Missing merge edits:" in result.stderr
+    assert f"--tip {branch.pushed[:8]} --each" in result.stderr
