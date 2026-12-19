@@ -722,6 +722,7 @@ def _find_tested_variables(
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
             )
+
         aliased = _is_aliased(
             names, [path for path in known.paths if path[0] == base]
         )
@@ -729,6 +730,7 @@ def _find_tested_variables(
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which outside code may keep"
             )
+
         tested.add(variable)
     return frozenset(tested)
 

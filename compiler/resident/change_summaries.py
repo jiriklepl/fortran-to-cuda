@@ -627,8 +627,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             summary = self._callees[call.callee]
             callee = self._scopes.get(call.callee)
 
-            # A change of an **Actual argument** is one of its dummy
-            # argument in the callee.
+            # A change of an **Actual argument** is a change of its **Dummy
+            # argument** in the callee.
             for dummy, actual in call.actuals.items():
                 passed = _Changes()
                 passed.change(actual)
@@ -636,6 +636,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                     _freeze(passed)
                 ):
                     continue
+
                 if callee is None:
                     return (step,)
 
@@ -650,6 +651,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
             if not sought.is_sought(_freeze(summary)):
                 continue
+
             if callee is None:
                 return (step,)
 

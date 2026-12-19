@@ -53,7 +53,7 @@ A construct is written out by whole lines. It stays as it is where another
 statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
 with those of an ASSOCIATE construct inside it.
 
-What a statement may change and what a call is passed are read here for the
+What a statement may change, by name and by reference, is read here for the
 change summaries too (``list_changes``, ``list_changed_references``), and
 which names a statement gives anew and which nodes may call a function for
 **Specialization** (``list_given_names``, ``calls_function``).
