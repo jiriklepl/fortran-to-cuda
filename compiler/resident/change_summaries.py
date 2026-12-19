@@ -37,6 +37,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -567,22 +568,24 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self,
         statement: Base,
         scopes: Scopes,
-        finds: Callable[[FollowedChanges], bool],
+        is_sought: Callable[[FollowedChanges], bool],
     ) -> tuple[ChangeStep, ...]:
         """
-        Trace a change that ``finds`` tells from a statement of the routine
-        of ``scopes`` (see ``list_statement_changes``) to the statement that
-        makes it, through the calls on the way.
+        Trace a change that ``is_sought`` tells from a statement of the
+        routine of ``scopes`` (see ``list_statement_changes``) to the
+        statement that makes it, through the calls on the way.
 
         For ``call reset()``, where ``settings::reset`` calls ``set``, which
-        does ``mode = 2``, and ``finds`` tells a change of
+        does ``mode = 2``, and ``is_sought`` tells a change of
         ``Variable("settings", "mode")``, the steps are ``call reset()``,
         ``call set()`` and ``mode = 2``.
+        A change of an **Actual argument** is traced into the callee as a
+        change of its **Dummy argument**.
         The steps end at a call of what the sources hold no statements of,
         such as **Outside code**.
-        Returns the statement alone where it makes no such change.
+        Returns the statement alone where no statement shows the change.
         """
-        traced = self._trace(statement, scopes, finds, set())
+        traced = self._trace(statement, scopes, is_sought, set())
         if traced is None:
             return (
                 ChangeStep(
@@ -595,53 +598,75 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self,
         statement: Base,
         scopes: Scopes,
-        finds: Callable[[FollowedChanges], bool],
+        is_sought: Callable[[FollowedChanges], bool],
         visited: set[str],
     ) -> tuple[ChangeStep, ...] | None:
         """
-        Trace as ``trace_statement_changes`` does, through no routine of
-        ``visited``; returns None where the statement makes no such change.
+        Trace as ``trace_statement_changes`` does, into no routine of
+        ``visited``, which grows by each routine entered.
+
+        Returns None where the statement makes no such change, or makes it
+        only through a routine of ``visited``.
         """
         read = _read_statement(statement, scopes, self.routines)
-        if not finds(_freeze(_apply_calls(read, self._callees))):
+        if not is_sought(_freeze(_apply_calls(read, self._callees))):
             return None
 
         step = ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
-
-        # What it changes by itself, and through the **Actual arguments** of
-        # its calls.
-        local = _Changes(
-            variables=set(read.variables),
-            stores_aliased=read.stores_aliased,
-            reasons=set(read.reasons),
-        )
-        for call in read.calls:
-            changed = self._callees[call.callee].changed_dummies
-            for dummy, actual in call.actuals.items():
-                if dummy in changed:
-                    local.change(actual)
-        if finds(_freeze(local)):
+        if is_sought(_freeze(read)):
             return (step,)
 
         for call in read.calls:
             summary = self._callees[call.callee]
-            if call.callee in visited or not finds(
-                FollowedChanges(
-                    summary.variables, summary.stores_aliased, summary.reasons
-                )
-            ):
-                continue
-
             callee = self._scopes.get(call.callee)
+
+            # A change of an **Actual argument** is one of its dummy
+            # argument in the callee.
+            for dummy, actual in call.actuals.items():
+                passed = _Changes()
+                passed.change(actual)
+                if dummy in summary.changed_dummies and is_sought(
+                    _freeze(passed)
+                ):
+                    inner = (
+                        None
+                        if callee is None
+                        else self._trace_routine(
+                            callee,
+                            partial(
+                                _changes_variable, Variable(call.callee, dummy)
+                            ),
+                            {call.callee},
+                        )
+                    )
+                    return (step, *(inner or ()))
+
+            if call.callee in visited or not is_sought(_freeze(summary)):
+                continue
             if callee is None:
                 return (step,)
 
             visited.add(call.callee)
-            for inner in list_own_statements(callee.routine):
-                traced = self._trace(inner, callee, finds, visited)
-                if traced is not None:
-                    return (step, *traced)
-        return (step,)
+            inner = self._trace_routine(callee, is_sought, visited)
+            if inner is not None:
+                return (step, *inner)
+        return None
+
+    def _trace_routine(
+        self,
+        scopes: Scopes,
+        is_sought: Callable[[FollowedChanges], bool],
+        visited: set[str],
+    ) -> tuple[ChangeStep, ...] | None:
+        """
+        Trace a change that ``is_sought`` tells from the first statement of
+        the routine of ``scopes`` that makes it (see ``_trace``).
+        """
+        for statement in list_own_statements(scopes.routine):
+            traced = self._trace(statement, scopes, is_sought, visited)
+            if traced is not None:
+                return traced
+        return None
 
 
 def summarize_changes(
@@ -1197,8 +1222,16 @@ def _keeps_block_value(found: Declared, names: Names) -> bool:
     )
 
 
-def _freeze(changes: _Changes) -> FollowedChanges:
-    """Freeze what statements change, their calls applied."""
+def _changes_variable(variable: Variable, changes: FollowedChanges) -> bool:
+    """Tell whether ``changes`` name a change of ``variable``."""
+    return variable in changes.variables
+
+
+def _freeze(changes: _Changes | ChangeSummary) -> FollowedChanges:
+    """
+    Freeze what statements change, their calls applied, or what a summary
+    names.
+    """
     return FollowedChanges(
         frozenset(changes.variables),
         changes.stores_aliased,

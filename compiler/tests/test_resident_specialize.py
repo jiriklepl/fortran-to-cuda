@@ -2767,7 +2767,7 @@ def test_statement_reaching_tested_variable_is_refused(statement):
         )
 
 
-def test_a_refusal_names_each_call_on_the_way_to_the_change():
+def test_refusal_names_each_call_to_change():
     config = write_settings_step(
         statement="call reset()",
         condition="mode == 1",
@@ -2820,4 +2820,36 @@ def test_tested_variable_that_outside_code_may_keep_is_refused():
             ("mode == 1",),
             collect_integer_constants([settings, config]),
             summarize_changes([settings, config]),
+        )
+
+
+def test_refusal_follows_changed_argument_into_callee():
+    config = write_settings_step(
+        statement="call forward(mode)",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=dedent("""\
+            subroutine forward(x)
+              integer, intent(inout) :: x
+              call change(x)
+            end subroutine
+
+            subroutine change(y)
+              integer, intent(inout) :: y
+              y = 2
+            end subroutine
+            """),
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"tests: CALL forward\(mode\) -> config::forward: "
+        r"CALL change\(x\) -> config::change: y = 2$",
+    ):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
         )
