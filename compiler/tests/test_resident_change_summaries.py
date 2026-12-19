@@ -2462,3 +2462,123 @@ def test_name_of_outside_module_beside_host_reference_is_outside_code():
     summary = summarize_changes([source])["exchange::send::post"]
 
     assert summary.is_known()
+
+
+def test_routine_end_without_derived_objects_runs_no_outside_code():
+    # Beside `use lib`, only the finalization of an object may run outside
+    # code at the end of `quiet`, and `quiet` has no object of a derived
+    # type: nothing runs `on_event`.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine quiet(k)
+            integer, intent(out) :: k
+            k = 0
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS_BESIDE_LIB, source])["app::quiet"]
+
+    assert summary.is_known()
+    assert summary.variables == set()
+
+
+# The declarations and the body of `s(h, k)`, whose integer `k` has
+# INTENT(OUT); `h` has INTENT(IN) unless they declare it.
+@pytest.mark.parametrize(
+    ("declarations", "body", "finalized"),
+    [
+        pytest.param("", "k = 0", False, id="intrinsic types only"),
+        pytest.param("type(handle) :: x", "", True, id="local"),
+        pytest.param("type(handle), save :: x", "", False, id="saved local"),
+        pytest.param(
+            "",
+            "block\n  type(handle) :: x\nend block",
+            True,
+            id="local of block",
+        ),
+        pytest.param(
+            "type(handle), intent(out) :: h", "", True, id="intent(out) dummy"
+        ),
+        pytest.param(
+            "type(handle), intent(inout) :: h",
+            "",
+            False,
+            id="intent(inout) dummy",
+        ),
+    ],
+)
+def test_routine_end_runs_outside_code_where_it_may_finalize_object(
+    declarations, body, finalized
+):
+    # `lib` brings `handle`, whose FINAL binding may be outside code.
+    if ":: h" not in declarations:
+        declarations = "type(handle), intent(in) :: h\n" + declarations
+    source = dedent("""\
+        module app
+          use settings
+          use lib, only: handle
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine s(h, k)
+            integer, intent(out) :: k
+        {declarations}
+        {body}
+          end subroutine
+        end module
+        """).format(
+        declarations=indent(declarations, " " * 4),
+        body=indent(body, " " * 4),
+    )
+
+    summary = summarize_changes([SETTINGS_BESIDE_LIB, source])["app::s"]
+
+    assert (Variable("settings", "flag") in summary.variables) == finalized
+
+
+@pytest.mark.parametrize(
+    ("declaration", "finalized"),
+    [
+        pytest.param("type(handle) :: h", True, id="local with FINAL"),
+        pytest.param("integer :: k", False, id="intrinsic local"),
+    ],
+)
+def test_routine_end_runs_final_binding_where_it_may_finalize_object(
+    declaration, finalized
+):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: finalized = 0
+          type :: handle
+            integer :: id = 0
+          contains
+            final :: close_handle
+          end type
+        contains
+          subroutine close_handle(h)
+            type(handle), intent(inout) :: h
+            finalized = finalized + 1
+          end subroutine
+          subroutine s()
+            {declaration}
+          end subroutine
+        end module
+        """).format(declaration=declaration)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert (
+        Reason("m::s", ReasonKind.UNRESOLVED_CALL, "may run a FINAL binding")
+        in summary.reasons
+    ) == finalized

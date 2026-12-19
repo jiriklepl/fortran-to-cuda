@@ -86,8 +86,8 @@ from compiler.resident.callees import (
     read_redefinitions,
     read_source_routines,
     resolve_call,
+    resolve_end,
     resolve_name_at,
-    resolve_redefinitions,
     takes_arguments,
 )
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
@@ -847,22 +847,12 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
     make.
     """
     routine = scopes.routine
-    execution = find_part(routine.node, "Execution_Part")
     direct = _Changes()
 
     # The end of the routine, or of a BLOCK construct, may finalize its
     # objects.
-    redefinitions = read_redefinitions(
-        scopes,
-        (
-            block
-            for block in walk(execution)
-            if kind_of(block) == "Block_Construct"
-        ),
-        routines,
-    )
     _add_call(
-        Call(resolve_redefinitions(redefinitions), []),
+        Call(resolve_end(scopes, routines), []),
         routine.node,
         scopes,
         routines,

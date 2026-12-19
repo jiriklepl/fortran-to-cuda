@@ -115,6 +115,17 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 _POINTER = re.compile(r"\bpointer\b")
+_SAVE = re.compile(r"\bsave\b")
+
+# An intrinsic type spec, in normalized text: ``real(8)``, ``character(*)``.
+_INTRINSIC_TYPE = re.compile(
+    r"(?:integer|real|doubleprecision|complex|doublecomplex|logical"
+    r"|character)(?![a-z0-9_])"
+)
+
+# An IMPLICIT statement, in normalized text, that may give a name a derived
+# type: ``implicittype(grid)(g)``.
+_IMPLICIT_DERIVED = re.compile(r"(?:type|class)\(")
 
 # A line that includes a file: ``include 'grid.inc'``.
 _INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
@@ -1119,6 +1130,75 @@ def read_redefinitions(
     return redefinitions.join(
         Redefinitions(finalizes=routines.finalizes_unseen)
     )
+
+
+def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Callees:
+    """
+    Resolve what the ends of the routine of ``scopes`` and of its BLOCK
+    constructs may run: the FINAL bindings of the objects that they finalize
+    (see ``read_redefinitions``).
+
+    Only an object that may be of a derived type is finalized there: not a
+    dummy argument without INTENT(OUT), nor a SAVE variable.
+    ``integer :: k`` finalizes nothing; ``type(handle) :: h`` may.
+    """
+    routine = scopes.routine
+    blocks = [
+        block
+        for block in walk(find_part(routine.node, "Execution_Part"))
+        if kind_of(block) == "Block_Construct"
+    ]
+    # An IMPLICIT statement may give an undeclared local a derived type.
+    implicit = any(
+        kind_of(statement) == "Implicit_Stmt"
+        and _IMPLICIT_DERIVED.search(normalize(statement))
+        for node in (*blocks, *routine.chain)
+        for statement in walk(_list_specification_statements(node))
+    )
+    finalizing = [
+        block
+        for block in blocks
+        if implicit or _declares_finalized(block, scopes.names)
+    ]
+    if not (
+        implicit
+        or finalizing
+        or _declares_finalized(routine.node, scopes.names)
+    ):
+        return Callees()
+    return resolve_redefinitions(
+        read_redefinitions(scopes, finalizing, routines)
+    )
+
+
+def _declares_finalized(scope: Base, names: Names) -> bool:
+    """
+    Tell whether a routine or a BLOCK construct declares an object that its
+    end may finalize (see ``resolve_end``).
+
+    A variable that a statement besides its type declaration gives
+    attributes, such as ``intent(out) :: h``, may be one.
+    """
+    dummies = (
+        set(list_dummy_names(scope)) if kind_of(scope) in _ROUTINES else set()
+    )
+    attributed = names.modules.resolver.find_scope_names(scope).attributed
+    for name, declared in read_declarations(scope).items():
+        attributes = normalize(declared.attributes)
+        if _INTRINSIC_TYPE.match(normalize(declared.dtype)) or (
+            "parameter" in attributes
+        ):
+            continue
+        if name in attributed:
+            return True
+
+        intent = _INTENT.search(attributes)
+        if name in dummies:
+            if intent is not None and intent[1] == "out":
+                return True
+        elif not (declared.initialized or _SAVE.search(attributes)):
+            return True
+    return False
 
 
 def list_hidden_calls(
