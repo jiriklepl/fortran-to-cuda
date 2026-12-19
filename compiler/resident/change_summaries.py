@@ -101,6 +101,7 @@ from compiler.resident.callees import (
     resolve_name_at,
     takes_arguments,
 )
+from compiler.resident.directives import read_active_variable
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
@@ -1239,6 +1240,7 @@ def _read_comment(
     """
     Read what a comment of the routine of ``scopes`` may change.
 
+    ``!$fort active(s%on)`` changes ``s`` as an assignment to ``s%on`` does.
     An OpenMP directive changes the list items of its clauses with no
     statement doing it (see ``_read_changed_items``):
     ``!$omp parallel do linear(k)`` changes ``k``.
@@ -1260,6 +1262,27 @@ def _read_comment(
         changes.reasons.add(
             Reason(qualified, ReasonKind.UNRECOGNIZED_STATEMENT, text)
         )
+        return changes
+
+    def add_item(designator: str, at: Base) -> None:
+        reference = Fortran2003.Data_Ref(designator)
+        name = list_names_in(reference)[0]
+        _add_change(scopes.find_standing_for(name, at), scopes, changes)
+        if scopes.may_designate_pointer(
+            reference, at
+        ) or scopes.may_designate_target(reference, at):
+            changes.stores_aliased = True
+
+    try:
+        active = read_active_variable(comment)
+    except ValueError:
+        return add_reason(
+            "has a residency directive that the summary does not recognize: "
+            + collapse_blanks(comment)
+        )
+
+    if active is not None:
+        add_item(active, comment)
         return changes
 
     if _OTHER_DIRECTIVE.match(str(comment)):
@@ -1316,12 +1339,7 @@ def _read_comment(
         ]
 
     for name, at in named:
-        _add_change(scopes.find_standing_for(name, at), scopes, changes)
-        reference = Fortran2003.Name(name)
-        if scopes.may_designate_pointer(
-            reference, at
-        ) or scopes.may_designate_target(reference, at):
-            changes.stores_aliased = True
+        add_item(name, at)
     return changes
 
 

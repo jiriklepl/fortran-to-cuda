@@ -862,6 +862,52 @@ def test_prepare_specializes_test_of_array_of_another_source(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
+def test_prepare_observes_array_before_specialized_entry_test(tmp_path):
+    source = tmp_path / "config.f90"
+    source.write_text(
+        dedent("""\
+            module config
+              implicit none
+            contains
+              subroutine step(v, flags)
+                integer, intent(out) :: v(:)
+                integer, intent(in) :: flags(:)
+                integer :: i
+                v(1) = 0
+                !$fort observe(flags)
+                if (flags(1) == 1) then
+                  do i = 1, 2
+                    v(i) = flags(i)
+                  end do
+                end if
+              end subroutine
+            end module
+            """)
+    )
+    prepared = prepare(
+        ResidentProject(
+            (source,),
+            Selection(
+                ("config::step",),
+                assumptions=(
+                    Assumption(("config::step",), ("flags(1) == 1",)),
+                ),
+            ),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    before = text[: text.index("if ((flags(1) == 1)) then")]
+    assert (
+        "call resident%observe([ &\n          resident%held(flags)])" in before
+    )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
 def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test(
     tmp_path,
 ):
@@ -4408,6 +4454,76 @@ def test_statement_reaching_tested_variable_is_refused(statement):
             collect_integer_constants([settings, config]),
             summarize_changes([settings, config]),
         )
+
+
+def specialize_active_step(directive, tested="on"):
+    """Specialize `config::step` for the negation of `tested`."""
+    source = dedent(f"""\
+        module config
+          implicit none
+          type settings
+            logical :: on
+          end type
+          type(settings) :: s
+          logical :: on = .false.
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            v = 0
+            {directive}
+            if ({tested}) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+        end module
+        """)
+    return specialize(
+        source,
+        ["config::step"],
+        (f".not. {tested}",),
+        collect_integer_constants([source]),
+        summarize_changes([source]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("directive", "tested"),
+    [
+        ("!$fort active(on)", "on"),
+        ("!$FORT ACTIVE(ON)", "on"),
+        ("!$fort active(s%on)", "s%on"),
+    ],
+)
+def test_active_directive_setting_tested_variable_is_refused(directive, tested):
+    with pytest.raises(ValueError, match=re.escape(directive)):
+        specialize_active_step(directive, tested)
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$fort active",
+        "!$fort active(a, b)",
+        "!$fort active(f(x))",
+        "!$fort active(on) if(on)",
+    ],
+)
+def test_malformed_active_directive_is_refused(directive):
+    with pytest.raises(
+        ValueError, match="does not recognize: " + re.escape(directive)
+    ):
+        specialize_active_step(directive)
+
+
+@pytest.mark.parametrize(
+    "directive", ["!$fort active(s%on)", "!$fort private(v)"]
+)
+def test_directive_leaving_tested_variable_unchanged_allows_specialization(
+    directive,
+):
+    assert "if ((.not. on)) then" in specialize_active_step(directive)
 
 
 def test_refusal_names_each_call_to_change():
