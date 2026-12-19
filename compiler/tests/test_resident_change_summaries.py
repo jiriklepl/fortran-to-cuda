@@ -3433,14 +3433,10 @@ BESIDE_OUTSIDE = dedent("""\
         ("user::total", set()),
     ],
 )
-@pytest.mark.parametrize(
-    "outside_code",
-    [pytest.param((), id="no patterns"), pytest.param(("MPI_*",), id="MPI")],
-)
 def test_names_beside_outside_modules_and_namelists_are_summarized(
-    routine, variables, outside_code
+    routine, variables, mpi_patterns
 ):
-    summaries = summarize_changes([BESIDE_OUTSIDE], outside_code)
+    summaries = summarize_changes([BESIDE_OUTSIDE], mpi_patterns)
 
     assert summaries[routine].is_known()
     assert summaries[routine].variables == variables

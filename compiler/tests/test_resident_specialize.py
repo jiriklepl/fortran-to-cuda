@@ -4299,12 +4299,8 @@ STEP_BESIDE_OUTSIDE = dedent("""\
     """)
 
 
-@pytest.mark.parametrize(
-    "outside_code",
-    [pytest.param((), id="no patterns"), pytest.param(("MPI_*",), id="MPI")],
-)
 def test_variable_that_held_module_brings_beside_outside_module_is_tested(
-    outside_code,
+    mpi_patterns,
 ):
     sources = [SETTINGS, STEP_BESIDE_OUTSIDE]
     text = specialize(
@@ -4312,6 +4308,6 @@ def test_variable_that_held_module_brings_beside_outside_module_is_tested(
         ["stepping::step"],
         ("mode == 1",),
         collect_integer_constants(sources),
-        summarize_changes(sources, outside_code),
+        summarize_changes(sources, mpi_patterns),
     )
     assert "if ((mode == 1)) then\n      v = 1\n" in text

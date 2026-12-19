@@ -585,11 +585,6 @@ BESIDE_OUTSIDE = dedent("""\
     end module
     """)
 
-PATTERNS = [
-    pytest.param((), id="no patterns"),
-    pytest.param(("MPI_*",), id="MPI patterns"),
-]
-
 
 def _read_names(text: str, qualified: str, outside_patterns) -> Names:
     """Make the names of the routine ``qualified`` of ``text``."""
@@ -597,22 +592,18 @@ def _read_names(text: str, qualified: str, outside_patterns) -> Names:
     return Names(routine, Modules(Resolver.read([text], outside_patterns)))
 
 
-@pytest.mark.parametrize("outside_patterns", PATTERNS)
 def test_name_that_held_module_brings_beside_outside_module_is_its_own(
-    outside_patterns,
+    mpi_patterns,
 ):
-    names = _read_names(BESIDE_OUTSIDE, "stepping::step", outside_patterns)
+    names = _read_names(BESIDE_OUTSIDE, "stepping::step", mpi_patterns)
     assert names.find_variable("mode") == Variable("settings", "mode")
 
 
-@pytest.mark.parametrize("outside_patterns", PATTERNS)
 def test_arrays_that_held_module_brings_beside_outside_module_are_arrays(
-    outside_patterns,
+    mpi_patterns,
 ):
     total = _find_routine(BESIDE_OUTSIDE, "user::total")
-    names = Names(
-        total, Modules(Resolver.read([BESIDE_OUTSIDE], outside_patterns))
-    )
+    names = Names(total, Modules(Resolver.read([BESIDE_OUTSIDE], mpi_patterns)))
     assert names.find_variable("w") == Variable("grid", "w")
     assert names.is_array("w")
     assert Scopes(total, names).is_array(["f", "a"], total.node)
@@ -670,11 +661,10 @@ NAMELIST_OBJECTS = dedent("""\
         ("implicit::read_j", "j", Variable("implicit::read_j", "j")),
     ],
 )
-@pytest.mark.parametrize("outside_patterns", PATTERNS)
 def test_namelist_object_means_what_a_reference_means(
-    qualified, name, variable, outside_patterns
+    qualified, name, variable, mpi_patterns
 ):
-    names = _read_names(NAMELIST_OBJECTS, qualified, outside_patterns)
+    names = _read_names(NAMELIST_OBJECTS, qualified, mpi_patterns)
     assert names.find_variable(name) == variable
 
 
