@@ -3244,15 +3244,26 @@ CALL_STEP_OPENING_WITH_DIRECTIVE = dedent("""\
     """)
 
 
+def write_opening_step(specification, opening):
+    """
+    Write `STEP_OPENING_WITH_DIRECTIVE` with the lines of `specification` and
+    of `opening`, each indented as a line of `step`.
+    """
+    return STEP_OPENING_WITH_DIRECTIVE.format(
+        specification=indent("\n".join(specification), "    "),
+        opening=indent("\n".join(opening), "    "),
+    )
+
+
 def specialize_opening(tmp_path, specification, opening):
     """
-    Specialize `step` of `STEP_OPENING_WITH_DIRECTIVE` for `mode == 1`, check
-    that the original and the specialized text print `1` when gfortran builds
-    them with OpenMP, and return what precedes the entry IF and what follows.
+    Specialize `step` of `write_opening_step(specification, opening)` for
+    `mode == 1`, and return what comes before the IF that tests it and what
+    follows.
+
+    Built with OpenMP, the original and the specialized text must print `1`.
     """
-    source = STEP_OPENING_WITH_DIRECTIVE.format(
-        specification=specification, opening=opening
-    )
+    source = write_opening_step(specification, opening)
     text = specialize_step(source)
     for name, version in (("original", source), ("specialized", text)):
         printed = run_program(
@@ -3270,27 +3281,25 @@ def specialize_opening(tmp_path, specification, opening):
 @pytest.mark.parametrize(
     ("specification", "opening"),
     [
+        pytest.param(["integer :: k"], ["!$omp parallel do"], id="parallel do"),
+        pytest.param([], ["!$omp parallel do"], id="no specification"),
         pytest.param(
-            "    integer :: k", "    !$omp parallel do", id="parallel do"
-        ),
-        pytest.param("", "    !$omp parallel do", id="no specification"),
-        pytest.param(
-            "    integer :: k",
-            "    !$omp parallel do &\n    !$omp& private(k)",
+            ["integer :: k"],
+            ["!$omp parallel do &", "!$omp& private(k)"],
             id="continued",
         ),
     ],
 )
-def test_entry_test_comes_before_directive_that_opens_body(
+def test_condition_test_comes_before_directive_that_opens_body(
     tmp_path, specification, opening
 ):
     head, rest = specialize_opening(tmp_path, specification, opening)
+    assert "!$omp" not in head
 
     # Both bodies hold the directive, its continuation and its end.
-    assert "!$omp" not in head
     folded, original = rest.split("    else\n", 1)
     for body in (folded, original):
-        assert body.startswith(opening + "\n    do i = 1, 4\n")
+        assert body.startswith(indent("\n".join(opening), "    "))
         assert "    !$omp end parallel do\n" in body
 
 
@@ -3298,18 +3307,20 @@ def test_entry_test_comes_before_directive_that_opens_body(
     "declaration",
     [
         pytest.param(
-            "    integer, save :: t\n    !$omp threadprivate(t)",
+            ["integer, save :: t", "!$omp threadprivate(t)"],
             id="threadprivate",
         ),
-        pytest.param("    !$omp declare simd", id="declare simd"),
+        pytest.param(["!$omp declare simd"], id="declare simd"),
     ],
 )
-def test_declarative_directive_stays_before_entry_test(tmp_path, declaration):
+def test_declarative_directive_stays_before_condition_test(
+    tmp_path, declaration
+):
     head, rest = specialize_opening(
-        tmp_path, declaration, "    !$omp parallel do"
+        tmp_path, declaration, ["!$omp parallel do"]
     )
 
-    assert head.endswith(declaration + "\n")
+    assert head.endswith(indent("\n".join(declaration), "    ") + "\n")
     assert "!$omp parallel do" not in head
     assert rest.startswith("    !$omp parallel do\n")
 
@@ -3325,10 +3336,7 @@ def test_declarative_directive_stays_before_entry_test(tmp_path, declaration):
     ],
 )
 def test_openmp_line_that_may_open_body_or_not_is_refused(line):
-    source = STEP_OPENING_WITH_DIRECTIVE.format(
-        specification="    integer :: k\n    " + line,
-        opening="    !$omp parallel do",
-    )
+    source = write_opening_step(["integer :: k", line], ["!$omp parallel do"])
     message = "config::step has an OpenMP line that may come before or after"
     with pytest.raises(ValueError, match=message + ".*: " + re.escape(line)):
         specialize_step(source)
@@ -3336,19 +3344,17 @@ def test_openmp_line_that_may_open_body_or_not_is_refused(line):
 
 def read_opening_line(specification, opening):
     """
-    Read the line that the body of `step` of `STEP_OPENING_WITH_DIRECTIVE`
-    starts with, as `specialize` writes it twice.
+    Read the line that the body of `step` of
+    `write_opening_step(specification, opening)` starts with, as `specialize`
+    writes it twice.
     """
-    source = STEP_OPENING_WITH_DIRECTIVE.format(
-        specification=specification, opening=opening
-    )
+    source = write_opening_step(specification, opening)
     routine = next(
         scope
         for scope in list_procedures(parse_fortran(source))
         if scope.qualified == "config::step"
     )
-    first, _ = read_body_span(routine)
-    return source.splitlines()[first - 1].strip()
+    return source.splitlines()[read_body_span(routine).first - 1].strip()
 
 
 # The change summaries do not recognize a line that only OpenMP compiles, so
@@ -3358,14 +3364,14 @@ def read_opening_line(specification, opening):
     ("specification", "opening", "line"),
     [
         pytest.param(
-            "    !$ integer :: tid",
-            "    !$ tid = 0\n    !$omp parallel do",
+            ["!$ integer :: tid"],
+            ["!$ tid = 0", "!$omp parallel do"],
             "!$ tid = 0",
             id="assignment after declaration",
         ),
         pytest.param(
-            "    !$ use omp_lib",
-            "    !$omp parallel do",
+            ["!$ use omp_lib"],
+            ["!$omp parallel do"],
             "!$omp parallel do",
             id="USE",
         ),
@@ -3378,14 +3384,12 @@ def test_body_starts_at_first_executable_line_that_only_openmp_compiles(
 
 
 @pytest.mark.parametrize(
-    "line",
+    "lines",
     [
-        pytest.param("!$ k = 1 + &\n    !$ & 2", id="continued"),
-        pytest.param("!$ k = 1; k = 2", id="two statements"),
+        pytest.param(["!$ k = 1 + &", "!$ & 2"], id="continued"),
+        pytest.param(["!$ k = 1; k = 2"], id="two statements"),
     ],
 )
-def test_line_that_only_openmp_compiles_and_is_no_one_statement_is_refused(
-    line,
-):
-    with pytest.raises(ValueError, match=re.escape(line.split("\n")[0])):
-        read_opening_line("    integer :: k\n    " + line, "")
+def test_openmp_only_line_of_no_one_statement_is_refused(lines):
+    with pytest.raises(ValueError, match=re.escape(lines[0])):
+        read_opening_line(["integer :: k", *lines], [])
