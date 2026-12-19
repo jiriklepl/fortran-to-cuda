@@ -784,3 +784,20 @@ def test_lowering_reads_no_included_file(
     monkeypatch.chdir(tmp_path)
 
     assert [candidate.name for candidate in discover_file(source)] == ["step"]
+
+
+def test_separate_module_body_parses_without_declaring_module():
+    source = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = 1
+          end procedure set
+        end submodule
+        """)
+
+    tree = parse_fortran(source)
+
+    assert "MODULE PROCEDURE set" in str(tree)
+    assert "mode = 1" in str(tree)
+    assert "END PROCEDURE set" in str(tree)

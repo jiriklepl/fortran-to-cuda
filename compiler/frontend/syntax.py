@@ -28,11 +28,18 @@ from fparser.common.readfortran import (
     FortranStringReader,
     Line,
 )
-from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2003 import (
+    Execution_Part,
+    Internal_Subprogram_Part,
+    Module_Stmt,
+    Name,
+    Program,
+    Specification_Part,
+)
 from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.parser import ParserFactory
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, BlockBase, EndStmtBase, walk
 
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
 
@@ -67,6 +74,39 @@ _PIECE = "fort:piece"
 NodeOrSequence = Base | Sequence[Any]
 
 
+# fparser 0.2.5 lacks the separate module subprogram of Fortran 2008.
+# Use its grammar for a named scope, its statements and its internal routines.
+class Module_Routine_Stmt(Module_Stmt):
+    """Open a separate module routine by name."""
+
+    @staticmethod
+    def match(string: str):
+        if match := re.fullmatch(r"module\s+procedure\s+(\w+)", string, re.I):
+            return "MODULE PROCEDURE", Name(match[1])
+        return None
+
+
+class End_Routine_Stmt(EndStmtBase):
+    """Close a separate module routine, optionally by name."""
+
+    @staticmethod
+    def match(string: str):
+        return EndStmtBase.match("PROCEDURE", Name, string)
+
+
+class Separate_Module_Subprogram(BlockBase):
+    """A module routine whose **Header** is given by its interface."""
+
+    @staticmethod
+    def match(reader: FortranReaderBase):
+        return BlockBase.match(
+            Module_Routine_Stmt,
+            [Specification_Part, Execution_Part, Internal_Subprogram_Part],
+            End_Routine_Stmt,
+            reader,
+        )
+
+
 @cache
 def load_parser() -> type[Program]:
     """
@@ -76,7 +116,12 @@ def load_parser() -> type[Program]:
     """
     # Creating a parser clears fparser's symbol tables.
     with _set_symbol_tables_aside():
-        return ParserFactory().create(std="f2008")
+        parser = ParserFactory().create(std="f2008")
+
+        # After CONTAINS only. An interface still lists specific routines.
+        Base.subclasses["Module_Subprogram"].append(Separate_Module_Subprogram)
+        Base.subclasses["End_Routine_Stmt"] = []
+        return parser
 
 
 # The trees of the texts parsed last, by their text; the one used last comes
