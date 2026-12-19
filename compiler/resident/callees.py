@@ -89,7 +89,6 @@ from compiler.resident.procedures import (
     list_interface_bodies,
     list_names_in,
     list_unit_chain,
-    map_units,
     normalize,
     read_chain_scope_name,
     read_declarations,
@@ -598,6 +597,7 @@ class SourceRoutines(NamedTuple):
 
 def read_source_routines(
     texts: Sequence[str],
+    units: Mapping[str, Base],
     routines: Sequence[Scopes],
     modules: Modules,
     outside_code: Iterable[str] = (),
@@ -606,10 +606,11 @@ def read_source_routines(
     Read what calls need to know of the routines ``routines`` of the sources
     ``texts`` (see ``SourceRoutines``).
 
+    ``units`` maps the modules and submodules of the sources by name (see
+    ``procedures.map_units``).
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
-    units = map_units(map(parse_fortran, texts))
     known = SourceRoutines(
         dummy_names={
             **{

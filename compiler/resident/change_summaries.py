@@ -650,7 +650,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                 + ", ".join(repeated)
             )
         self.routines = read_source_routines(
-            texts, named, self.modules, outside_code
+            texts, units, named, self.modules, outside_code
         )
 
         routines = [_read_routine(scopes, self.routines) for scopes in named]
