@@ -48,6 +48,7 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
     collect_unit_names,
+    may_declare_routine,
 )
 from compiler.resident.reductions import (
     LOWERED_NESTS,
@@ -786,13 +787,12 @@ def _qualify(
     if separator and (first in units or any(mark in first for mark in "*?[")):
         return name
 
-    declared = re.compile(
-        rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(first)}\b"
-    )
     for program, body in programs.items():
         if first == program:
             return "$program::" + name
-        if declared.search(body) and not declared.search(elsewhere):
+        if may_declare_routine(body, first) and not may_declare_routine(
+            elsewhere, first
+        ):
             return f"$program::{program}::{name}"
     return "*::" + name
 

@@ -1571,6 +1571,8 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
             contains
               subroutine report(a)
               pure function mean(a)
+              real*8 pure function area(a)
+              pure real(8) function volume(a)
             """)
     }
     elsewhere = dedent("""\
@@ -1580,6 +1582,7 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
         contains
         subroutine face(a)
         subroutine mean(a)
+        pure real(kind=8) function volume(a)
         """)
 
     def qualify_name(name):
@@ -1608,6 +1611,12 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
         "$program::box::report",
     )
     assert qualify_name("mean") == "*::mean"
+
+    # Whatever the heading names before FUNCTION.
+    assert (qualify_name("area"), qualify_name("volume")) == (
+        "$program::box::area",
+        "*::volume",
+    )
 
 
 @pytest.mark.skipif(

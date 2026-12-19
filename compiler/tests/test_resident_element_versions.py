@@ -3420,3 +3420,107 @@ def test_imported_type_hides_different_field_type_in_host():
     assert _list_reasons(records) == [
         "geometry::weighted does not see walls::points"
     ]
+
+
+# A routine of another source whose heading may name its result's type spec.
+TYPED_WALLS = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: w(:)
+    contains
+    {heading}
+      type(point), intent(in) :: p
+      {body}
+    end function
+    end module
+    """)
+
+# The selected routine, in a source of its own, hands each point in turn.
+TYPED_DRIVER = dedent("""\
+    module driver
+    implicit none
+    contains
+    subroutine sample()
+      use walls, only: point, points, w, weighted
+      type(point) :: q
+      integer :: i
+      do i = 1, size(points)
+        {statement}
+      end do
+    end subroutine
+    end module
+    """)
+
+TYPED_MAIN = dedent("""\
+    program check
+    use walls
+    use driver
+    implicit none
+    integer :: n
+    allocate(points(3), w(3))
+    do n = 1, 3
+      points(n) = point(n, real(n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
+
+
+@pytest.mark.parametrize(
+    ("heading", "body", "statement", "printed"),
+    [
+        (
+            "pure real(8) function weighted(p) result(r)",
+            "r = 2 * p%dist",
+            "w(i) = weighted(points(i))",
+            ["2.0", "4.0", "6.0"],
+        ),
+        (
+            "real*8 pure function weighted(p) result(r)",
+            "r = 2 * p%dist",
+            "w(i) = weighted(points(i))",
+            ["2.0", "4.0", "6.0"],
+        ),
+        (
+            "pure &\n  real(kind=8) function weighted(p) result(r)",
+            "r = 2 * p%dist",
+            "w(i) = weighted(points(i))",
+            ["2.0", "4.0", "6.0"],
+        ),
+        (
+            "pure character(len=4) function weighted(p) result(r)",
+            "r = merge('far ', 'near', p%dist > 1)",
+            "w(i) = len_trim(weighted(points(i)))",
+            ["4.0", "3.0", "3.0"],
+        ),
+        (
+            "pure type(point) function weighted(p) result(r)",
+            "r = point(p%xi, 2 * p%dist)",
+            "q = weighted(points(i))\n    w(i) = q%dist",
+            ["2.0", "4.0", "6.0"],
+        ),
+    ],
+    ids=["real(8)", "real*8 pure", "continued", "character", "type"],
+)
+def test_routine_of_another_source_gets_version_whatever_its_heading_names(
+    tmp_path, heading, body, statement, printed
+):
+    texts = {
+        "walls": TYPED_WALLS.format(heading=heading, body=body),
+        "driver": TYPED_DRIVER.format(statement=statement),
+    }
+    rewritten, records = prepare_helpers_across(texts, ["driver::sample"])
+    assert _list_reasons(records) == [None]
+    assert "weighted_fort_1(i)" in rewritten["driver"]
+    assert (
+        _run_before_and_after(
+            tmp_path, texts.values(), rewritten.values(), TYPED_MAIN
+        )
+        == [printed] * 2
+    )

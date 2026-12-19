@@ -152,6 +152,7 @@ from compiler.resident.procedures import (
     list_procedures,
     list_type_declarations,
     map_actual_arguments,
+    may_declare_routine,
     read_called_name,
     read_constant_bounds,
     read_declarations,
@@ -2685,7 +2686,6 @@ class _Elsewhere[Source: Hashable]:
         }
 
         self._procedures: dict[str, dict[str, Procedure]] = {}
-        self._declared: dict[tuple[str, str], bool] = {}
         self._resolved: _Resolved | None = None
 
     def read_resolver(self) -> Resolver:
@@ -2708,19 +2708,10 @@ class _Elsewhere[Source: Hashable]:
         ``walls::flat_stress``; None where the source has none.
         """
         text = self.texts[source]
-        name = qualified.rsplit("::", 1)[-1]
 
         # Most names that a module may bring are variables: a source is parsed
         # for one it declares a routine of.
-        if (text, name) not in self._declared:
-            self._declared[text, name] = (
-                re.search(
-                    rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(name)}\b",
-                    text,
-                )
-                is not None
-            )
-        if not self._declared[text, name]:
+        if not may_declare_routine(text, qualified.rsplit("::", 1)[-1]):
             return None
 
         if text not in self._procedures:

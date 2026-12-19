@@ -329,9 +329,11 @@ def collect_unit_names(text: str) -> set[str]:
 # The characters that make a pattern a glob.
 _GLOB = "*?["
 
-# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one.
+# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one,
+# also on the line that continues the keyword's.
 _DECLARED = re.compile(
-    r"(?i)\b(?:subroutine|function|program)[ \t]+([a-z_]\w*)"
+    r"(?i)\b(?:subroutine|function|program)"
+    r"(?:[ \t]|&[ \t]*(?:![^\n]*)?\n[ \t]*&?)+([a-z_]\w*)"
 )
 
 
@@ -346,6 +348,18 @@ def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(collect_unit_names(text)), frozenset(
         name.lower() for name in _DECLARED.findall(text)
     )
+
+
+def may_declare_routine(text: str, name: str) -> bool:
+    """
+    Tell whether a text may declare a routine of the lower-case ``name``,
+    without parsing it.
+
+    It may wherever SUBROUTINE or FUNCTION stands before the name, whatever
+    the heading names before them: ``pure real(8) function weighted(p)`` and
+    ``real*8 pure function weighted(p)`` may declare ``weighted``.
+    """
+    return name in _collect_declared(text)[1]
 
 
 @dataclass(frozen=True)
