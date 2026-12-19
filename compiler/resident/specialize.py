@@ -39,7 +39,6 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     parse_fortran_once,
-    require_part,
 )
 from compiler.resident.associations import (
     Scopes,
@@ -113,8 +112,9 @@ _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 # ``openmp_directives.read_directive``: `` threadprivate(t)``.
 _DECLARATIVE_DIRECTIVE = re.compile(
     r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
-    r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant)|assumes)\b"
-    r"|\s*(?:threadprivate|requires)\b"
+    r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant|induction)"
+    r"|assumes)\b"
+    r"|\s*(?:threadprivate|groupprivate|requires)\b"
 )
 
 # An OpenMP directive that has a declarative and an executable form, or that
@@ -124,9 +124,9 @@ _AMBIGUOUS_DIRECTIVE = re.compile(
 )
 
 # The statements that may stand in the specification part as well as among
-# the executable ones, or that may read as one or the other there.
+# the executable ones.
 _STATEMENTS_OF_EITHER_PART = frozenset(
-    {"Entry_Stmt", "Format_Stmt", "Include_Stmt", "Stmt_Function_Stmt"}
+    {"Entry_Stmt", "Format_Stmt", "Include_Stmt"}
 )
 
 
@@ -976,17 +976,24 @@ def read_body_span(routine: Procedure) -> BodySpan:
     declares, or any other comment, stays before the IF that tests the
     conditions.
     Raises ValueError, naming the line, at a directive that may be either
-    or that does not end.
+    or that does not end, and at a line that only OpenMP compiles whose text
+    is not one statement of either kind (see ``_is_executable``). Raises it
+    too where the routine has no executable statements.
     """
-    statements, last = read_statement_span(
-        require_part(routine.node, "Execution_Part")
-    )
-    specification = find_part(routine.node, "Specification_Part")
+    execution = find_part(routine.node, "Execution_Part")
+    if execution is None:
+        raise ValueError(
+            f"Procedure {routine.qualified} has no executable statements"
+        )
+
+    statements, last = read_statement_span(execution)
     items = [
         node
-        for node in walk(specification)
+        for node in walk(find_part(routine.node, "Specification_Part"))
         if getattr(node, "item", None) is not None
     ]
+
+    # The comments after the last specification statement.
     last_declared = max(
         (
             get_item_span(node)[1]
@@ -995,10 +1002,15 @@ def read_body_span(routine: Procedure) -> BodySpan:
         ),
         default=0,
     )
-    for comment in items:
-        first = get_item_span(comment)[0]
-        if first > last_declared and _opens_body(comment, routine.qualified):
-            return BodySpan(first, statements, last)
+    comments = [
+        node
+        for node in items
+        if kind_of(node) == "Comment" and get_item_span(node)[0] > last_declared
+    ]
+
+    for comment in comments:
+        if _opens_body(comment, routine.qualified):
+            return BodySpan(get_item_span(comment)[0], statements, last)
 
     return BodySpan(statements, statements, last)
 
