@@ -27,6 +27,7 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
+    declares_procedure_pointers,
     find_part,
     get_argument_list,
     get_assignment_target,
@@ -48,7 +49,6 @@ from compiler.frontend.syntax import (
     is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
-    list_attributes,
     list_children,
     list_declared_names,
     list_entity_names,
@@ -2023,10 +2023,7 @@ def _find_procedure_declaration(node: Base, name: str) -> Base | None:
             for statement in _list_specification_statements(node)
             if kind_of(statement) == "Procedure_Declaration_Stmt"
             and name in list_declared_names(statement)
-            and not any(
-                attribute.lower() == "pointer"
-                for attribute in list_attributes(statement)
-            )
+            and not declares_procedure_pointers(statement)
         ),
         None,
     )

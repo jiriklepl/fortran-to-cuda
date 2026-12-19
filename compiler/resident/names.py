@@ -33,13 +33,13 @@ from compiler.frontend.resolver import (
     list_listed_names,
 )
 from compiler.frontend.syntax import (
+    declares_procedure_pointers,
     find_part,
     get_array_specs,
     get_extended_type,
     get_module_name,
     get_reference_name,
     kind_of,
-    list_attributes,
     list_children,
     list_declared_names,
     list_entity_names,
@@ -533,11 +533,7 @@ def _collect_procedure_pointers(node: Base) -> frozenset[str]:
     return frozenset(
         name
         for statement in list_children(find_part(node, "Specification_Part"))
-        if kind_of(statement) == "Procedure_Declaration_Stmt"
-        and any(
-            attribute.lower() == "pointer"
-            for attribute in list_attributes(statement)
-        )
+        if declares_procedure_pointers(statement)
         for name in list_declared_names(statement)
     )
 

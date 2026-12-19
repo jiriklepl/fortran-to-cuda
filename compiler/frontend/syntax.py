@@ -850,6 +850,17 @@ def list_attributes(statement: Base) -> list[str]:
     return [str(item) for item in list_children(attributes)]
 
 
+def declares_procedure_pointers(statement: Base) -> bool:
+    """
+    Tell whether a statement is a PROCEDURE statement that declares procedure
+    pointers: ``procedure(f_i), pointer :: gp``.
+    """
+    return kind_of(statement) == "Procedure_Declaration_Stmt" and any(
+        attribute.lower() == "pointer"
+        for attribute in list_attributes(statement)
+    )
+
+
 def get_procedure_interface(statement: Base) -> str | None:
     """
     Read the lower-case name of the interface that a PROCEDURE statement
