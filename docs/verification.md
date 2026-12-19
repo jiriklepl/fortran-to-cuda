@@ -22,7 +22,7 @@ Run every command from the repository root, in the virtual environment of the [R
 
 The CUDA tools are those that the README's [Setup](../README.md#setup) lists for building an application.
 Tests that run CUDA programs also need a device.
-`FORT_TEST_CUDA_ARCH=86` builds the CUDA programs of a few tests for that architecture instead of the device found.
+`FORT_TEST_CUDA_ARCH=sm_86` builds the CUDA programs of a few tests for that architecture instead of the device found.
 
 Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
 It reads the committed modules from Git without modifying the working folder or index, using the current checkout’s checker and Ruff settings and the pushed commit’s glossary.
