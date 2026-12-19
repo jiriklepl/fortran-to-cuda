@@ -749,7 +749,7 @@ class Resolver:
     def __init__(
         self,
         find_module_node: Callable[[str], Base | None],
-        outside_patterns: Iterable[str] = (),
+        outside_patterns: Iterable[str] | None = None,
     ):
         # The node of the module of a lower-case name, or None where no source
         # holds one.
@@ -758,8 +758,11 @@ class Resolver:
         # The patterns of the names that a module that no source holds may
         # bring by a USE statement that lists none, in lower case: ``mpi_*``.
         # Where there are none, such a module brings no name.
-        self._outside_patterns = tuple(
-            pattern.lower() for pattern in outside_patterns
+        # None where the resolver does not know them: it may bring any name.
+        self._outside_patterns = (
+            None
+            if outside_patterns is None
+            else tuple(pattern.lower() for pattern in outside_patterns)
         )
 
         # Whether a source holds each module, by its name.
@@ -778,15 +781,16 @@ class Resolver:
 
     @classmethod
     def read(
-        cls, texts: Iterable[str], outside_patterns: Iterable[str] = ()
+        cls, texts: Iterable[str], outside_patterns: Iterable[str] | None = None
     ) -> Resolver:
         """
         Make the resolver of the modules that the sources ``texts`` hold, each
         parsed when a lookup first leads into it.
 
         ``outside_patterns`` are the patterns of the only names that a module
-        that no source holds brings, for ``find_origins``: ``MPI_*``.
-        Without them, such a module brings no name.
+        that no source holds brings: ``MPI_*``.
+        With none, such a module brings no name; where they are not given, it
+        may bring any.
         """
         holding = map_held_modules({text: text for text in texts})
 
@@ -1057,7 +1061,7 @@ class Resolver:
         Tell whether a USE statement that lists no names may bring ``name``
         from a module that no source holds (see ``__init__``).
         """
-        return any(
+        return self._outside_patterns is None or any(
             fnmatchcase(name, pattern) for pattern in self._outside_patterns
         )
 
@@ -1166,8 +1170,10 @@ class Resolver:
         Find what USE statements bring as ``name``.
 
         A statement of a module that no source holds, and that is no intrinsic
-        module, may bring any name, as one of a module that includes a file
-        may.
+        module, brings a name that it lists, and one that the patterns of
+        ``__init__`` match: what the sources do not show.
+        It brings no other name, which is looked for in the other statements
+        and in an outer scope.
         One that lists the name decides, also where the sources do not show
         what the name is.
         An intrinsic module brings no name of the sources, only its own (see
@@ -1200,7 +1206,11 @@ class Resolver:
         if self._uses_held(brought):
             return self._find_offered(module, name, type_name=type_name)
         if not self.means_intrinsic_module(brought):
-            return UNKNOWN
+            return (
+                UNKNOWN
+                if brought.listed or self._may_bring_outside(name)
+                else None
+            )
         return UNKNOWN if may_bring_intrinsic_name(module, name) else None
 
     def _find_offered(

@@ -16,8 +16,9 @@ from fparser.two.utils import walk
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
+from compiler.resident.associations import Scopes
 from compiler.resident.named_constants import collect_integer_constants
-from compiler.resident.names import Modules, Names
+from compiler.resident.names import Modules, Names, Variable
 from compiler.resident.procedures import Procedure, list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.result_functions import ResultFunctions
@@ -131,8 +132,9 @@ NOTHING_KNOWN = Answers(None, None, None)
         # An intrinsic module brings its own names alone.
         ("use iso_fortran_env", HOSTS),
         ("use, intrinsic :: iso_c_binding", HOSTS),
-        # A module that no source holds may bring any name, but only those
-        # that its ONLY list names.
+        # A module that no source holds may bring any name where the users
+        # are not given the patterns of its names, but only those that its
+        # ONLY list names.
         ("use outside", NOTHING_KNOWN),
         ("use outside, only: z", HOSTS),
         ("use outside, only: x", NOTHING_KNOWN),
@@ -536,3 +538,77 @@ def test_module_no_source_holds_brings_only_names_of_its_patterns(
 
     assert origins is not None
     assert origins.hidden == hidden
+
+
+# A held module's variable and array, and a derived type with an array
+# component, beside USE statements of modules that no source holds.
+BESIDE_OUTSIDE = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    end module
+    module stepping
+      implicit none
+    contains
+      subroutine step(v)
+        use outside
+        use settings, only: mode
+        integer, intent(out) :: v
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    module grid
+      implicit none
+      type field
+        real :: a(3) = 0
+      end type
+      type(field) :: f
+      real :: w(3) = 0
+    end module
+    module user
+      implicit none
+    contains
+      subroutine total(v)
+        use mpi
+        use grid
+        real, intent(out) :: v
+        v = f%a(1) + w(1)
+      end subroutine
+    end module
+    """)
+
+PATTERNS = [
+    pytest.param((), id="no patterns"),
+    pytest.param(("MPI_*",), id="MPI patterns"),
+]
+
+
+def _names_of(text: str, qualified: str, outside_patterns) -> Names:
+    """Make the names of the routine ``qualified`` of ``text``."""
+    routine = _find_routine(text, qualified)
+    return Names(routine, Modules(Resolver.read([text], outside_patterns)))
+
+
+@pytest.mark.parametrize("outside_patterns", PATTERNS)
+def test_name_that_held_module_brings_beside_outside_module_is_its_own(
+    outside_patterns,
+):
+    names = _names_of(BESIDE_OUTSIDE, "stepping::step", outside_patterns)
+    assert names.find_variable("mode") == Variable("settings", "mode")
+
+
+@pytest.mark.parametrize("outside_patterns", PATTERNS)
+def test_arrays_that_held_module_brings_beside_outside_module_are_arrays(
+    outside_patterns,
+):
+    total = _find_routine(BESIDE_OUTSIDE, "user::total")
+    names = Names(
+        total, Modules(Resolver.read([BESIDE_OUTSIDE], outside_patterns))
+    )
+    assert names.find_variable("w") == Variable("grid", "w")
+    assert names.is_array("w")
+    assert Scopes(total, names).is_array(["f", "a"], total.node)
