@@ -507,7 +507,7 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
 @pytest.mark.parametrize(
     ("outside_patterns", "hidden"),
     [
-        pytest.param((), True, id="any name"),
+        pytest.param((), False, id="no patterns"),
         pytest.param(("mpi_*",), False, id="names of the patterns"),
         pytest.param(("mpi_*", "mode"), True, id="pattern names it"),
     ],
