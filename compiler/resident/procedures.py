@@ -338,6 +338,13 @@ _DECLARED = re.compile(
 )
 
 
+# A word that goes on on the next line, which begins with ``&``: ``func&``
+# then ``&tion``.
+_SPLIT_WORD = re.compile(
+    r"\w&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&\w"
+)
+
+
 class _Declared(NamedTuple):
     """The units of a text and the names it declares."""
 
@@ -347,6 +354,9 @@ class _Declared(NamedTuple):
     # The names of its routines and programs, in lower case.
     names: frozenset[str]
 
+    # Whether a word goes on on another line, which hides what it declares.
+    split: bool
+
 
 @lru_cache(maxsize=1024)
 def _collect_declared(text: str) -> _Declared:
@@ -354,6 +364,7 @@ def _collect_declared(text: str) -> _Declared:
     return _Declared(
         frozenset(collect_unit_names(text)),
         frozenset(name.lower() for name in _DECLARED.findall(text)),
+        _SPLIT_WORD.search(text) is not None,
     )
 
 
@@ -366,8 +377,10 @@ def may_declare_routine(text: str, name: str) -> bool:
     whatever the **Header** names before them:
     ``pure real(8) function weighted(p)`` and
     ``real*8 pure function weighted(p)`` may declare ``weighted``.
+    A text that goes on with a word on another line may declare any name.
     """
-    return name in _collect_declared(text).names
+    declared = _collect_declared(text)
+    return declared.split or name in declared.names
 
 
 @dataclass(frozen=True)
@@ -425,14 +438,15 @@ class Selected:
         Check whether ``text`` may hold a selected routine, without parsing.
 
         A pattern's first part matches a unit of the text and, where a plain
-        name follows it, the text declares a routine or program of that name.
+        name follows it, the text may declare a routine or program of that
+        name (see ``may_declare_routine``).
         That keeps a pattern for a routine of whichever module, ``*::name``,
         from holding in every text.
         """
-        units, declared = _collect_declared(text)
+        declared = _collect_declared(text)
         return any(
-            (name is None or name in declared)
-            and any(fnmatchcase(item, unit) for item in units)
+            (name is None or may_declare_routine(text, name))
+            and any(fnmatchcase(item, unit) for item in declared.units)
             for unit, name in self._parts
         )
 

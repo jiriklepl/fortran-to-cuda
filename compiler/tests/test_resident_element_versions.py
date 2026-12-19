@@ -3548,3 +3548,22 @@ def test_routine_of_another_source_is_found_past_line_in_its_header(gap):
     assert _list_reasons(records) == [
         "the header of walls::weighted is not found"
     ]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "pure real(8) func&\n  &tion weighted(p) result(r)",
+        "pure real(8) function weigh&\n  &ted(p) result(r)",
+    ],
+    ids=["keyword split", "name split"],
+)
+def test_routine_of_another_source_is_found_where_a_word_goes_on(
+    tmp_path, header
+):
+    texts = {
+        "walls": TYPED_WALLS.format(header=header, body="r = 2 * p%dist"),
+        "driver": TYPED_DRIVER.format(statement="w(i) = weighted(points(i))"),
+    }
+    _rewritten, records = prepare_helpers_across(texts, ["driver::sample"])
+    assert len(_list_reasons(records)) == 1
