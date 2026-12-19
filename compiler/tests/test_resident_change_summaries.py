@@ -1285,6 +1285,38 @@ def test_default_private_changes_no_routine_that_construct_names():
     assert summary.variables == {Variable("settings", "mode")}
 
 
+@pytest.mark.parametrize("clauses", ["default(private)", "private(gp, mode)"])
+def test_private_clauses_change_procedure_pointer_that_construct_names(
+    clauses,
+):
+    source = dedent(f"""\
+        module config
+          implicit none
+          integer :: mode = 0
+          procedure(sub_i), pointer :: gp => null()
+          abstract interface
+            subroutine sub_i()
+            end subroutine
+          end interface
+        contains
+          subroutine step(v)
+            integer, intent(inout) :: v
+            !$omp parallel {clauses} shared(v)
+            if (associated(gp)) mode = 1
+            !$omp end parallel
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("config", "gp"),
+        Variable("config", "mode"),
+    }
+
+
 @pytest.mark.parametrize(
     "body",
     [

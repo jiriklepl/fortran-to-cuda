@@ -1155,13 +1155,14 @@ def _may_name_variable(name: str, at: Base, scopes: Scopes) -> bool:
     Tell whether ``name`` at the node ``at`` of a routine may stand for a
     variable: not where the scope that names it makes it a routine, a
     namelist group or an enumerator.
+    A procedure pointer counts, as a PRIVATE clause that lists it does.
     """
     found = find_meaning_at(name, at, scopes)
-    return not (
-        isinstance(found, Declared)
-        and found.name
-        in scopes.names.modules.read_declaring(found).not_variables
-    )
+    if not isinstance(found, Declared):
+        return True
+
+    scope = scopes.names.modules.read_declaring(found)
+    return found.name not in scope.not_variables or found.name in scope.pointers
 
 
 class _ChangedItems(NamedTuple):
