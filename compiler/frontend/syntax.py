@@ -1484,12 +1484,12 @@ def is_inside(node: Base, kinds: Collection[str], top: Base) -> bool:
     Tell whether ``node`` stands in a construct of one of ``kinds`` below
     ``top``.
     """
-    above = node.parent
-    while above is not None and above is not top:
+    for _, above in walk_parent_pairs(node):
+        if above is top:
+            break
+
         if kind_of(above) in kinds:
             return True
-
-        above = above.parent
     return False
 
 

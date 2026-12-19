@@ -287,6 +287,36 @@ def test_parent_pairs_reach_top_in_order():
     assert list(walk_parent_pairs(inner, equal)) == pairs
 
 
+def test_loop_supplies_iterator_at_top_but_is_inside_excludes_top():
+    tree = parse_fortran_once(
+        dedent("""\
+        subroutine fill(a)
+          integer, allocatable :: a(:)
+          integer :: i
+          do i = 1, 4
+            if (.not. allocated(a)) then
+              a = [i]
+            end if
+          end do
+        end subroutine
+        """)
+    )
+    loop, guard, assignment = (
+        node
+        for node in walk(tree)
+        if kind_of(node) in {LOOP, "If_Construct", "Assignment_Stmt"}
+    )
+
+    assert [
+        Loop(parent).variable
+        for _, parent in walk_parent_pairs(assignment, loop)
+        if kind_of(parent) == LOOP
+    ] == ["i"]
+    assert not is_inside(assignment, {"If_Construct"}, guard)
+    assert is_inside(assignment, {"If_Construct"}, loop)
+    assert is_inside(assignment, {"If_Construct"}, assignment)
+
+
 def test_parent_found_by_kind():
     tree = parse_fortran_once(SOURCE)
     guarded, counting = (
