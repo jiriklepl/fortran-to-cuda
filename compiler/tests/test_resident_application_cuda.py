@@ -23,7 +23,9 @@ pytestmark = pytest.mark.cuda
 def binaries(tmp_path_factory, resident_builder):
     root = tmp_path_factory.mktemp("box")
     prepared = prepare(
-        make_box_project(), root / "prepared", fortran=resident_builder.fortran
+        make_box_project(),
+        root / "prepared",
+        fortran=resident_builder.get_fortran(),
     )
     return resident_builder(
         prepared,

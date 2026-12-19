@@ -92,7 +92,7 @@ def test_the_filtered_field_is_the_native_one(
     source.write_text(MAIN.replace("use filters", f"use {name}"))
     project = ResidentProject((module, source), selection)
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     assert prepared["temporaries"] == [
         {"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers

@@ -24,7 +24,7 @@ def test_nests_run_on_the_device_without_the_arrays_their_conditions_leave_out(
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

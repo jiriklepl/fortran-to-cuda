@@ -172,7 +172,7 @@ def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_value
         (module, source), Selection(("work::scale",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -690,7 +690,7 @@ def test_a_field_comes_back_only_for_the_frames_that_are_due(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -950,7 +950,7 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -1009,7 +1009,7 @@ def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
         (module, source), Selection((), reach=("advance",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -1178,7 +1178,7 @@ def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

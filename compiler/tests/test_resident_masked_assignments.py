@@ -84,7 +84,7 @@ def test_a_where_statement_runs_on_the_device(tmp_path, resident_builder):
         (module, source), Selection(("masked::step",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -197,7 +197,7 @@ def test_a_nest_that_sets_the_scalars_of_the_block_around_it_runs_on_the_device(
         (module, source), Selection(("blocks::smooth",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

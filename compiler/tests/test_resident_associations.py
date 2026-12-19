@@ -2483,7 +2483,7 @@ def test_a_loop_over_points_that_associates_each_runs_on_the_device(
         (module, source), Selection(("lists::step",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

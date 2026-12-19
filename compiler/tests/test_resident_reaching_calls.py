@@ -133,7 +133,7 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(
         (module, source), Selection(SELECTED, minimum_nests=3)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,
@@ -303,7 +303,7 @@ def test_an_array_component_handed_whole_keeps_its_newest_values(
         (module, source), Selection(("held::*",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

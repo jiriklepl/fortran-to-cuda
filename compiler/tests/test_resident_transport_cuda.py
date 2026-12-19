@@ -61,7 +61,7 @@ def test_the_advected_field_is_the_native_one(tmp_path, resident_builder):
         Selection(("transport::advect", "transport::take"), minimum_nests=3),
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     summary = prepared["selection"]
     assert summary["rejected"] == []

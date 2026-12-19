@@ -56,7 +56,7 @@ def test_the_wall_law_runs_on_the_device_with_the_host_bits(
         (module, source), Selection(("law::fluxes",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

@@ -180,7 +180,7 @@ def test_every_benchmark_prints_its_native_checksums_from_the_device(
         given,
         tmp_path / "build",
         variant=SIZE,
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     built = resident_builder.build_application(
         application,

@@ -76,7 +76,7 @@ def _run_interpolating(
             (*modules, program), Selection((selected, *also_select))
         ),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     binaries = resident_builder(
         prepared,

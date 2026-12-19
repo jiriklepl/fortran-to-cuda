@@ -80,7 +80,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
         (module, source), Selection(("molds::step",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

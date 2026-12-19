@@ -23,7 +23,7 @@ def test_a_profile_summed_through_partial_sums_is_the_native_one(
     prepared = prepare(
         ResidentProject((module, source), Selection(("sums::exchange",))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

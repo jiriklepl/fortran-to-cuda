@@ -23,7 +23,7 @@ def test_tracers_kept_by_their_parts_are_the_native_ones(
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

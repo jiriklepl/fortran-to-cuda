@@ -36,12 +36,11 @@ class ResidentBuilder:
     jobs: int
     cache: Path
 
-    @property
-    def fortran(self) -> str:
-        """The compiler for preparing the project's sources."""
+    def get_fortran(self) -> str:
+        """Return the compiler for preparing the project's sources."""
         return str(self.toolchain.fortran)
 
-    def with_fortran(self, compiler: str) -> "ResidentBuilder":
+    def replace_fortran(self, compiler: str) -> "ResidentBuilder":
         """Keep this worker's settings with another Fortran compiler."""
         toolchain = replace(self.toolchain, fortran=Path(compiler).absolute())
         return replace(self, toolchain=toolchain)
@@ -69,9 +68,9 @@ class ResidentBuilder:
         )
 
 
-@pytest.fixture(scope="session")
-def resident_builder(build_cache: Path) -> ResidentBuilder:
-    """Share the **Build cache** and the worker's share of build jobs."""
+@pytest.fixture(scope="session", name="resident_builder")
+def make_resident_builder(build_cache: Path) -> ResidentBuilder:
+    """Use the shared **Build cache** and this worker's build jobs."""
     return ResidentBuilder(
         toolchain=require_cuda_toolchain(),
         jobs=count_build_jobs(),

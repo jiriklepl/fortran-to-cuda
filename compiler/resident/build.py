@@ -167,7 +167,11 @@ class RuntimeLibrary:
     """The **Runtime library** as an application's build links it."""
 
     target: str
+
+    # CMake lines that import the target before the application's libraries.
     prologue: tuple[str, ...]
+
+    # Build directory supplying the application's initial compiler checks.
     checks_from: Path
 
 

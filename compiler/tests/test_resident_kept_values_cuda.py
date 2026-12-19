@@ -25,7 +25,7 @@ def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(
             (module, source), Selection(("kept::fix", "kept::grow"))
         ),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

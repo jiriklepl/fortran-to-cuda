@@ -88,7 +88,7 @@ def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(
         (module, source), Selection(("work::scatter",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

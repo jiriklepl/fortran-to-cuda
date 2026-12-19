@@ -30,7 +30,7 @@ def test_fields_of_lists_are_kept_as_the_arrays_they_are(
     prepared = prepare(
         ResidentProject((module, source), Selection(selected, minimum_nests=0)),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

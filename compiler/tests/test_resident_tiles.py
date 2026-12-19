@@ -101,7 +101,7 @@ def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_s
         (module, source), Selection(("tiled::differences",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

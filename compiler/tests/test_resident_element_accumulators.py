@@ -229,7 +229,7 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path, resident_builder):
         (module, source), Selection(("faces::through",), reorder_sums=("*",))
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

@@ -392,7 +392,7 @@ def build_and_run(
     prepared = prepare(
         ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     binaries = resident_builder(
         prepared,

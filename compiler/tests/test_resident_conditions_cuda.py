@@ -88,7 +88,7 @@ def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_
         (module, source), Selection(("levels::*",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

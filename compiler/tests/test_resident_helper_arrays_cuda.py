@@ -35,7 +35,7 @@ def test_a_helper_reads_the_elements_of_the_array_it_is_handed(
     prepared = prepare(
         ResidentProject((module, source), Selection((selected,))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

@@ -51,7 +51,7 @@ def test_samples_that_a_routine_takes_of_each_element_are_the_native_ones(
     prepared = prepare(
         ResidentProject(tuple(sources), Selection(("user::sample",))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
     binaries = resident_builder(

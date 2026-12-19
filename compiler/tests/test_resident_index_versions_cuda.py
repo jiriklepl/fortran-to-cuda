@@ -87,7 +87,7 @@ def build_calling(tmp_path, resident_builder, programs, *, native=True):
     prepared = prepare(
         ResidentProject((module, *sources.values()), Selection(("m::*",))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     return resident_builder(
         prepared,

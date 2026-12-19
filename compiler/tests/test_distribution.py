@@ -371,7 +371,7 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
         Selection(("products::atax", "products::bicg"), minimum_nests=2),
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
 
     # Each procedure is one entry: no loop of it is left on the host.

@@ -84,7 +84,7 @@ def test_a_conversion_to_a_kind_of_an_intrinsic_module_runs_on_the_device(
         (module, source), Selection(("fills::fill",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

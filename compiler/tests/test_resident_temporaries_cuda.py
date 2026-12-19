@@ -53,7 +53,7 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(
         (module, source), Selection(("smooth::twice",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     assert prepared["temporaries"] == [
         {"procedure": "smooth::twice", "name": "old"}
@@ -125,7 +125,7 @@ def test_host_code_may_write_a_lent_temporary_before_any_entry_does(
         (module, source), Selection(("smooth::twice",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     assert prepared["temporaries"] == [
         {"procedure": "smooth::twice", "name": "old"}

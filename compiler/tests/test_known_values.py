@@ -287,7 +287,7 @@ def test_the_device_fills_the_masked_cells_as_the_source_does(
         (module, source), Selection(("cells::smooth",), minimum_nests=1)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     assert (
         prepared["selection"]["entries"],

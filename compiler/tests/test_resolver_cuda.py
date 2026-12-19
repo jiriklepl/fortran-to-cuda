@@ -102,7 +102,7 @@ def _run(tmp_path, resident_builder, walls):
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     binaries = resident_builder(
         prepared,

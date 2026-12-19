@@ -569,7 +569,7 @@ def test_the_device_gives_the_flow_rate_the_host_gives(
         (module, source), Selection(("plane::flow",), reorder_sums=("*",))
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

@@ -75,7 +75,7 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
         (module, source), Selection(("sweeps::step", "sweeps::relax"))
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
 
     # The main program runs in the stay it enters, and is looked at like a
@@ -220,7 +220,7 @@ def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_l
         ),
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     summary = prepared["selection"]
     assert summary["rejected"] == []
@@ -412,7 +412,7 @@ def test_host_code_finds_the_kept_element_fields_that_the_routines_it_calls_reac
         ),
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
 
     # The loop of raise is the one entry: the other loops print, and stay.

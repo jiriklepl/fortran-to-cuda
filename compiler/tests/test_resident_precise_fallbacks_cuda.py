@@ -169,7 +169,7 @@ def test_host_code_between_entries_takes_what_it_touches(
     prepared = prepare(
         ResidentProject((module, source), Selection(("work::step",))),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not any(
         "publish" in Path(row["resident"]).read_text()

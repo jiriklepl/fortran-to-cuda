@@ -234,7 +234,7 @@ def test_field_read_through_element_version_of_other_module_is_current(
             tuple(sources), Selection(("user::scale", "user::sample"))
         ),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     binaries = resident_builder(
         prepared,

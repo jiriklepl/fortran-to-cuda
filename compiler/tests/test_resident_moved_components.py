@@ -109,7 +109,7 @@ def test_moved_components_keep_their_values_on_the_device(
         Selection(("faces::smooth", "faces::step"), minimum_nests=1),
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     binaries = resident_builder(
         prepared,

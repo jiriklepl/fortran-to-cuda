@@ -98,7 +98,7 @@ def test_arrays_handed_through_copies_get_the_native_results(
         fortran = shutil.which(compiler_name)
         if fortran is None:
             pytest.skip(f"{compiler_name} unavailable")
-        resident_builder = resident_builder.with_fortran(fortran)
+        resident_builder = resident_builder.replace_fortran(fortran)
 
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
@@ -107,7 +107,7 @@ def test_arrays_handed_through_copies_get_the_native_results(
         (module, source), Selection(("work::*",), minimum_nests=2)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.fortran
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )
     assert [
         (row["procedure"], row["text"], row.get("tested"))

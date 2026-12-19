@@ -39,7 +39,7 @@ def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(
     prepared = prepare(
         make_relax_project(),
         tmp_path / "prepared",
-        fortran=resident_builder.fortran,
+        fortran=resident_builder.get_fortran(),
     )
     binaries = resident_builder(
         prepared,
