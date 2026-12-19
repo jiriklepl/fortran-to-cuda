@@ -18,3 +18,17 @@ def build_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         root = root.parent
     return root / "build-cache"
+
+
+@pytest.fixture(
+    params=[
+        pytest.param((), id="no patterns"),
+        pytest.param(("MPI_*",), id="MPI patterns"),
+    ]
+)
+def mpi_patterns(request: pytest.FixtureRequest) -> tuple[str, ...]:
+    """
+    The ``outside_code`` patterns of a test beside ``use mpi``: none, then
+    those of the MPI routines. A test that takes them runs with each.
+    """
+    return request.param

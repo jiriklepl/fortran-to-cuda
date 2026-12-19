@@ -94,7 +94,9 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_part,
+    get_namelist_group,
     kind_of,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -119,7 +121,6 @@ from compiler.resident.procedures import (
     RoutinePatterns,
     Selected,
     collapse_blanks,
-    find_do_variable,
     list_dummy_names,
     list_names_in,
     list_type_declarations,
@@ -135,6 +136,7 @@ from compiler.scopes.segments import (
 )
 
 from .array_statements import write_loop_nest
+from .associations import Scopes, list_changes
 from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
 
 # The intrinsic functions that ask an array for its bounds or its size and read
@@ -233,6 +235,13 @@ def _has_own_line(lines: Sequence[str], node: Base) -> bool:
     )
 
 
+# The constructs and routines within a routine that may give a name a meaning
+# of their own.
+_NAMING_SCOPES = frozenset(
+    {"Block_Construct", "Subroutine_Subprogram", "Function_Subprogram"}
+)
+
+
 def _count_names(node: Base | None) -> Counter[str]:
     """Count how often each name stands in a part of a tree, in lower case."""
     return Counter(
@@ -240,36 +249,64 @@ def _count_names(node: Base | None) -> Counter[str]:
     )
 
 
-def _collect_changed_names(nodes: Iterable[Base], names: Names) -> set[str]:
+def _list_namelist_objects(read: Base, group: str, names: Names) -> set[str]:
     """
-    Collect the names that statements may give a value.
+    List the names that a READ statement of the namelist group ``group``
+    gives a value: the objects of the group, by the names that the routine
+    sees them by.
 
-    Those are the names that are assigned, counted by a loop, or handed to a
-    routine.
+    The group is what the innermost BLOCK construct or internal routine
+    around the statement that names it makes it, else what the routine's
+    scopes make it.
+    Where the sources do not show the group's objects, it may be any name
+    that the routine names.
     """
+    block = next(
+        (
+            outer
+            for outer in walk_ancestors(read)
+            if kind_of(outer) in _NAMING_SCOPES
+            and outer is not names.node
+            and names.find_named_in(outer, group) is not None
+        ),
+        None,
+    )
+    objects = names.list_namelist_objects(group, block)
+    if objects is None:
+        return set(_count_names(names.node))
+    return set(objects)
+
+
+def _collect_changed_names(
+    nodes: Iterable[Base], scope: Procedure, names: Names
+) -> set[str]:
+    """
+    Collect the names that statements of ``scope`` may give a value.
+
+    Those are the names that ``list_changes`` says a statement may change,
+    such as what it assigns, a loop's variable, what is handed to a routine
+    and what a specifier such as ``iostat=k`` assigns, by the variable that an
+    associate name stands for; the objects of the namelist groups that are
+    read; and what is handed to a function, which may change what it is
+    given.
+    """
+    scopes = Scopes(scope, names)
     found: set[str] = set()
     for node in nodes:
+        found.update(
+            scopes.find_standing_for(change.name, change.at).name
+            for change in list_changes(node, scope, names).named
+        )
         for item in walk(node):
             kind = kind_of(item)
-            if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-                found.update(list_names_in(item.items[0])[:1])
-            elif (
-                kind == "Nonlabel_Do_Stmt"
-                and (variable := find_do_variable(item)) is not None
+            if (
+                kind == "Read_Stmt"
+                and (group := get_namelist_group(item)) is not None
             ):
-                found.add(variable)
-            elif kind in {
-                "Call_Stmt",
-                "Read_Stmt",
-                "Allocate_Stmt",
-                "Deallocate_Stmt",
-                "Nullify_Stmt",
-                "Inquire_Stmt",
-                "Function_Reference",
-            }:
+                found |= _list_namelist_objects(item, group, names)
+            elif kind == "Function_Reference":
                 found.update(list_names_in(item))
             elif kind == "Part_Ref" and not names.is_array(str(item.items[0])):
-                # A function may change what it is given.
                 found.update(list_names_in(item.items[1]))
     return found
 
@@ -431,7 +468,9 @@ class _Private:
         # What the internal routines name of this one's, and what they may
         # change: not what they declare.
         self.inner: set[str] = set()
-        self.changed = _collect_changed_names(execution.content, self.names)
+        self.changed = _collect_changed_names(
+            execution.content, scope, self.names
+        )
         for item in internal.content if internal is not None else ():
             if kind_of(item) in {
                 "Subroutine_Subprogram",
@@ -440,7 +479,7 @@ class _Private:
                 theirs = set(read_declarations(item))
                 self.inner |= _count_names(item).keys() - theirs
                 self.changed |= (
-                    _collect_changed_names((item,), self.names) - theirs
+                    _collect_changed_names((item,), scope, self.names) - theirs
                 )
 
         # What ``collect_changed_within`` found for each loop it was asked
@@ -450,7 +489,9 @@ class _Private:
     def collect_changed_within(self, loop: Base) -> set[str]:
         """Collect the names that the statements of a loop may give a value."""
         if id(loop) not in self._within:
-            self._within[id(loop)] = _collect_changed_names((loop,), self.names)
+            self._within[id(loop)] = _collect_changed_names(
+                (loop,), self.scope, self.names
+            )
         return self._within[id(loop)]
 
     def find_dimensions(self, name: str) -> list[_Dimension] | None:
@@ -1504,7 +1545,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                     if _must_stay_together(uses[one], uses[other], carried):
                         cut[one + 1 : other + 1] = [False] * (other - one)
             starts = [index for index in range(len(statements)) if cut[index]]
-            changed = _collect_changed_names((loop,), names)
+            changed = _collect_changed_names((loop,), scope, names)
 
             # The statements that stand alone under a condition the loops do not
             # change.

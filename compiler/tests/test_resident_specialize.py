@@ -605,6 +605,44 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
         )
 
 
+def test_routine_of_submodule_is_not_specialized():
+    # Specializing a routine of a submodule is out of scope (#200).
+    source = dedent("""\
+        module settings
+          implicit none
+          integer :: mode = 1
+          interface
+            module subroutine step(v)
+              integer, intent(out) :: v
+            end subroutine
+          end interface
+        end module
+        submodule (settings) impl
+          implicit none
+        contains
+          module subroutine step(v)
+            integer, intent(out) :: v
+            if (mode == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+        end submodule
+        """)
+
+    with pytest.raises(
+        ValueError, match="Expected the procedure settings::step"
+    ):
+        specialize(
+            source,
+            ["settings::step"],
+            ("mode == 1",),
+            collect_integer_constants([source]),
+            summarize_changes([source]),
+        )
+
+
 def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
     source = dedent("""\
         module walls
@@ -2502,6 +2540,35 @@ OTHER_NAMES_OF_MODE = [
 ]
 
 
+# `step`, whose call of `inspect` calls `poke_global` beside `use outside`.
+STEP_BESIDE_POKE_GLOBAL = write_settings_step(
+    "call inspect()",
+    "mode == 1",
+    "use settings",
+    "",
+    dedent("""\
+        subroutine inspect()
+          use outside
+          call poke_global()
+        end subroutine
+        """),
+)
+
+# `step` of `settings` after an external routine that no source holds, which
+# changes `mode` by its own USE statement: `main` holds it, since it uses
+# `settings`.
+CALL_STEP_AFTER_POKE_GLOBAL = (
+    dedent("""\
+        subroutine poke_global()
+          use settings
+          implicit none
+          mode = 2
+        end subroutine
+        """)
+    + CALL_STEP_OF_SETTINGS
+)
+
+
 # Code that no source holds.
 OUTSIDE_CODE = [
     list_program(
@@ -2615,6 +2682,16 @@ OUTSIDE_CODE = [
             """),
         outside=(OUTSIDE_TARGET, POKE_MODE),
         outside_code=("ext",),
+    ),
+    # Without patterns, `outside` brings no name, so `poke_global` is an
+    # external routine that no source holds, which may change `mode`.
+    list_program(
+        "external routine beside a module of outside code without patterns",
+        SETTINGS,
+        STEP_BESIDE_POKE_GLOBAL,
+        prints="2",
+        main=CALL_STEP_AFTER_POKE_GLOBAL,
+        outside=(OUTSIDE_TARGET,),
     ),
     # `put_int` takes the arguments of `put`: no routine of `outside` that
     # extends `put` may take them too.
@@ -2757,6 +2834,46 @@ HOLES_OF_153 = [
         prints="2",
         main=CALL_INCLUDING_STEP,
         included={"shared.inc": "common /shared/ mode\n"},
+    ),
+]
+
+
+# A routine that `step` calls includes `body.inc`, which changes `mode`: the
+# file's statements start the routine's execution part.
+CONFIG_OF_INCLUDING_POKE = write_settings_step(
+    "call poke()",
+    "mode == 1",
+    "use settings",
+    "",
+    dedent("""\
+        subroutine poke()
+          include 'body.inc'
+        end subroutine
+        """),
+)
+
+INCLUDED_STATEMENTS = [
+    list_program(
+        "INCLUDE line in specification part of module procedure",
+        SETTINGS,
+        CONFIG_OF_INCLUDING_POKE,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
+    ),
+    list_program(
+        "INCLUDE line in specification part of external routine",
+        SETTINGS,
+        dedent("""\
+            subroutine poke()
+              use settings
+              include 'body.inc'
+            end subroutine
+            """),
+        write_settings_step("call poke()", "mode == 1", "use settings", "", ""),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
     ),
 ]
 
@@ -3423,6 +3540,125 @@ OPENMP_CLAUSES = [
 ]
 
 
+# `step` sets `v` by `mode`.
+STEP_BY_MODE = dedent("""\
+    if (mode == 1) then
+      v = 1
+    else
+      v = 2
+    end if
+    """)
+
+# Clauses and directives that change nothing, or only what their construct
+# names (#220).
+OPENMP_DEFAULTS_AND_DECLARATIONS = [
+    list_openmp_program(
+        "default firstprivate copies mode",
+        dedent("""\
+            !$omp parallel default(firstprivate) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="2",
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "default private keeps shared mode",
+        dedent("""\
+            !$omp parallel default(private) shared(mode) reduction(+:s)
+            if (mode == 1) then
+              s = s + 1
+            else
+              s = s + 10
+            end if
+            !$omp end parallel
+            v = s
+            """),
+        prints="2",
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "default private of do covers only its loop",
+        dedent("""\
+            !$omp parallel do default(private) reduction(+:s)
+            do i = 1, 2
+              s = s + i
+            end do
+            if (mode == 1) then
+              v = s
+            else
+              v = s + 100
+            end if
+            """),
+        prints="3",
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "declare target of module changes nothing",
+        STEP_BY_MODE,
+        prints="1",
+        declarations=dedent("""\
+            integer :: mode = 1
+            integer :: table(2) = 0
+            !$omp declare target(table)
+            """),
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "requires of module changes nothing",
+        STEP_BY_MODE,
+        prints="1",
+        declarations=dedent("""\
+            integer :: mode = 1
+            !$omp requires atomic_default_mem_order(seq_cst)
+            """),
+        must_specialize=True,
+    ),
+    list_openmp_program(
+        "declare simd of function changes nothing",
+        dedent("""\
+            !$omp simd reduction(+:s)
+            do i = 1, 2
+              s = s + twice(i)
+            end do
+            if (mode == 1) then
+              v = s
+            else
+              v = s + 100
+            end if
+            """),
+        prints="6",
+        routines=dedent("""\
+            integer function twice(k)
+              !$omp declare simd(twice) notinbranch
+              integer, value :: k
+              twice = 2 * k
+            end function
+            """),
+        must_specialize=True,
+    ),
+]
+
+
+# A module that no source holds, whose `run_it` runs the routine it is handed.
+OUTSIDE_RUNNING = dedent("""\
+    module outside
+      implicit none
+      integer, target :: ext = 1
+    contains
+      subroutine run_it(f)
+        external :: f
+        call f()
+      end subroutine
+    end module
+    """)
+
+
 def write_openmp_line_step(specification, body, routines="", use=""):
     """
     Write `config::step`, whose specification part starts with `use`, ends
@@ -3526,6 +3762,31 @@ STEP_OF_OTHER_FAST = dedent("""\
       end subroutine
     end module
     """)
+
+# `step`, whose call of `inspect` hands `set` of `settings` to `run_it` beside
+# `use outside`: the name `set` is that of `settings` where `outside` cannot
+# bring it, and may be either where it can.
+HANDED_BESIDE_OUTSIDE = [
+    list_settings_program(
+        f"routine handed to outside code beside its module, {patterns}",
+        "call inspect()",
+        prints="2",
+        routines=dedent("""\
+            subroutine inspect()
+              use outside
+              call run_it(set)
+            end subroutine
+            """),
+        outside=(OUTSIDE_RUNNING,),
+        outside_code=outside_code,
+    )
+    for patterns, outside_code in [
+        ("no patterns", ()),
+        ("patterns of its names", ("run_it", "ext")),
+        ("a pattern names the routine", ("run_it", "ext", "set")),
+    ]
+]
+
 
 # Lines that only OpenMP compiles are their statements, built with OpenMP
 # (#219).
@@ -3912,8 +4173,11 @@ PROGRAMS = [
     *OUTSIDE_CODE,
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
+    *INCLUDED_STATEMENTS,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
+    *OPENMP_DEFAULTS_AND_DECLARATIONS,
+    *HANDED_BESIDE_OUTSIDE,
     *DEFERRED_TASKS,
     *OPENMP_ONLY_LINES,
 ]
@@ -4171,6 +4435,39 @@ def test_refusal_names_each_call_to_change():
             ("mode == 1",),
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
+        )
+
+
+def test_refusal_names_include_line_of_callee():
+    sources = [SETTINGS, CONFIG_OF_INCLUDING_POKE]
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "CALL poke, where config::poke has an INCLUDE line in its"
+            " specification part: INCLUDE 'body.inc'"
+        ),
+    ):
+        specialize(
+            CONFIG_OF_INCLUDING_POKE,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants(sources),
+            summarize_changes(sources),
+        )
+
+
+def test_refusal_names_external_routine_beside_outside_code_without_patterns():
+    # Without patterns, `outside` brings no name: `poke_global` is a routine
+    # that no source defines, not outside code.
+    with pytest.raises(
+        ValueError, match="calls poke_global, which no source defines"
+    ):
+        specialize(
+            STEP_BESIDE_POKE_GLOBAL,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, STEP_BESIDE_POKE_GLOBAL]),
+            summarize_changes([SETTINGS, STEP_BESIDE_POKE_GLOBAL]),
         )
 
 
@@ -4628,3 +4925,36 @@ def test_body_starts_after_directive_that_only_declares(declaration):
 def test_openmp_only_line_of_no_one_statement_is_refused(lines):
     with pytest.raises(ValueError, match=re.escape(lines[0])):
         read_opening_line(["integer :: k", *lines], [])
+
+
+# `step` tests `mode`, which `settings` brings beside `use outside`.
+STEP_BESIDE_OUTSIDE = dedent("""\
+    module stepping
+      implicit none
+    contains
+      subroutine step(v)
+        use outside
+        use settings, only: mode
+        integer, intent(out) :: v
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+
+def test_variable_that_held_module_brings_beside_outside_module_is_tested(
+    mpi_patterns,
+):
+    sources = [SETTINGS, STEP_BESIDE_OUTSIDE]
+    text = specialize(
+        STEP_BESIDE_OUTSIDE,
+        ["stepping::step"],
+        ("mode == 1",),
+        collect_integer_constants(sources),
+        summarize_changes(sources, mpi_patterns),
+    )
+    assert "if ((mode == 1)) then\n      v = 1\n" in text

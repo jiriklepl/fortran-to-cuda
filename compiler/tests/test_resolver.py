@@ -13,11 +13,12 @@ from typing import NamedTuple
 import pytest
 from fparser.two.utils import walk
 
-from compiler.frontend.resolver import Resolver
+from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
+from compiler.resident.associations import Scopes
 from compiler.resident.named_constants import collect_integer_constants
-from compiler.resident.names import Modules, Names
+from compiler.resident.names import Modules, Names, Variable
 from compiler.resident.procedures import Procedure, list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.result_functions import ResultFunctions
@@ -131,8 +132,9 @@ NOTHING_KNOWN = Answers(None, None, None)
         # An intrinsic module brings its own names alone.
         ("use iso_fortran_env", HOSTS),
         ("use, intrinsic :: iso_c_binding", HOSTS),
-        # A module that no source holds may bring any name, but only those
-        # that its ONLY list names.
+        # A module that no source holds may bring any name where the users
+        # are not given the patterns of its names, but only those that its
+        # ONLY list names.
         ("use outside", NOTHING_KNOWN),
         ("use outside, only: z", HOSTS),
         ("use outside, only: x", NOTHING_KNOWN),
@@ -150,7 +152,6 @@ def test_users_agree_on_use_forms(tmp_path, statements, expected):
     [
         "save :: x",
         "data x /3/",
-        "namelist /settings/ x",
         "parameter (x = 3)",
         "volatile :: x",
     ],
@@ -311,15 +312,20 @@ def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
     assert _read_kind(tmp_path, host) in {4, None}
 
 
-def test_name_that_namelist_lists_means_nothing_known(tmp_path):
-    # The group may read the variable of the module, or one of the routine.
-    host = HOST.replace("implicit none\n", "").format(
-        statements="use used\nnamelist /settings/ x"
-    )
-    routine = _find_routine(host, "host::s")
-    names = Names(routine, Modules.read(host, [MODULES]))
-    assert names.find_entity("x") is None
-    assert _ask(tmp_path, host) == NOTHING_KNOWN
+@pytest.mark.parametrize(
+    ("statements", "expected"),
+    [
+        ("use used\nnamelist /settings/ x", USED),
+        ("namelist /settings/ x", HOSTS),
+    ],
+)
+def test_namelist_object_means_what_scopes_give_its_name(
+    tmp_path, statements, expected
+):
+    # A namelist object is no declaration: it is what a USE statement brings,
+    # else what the host means by its name.
+    host = HOST.replace("implicit none\n", "").format(statements=statements)
+    assert _ask(tmp_path, host) == expected
 
 
 # Two NAMELIST statements of one group, a group that a USE statement brings
@@ -507,7 +513,7 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
 @pytest.mark.parametrize(
     ("outside_patterns", "hidden"),
     [
-        pytest.param((), True, id="any name"),
+        pytest.param((), False, id="no patterns"),
         pytest.param(("mpi_*",), False, id="names of the patterns"),
         pytest.param(("mpi_*", "mode"), True, id="pattern names it"),
     ],
@@ -536,3 +542,199 @@ def test_module_no_source_holds_brings_only_names_of_its_patterns(
 
     assert origins is not None
     assert origins.hidden == hidden
+
+
+# A held module's variable and array, and a derived type with an array
+# component, beside USE statements of modules that no source holds.
+BESIDE_OUTSIDE = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    end module
+    module stepping
+      implicit none
+    contains
+      subroutine step(v)
+        use outside
+        use settings, only: mode
+        integer, intent(out) :: v
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    module grid
+      implicit none
+      type field
+        real :: a(3) = 0
+      end type
+      type(field) :: f
+      real :: w(3) = 0
+    end module
+    module user
+      implicit none
+    contains
+      subroutine total(v)
+        use mpi
+        use grid
+        real, intent(out) :: v
+        v = f%a(1) + w(1)
+      end subroutine
+    end module
+    """)
+
+
+def _read_names(text: str, qualified: str, outside_patterns) -> Names:
+    """Make the names of the routine ``qualified`` of ``text``."""
+    routine = _find_routine(text, qualified)
+    return Names(routine, Modules(Resolver.read([text], outside_patterns)))
+
+
+def test_name_that_held_module_brings_beside_outside_module_is_its_own(
+    mpi_patterns,
+):
+    names = _read_names(BESIDE_OUTSIDE, "stepping::step", mpi_patterns)
+    assert names.find_variable("mode") == Variable("settings", "mode")
+
+
+def test_arrays_that_held_module_brings_beside_outside_module_are_arrays(
+    mpi_patterns,
+):
+    total = _find_routine(BESIDE_OUTSIDE, "user::total")
+    names = Names(total, Modules(Resolver.read([BESIDE_OUTSIDE], mpi_patterns)))
+    assert names.find_variable("w") == Variable("grid", "w")
+    assert names.is_array("w")
+    assert Scopes(total, names).is_array(["f", "a"], total.node)
+
+
+# Namelist objects that the scope of their group does not declare: one that a
+# USE statement of the module brings, one that a USE statement of the routine
+# brings, and one that nothing brings.
+NAMELIST_OBJECTS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    end module
+    module config
+      use settings, only: mode
+      implicit none
+      namelist /cfg/ mode
+    contains
+      subroutine bump()
+        mode = 2
+      end subroutine
+    end module
+    module reader
+      implicit none
+    contains
+      subroutine read_mode(u)
+        use settings, only: mode
+        integer, intent(in) :: u
+        namelist /own/ mode
+        read(u, nml=own)
+      end subroutine
+    end module
+    module implicit
+      namelist /grp/ k
+    contains
+      subroutine set_k()
+        k = 2
+      end subroutine
+      subroutine read_j(u)
+        integer, intent(in) :: u
+        namelist /local/ j
+        read(u, nml=local)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("qualified", "name", "variable"),
+    [
+        ("config::bump", "mode", Variable("settings", "mode")),
+        ("reader::read_mode", "mode", Variable("settings", "mode")),
+        # Where nothing brings it, it is an implicit variable of its scope.
+        ("implicit::set_k", "k", Variable("implicit", "k")),
+        ("implicit::read_j", "j", Variable("implicit::read_j", "j")),
+    ],
+)
+def test_namelist_object_means_what_a_reference_means(
+    qualified, name, variable, mpi_patterns
+):
+    names = _read_names(NAMELIST_OBJECTS, qualified, mpi_patterns)
+    assert names.find_variable(name) == variable
+
+
+# `inspect` hands `set`, of the module `settings` that its host uses, to a
+# routine beside `use outside`.
+HANDING_SET = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine set()
+        mode = 2
+      end subroutine
+    end module
+    module config
+      use settings
+      implicit none
+    contains
+      subroutine inspect()
+        use outside
+        call run_it(set)
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("outside_patterns", "meaning", "outside"),
+    [
+        pytest.param((), Declared("settings", "set"), False, id="none"),
+        pytest.param(
+            ("run_it", "ext"), Declared("settings", "set"), False, id="others"
+        ),
+        # Where `outside` may bring it, its meaning is undecided.
+        pytest.param(("run_it", "set"), UNKNOWN, True, id="names set"),
+    ],
+)
+def test_name_that_outside_module_cannot_bring_means_host_routine(
+    outside_patterns, meaning, outside
+):
+    inspect = _find_routine(HANDING_SET, "config::inspect")
+    resolver = Resolver.read([HANDING_SET], outside_patterns)
+
+    origins = resolver.find_origins(inspect.chain, "set")
+
+    assert resolver.find_meaning(inspect.chain, "set") == meaning
+    assert origins is not None
+    assert origins.declared == (Declared("settings", "set"),)
+    assert bool(origins.outside) == outside
+
+
+def test_name_that_only_outside_module_brings_is_its_own():
+    text = dedent("""\
+        module m
+          use mpi
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine s()
+            integer :: ierr
+            call mpi_barrier(mpi_comm_world, ierr)
+          end subroutine
+        end module
+        """)
+    s = _find_routine(text, "m::s")
+    resolver = Resolver.read([text], ("MPI_*",))
+
+    origins = resolver.find_origins(s.chain, "mpi_comm_world")
+
+    assert resolver.find_meaning(s.chain, "mpi_comm_world") is UNKNOWN
+    assert origins is not None
+    assert not origins.declared
+    assert origins.outside == {"mpi"}

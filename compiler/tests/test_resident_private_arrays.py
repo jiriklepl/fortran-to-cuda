@@ -233,6 +233,21 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
         ),
         ({"more": "real :: other(size(line))\n"}, "another declaration"),
         ({"body": "  m = m\n" + BODY}, "bounds of a loop"),
+        # Statements that give a name a value without assigning it.
+        ({"body": BODY + "\n  write(6, *, iostat=m) j"}, "bounds of a loop"),
+        ({"body": BODY + "\n  open(newunit=m, file='f')"}, "bounds of a loop"),
+        (
+            {"body": BODY + "\n  print *, (u(m, j), m = 1, 2)"},
+            "bounds of a loop",
+        ),
+        (
+            {"body": BODY + "\n  do 10 m = 1, 2\n10 continue"},
+            "bounds of a loop",
+        ),
+        (
+            {"body": BODY + "\n  associate(a => m)\n  a = 1\n  end associate"},
+            "bounds of a loop",
+        ),
     ],
 )
 def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
@@ -251,6 +266,74 @@ def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
         (record["array"], reason in record.get("reason", ""))
         for record in records
     ] == [("line", True)]
+
+
+# A module whose namelist group ``cfg`` has the module's ``k`` as its object.
+SETTINGS = dedent("""\
+    module settings
+    implicit none
+    integer :: k = 4
+    namelist /cfg/ k
+    end module
+    """)
+
+# A routine whose inner loop counts to ``k`` and reads the group ``cfg``.
+READING = dedent("""\
+    module lines
+    {used}implicit none
+    {module}contains
+    subroutine smooth(u, n, m)
+    integer, intent(in) :: n, m
+    real, intent(inout) :: u(0:n, m)
+    real :: line(0:n)
+    integer :: i, j
+    {routine}do j = 1, m  !$fort private(i, j, line)
+      do i = 1, k
+        line(i) = u(i, j)
+        read(5, {group})
+      end do
+    end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("where", "sources"),
+    [
+        ({"routine": "integer :: k\nnamelist /cfg/ k\n"}, ()),
+        ({"module": "integer :: k = 4\nnamelist /cfg/ k\n"}, ()),
+        ({"used": "use settings\n"}, (SETTINGS,)),
+        # The sources do not show what the group holds.
+        ({"used": "use settings\n"}, ()),
+    ],
+)
+@pytest.mark.parametrize("group", ["nml=cfg", "cfg"])
+def test_a_namelist_read_changes_the_objects_of_its_group(
+    where, sources, group
+):
+    source = READING.format(
+        **{"used": "", "module": "", "routine": "", **where}, group=group
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"], sources)
+    assert text == source
+    assert [(record["array"], record.get("reason")) for record in records] == [
+        (
+            "line",
+            "the bounds of a loop around it change while the loops run",
+        )
+    ]
+
+
+def test_a_namelist_read_leaves_what_its_group_does_not_hold_alone():
+    source = READING.format(
+        used="",
+        module="integer :: k = 4, w\nnamelist /cfg/ w\n",
+        routine="",
+        group="nml=cfg",
+    )
+    _text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert [record.get("expanded") for record in records] == [True]
 
 
 def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
