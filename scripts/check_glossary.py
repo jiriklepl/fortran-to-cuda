@@ -162,8 +162,12 @@ class AvoidedWord(NamedTuple):
 
     word: str
     term: str
+
+    # Character offset of the word in the glossary text.
     offset: int
-    qualified: bool
+
+    # Whether a parenthetical note follows the word.
+    has_note: bool
 
 
 def read_avoided_words(
@@ -187,7 +191,7 @@ def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
     names = collect_names(entries)
     for avoided in read_avoided_words(text, entries):
         term = names.get(avoided.word.lower())
-        if term is not None and not avoided.qualified:
+        if term is not None and not avoided.has_note:
             yield Mistake(
                 find_line_number(text, avoided.offset),
                 f'_Avoid_ word "{avoided.word}" is the term **{term}**,'

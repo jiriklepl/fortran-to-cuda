@@ -1045,3 +1045,56 @@ def test_multiline_docstring_keeps_existing_findings(repository: Repository):
     repository.stage(path, '"""Read another line before\nthe heading.\n"""\n')
     result = repository.run_check()
     assert result.returncode == 0, result.stdout
+
+
+def test_unicode_in_comments_keeps_word_boundaries(repository: Repository):
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
+    repository.stage("compiler/code.py", "# HEADİNG préheading HEADING\n")
+
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert (
+        result.stdout == 'compiler/code.py:1: use Header instead of "HEADING"\n'
+    )
+
+
+def test_joined_docstrings_and_comments_keep_source_lines(
+    repository: Repository,
+):
+    repository.stage(
+        "GLOSSARY.md",
+        "**Pruned copy**:\n_Avoid_: helper version\n\n"
+        "**Header**:\n_Avoid_: heading\n",
+    )
+    repository.stage(
+        "compiler/code.py",
+        '("Read helper "  # heading\n'
+        ' "versions.\\nHeading.")\n'
+        "# helper\n"
+        "# version\n"
+        "data = 'helper version'\n"
+        "# helper\n\n"
+        "# version\n",
+    )
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        'compiler/code.py:1: use Header instead of "heading"',
+        'compiler/code.py:1: use Pruned copy instead of "helper versions"',
+        'compiler/code.py:2: use Header instead of "Heading"',
+        'compiler/code.py:3: use Pruned copy instead of "helper version"',
+    ]
+
+
+def test_docstring_continuation_keeps_physical_line(repository: Repository):
+    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
+    repository.stage(
+        "compiler/code.py",
+        '"""\\\nFirst heading.\nRead\\nthe heading.\n"""\n',
+    )
+    result = repository.run_check()
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        'compiler/code.py:2: use Header instead of "heading"',
+        'compiler/code.py:3: use Header instead of "heading"',
+    ]

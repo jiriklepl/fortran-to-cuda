@@ -858,7 +858,7 @@ def read_vocabulary(
     for item in check_glossary.read_avoided_words(text, entries):
         word = item.word.lower()
         for form in (word, check_glossary.pluralize(word)):
-            if item.qualified:
+            if item.has_note:
                 qualified.add(form)
             replacements.setdefault(form, item.term)
 
@@ -882,7 +882,11 @@ def compile_phrases(phrases: dict[str, str]) -> re.Pattern[str]:
 
 
 def find_glossary_terms(
-    text: str, line: int, vocabulary: Vocabulary
+    text: str,
+    line: int,
+    vocabulary: Vocabulary,
+    *,
+    locations: list[int] | None = None,
 ) -> Iterator[Finding]:
     """Report each avoided phrase in a name or prose."""
     words = text.replace("_", " ")
@@ -896,15 +900,78 @@ def find_glossary_terms(
             continue
 
         phrase = " ".join(match[0].lower().split())
-        term = vocabulary.replacements[phrase]
+
+        # re.I also equates dotted İ with i, unlike str.lower.
+        term = vocabulary.replacements.get(phrase)
+        if term is None:
+            continue
+
         wording = " ".join(text[match.start() : match.end()].split())
         offset = text.count("\n", 0, match.start())
         yield Finding(
-            line + offset,
+            locations[match.start()] if locations else line + offset,
             f'use {term} instead of "{wording}"',
             text.split("\n")[offset],
             GLOSSARY,
         )
+
+
+def map_literal_lines(token: tokenize.TokenInfo) -> Iterator[int]:
+    """Give the source line of each decoded character in a docstring literal."""
+    # Split the literal into one literal per physical line before decoding.
+    # A backslash can hide a line break, and an escape can introduce one.
+    opening = re.match(r"""(?i)[ur]?("{3}|'{3}|'|")""", token.string)
+    assert opening is not None
+    separate = token.string.replace("\n", f"\n{opening[1]}, {opening[0]}")
+    parts = ast.literal_eval(f"({separate},)")
+    for line, part in enumerate(parts, token.start[0]):
+        yield from [line] * len(part)
+
+
+def check_vocabulary(
+    source: str, tree: ast.Module, vocabulary: Vocabulary
+) -> Iterator[Finding]:
+    """Check names, consecutive comment lines and docstrings."""
+    docs = {(doc.lineno, doc.col_offset): doc for doc in iter_docstrings(tree)}
+    doc = None
+    locations: list[int] = []
+    comments: list[str] = []
+    first = 0
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        line, column = token.start
+        if comments and (
+            line > first + len(comments)
+            or token.type
+            not in (tokenize.NL, tokenize.COMMENT, tokenize.NEWLINE)
+        ):
+            yield from find_glossary_terms(
+                "\n".join(comments), first, vocabulary
+            )
+            comments.clear()
+
+        if token.type == tokenize.COMMENT:
+            if not comments:
+                first = line
+            comments.append(token.string[1:])
+        elif token.type == tokenize.NAME:
+            yield from find_glossary_terms(token.string, line, vocabulary)
+        elif token.type == tokenize.STRING:
+            # AST columns count UTF-8 bytes, tokenize counts characters.
+            if doc is None:
+                doc = docs.get((line, len(token.line[:column].encode())))
+            if doc is None:
+                continue
+
+            # Python joins adjacent literals, even across a comment.
+            # Map their decoded characters back to the lines of the literals.
+            locations.extend(map_literal_lines(token))
+            text = read_text(doc)
+            if len(locations) == len(text):
+                yield from find_glossary_terms(
+                    text, doc.lineno, vocabulary, locations=locations
+                )
+                doc = None
+                locations.clear()
 
 
 def check_source(
@@ -929,16 +996,7 @@ def check_source(
         yield from find_parent_reads(tree, imports)
     yield from find_fortran(tree)
     if vocabulary:
-        for doc in iter_docstrings(tree):
-            text = ast.get_source_segment(source, doc)
-            if text:
-                yield from find_glossary_terms(text, doc.lineno, vocabulary)
-
-        for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type in (tokenize.NAME, tokenize.COMMENT):
-                yield from find_glossary_terms(
-                    token.string, token.start[0], vocabulary
-                )
+        yield from check_vocabulary(source, tree, vocabulary)
 
     lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):

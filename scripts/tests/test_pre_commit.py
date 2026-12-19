@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -284,28 +285,34 @@ example = "procedure"
     )
 
 
+class GlossaryExample(NamedTuple):
+    source: str
+    line: int
+    word: str
+    term: str
+
+
 @pytest.mark.parametrize(
-    ("source", "line", "word", "term"),
+    "example",
     [
-        ('"""Read\nthe Heading.\n"""\n', 2, "Heading", "Header"),
-        ("# Read the headings.\n", 1, "headings", "Header"),
-        ("def test_heading(): ...\n", 1, "heading", "Header"),
-        (
+        GlossaryExample('"""Read\nthe Heading.\n"""\n', 2, "Heading", "Header"),
+        GlossaryExample("# Read the headings.\n", 1, "headings", "Header"),
+        GlossaryExample("def test_heading(): ...\n", 1, "heading", "Header"),
+        GlossaryExample(
             "class ModuleDefinition:\n    procedure: str\n",
             2,
             "procedure",
             "Routine",
         ),
-        ("helper_versions = []\n", 1, "helper_versions", "Pruned copy"),
+        GlossaryExample(
+            "helper_versions = []\n", 1, "helper_versions", "Pruned copy"
+        ),
     ],
 )
 def test_glossary_in_staged_changes_and_ci(
     module_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    source: str,
-    line: int,
-    word: str,
-    term: str,
+    example: GlossaryExample,
 ):
     clean = run_hook(
         module_path, '"""Parallel region, CUDA kernel and Runtime library."""\n'
@@ -313,14 +320,14 @@ def test_glossary_in_staged_changes_and_ci(
     assert clean.returncode == 0, clean.stdout
     base = commit()
 
-    expected = f'{MODULE}:{line}: use {term} instead of "{word}"'
-    staged = run_hook(module_path, source)
+    expected = f'{MODULE}:{example.line}: use {example.term} instead of "{example.word}"'
+    staged = run_hook(module_path, example.source)
     assert staged.returncode == 1, staged.stdout
     assert expected in staged.stdout
 
     commit()
     monkeypatch.setenv("STANDARDS_BASE", base)
-    ci = run_hook(module_path, source)
+    ci = run_hook(module_path, example.source)
     assert ci.returncode == 1, ci.stdout
     assert expected in ci.stdout
 
