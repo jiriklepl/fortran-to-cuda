@@ -1094,7 +1094,7 @@ def _settle_gathers(
     branch whose lines it stands in.
     Returns the package without what it found of the branch that does not run.
     Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
-    it is not.
+    it is not, which the rejection of its original nest then gives.
     """
     switches: list[_GatherSwitch] = []
     for record in gathered:
@@ -1170,6 +1170,16 @@ def _settle_gathers(
     for switch in switches:
         routine = switch.record["procedure"]
         idle = switch.find_idle_span()
+        # The original nest stays with the host because its gathered copies
+        # do not compile, which its own rejection did not know.
+        rejected = [
+            {**item, "reason": switch.record["reason"]}
+            if not switch.record["compiled"]
+            and _stands_in(item, routine, switch.branches.original)
+            else item
+            for item in package["rejected"]
+        ]
+        package = {**package, "rejected": rejected}
         package = {
             **package,
             **{

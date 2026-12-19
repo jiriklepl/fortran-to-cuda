@@ -2145,3 +2145,37 @@ def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
     ):
         assert f"public :: {version}\n" in published
     assert "src = tibpoint_interpolate_fort_" in published
+
+
+def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
+    # ELMM's SubgridStresses writes the viscosity that TIBPoint_Viscosity
+    # reads at the point's interpolation points, in a serial loop.
+    writing = (
+        IB_DYNAMICS.replace("  !$omp parallel do\n", "")
+        .replace("  !$omp end parallel do\n", "")
+        .replace(
+            "sv(i) = TIBPoint_Viscosity(Up(i), visc)",
+            "visc(Up(i)%xi, Up(i)%yj, Up(i)%zk) = "
+            "TIBPoint_Viscosity(Up(i), visc)",
+        )
+    )
+    prepared = _prepare_sources(
+        tmp_path,
+        {
+            "kinds": IB_KINDS,
+            "immersedboundary": IB_MODULES,
+            "dynamics": writing,
+        },
+        ("dynamics::viscous",),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+
+    # The original nest stays with the host because its gathered copies do
+    # not compile, not because a helper chooses its list.
+    (rejected,) = prepared["selection"]["rejected"]
+    assert rejected["reason"].startswith(
+        "the nest that reads gathered copies does not compile:"
+    )
+    assert "visc" in rejected["reason"]
+    assert "a helper chooses the list it uses" not in rejected["reason"]
