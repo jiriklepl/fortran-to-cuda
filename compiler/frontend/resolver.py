@@ -616,6 +616,48 @@ class Unknown(Enum):
 
 UNKNOWN = Unknown.UNKNOWN
 
+
+class Origins(NamedTuple):
+    """
+    Each meaning that a name may have.
+
+    The resolver finds UNKNOWN where modules that no source holds may bring
+    the name: these tell what it may be.
+
+    After ``use mpi`` and ``use grid``, where ``grid`` declares ``dx``, ``dx``
+    may be ``Declared("grid", "dx")`` or a name of ``mpi``.
+    """
+
+    # What the scopes and the modules of the sources may mean by it.
+    declared: tuple[Declared, ...] = ()
+
+    # The names that its intrinsic modules (see ``uses.INTRINSIC_MODULES``)
+    # may give it there: ``c_loc`` for ``use iso_c_binding, only: at => c_loc``.
+    intrinsic: frozenset[str] = frozenset()
+
+    # The other modules that no source holds and that may bring it, by their
+    # names.
+    outside: frozenset[str] = frozenset()
+
+    def is_empty(self) -> bool:
+        """Tell whether the name may have no meaning here."""
+        return not (self.declared or self.intrinsic or self.outside)
+
+    def join(self, other: Origins) -> Origins:
+        """Join the meanings of here and of ``other``."""
+        # A node of the parser is no key: keep each meaning once by the
+        # identity of its scope.
+        declared = {
+            (found.module, found.name, id(found.node)): found
+            for found in (*self.declared, *other.declared)
+        }
+        return Origins(
+            tuple(declared.values()),
+            self.intrinsic | other.intrinsic,
+            self.outside | other.outside,
+        )
+
+
 # What a name means: where it is declared, a meaning that the sources do not
 # show, or None where no scope names it.
 Resolution = Declared | Unknown | None
@@ -874,6 +916,117 @@ class Resolver:
         found = self.find_brought(names.imports, name, type_name=type_name)
         if found is None and names.includes:
             return UNKNOWN
+        return found
+
+    def find_origins(self, chain: Iterable[Base], name: str) -> Origins | None:
+        """
+        Find each meaning that the lower-case ``name`` may have in the first
+        scope of ``chain`` (see ``Origins``), looked for as ``find_meaning``
+        does.
+
+        A scope where only modules that no source holds may bring the name
+        leaves it to the scopes around: they decide where those modules bring
+        no such name.
+        Returns None where the sources do not show what it may mean: an INCLUDE
+        line, a VOLATILE statement, or a name that a USE statement lists
+        where its module offers none.
+        """
+        origins = Origins()
+        for node in chain:
+            found = self._find_origins_in(
+                self.find_scope_names(node),
+                name,
+                Declared(module=None, name=name, node=node),
+                (),
+            )
+            if found is None:
+                return None
+
+            origins = origins.join(found)
+            if found.declared:
+                return origins
+        return origins
+
+    def find_brought_origins(
+        self, imports: Iterable[Import], name: str
+    ) -> Origins | None:
+        """
+        Find each meaning that USE statements may bring as ``name`` (see
+        ``find_origins``).
+        """
+        return self._find_brought_origins(imports, name, ())
+
+    def _find_origins_in(
+        self,
+        names: ScopeNames,
+        name: str,
+        own: Declared,
+        seen: Sequence[str],
+    ) -> Origins | None:
+        """
+        Find each meaning that a scope of ``names`` may give ``name`` (see
+        ``find_origins``); ``own`` is the name declared in that scope.
+        """
+        if name in names.named:
+            return Origins((own,))
+        if name in names.undecided:
+            return None
+
+        found = self._find_brought_origins(names.imports, name, seen)
+        if found is not None and found.is_empty() and names.includes:
+            return None
+        return found
+
+    def _find_brought_origins(
+        self, imports: Iterable[Import], name: str, seen: Sequence[str]
+    ) -> Origins | None:
+        """
+        Find each meaning that USE statements may bring as ``name``, past the
+        modules of ``seen`` (see ``find_origins``).
+        """
+        origins = Origins()
+        for brought in list_brought_from(imports, name):
+            module, original = brought.module, brought.original_name
+            if self._uses_held(brought):
+                found = (
+                    Origins()
+                    if module in seen
+                    else self._find_offered_origins(
+                        module, original, (*seen, module)
+                    )
+                )
+            elif not self.means_intrinsic_module(brought):
+                found = Origins(outside=frozenset({module}))
+            elif may_bring_intrinsic_name(module, original):
+                found = Origins(intrinsic=frozenset({original}))
+            else:
+                found = Origins()
+
+            if found is None or (found.is_empty() and brought.listed):
+                return None
+            origins = origins.join(found)
+        return origins
+
+    def _find_offered_origins(
+        self, module: str, name: str, seen: Sequence[str]
+    ) -> Origins | None:
+        """
+        Find each meaning that a USE statement of ``module``, one that the
+        sources hold, may bring as ``name`` (see ``find_origins``).
+        """
+        read = self._read_module(module)
+        if read is None:
+            return Origins()
+        if read.names.includes:
+            return None
+        if not read.access.shows(name):
+            return Origins()
+
+        own = Declared(module=module, name=name)
+        found = self._find_origins_in(read.names, name, own, seen)
+        if found is not None and found.is_empty() and name in read.access.named:
+            # Only a PUBLIC or PRIVATE statement names it.
+            return Origins((own,))
         return found
 
     def is_generic(self, found: Declared) -> bool:

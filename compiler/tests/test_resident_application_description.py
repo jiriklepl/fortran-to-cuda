@@ -1212,6 +1212,9 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     assert load(write('generated = ["BuildInfo"]\n')).generated == (
         "BuildInfo",
     )
+    assert load(write('outside_code = ["MPI_*"]\n')).selection == Selection(
+        (), outside_code=("MPI_*",)
+    )
     with pytest.raises(ValueError, match="not described"):
         load(
             write(

@@ -240,6 +240,9 @@ class Selection:
       parts, in an order of the compiler's, as if an OpenMP ``reduction`` clause
       said so: its last bits can differ from the host's (see
       ``compiler.resident.reductions``).
+    - ``outside_code`` names, by name or pattern, routines without a body in
+      the sources that are **Outside code** (see
+      ``change_summaries.summarize_changes``).
     """
 
     procedures: tuple[str, ...]
@@ -249,6 +252,7 @@ class Selection:
     native_rejections: bool = True
     reach: tuple[str, ...] = ()
     reorder_sums: tuple[str, ...] = ()
+    outside_code: tuple[str, ...] = ()
 
     @property
     def selected(self) -> Selected:
