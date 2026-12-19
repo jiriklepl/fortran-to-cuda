@@ -1565,31 +1565,33 @@ OUTSIDE_MODE = dedent("""\
     """)
 
 # A routine that no source holds, which changes the COMMON block `shared`.
-OUTSIDE_COMMON = """subroutine change_shared()
-  implicit none
-  integer :: other
-  common /shared/ other
-  other = 2
-end subroutine
-"""
+OUTSIDE_COMMON = dedent("""\
+    subroutine change_shared()
+      implicit none
+      integer :: other
+      common /shared/ other
+      other = 2
+    end subroutine
+    """)
 
 # The tested `mode` is in the COMMON block `shared`.
-STEP_WITH_COMMON = """module config
-  implicit none
-  integer :: mode
-  common /shared/ mode
-contains
-  subroutine step(v)
-    integer, intent(out) :: v
-    call change_shared()
-    if (mode == 1) then
-      v = 1
-    else
-      v = 2
-    end if
-  end subroutine
-end module
-"""
+STEP_WITH_COMMON = dedent("""\
+    module config
+      implicit none
+      integer :: mode
+      common /shared/ mode
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        call change_shared()
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
 
 # `ext` of `outside` may point at `mode` or be its target.
 STEP_CHANGING_OUTSIDE = dedent("""\
@@ -2326,12 +2328,12 @@ OTHER_NAMES_OF_MODE = [
         "call twice(m2)",
         prints="2",
         use="use settings, only: mode, m2 => mode",
-        routines="""\
-  subroutine twice(x)
-    integer, intent(inout) :: x
-    x = 2 * x
-  end subroutine
-""",
+        routines=dedent("""\
+            subroutine twice(x)
+              integer, intent(inout) :: x
+              x = 2 * x
+            end subroutine
+            """),
     ),
     list_settings_program(
         "USE rename as pointer target",
