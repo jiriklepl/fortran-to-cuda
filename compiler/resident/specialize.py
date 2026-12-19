@@ -22,10 +22,11 @@ import operator
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from textwrap import dedent
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.syntax import (
@@ -37,6 +38,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_alone,
     parse_fortran,
+    parse_fortran_once,
     require_part,
 )
 from compiler.resident.associations import (
@@ -59,6 +61,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
+from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
     Names,
@@ -118,6 +121,12 @@ _DECLARATIVE_DIRECTIVE = re.compile(
 # stands for one that the compiler chooses.
 _AMBIGUOUS_DIRECTIVE = re.compile(
     r"(?i)\s*(?:allocate|(?:begin[\s_]*)?metadirective|error)\b"
+)
+
+# The statements that may stand in the specification part as well as among
+# the executable ones, or that may read as one or the other there.
+_STATEMENTS_OF_EITHER_PART = frozenset(
+    {"Entry_Stmt", "Format_Stmt", "Include_Stmt", "Stmt_Function_Stmt"}
 )
 
 
@@ -983,15 +992,74 @@ def _opens_body(comment: Base, name: str) -> bool:
     """
     Tell whether a comment after the specification statements of the routine
     ``name`` starts its executable code: an OpenMP directive that does not
-    only declare.
+    only declare, or a line that only OpenMP compiles whose statement is
+    executable, as ``!$ tid = 0`` is.
 
     Raises ValueError where it cannot tell (see ``read_body_span``).
     """
-    directive = read_directive(comment)
-    if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
+    text = str(comment)
+    sentinel = OPENMP_ONLY_LINE.match(text)
+    opens = (
+        _is_executable(text[sentinel.end() :])
+        if sentinel
+        else _is_executable_directive(comment)
+    )
+    if opens is None:
         raise ValueError(
             f"Procedure {name} has an OpenMP line that may come before or "
             f"after its entry test: {collapse_blanks(comment)}"
         )
 
+    return opens
+
+
+def _is_executable_directive(comment: Base) -> bool | None:
+    """
+    Tell whether a comment opens an OpenMP directive that does not only
+    declare: ``!$omp parallel do`` does, ``!$omp threadprivate(t)`` and a
+    line that continues a directive do not.
+
+    None for a directive that has both forms or that does not end.
+    """
+    directive = read_directive(comment)
+    if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
+        return None
+
     return bool(directive) and not _DECLARATIVE_DIRECTIVE.match(directive)
+
+
+def _is_executable(statement: str) -> bool | None:
+    """
+    Tell whether a statement is executable, as the parser reads it in a
+    routine of its own: ``tid = 0`` is, ``integer :: tid`` is not.
+
+    None for text that is not one statement, or for one that may stand on
+    either side of the specification statements.
+    """
+    try:
+        unit = parse_fortran_once(
+            dedent(f"""\
+                subroutine s
+                {statement}
+                end subroutine
+                """)
+        )
+    except FortranSyntaxError:
+        return None
+
+    parts = [
+        kind_of(node)
+        for node in walk(unit)
+        if kind_of(node) in {"Specification_Part", "Execution_Part"}
+    ]
+    statements = [
+        kind_of(node)
+        for node in walk(unit)
+        if getattr(node, "item", None) is not None
+        and kind_of(node).endswith("_Stmt")
+        and kind_of(node) not in {"Subroutine_Stmt", "End_Subroutine_Stmt"}
+    ]
+    if len(statements) != 1 or statements[0] in _STATEMENTS_OF_EITHER_PART:
+        return None
+
+    return parts == ["Execution_Part"]

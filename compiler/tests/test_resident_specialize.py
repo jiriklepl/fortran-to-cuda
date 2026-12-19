@@ -24,7 +24,7 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
-from compiler.resident.specialize import specialize
+from compiler.resident.specialize import read_body_span, specialize
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
@@ -3332,3 +3332,60 @@ def test_openmp_line_that_may_open_body_or_not_is_refused(line):
     message = "config::step has an OpenMP line that may come before or after"
     with pytest.raises(ValueError, match=message + ".*: " + re.escape(line)):
         specialize_step(source)
+
+
+def read_opening_line(specification, opening):
+    """
+    Read the line that the body of `step` of `STEP_OPENING_WITH_DIRECTIVE`
+    starts with, as `specialize` writes it twice.
+    """
+    source = STEP_OPENING_WITH_DIRECTIVE.format(
+        specification=specification, opening=opening
+    )
+    routine = next(
+        scope
+        for scope in list_procedures(parse_fortran(source))
+        if scope.qualified == "config::step"
+    )
+    first, _ = read_body_span(routine)
+    return source.splitlines()[first - 1].strip()
+
+
+# The change summaries do not recognize a line that only OpenMP compiles, so
+# `specialize` refuses a routine with one before it reads where the body
+# starts.
+@pytest.mark.parametrize(
+    ("specification", "opening", "line"),
+    [
+        pytest.param(
+            "    !$ integer :: tid",
+            "    !$ tid = 0\n    !$omp parallel do",
+            "!$ tid = 0",
+            id="assignment after declaration",
+        ),
+        pytest.param(
+            "    !$ use omp_lib",
+            "    !$omp parallel do",
+            "!$omp parallel do",
+            id="USE",
+        ),
+    ],
+)
+def test_body_starts_at_first_executable_line_that_only_openmp_compiles(
+    specification, opening, line
+):
+    assert read_opening_line(specification, opening) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("!$ k = 1 + &\n    !$ & 2", id="continued"),
+        pytest.param("!$ k = 1; k = 2", id="two statements"),
+    ],
+)
+def test_line_that_only_openmp_compiles_and_is_no_one_statement_is_refused(
+    line,
+):
+    with pytest.raises(ValueError, match=re.escape(line.split("\n")[0])):
+        read_opening_line("    integer :: k\n    " + line, "")
