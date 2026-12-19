@@ -1,5 +1,10 @@
-"""Report violations of CODING_STANDARDS.md in staged compiler modules."""
+"""
+Report violations of CODING_STANDARDS.md in compiler modules.
 
+Without flags, report the new findings of staged modules.
+"""
+
+import argparse
 import ast
 import io
 import json
@@ -9,13 +14,36 @@ import subprocess
 import sys
 import tokenize
 import tomllib
+import traceback
 from collections import Counter
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
-RUFF = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["ruff"]
-LIMIT = RUFF["lint"]["pycodestyle"]["max-doc-length"]
+# The modules checked, as a Git pathspec, whose `*` also matches `/`.
+MODULES = "compiler/*.py"
+
+# Git's mode of a symbolic link.
+# A link is not a module, as Git stores only its target's path.
+LINK = "120000"
+
+# The exit status when the check cannot run or cannot read a module.
+FAILURE = 2
+
+# The rules, in the order the summary lists them.
+LENGTH = "comment and docstring length"
+READS = "positional fparser reads"
+DEDENT = "Fortran built without dedent"
+RULES = (LENGTH, READS, DEDENT)
+
+
+@cache
+def read_limit() -> int:
+    """Read the length limit of comments and docstrings from Ruff's settings."""
+    settings = tomllib.loads(Path("pyproject.toml").read_text())
+    return settings["tool"]["ruff"]["lint"]["pycodestyle"]["max-doc-length"]
 
 
 class Finding(NamedTuple):
@@ -23,6 +51,9 @@ class Finding(NamedTuple):
     correction: str
     # The offending line of prose or the expression without line numbers.
     evidence: str
+
+    # One of RULES.
+    rule: str
 
     def make_key(self) -> tuple[str, str]:
         """Match a finding wherever it moved in the module."""
@@ -53,7 +84,7 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
     reported.update(
         number
         for number, line in enumerate(source.split("\n"), 1)
-        if len(line) > LIMIT
+        if len(line) > read_limit()
     )
     if not reported:
         return set()
@@ -162,7 +193,10 @@ def find_reads(
             getter = known.get(name, {}).get(index.value)
             if getter and getter != owner:
                 yield Finding(
-                    node.lineno, f"use {getter}({name})", ast.dump(node)
+                    node.lineno,
+                    f"use {getter}({name})",
+                    ast.dump(node),
+                    READS,
                 )
     for child in ast.iter_child_nodes(node):
         yield from find_reads(child, known, owner, base_names)
@@ -227,11 +261,12 @@ def find_fortran(node: ast.AST) -> Iterator[Finding]:
             node.lineno,
             'use a multiline dedent(f"""...""") string',
             ast.dump(node),
+            DEDENT,
         )
 
 
-def check_source(source: str) -> Iterator[Finding]:
-    tree = ast.parse(source)
+def check_source(source: str, filename: str) -> Iterator[Finding]:
+    tree = ast.parse(source, filename)
     base_names = {
         alias.asname or alias.name
         for statement in tree.body
@@ -244,11 +279,18 @@ def check_source(source: str) -> Iterator[Finding]:
     yield from find_fortran(tree)
     lines = source.split("\n")
     for line in sorted(find_long_lines(source, tree)):
-        yield Finding(line, f"wrap at {LIMIT} columns", lines[line - 1])
+        yield Finding(
+            line, f"wrap at {read_limit()} columns", lines[line - 1], LENGTH
+        )
 
 
 def run_git(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True)
+
+
+def read_git(*args: str) -> bytes:
+    """Read a file's bytes from Git, to decode as the working folder's are."""
+    return subprocess.check_output(["git", *args])
 
 
 def list_changes() -> Iterator[tuple[str, str]]:
@@ -267,26 +309,71 @@ def list_changes() -> Iterator[tuple[str, str]]:
         "--diff-filter=AMR",
         *([base] if base else []),
         "--",
-        "compiler/*.py",
+        MODULES,
     )
     fields = iter(changes.split("\0"))
     for header in fields:
         if not header:
             break
-        _, _, before, _, status = header.split()
+        _, mode, before, _, status = header.split()
         if status.startswith("R"):
             next(fields)
-        yield next(fields), before
+        path = next(fields)
+        if mode != LINK:
+            yield path, before
 
 
-def find_new(source: str, previous: str) -> Iterator[Finding]:
-    """Report each finding that has no counterpart in the previous module."""
-    current = sorted(check_source(source))
+class Module(NamedTuple):
+    """A module to check, as bytes that may not be UTF-8."""
+
+    path: str
+    source: bytes
+
+    # The text whose findings do not count, empty when all findings count.
+    previous: bytes
+
+
+def read_staged() -> Iterator[Module]:
+    """Read each staged module and its previous text."""
+    for path, before in list_changes():
+        previous = (
+            read_git("cat-file", "blob", before) if before.strip("0") else b""
+        )
+        yield Module(path, read_git("show", f":{path}"), previous)
+
+
+def read_working_folder() -> Iterator[Module]:
+    """Read every module in the working folder that Git does not ignore."""
+    listed = run_git(
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        MODULES,
+    )
+    for path in sorted(set(listed.split("\0")) - {""}):
+        # Git still lists a tracked module deleted from the working folder.
+        # It also lists links, see LINK.
+        if os.path.isfile(path) and not os.path.islink(path):
+            yield Module(path, Path(path).read_bytes(), b"")
+
+
+def find_new(module: Module) -> Iterator[Finding]:
+    """Report each finding that has no counterpart in the previous text."""
+    current = sorted(check_source(module.source.decode(), module.path))
     if not current:
         return
+
     existing = (
-        Counter(finding.make_key() for finding in check_source(previous))
-        if previous
+        Counter(
+            finding.make_key()
+            for finding in check_source(
+                module.previous.decode(), f"{module.path} (before the change)"
+            )
+        )
+        if module.previous
         else Counter()
     )
     for finding in current:
@@ -297,17 +384,90 @@ def find_new(source: str, previous: str) -> Iterator[Finding]:
             yield finding
 
 
+def try_find_new(module: Module) -> list[Finding] | str:
+    """Report new findings, or why a text cannot be read."""
+    try:
+        return list(find_new(module))
+    except SyntaxError as error:
+        return f"{error.filename}:{error.lineno}: cannot parse: {error.msg}"
+    except UnicodeDecodeError as error:
+        return f"{module.path}: not UTF-8: {error.reason}"
+
+
+def check(*, whole_folder: bool, summary: bool) -> int:
+    """Report findings and return the exit status."""
+    # Git and the settings read paths from the top of the repository.
+    os.chdir(run_git("rev-parse", "--show-toplevel").strip())
+
+    modules = list(read_working_folder() if whole_folder else read_staged())
+
+    # Threads overlap the Ruff process each module starts.
+    with ThreadPoolExecutor() as pool:
+        outcomes = list(pool.map(try_find_new, modules))
+
+    violations = Counter[str]()
+    affected = {rule: set[str]() for rule in RULES}
+    scanned = 0
+    failed = False
+    for module, outcome in zip(modules, outcomes, strict=True):
+        if isinstance(outcome, str):
+            print(outcome, file=sys.stderr)
+            failed = True
+            continue
+
+        scanned += 1
+        for finding in outcome:
+            violations[finding.rule] += 1
+            affected[finding.rule].add(module.path)
+            if not summary:
+                print(f"{module.path}:{finding.line}: {finding.correction}")
+
+    if summary:
+        print_summary(violations, affected, scanned)
+    if failed:
+        return FAILURE
+    return 1 if violations else 0
+
+
+def print_summary(
+    violations: Counter[str], affected: dict[str, set[str]], scanned: int
+) -> None:
+    """Print a table of violations and affected files per rule."""
+    width = max(map(len, RULES))
+    print(f"{'rule':{width}}  violations  files")
+    for rule in RULES:
+        print(f"{rule:{width}}  {violations[rule]:10}  {len(affected[rule]):5}")
+    total = len(set[str]().union(*affected.values()))
+    print(f"{'total':{width}}  {violations.total():10}  {total:5}")
+    print(f"files scanned: {scanned}")
+
+
 def main() -> int:
-    status = 0
-    for path, before in list_changes():
-        previous = (
-            run_git("cat-file", "blob", before) if before.strip("0") else ""
-        )
-        source = run_git("show", f":{path}")
-        for finding in find_new(source, previous):
-            print(f"{path}:{finding.line}: {finding.correction}")
-            status = 1
-    return status
+    """Run the check with the command line's flags."""
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="report every finding in the working folder, not only new ones "
+        "in staged changes",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="print the number of violations and files per rule instead of "
+        "each finding",
+    )
+    arguments = parser.parse_args()
+
+    try:
+        return check(whole_folder=arguments.all, summary=arguments.summary)
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f"check_standards: {error}", file=sys.stderr)
+        return FAILURE
+    except Exception:
+        # A bug in the checker: show where it failed.
+        traceback.print_exc()
+        return FAILURE
 
 
 if __name__ == "__main__":
