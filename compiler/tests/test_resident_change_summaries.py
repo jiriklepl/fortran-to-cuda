@@ -281,6 +281,101 @@ def test_unrecognized_statement_gives_reason():
     }
 
 
+# The file of an INCLUDE line in a routine's specification part may hold
+# executable statements, which then start its execution part.
+# Any such line counts, also one that declarations follow.
+@pytest.mark.parametrize(
+    ("source", "qualified"),
+    [
+        pytest.param(
+            dedent("""\
+            module config
+              implicit none
+              integer :: mode = 1
+            contains
+              subroutine poke()
+                include 'body.inc'
+                integer :: k
+                k = 1
+              end subroutine
+            end module
+            """),
+            "config::poke",
+            id="module procedure",
+        ),
+        pytest.param(
+            dedent("""\
+            module config
+              implicit none
+              integer :: mode = 1
+            contains
+              subroutine run()
+                call poke()
+              contains
+                subroutine poke()
+                  include 'body.inc'
+                end subroutine
+              end subroutine
+            end module
+            """),
+            "config::run::poke",
+            id="internal routine",
+        ),
+        pytest.param(
+            dedent("""\
+            subroutine poke()
+              use settings
+              include 'body.inc'
+            end subroutine
+            """),
+            "$external::poke",
+            id="external routine",
+        ),
+        pytest.param(
+            dedent("""\
+            program check
+              use settings
+              implicit none
+              include 'body.inc'
+            end program
+            """),
+            "$program::check",
+            id="main program",
+        ),
+    ],
+)
+def test_include_line_in_specification_part_gives_reason(source, qualified):
+    summary = summarize_changes([SETTINGS, source])[qualified]
+
+    assert summary.reasons == {
+        Reason(
+            qualified,
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has an INCLUDE line in its specification part: INCLUDE 'body.inc'",
+        )
+    }
+
+
+def test_routine_of_host_that_includes_file_keeps_its_summary():
+    # The host's file may only declare: its routines follow its CONTAINS.
+    source = dedent("""\
+        module config
+          use settings
+          implicit none
+          include 'names.inc'
+        contains
+          subroutine poke()
+            call set()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS, source])["config::poke"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
+
+
 def test_statements_that_change_nothing_give_no_reason():
     source = dedent("""\
         module report

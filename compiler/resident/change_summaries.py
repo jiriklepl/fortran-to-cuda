@@ -871,6 +871,19 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
 
     for statement in list_own_statements(routine):
         direct.add(_read_statement(statement, scopes, routines))
+
+    # The file of an INCLUDE line in the specification part may hold
+    # executable statements, which then start the execution part.
+    for line in walk(find_part(routine.node, "Specification_Part")):
+        if kind_of(line) == "Include_Stmt":
+            direct.reasons.add(
+                Reason(
+                    routine.qualified,
+                    ReasonKind.UNRECOGNIZED_STATEMENT,
+                    "has an INCLUDE line in its specification part: "
+                    + collapse_blanks(line),
+                )
+            )
     return direct
 
 
