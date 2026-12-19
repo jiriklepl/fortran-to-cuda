@@ -2759,6 +2759,46 @@ HOLES_OF_153 = [
 ]
 
 
+# A routine that `step` calls includes `body.inc`, which changes `mode`: the
+# file's statements start the routine's execution part.
+CONFIG_OF_INCLUDING_POKE = write_settings_step(
+    "call poke()",
+    "mode == 1",
+    "use settings",
+    "",
+    dedent("""\
+        subroutine poke()
+          include 'body.inc'
+        end subroutine
+        """),
+)
+
+INCLUDED_STATEMENTS = [
+    list_program(
+        "INCLUDE line in specification part of module procedure",
+        SETTINGS,
+        CONFIG_OF_INCLUDING_POKE,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
+    ),
+    list_program(
+        "INCLUDE line in specification part of external routine",
+        SETTINGS,
+        dedent("""\
+            subroutine poke()
+              use settings
+              include 'body.inc'
+            end subroutine
+            """),
+        write_settings_step("call poke()", "mode == 1", "use settings", "", ""),
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        included={"body.inc": "mode = 2\n"},
+    ),
+]
+
+
 # Routines that only read `mode` or change a variable of their own, a store
 # through a pointer where `mode` is no TARGET, and a condition that calls an
 # intrinsic function.
@@ -3433,6 +3473,7 @@ PROGRAMS = [
     *OUTSIDE_CODE,
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
+    *INCLUDED_STATEMENTS,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
 ]
@@ -3682,6 +3723,24 @@ def test_refusal_names_each_call_to_change():
             ("mode == 1",),
             collect_integer_constants([SETTINGS, config]),
             summarize_changes([SETTINGS, config]),
+        )
+
+
+def test_refusal_names_include_line_of_callee():
+    sources = [SETTINGS, CONFIG_OF_INCLUDING_POKE]
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "CALL poke, where config::poke has an INCLUDE line in its"
+            " specification part: INCLUDE 'body.inc'"
+        ),
+    ):
+        specialize(
+            CONFIG_OF_INCLUDING_POKE,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants(sources),
+            summarize_changes(sources),
         )
 
 
