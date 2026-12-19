@@ -1340,6 +1340,15 @@ def get_header_binding(statement: Base) -> HeaderBinding | None:
     return HeaderBinding(binding.items[0])
 
 
+def _get_source_item(node: Base) -> Line | Comment:
+    """Get the reader item of a statement or comment from a source."""
+    if node.item is None:
+        raise ValueError(
+            f"A {kind_of(node)} that was not read from a source has no source lines"
+        )
+    return node.item
+
+
 def get_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.
@@ -1349,17 +1358,14 @@ def get_item_span(node: Base) -> tuple[int, int]:
     from its statements), nor does a node made from a string: both raise
     ``ValueError``.
     """
-    if node.item is None:
-        raise ValueError(
-            f"A {kind_of(node)} that was not read from a source has no source lines"
-        )
-    return node.item.span
+    return _get_source_item(node).span
 
 
 def get_source_line(node: Base) -> str:
     """Read the first physical line of a statement or comment, in full."""
-    first, _ = get_item_span(node)
-    return node.item.reader.source_lines[first - 1]
+    item = _get_source_item(node)
+    first, _ = item.span
+    return item.reader.source_lines[first - 1]
 
 
 def get_first_line(node: object) -> int | None:
