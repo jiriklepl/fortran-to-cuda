@@ -135,6 +135,8 @@ def list_indirect_writes(
     routine: Routine,
     loops: Sequence[Base],
     entry: EntryNestsRecord,
+    *,
+    called_in_loop: bool = False,
 ) -> list[CheckedTuple]:
     """
     List what a caller must check before it runs nests that write arrays through
@@ -173,8 +175,10 @@ def list_indirect_writes(
     - reads a scalar that the nests set, other than a forwarded scalar in a
       subscript or in a condition after its assignment (see
       ``_find_forwarded_scalars``);
-    - reads a scalar variable while the nests stand in a loop: the loop may
-      set it, and the check would run again at each of its iterations.
+    - reads a scalar variable while the nests stand in a loop, or while a
+      selected or followed routine calls their routine inside a loop (see
+      ``called_in_loop``): the loop may set it, and the check would run again
+      at each of its iterations.
 
     A nest that reads an array through one of its checked tuples runs only by
     the check, so the array gets none either where the check of another array
@@ -232,8 +236,9 @@ def list_indirect_writes(
     # The arrays and fields that the entry binds.
     bound = {record["resource"] for record in entry["resources"]}
 
-    # Whether the nests stand in a loop, which the host runs around them.
-    in_loop = any(
+    # Whether the nests stand in a loop, or a selected or followed routine
+    # calls their routine inside one, which the host runs around them.
+    in_loop = called_in_loop or any(
         kind_of(node) == DO_CONSTRUCT
         for loop in loops
         for node in walk_ancestors(loop)

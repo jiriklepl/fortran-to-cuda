@@ -20,6 +20,7 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
+    CALLER_LOOP,
     CHANGED_BEFORE,
     CHANGES,
     CHANGING,
@@ -656,5 +657,41 @@ def test_reads_that_a_pointer_moves_keep_the_native_values(
 
     # A check kept from the first round would pass the second, whose reads race
     # the writes of other points: the routine that reads runs on the host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])
+
+
+CALLING_IN_LOOP = dedent("""\
+    program calling_in_loop
+    use walls
+    implicit none
+    integer :: i, n
+    n = 100
+    allocate(cells(n), lefts(n), cnt(n), v(4 * n + 4))
+    do i = 1, n
+      cells(i) = 4 * i - 3
+      lefts(i) = 4 * i - 1
+      cnt(i) = i
+    end do
+    v = [(dble(i), i = 1, 4 * n + 4)]
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
+
+
+def test_caller_loop_keeps_scalar_checked_nest_on_host(tmp_path, build_cache):
+    device, native = build_and_run(
+        tmp_path,
+        build_cache,
+        CALLER_LOOP,
+        CALLING_IN_LOOP,
+        "walls::inner",
+        "walls::fill",
+    )
+    assert device.output == native.output
     launches = list_launches(device.trace)
     assert not launches, "\n".join(device.trace[-40:])

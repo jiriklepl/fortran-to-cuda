@@ -11,14 +11,16 @@ lowering and dependence analysis before it can execute on a device.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
+from compiler.frontend.syntax import kind_of, walk_ancestors
 from compiler.ir import CompilationError
-from compiler.scopes.resident_calls import list_call_sites
+from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_calls import list_call_sites, list_called
 from compiler.scopes.resident_compile import (
     compile_resident_entries,
     compile_resident_entry,
@@ -47,6 +49,7 @@ from compiler.scopes.resident_followed import (
     find_stay_spans,
 )
 from compiler.scopes.resident_records import RetriedExport, Temporary
+from compiler.scopes.resident_syntax import DO_CONSTRUCT
 from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
@@ -275,6 +278,36 @@ def _resolve_procedures(
     return list(selected)
 
 
+def _find_called_in_loops(
+    facts: ExportFacts, callers: Collection[str]
+) -> set[str]:
+    """
+    Find the routines that any routine of ``callers`` calls inside a DO loop,
+    directly or through other calls.
+    """
+    direct: set[str] = set()
+    for caller in callers:
+        routine = facts.analysis.routines.get(caller)
+        if routine is None or routine.execution is None:
+            continue
+
+        for call, names in list_call_sites(facts, routine):
+            if not names:
+                continue
+
+            for above in walk_ancestors(call):
+                if above is routine.execution:
+                    break
+
+                if kind_of(above) == DO_CONSTRUCT:
+                    direct.update(names)
+                    break
+
+    return set(
+        compute_closure(sorted(direct), lambda name: list_called(facts, name))
+    )
+
+
 def export_resident_entries(
     paths: Iterable[Path],
     procedures: Sequence[str] | None,
@@ -346,16 +379,18 @@ def export_resident_entries(
     )
     launching = {*launching, *held_reaching}
 
+    asking = {*resolved_procedures, *followed}
     temporaries: list[Temporary] = []
     host_procedure, host_procedures = build_host_procedure_records(
-        facts, {*resolved_procedures, *followed}
+        facts, asking
     )
     setting = ExportSetting(
         facts,
         directory,
         host_procedure,
         launching,
-        {*resolved_procedures, *followed},
+        asking,
+        called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports: list[Exported] = []
     for procedure in resolved_procedures:

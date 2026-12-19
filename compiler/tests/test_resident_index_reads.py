@@ -1477,3 +1477,170 @@ def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
         tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"
     )
     assert list_read_checked_tuples(tmp_path)
+
+
+# A caller's loop sets the module scalar before every call to `inner`.
+CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A selected outer routine calls a followed routine that calls `inner` in a
+# loop.
+FOLLOWED_CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine mid()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    subroutine outer()
+      call mid()
+    end subroutine
+    end module
+    """)
+
+# A caller's loop calls `inner` through another routine.
+TRANSITIVE_CALLER_LOOP = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), lefts(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine bridge()
+      call inner()
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call bridge()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A caller's loop calls `inner`, whose check reads no scalar variable.
+CALLER_LOOP_NO_SCALAR = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, left
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: i
+      do i = 1, size(points)
+        v(points(i)%xi) = v(points(i)%left) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+# A caller's loop sets the scalar read by a write-only check in `inner`.
+CALLER_LOOP_WRITE_ONLY = dedent("""\
+    module walls
+    implicit none
+    integer, allocatable :: cells(:), cnt(:)
+    real(8), allocatable :: v(:)
+    integer :: k
+    contains
+    subroutine inner()
+      integer :: j
+      do j = 1, 2
+        v(cells(k) + j) = v(cells(k) + j) + 1.0d0
+      end do
+    end subroutine
+    subroutine fill()
+      integer :: i
+      do i = 1, size(cnt)
+        k = cnt(i)
+        call inner()
+      end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("source", "routines"),
+    [
+        (CALLER_LOOP, ("walls::inner", "walls::fill")),
+        (FOLLOWED_CALLER_LOOP, ("walls::outer", "walls::inner")),
+        (TRANSITIVE_CALLER_LOOP, ("walls::inner", "walls::fill")),
+        (CALLER_LOOP_WRITE_ONLY, ("walls::inner", "walls::fill")),
+    ],
+    ids=[
+        "selected caller loop",
+        "followed caller loop",
+        "transitive caller loop",
+        "write-only check in caller loop",
+    ],
+)
+def test_check_reading_scalar_in_caller_loop_stays_on_host(
+    tmp_path, source, routines
+):
+    prepared = prepare_source(tmp_path, source, *routines)
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = [
+        item
+        for item in prepared["selection"]["rejected"]
+        if item["procedure"] == "walls::inner"
+    ]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+def test_nest_in_caller_loop_reading_no_scalar_is_checked(tmp_path):
+    prepare_source(
+        tmp_path, CALLER_LOOP_NO_SCALAR, "walls::inner", "walls::fill"
+    )
+    assert list_read_checked_tuples(tmp_path)
