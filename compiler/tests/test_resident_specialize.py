@@ -4134,3 +4134,40 @@ def test_body_starts_after_directive_that_only_declares(declaration):
 def test_openmp_only_line_of_no_one_statement_is_refused(lines):
     with pytest.raises(ValueError, match=re.escape(lines[0])):
         read_opening_line(["integer :: k", *lines], [])
+
+
+# `step` tests `mode`, which `settings` brings beside `use outside`.
+STEP_BESIDE_OUTSIDE = dedent("""\
+    module stepping
+      implicit none
+    contains
+      subroutine step(v)
+        use outside
+        use settings, only: mode
+        integer, intent(out) :: v
+        if (mode == 1) then
+          v = 1
+        else
+          v = 2
+        end if
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "outside_code",
+    [pytest.param((), id="no patterns"), pytest.param(("MPI_*",), id="MPI")],
+)
+def test_variable_that_held_module_brings_beside_outside_module_is_tested(
+    outside_code,
+):
+    sources = [SETTINGS, STEP_BESIDE_OUTSIDE]
+    text = specialize(
+        STEP_BESIDE_OUTSIDE,
+        ["stepping::step"],
+        ("mode == 1",),
+        collect_integer_constants(sources),
+        summarize_changes(sources, outside_code),
+    )
+    assert "if ((mode == 1)) then\n      v = 1\n" in text
