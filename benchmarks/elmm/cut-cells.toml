@@ -56,6 +56,14 @@ exclude = [
     "elmm:src/customvolscalsource.f90",    # a custom source, compiled on request
 ]
 program = "elmm:src/main.f90"
+
+# The MPI routines that ELMM's parallel build declares by interfaces of its own (exchange_mpi.f90, custom_mpi.f90):
+# no source holds their bodies, and they change no variable of ELMM but through their arguments. A call of one
+# changes the arguments that its interface leaves without INTENT(IN) or VALUE, and MPI may keep what it is given
+# until a later call completes it; it runs a routine of ELMM only where a call of one of them hands it that
+# routine. Any other routine without a body in the sources may change any variable. The serial build declares
+# none of these.
+outside_code = ["MPI_*"]
 # ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the
 # program prints it at start-up: this build has none, and prints nothing of it.
 generated = ["BuildInfo"]
