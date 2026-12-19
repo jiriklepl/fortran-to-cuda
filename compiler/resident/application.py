@@ -117,12 +117,8 @@ interface of its own. A call of one changes its arguments that its interface
 does not give INTENT(IN) or VALUE, and they may keep what they are given. They
 run a routine of the application only where a call of one of them hands it
 that routine. Any other routine without a body in the sources may change
-anything. A module that no source holds is taken to bring only names that the
-list matches, and no name where the list is empty, so that no other name of
-such a module hides a name of the application: a name that it exports and no
-pattern matches makes **Specialization** unsound. Without the list, a call of
-an MPI routine beside ``use mpi`` calls a routine that no source defines, so
-its callers have unknown change summaries.
+anything. The list also tells which names a module that no source holds brings
+(see ``change_summaries.summarize_changes``).
 
 A routine is named by its name alone (``Step``: the routine of that name in
 whichever module it stands, or in the main program), an internal routine after

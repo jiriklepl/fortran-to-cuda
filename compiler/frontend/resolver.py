@@ -778,8 +778,8 @@ class Resolver:
         self._find_module_node = find_module_node
 
         # The patterns of the names that a module that no source holds may
-        # bring by a USE statement that lists none, in lower case: ``mpi_*``.
-        # Where there are none, such a module brings no name.
+        # bring by a USE statement that lists none, in lower case: ``mpi_*``
+        # (see ``change_summaries.summarize_changes``).
         # None where the resolver does not know them: it may bring any name.
         self._outside_patterns = (
             None
@@ -810,8 +810,8 @@ class Resolver:
         parsed when a lookup first leads into it.
 
         ``outside_patterns`` are the patterns of the only names that a module
-        that no source holds brings: ``MPI_*``.
-        With none, such a module brings no name; where they are not given, it
+        that no source holds brings: ``MPI_*`` (see
+        ``change_summaries.summarize_changes``). Where they are not given, it
         may bring any.
         """
         holding = map_held_modules({text: text for text in texts})
