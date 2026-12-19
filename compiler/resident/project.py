@@ -39,10 +39,7 @@ from compiler.resident.directives import expand_directives, find_stay_holders
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
-from compiler.resident.list_gathers import (
-    gather_lists,
-    guard_list_gathers,
-)
+from compiler.resident.list_gathers import gather_lists, guard_list_gathers
 from compiler.resident.named_constants import (
     IntegerConstants,
     collect_integer_constants,
@@ -51,7 +48,6 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
     collect_unit_names,
-    may_declare_routine,
 )
 from compiler.resident.reductions import (
     LOWERED_NESTS,
@@ -809,12 +805,13 @@ def _qualify(
     if separator and (first in units or any(mark in first for mark in "*?[")):
         return name
 
+    declared = re.compile(
+        rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(first)}\b"
+    )
     for program, body in programs.items():
         if first == program:
             return "$program::" + name
-        if may_declare_routine(body, first) and not may_declare_routine(
-            elsewhere, first
-        ):
+        if declared.search(body) and not declared.search(elsewhere):
             return f"$program::{program}::{name}"
     return "*::" + name
 
