@@ -120,7 +120,7 @@ from fparser.two.Fortran2003 import Intrinsic_Type_Spec
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
-from compiler.frontend.resolver import Declared, Resolver, map_held_modules
+from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_parent_past,
@@ -148,7 +148,11 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
-from compiler.resident.calls import find_reason_in_caller
+from compiler.resident.calls import (
+    ModuleRoutines,
+    find_called,
+    find_reason_in_caller,
+)
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -178,7 +182,6 @@ from compiler.resident.procedures import (
     collapse_blanks,
     find_declarations_end,
     find_do_variable,
-    find_local_candidate,
     is_derived_array_of_rank_one,
     list_dummy_names,
     list_names_in,
@@ -238,8 +241,8 @@ class GatherRecord(TypedDict):
     tables: NotRequired[list[GatheredTable]]
 
     # The **Versions** of Helpers of other modules that the gathering calls,
-    # as ``module::name``, which each module declares PUBLIC.
-    helper_versions: NotRequired[list[str]]
+    # as ``module::name``.
+    versions: NotRequired[list[str]]
 
 
 class _Lists(NamedTuple):
@@ -516,106 +519,81 @@ _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
 _SIZE_KIND = "use, intrinsic :: iso_c_binding, only: c_size_t"
 
 
-def gather_lists(
-    text: str, routines: RoutinePatterns, others: Sequence[str] = ()
-) -> tuple[str, list[GatherRecord]]:
-    """
-    Make the nests that choose an element read gathered copies of its lists
-    (see the module's description).
-
-    ``text`` is configured (see ``configure.configure_sources``): statements
-    that shared a line stand on lines of their own, and the selected routines'
-    OpenMP directives are blanked.
-    ``routines`` are the selected ``module::name`` patterns, ``others`` the
-    other sources of the project, where the modules that the routines use are
-    found.
-    They stay as they are: a nest whose **Helper** stands in one of them reads
-    its lists as it did (see ``gather_lists_across``).
-    Returns the new text and one record per nest that reads such lists.
-    """
-    texts = {0: text, **dict(enumerate(others, 1))}
-    gathered, records = _gather_sources(texts, routines, (0,))
-    return gathered[0], [record for _source, record in records]
-
-
-def gather_lists_across[Source: Hashable](
+def gather_lists[Source: Hashable](
     texts: Mapping[Source, str], routines: RoutinePatterns
 ) -> tuple[dict[Source, str], list[tuple[Source, GatherRecord]]]:
     """
-    Run ``gather_lists`` on the sources of a project, where a nest may call a
-    **Helper** of another module, in any of them.
+    Make the nests that choose an element read gathered copies of its lists,
+    in the sources of a project (see the module's description).
 
-    ``texts`` are the sources, by whatever names them, and ``routines`` the
-    selected ``module::name`` patterns.
-    Returns their new texts and the records, each with the source of its nest.
-
-    The **Version** of a Helper of another module stands beside the Helper,
-    in the Helper's source, which declares it PUBLIC.
-    The routine that calls it uses it: ``use walls, only: interp_fort_gath1``.
-    """
-    return _gather_sources(texts, routines, tuple(texts))
-
-
-def _gather_sources[Source: Hashable](
-    texts: Mapping[Source, str],
-    routines: RoutinePatterns,
-    rewritten: Collection[Source],
-) -> tuple[dict[Source, str], list[tuple[Source, GatherRecord]]]:
-    """
-    Gather lists in the sources ``rewritten`` of ``texts``, one after another,
-    and write the **Versions** of their **Helpers** where those stand.
-
+    ``texts`` are the sources, by whatever names them, configured (see
+    ``configure.configure_sources``): statements that shared a line stand on
+    lines of their own, and the selected routines' OpenMP directives are
+    blanked.
+    ``routines`` are the selected ``module::name`` patterns.
+    Returns the new texts and one record per nest that reads such lists, each
+    with the source of the nest.
     A source is gathered in as it stands after the sources before it.
     """
     texts = dict(texts)
-    holding = {
-        module: sources[0]
-        for module, sources in map_held_modules(texts).items()
-    }
+    module_routines = ModuleRoutines(texts)
     records: list[tuple[Source, GatherRecord]] = []
-    for source in rewritten:
-        known = _Routines(texts, holding, source)
-        records += [
-            (source, record)
-            for record in _gather_source(texts, known, routines, rewritten)
-        ]
+    for source in list(texts):
+        gathered = _gather_source(_Reachable(module_routines, source), routines)
+        texts[source] = gathered.text
+        for other, edits in gathered.elsewhere.items():
+            texts[other] = "".join(
+                apply_edits(texts[other].splitlines(keepends=True), edits)
+            )
+        records += [(source, record) for record in gathered.records]
     return texts, records
 
 
-class _Routines[Source: Hashable]:
+def _read_module(qualified: str) -> str:
     """
-    The routines that a pass over one source of a project may call: those of
-    the source, and those of the modules that the other sources hold.
+    Read the module, or other unit, that a **Routine key** begins with:
+    ``walls`` of ``walls::interp``.
+    """
+    return qualified.split("::", 1)[0]
 
-    Each source is read as it stands when its routines are first asked for.
+
+class _Reachable[Source: Hashable]:
+    """
+    The routines that the nests of one source of a project may call: those of
+    the source, and the module routines of any source.
     """
 
-    def __init__(
-        self,
-        texts: Mapping[Source, str],
-        holding: Mapping[str, Source],
-        own: Source,
-    ) -> None:
-        self.texts, self.holding, self.own = texts, holding, own
-        self._routines: dict[Source, dict[str, Procedure]] = {}
+    def __init__(self, routines: ModuleRoutines[Source], own: Source) -> None:
+        self.routines = routines
+
+        # The source whose nests the pass gathers.
+        self.own = own
+
+    @property
+    def text(self) -> str:
+        """The text of the source whose nests the pass gathers."""
+        return self.routines.texts[self.own]
+
+    def list_other_texts(self) -> list[str]:
+        """List the texts of the other sources."""
+        return [
+            text
+            for source, text in self.routines.texts.items()
+            if source != self.own
+        ]
 
     def find_source(self, qualified: str) -> Source:
         """
         Find the source that holds a routine of the source or of a module:
         ``walls::interp`` stands in the source of ``module walls``.
         """
-        return self.holding.get(qualified.split("::", 1)[0], self.own)
+        return self.routines.module_sources.get(
+            _read_module(qualified), self.own
+        )
 
-    def list_routines(self, source: Source) -> dict[str, Procedure]:
-        """List the routines of a source by qualified name."""
-        if source not in self._routines:
-            self._routines[source] = {
-                routine.qualified: routine
-                for routine in list_procedures(
-                    parse_fortran(self.texts[source])
-                )
-            }
-        return self._routines[source]
+    def read_lines(self, source: Source) -> list[str]:
+        """Read the lines of a source, each with its end."""
+        return self.routines.texts[source].splitlines(keepends=True)
 
     def find_called(
         self, caller: Procedure, call: Base, name: str, resolver: Resolver
@@ -624,55 +602,74 @@ class _Routines[Source: Hashable]:
         Find the routine that a call names, or None if it names none that the
         sources show.
 
-        The name may mean a routine of the caller's module or of the routines
-        around it, or one of another module that a USE statement brings,
+        The name may mean a routine of the caller, of its hosts or of its
+        module, or a module routine of any source that a USE statement brings,
         under any name.
         """
-        callee = find_local_candidate(
-            caller, name, self.list_routines(self.find_source(caller.qualified))
+        own_routines = self.routines.list_routines(
+            self.find_source(caller.qualified)
         )
-        if callee is None:
-            found = resolver.find_declared(caller.list_scopes_at(call), name)
-            home = (
-                None if found is None else self.holding.get(found.module or "")
-            )
-            if found is not None and home is not None:
-                callee = self.list_routines(home).get(
-                    f"{found.module}::{found.name}"
-                )
+        called = find_called(caller, call, name, own_routines, resolver)
+        if called is not None:
+            return called
+
+        definition = self.routines.find_definition(caller, call, name, resolver)
         if (
-            callee is None
-            or find_reason_in_caller(caller, call, name, callee, resolver)
+            definition is None
+            or find_reason_in_caller(
+                caller, call, name, definition.procedure, resolver
+            )
             is not None
         ):
             return None
-        return callee
+        return definition.procedure
+
+
+class _SourceGathers[Source: Hashable](NamedTuple):
+    """What gathering lists in one source writes."""
+
+    # The new text of the source.
+    text: str
+
+    # The edits of the other sources that hold **Versions** of its **Helpers**.
+    elsewhere: dict[Source, list[Edit]]
+
+    records: list[GatherRecord]
+
+
+class _NestGather[Source: Hashable](NamedTuple):
+    """How one nest gathers its lists, as planned (see ``_plan_nest``)."""
+
+    gathering: _Gathering
+
+    # The nest that reads the copies.
+    rewritten: list[str]
+
+    # The **Versions** of the Helpers, by Helper, and the edits that write
+    # them, each with the source it edits.
+    version_names: dict[str, str]
+    edits: list[tuple[Source, Edit]]
+
+    # The USE statements that the selected routine needs then.
+    uses: list[str]
+
+    record: GatherRecord
 
 
 def _gather_source[Source: Hashable](
-    texts: dict[Source, str],
-    known: _Routines[Source],
-    routines: RoutinePatterns,
-    rewritten: Collection[Source],
-) -> list[GatherRecord]:
+    reachable: _Reachable[Source], routines: RoutinePatterns
+) -> _SourceGathers[Source]:
     """
     Make the nests of one source that choose an element read gathered copies
-    of its lists, and write the **Versions** of their **Helpers** in the
-    sources of ``rewritten`` that hold the Helpers.
-
-    ``known`` is the pass over the source.
-    Changes ``texts`` and returns one record per nest that reads such lists.
+    of its lists, and write the **Versions** of their **Helpers** where the
+    Helpers stand.
     """
-    own = known.own
-    text = texts[own]
-    rewrite = Rewrite.begin(text, routines)
+    own = reachable.own
+    rewrite = Rewrite.begin(reachable.text, routines)
     if rewrite is None:
-        return []
+        return _SourceGathers(reachable.text, {}, [])
 
-    lines = rewrite.lines
-    modules = Modules.read(
-        text, [other for source, other in texts.items() if source != own]
-    )
+    modules = Modules.read(reachable.text, reachable.list_other_texts())
     numbers = Numbered(Prefix.GATHER)
     elsewhere: dict[Source, list[Edit]] = {}
     taken: dict[Source, set[str]] = {}
@@ -682,180 +679,206 @@ def _gather_source[Source: Hashable](
         gatherings: list[_Gathering] = []
         uses: list[str] = []
         for nest in _list_outer_loops(execution):
-            varying = _collect_varying(nest)
-            direct_reads = _find_list_reads(nest, names, varying)
             first, last = read_line_span(nest)
             record: GatherRecord = {"procedure": scope.qualified, "line": first}
             try:
-                helpers = _plan_helpers(nest, scope, known, names)
-                all_reads = _merge_reads(direct_reads, helpers.values())
-                if not all_reads:
-                    continue
-
-                for qualified in helpers:
-                    if known.find_source(qualified) not in rewritten:
-                        raise Unchanged(
-                            f"{qualified} stands in a source that is not "
-                            "rewritten"
-                        )
-
-                _check_place(scope, nest)
-                versioned = frozenset(helpers)
-                _check_only_reads(
+                planned = _plan_nest(
                     nest,
-                    direct_reads,
                     scope,
-                    known,
-                    names,
-                    versioned_helpers=versioned,
+                    _NestContext(
+                        reachable, rewrite.lines, names, modules, uses, taken
+                    ),
+                    f"{Prefix.GATHER}{numbers.next}",
+                    record,
                 )
-                _check_field_kinds(all_reads.values(), scope, names)
-                for helper in helpers.values():
-                    helper_exec = find_part(
-                        helper.callee.node, "Execution_Part"
-                    )
-                    assert helper_exec is not None
-                    helper_names = Names(helper.callee, modules)
-                    helper_reads = helper.find_local_reads()
-                    _check_only_reads(
-                        helper_exec,
-                        helper_reads,
-                        helper.callee,
-                        known,
-                        helper_names,
-                        versioned_helpers=versioned,
-                    )
-                    # A wrapper declares its callees' copies too.
-                    _check_field_kinds(
-                        (
-                            read
-                            for read in all_reads.values()
-                            if read.field in helper.needed.get(read.lists, ())
-                        ),
-                        helper.callee,
-                        helper_names,
-                    )
-
-                gathering = _name_copies(
-                    f"{Prefix.GATHER}{numbers.next}", all_reads.values()
-                )
-                version_names: dict[str, str] = {}
-                for index, (qualified, helper) in enumerate(helpers.items(), 1):
-                    home = known.find_source(qualified)
-                    version_names[qualified] = _name_version(
-                        get_routine_name(read_heading(helper.callee.node)),
-                        gathering,
-                        index,
-                        {text, texts[home]},
-                        taken.get(home, set()) | set(version_names.values()),
-                    )
-
-                rewritten_lines = (
-                    _write_reads(
-                        lines[first - 1 : last],
-                        nest,
-                        direct_reads,
-                        gathering.copies,
-                    )
-                    if direct_reads
-                    else list(lines[first - 1 : last])
-                )
-                nest_uses = list(uses)
-                crossing = _Crossing(version_names)
-                if helpers:
-                    caller_map = _find_called_version_map(
-                        nest, scope, known, names, helpers
-                    )
-                    for qualified in sorted(set(caller_map.values())):
-                        crossing.use(scope, qualified, nest_uses)
-                    rewritten_lines = _write_helper_calls(
-                        rewritten_lines,
-                        caller_map,
-                        helpers,
-                        version_names,
-                        gathering.copies,
-                        caller_is_helper=False,
-                    )
-
-                helper_edits: list[tuple[Source, Edit]] = []
-                for qualified, helper in helpers.items():
-                    home = known.find_source(qualified)
-                    helper_uses: list[str] = []
-                    for called in helper.called_versions.values():
-                        crossing.use(helper.callee, called, helper_uses)
-                    helper_edits.append(
-                        (
-                            home,
-                            _write_helper_version(
-                                helper,
-                                version_names[qualified],
-                                helpers,
-                                version_names,
-                                gathering.copies,
-                                _read_lines(texts, home),
-                                helper_uses,
-                            ),
-                        )
-                    )
-                for qualified in sorted(crossing.published):
-                    home = known.find_source(qualified)
-                    helper_edits.append(
-                        (
-                            home,
-                            declare_public(
-                                _read_lines(texts, home),
-                                helpers[qualified].callee,
-                                version_names[qualified],
-                            ),
-                        )
-                    )
             except Unchanged as error:
                 records.append({**record, "reason": str(error)})
                 continue
+            if planned is None:
+                continue
 
+            # The nest gathers: its numbers, names and edits are taken.
             numbers.take()
-            uses[:] = nest_uses
+            uses[:] = planned.uses
+            gatherings.append(planned.gathering)
+            records.append(planned.record)
+            for qualified, version in planned.version_names.items():
+                home = reachable.find_source(qualified)
+                taken.setdefault(home, set()).add(version)
+
             rewrite.edits.append(
-                _write_switch(gathering, lines, first, last, rewritten_lines)
+                _write_switch(
+                    planned.gathering,
+                    rewrite.lines,
+                    first,
+                    last,
+                    planned.rewritten,
+                )
             )
-            for home, edit in helper_edits:
+            for home, edit in planned.edits:
                 if home == own:
                     rewrite.edits.append(edit)
                 else:
                     elsewhere.setdefault(home, []).append(edit)
-            for qualified, version in version_names.items():
-                taken.setdefault(known.find_source(qualified), set()).add(
-                    version
-                )
-            gatherings.append(gathering)
-            gathered: GatherRecord = {
-                **record,
-                "lists": sorted(map(str, gathering.copies)),
-                "tag": gathering.tag,
-                "fields": _collect_gathered_fields(all_reads, names),
-                "tables": _collect_gathered_tables(
-                    gathering.copies, scope, names
-                ),
-            }
-            if crossing.published:
-                gathered["helper_versions"] = sorted(crossing.published_names)
-            records.append(gathered)
 
         if gatherings:
             _declare_copies(rewrite, scope, gatherings, uses)
             rewrite.edits.append(_write_gatherers(scope, gatherings))
-
-    texts[own] = rewrite.write_result()
-    for home, edits in elsewhere.items():
-        texts[home] = "".join(apply_edits(_read_lines(texts, home), edits))
-    return records
+    return _SourceGathers(rewrite.write_result(), elsewhere, records)
 
 
-def _read_lines[Source: Hashable](
-    texts: Mapping[Source, str], source: Source
-) -> list[str]:
-    """Read the lines of a source, each with its end."""
-    return texts[source].splitlines(keepends=True)
+class _NestContext[Source: Hashable](NamedTuple):
+    """What planning a nest of a selected routine reads."""
+
+    reachable: _Reachable[Source]
+
+    # The lines of the nest's source.
+    lines: list[str]
+
+    # The names of the selected routine, and the modules of the project.
+    names: Names
+    modules: Modules
+
+    # The USE statements that the routine's earlier nests need.
+    uses: list[str]
+
+    # The names of the **Versions** that the source's earlier nests write, by
+    # the source that holds them.
+    taken: Mapping[Source, set[str]]
+
+
+def _plan_nest[Source: Hashable](
+    nest: Base,
+    scope: Procedure,
+    context: _NestContext[Source],
+    routine: str,
+    record: GatherRecord,
+) -> _NestGather[Source] | None:
+    """
+    Plan how a nest of the selected routine ``scope`` reads gathered copies of
+    the lists it reads, itself or through its **Helpers**, with the routine
+    ``routine`` that gathers them: ``fort_gath1``.
+
+    Returns None for a nest that reads no list where it chooses the element.
+    Raises ``Unchanged`` for one whose copies would not be exact (see the
+    module's description).
+    """
+    reachable, names = context.reachable, context.names
+    direct_reads = _find_list_reads(nest, names, _collect_varying(nest))
+    helpers = _plan_helpers(nest, scope, reachable, names)
+    all_reads = _merge_reads(direct_reads, helpers.values())
+    if not all_reads:
+        return None
+
+    _check_place(scope, nest)
+    versioned = frozenset(helpers)
+    _check_only_reads(
+        nest, direct_reads, scope, reachable, names, versioned_helpers=versioned
+    )
+    _check_field_kinds(all_reads.values(), scope, names)
+    for helper in helpers.values():
+        helper_exec = find_part(helper.callee.node, "Execution_Part")
+        assert helper_exec is not None
+        helper_names = Names(helper.callee, context.modules)
+        _check_only_reads(
+            helper_exec,
+            helper.find_local_reads(),
+            helper.callee,
+            reachable,
+            helper_names,
+            versioned_helpers=versioned,
+        )
+
+        # A wrapper declares its callees' copies too.
+        _check_field_kinds(
+            (
+                read
+                for read in all_reads.values()
+                if read.field in helper.needed.get(read.lists, ())
+            ),
+            helper.callee,
+            helper_names,
+        )
+
+    gathering = _name_copies(routine, all_reads.values())
+    version_names: dict[str, str] = {}
+    for index, (qualified, helper) in enumerate(helpers.items(), 1):
+        home = reachable.find_source(qualified)
+        version_names[qualified] = _name_version(
+            get_routine_name(read_heading(helper.callee.node)),
+            gathering,
+            index,
+            {reachable.text, reachable.routines.texts[home]},
+            context.taken.get(home, set()) | set(version_names.values()),
+        )
+
+    first, last = read_line_span(nest)
+    rewritten = (
+        _write_reads(
+            context.lines[first - 1 : last],
+            nest,
+            direct_reads,
+            gathering.copies,
+        )
+        if direct_reads
+        else list(context.lines[first - 1 : last])
+    )
+    uses = list(context.uses)
+    crossing = _Crossing(version_names)
+    if helpers:
+        caller_map = _find_called_version_map(
+            nest, scope, reachable, names, helpers
+        )
+        for qualified in sorted(set(caller_map.values())):
+            crossing.add_call(scope, qualified, uses)
+        rewritten = _write_helper_calls(
+            rewritten,
+            caller_map,
+            helpers,
+            version_names,
+            gathering.copies,
+            caller_is_helper=False,
+        )
+
+    edits: list[tuple[Source, Edit]] = []
+    for qualified, helper in helpers.items():
+        home = reachable.find_source(qualified)
+        helper_uses: list[str] = []
+        for called in helper.called_versions.values():
+            crossing.add_call(helper.callee, called, helper_uses)
+        version = _write_helper_version(
+            helper,
+            version_names[qualified],
+            helpers,
+            version_names,
+            gathering.copies,
+            reachable.read_lines(home),
+            helper_uses,
+        )
+        edits.append((home, version))
+
+    # The module of a Helper that another module calls publishes its Version.
+    for qualified in sorted(crossing.published):
+        home = reachable.find_source(qualified)
+        public = declare_public(
+            reachable.read_lines(home),
+            helpers[qualified].callee,
+            version_names[qualified],
+        )
+        edits.append((home, public))
+
+    gathered: GatherRecord = {
+        **record,
+        "lists": sorted(map(str, gathering.copies)),
+        "tag": gathering.tag,
+        "fields": _collect_gathered_fields(all_reads, names),
+        "tables": _collect_gathered_tables(gathering.copies, scope, names),
+    }
+    if crossing.published:
+        gathered["versions"] = crossing.list_published()
+    return _NestGather(
+        gathering, rewritten, version_names, edits, uses, gathered
+    )
 
 
 def _name_version(
@@ -898,26 +921,27 @@ class _Crossing:
 
     def __init__(self, version_names: Mapping[str, str]) -> None:
         self.version_names = version_names
+
+        # The Helpers whose modules publish their Versions.
         self.published: set[str] = set()
 
-    @property
-    def published_names(self) -> list[str]:
-        """Name each published Version ``module::name``."""
-        return [
-            f"{qualified.split('::', 1)[0]}::{self.version_names[qualified]}"
+    def list_published(self) -> list[str]:
+        """List the published Versions as ``module::name``, sorted."""
+        return sorted(
+            f"{_read_module(qualified)}::{self.version_names[qualified]}"
             for qualified in self.published
-        ]
+        )
 
-    def use(self, caller: Procedure, called: str, used: list[str]) -> None:
+    def add_call(self, caller: Procedure, called: str, used: list[str]) -> None:
         """
-        Note that ``caller`` calls the Version of the Helper ``called``, a
-        qualified name, and add to ``used`` the USE statement that brings it
+        Add that ``caller`` calls the Version of the Helper ``called``, a
+        **Routine key**, and add to ``used`` the USE statement that brings it
         where the Helper is of another module.
 
         Raises ``Unchanged`` where ``caller`` names that module otherwise.
         """
-        module = called.split("::", 1)[0]
-        if module == caller.qualified.split("::", 1)[0]:
+        module = _read_module(called)
+        if module == _read_module(caller.qualified):
             return
 
         if names_outside_use_statements(caller, module):
@@ -1067,7 +1091,7 @@ def _check_only_reads(
     nest: Base,
     reads: Mapping[str, _Read],
     scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     names: Names,
     *,
     versioned_helpers: Collection[str],
@@ -1110,7 +1134,7 @@ def _check_only_reads(
             _check_object(item, reads, names)
 
         if _is_call(item, scope, names):
-            _check_called(item, scope, known, names, versioned_helpers)
+            _check_called(item, scope, reachable, names, versioned_helpers)
 
 
 def _check_field_kinds(
@@ -1159,7 +1183,7 @@ def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
 def _check_called(
     item: Base,
     scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     names: Names,
     versioned_helpers: Collection[str],
 ) -> None:
@@ -1167,7 +1191,7 @@ def _check_called(
     Raise ``Unchanged`` if a function may change data or read a list.
     """
     name = get_reference_name(item)
-    called = known.find_called(scope, item, name, names.resolver)
+    called = reachable.find_called(scope, item, name, names.resolver)
     if called is None or not is_declared_pure(called.node):
         raise Unchanged(
             "the nest calls a function that may change what the lists hold: "
@@ -1182,14 +1206,14 @@ def _check_called(
     if called.qualified in versioned_helpers:
         return
 
-    if _may_read_lists(called, known, names.modules):
+    if _may_read_lists(called, reachable, names.modules):
         raise Unchanged(
             f"the nest calls a function that may read a list: {name}"
         )
 
 
 def _may_read_lists(
-    function: Procedure, known: _Routines[Any], modules: Modules
+    function: Procedure, reachable: _Reachable[Any], modules: Modules
 ) -> bool:
     """
     Tell whether a function may read a list, itself or through the routines it
@@ -1215,7 +1239,7 @@ def _may_read_lists(
                 return True
 
             if kind == "Call_Stmt" or _is_call(item, routine, names):
-                called = known.find_called(
+                called = reachable.find_called(
                     routine, item, get_reference_name(item), modules.resolver
                 )
                 if called is None:
@@ -2075,7 +2099,7 @@ def _merge_reads(
 def _plan_helpers(
     nest: Base,
     scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     caller_names: Names,
 ) -> dict[str, _HelperPlan]:
     """
@@ -2083,7 +2107,7 @@ def _plan_helpers(
     gathered into copies and passed as extra dummy arguments.
     """
     plans: dict[str, _HelperPlan] = {}
-    calls = _collect_helper_calls(nest, scope, known, caller_names)
+    calls = _collect_helper_calls(nest, scope, reachable, caller_names)
     for call in calls:
         qualified = call.callee.qualified
         if qualified in plans:
@@ -2092,7 +2116,7 @@ def _plan_helpers(
         plan = _collect_helper_plan(
             call.callee,
             scope,
-            known,
+            reachable,
             caller_names,
             plans,
             ancestors=frozenset({scope.qualified}),
@@ -2105,7 +2129,7 @@ def _plan_helpers(
 def _collect_helper_calls(
     node: Base,
     scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     names: Names,
 ) -> list[_HelperCall]:
     """List resolved calls inside ``node``."""
@@ -2115,7 +2139,7 @@ def _collect_helper_calls(
             continue
 
         name = get_reference_name(item)
-        called = known.find_called(scope, item, name, names.resolver)
+        called = reachable.find_called(scope, item, name, names.resolver)
         if called is not None:
             found.append(_HelperCall(name, called))
     return found
@@ -2124,7 +2148,7 @@ def _collect_helper_calls(
 def _collect_helper_plan(
     callee: Procedure,
     root_scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     root_names: Names,
     plans: dict[str, _HelperPlan],
     ancestors: frozenset[str],
@@ -2140,7 +2164,7 @@ def _collect_helper_plan(
     if (
         not is_declared_pure(callee.node)
         or _returns_derived(callee.node)
-        or not _may_read_lists(callee, known, root_names.modules)
+        or not _may_read_lists(callee, reachable, root_names.modules)
     ):
         return None
 
@@ -2198,14 +2222,14 @@ def _collect_helper_plan(
         )
 
     called_versions: dict[str, str] = {}
-    subcalls = _collect_helper_calls(execution, callee, known, callee_names)
+    subcalls = _collect_helper_calls(execution, callee, reachable, callee_names)
     for call in subcalls:
         subcallee = call.callee
         if subcallee.qualified not in plans:
             subplan = _collect_helper_plan(
                 subcallee,
                 root_scope,
-                known,
+                reachable,
                 root_names,
                 plans,
                 ancestors=ancestors | {callee.qualified},
@@ -2303,14 +2327,14 @@ def _list_extra_args(
 def _find_called_version_map(
     node: Base,
     scope: Procedure,
-    known: _Routines[Any],
+    reachable: _Reachable[Any],
     names: Names,
     helpers: Mapping[str, _HelperPlan],
 ) -> dict[str, str]:
     """Map lower-case callee names in ``node`` to qualified helper keys."""
     return {
         call.name.lower(): call.callee.qualified
-        for call in _collect_helper_calls(node, scope, known, names)
+        for call in _collect_helper_calls(node, scope, reachable, names)
         if call.callee.qualified in helpers
     }
 

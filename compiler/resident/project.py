@@ -40,7 +40,7 @@ from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.list_gathers import (
-    gather_lists_across,
+    gather_lists,
     guard_list_gathers,
 )
 from compiler.resident.named_constants import (
@@ -742,6 +742,25 @@ class _Sources:
         self.files[original], self.texts[original] = path, text
         self.changed.add(original)
 
+    def rewrite_across(
+        self,
+        rewrite: Callable[
+            [Mapping[Path, str]],
+            tuple[Mapping[Path, str], Iterable[tuple[Path, Mapping[str, Any]]]],
+        ],
+    ) -> list[dict[str, Any]]:
+        """
+        Apply ``rewrite(texts) -> (texts, records)`` to all sources at once, for
+        a pass that may change one source for another's sake.
+
+        Each record comes with its source; returns them, each with its
+        ``source``.
+        """
+        texts, records = rewrite(self.texts)
+        for original, text in texts.items():
+            self.update(original, text)
+        return [{**record, "source": original} for original, record in records]
+
     def list_others(self, original: Path) -> list[str]:
         """
         List the texts of the other sources, for what a pass looks up in the
@@ -1386,10 +1405,9 @@ def rewrite_sources(
 
     # What the selected routines call is written in a form their nests can
     # take in.
-    prepared, found = prepare_helpers_across(sources.texts, selected)
-    for original, text in prepared.items():
-        sources.update(original, text)
-    helpers = [{**record, "source": original} for original, record in found]
+    helpers = sources.rewrite_across(
+        lambda texts: prepare_helpers_across(texts, selected)
+    )
 
     # A call that leaves out optional arguments, or hands an element, now calls
     # a version of its routine.
@@ -1415,12 +1433,9 @@ def rewrite_sources(
     # A nest that goes from element to element of a table reads gathered
     # copies of the lists the elements hold, also through a Helper of another
     # source.
-    gathered, found_gathers = gather_lists_across(sources.texts, selected)
-    for original, text in gathered.items():
-        sources.update(original, text)
-    gathered_lists = [
-        {**record, "source": original} for original, record in found_gathers
-    ]
+    gathered_lists = sources.rewrite_across(
+        lambda texts: gather_lists(texts, selected)
+    )
 
     # An array that every assignment gives one constant is read as the constant:
     # a version without an optional argument is left with such an array where
