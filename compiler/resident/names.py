@@ -29,6 +29,7 @@ from compiler.frontend.resolver import (
     Resolution,
     Resolver,
     ScopeNames,
+    Unknown,
     list_listed_names,
 )
 from compiler.frontend.syntax import (
@@ -249,6 +250,27 @@ class Entity(NamedTuple):
 
     # None for a name of the routine or of its hosts.
     module: str | None
+
+    name: str
+
+
+class Variable(NamedTuple):
+    """
+    A variable by the scope that declares it and its name there.
+
+    Two names of one variable give one: ``mode`` of module ``settings`` is
+    ``Variable("settings", "mode")`` inside the module and after
+    ``use settings, only: m2 => mode``.
+    A variable of a **Routine** and one of its host differ, where ``Entity``
+    gives both ``module=None``: ``Variable("config::step", "k")`` and
+    ``Variable("config::step::inner", "k")``.
+    """
+
+    # The lower-case name of the module that declares the variable, or the
+    # qualified name of the routine or main program, as
+    # ``Procedure.qualified`` writes it: ``settings``, ``config::step`` or
+    # ``$program::main``.
+    scope: str
 
     name: str
 
@@ -579,6 +601,14 @@ class Modules:
             )
         return self._redefining[key]
 
+    def may_redefine_in(self, block: Base) -> bool:
+        """
+        Tell whether a routine that no name shows may be called in a BLOCK
+        construct, by what the construct itself declares and brings (see
+        ``may_redefine``).
+        """
+        return self._redefines(block, accessible=True)
+
     def _redefines(self, node: Base, accessible: bool) -> bool:
         """
         Tell whether a scope gives an operator, assignment or finalization a
@@ -765,6 +795,7 @@ class Names:
 
         # Innermost first: the routine, then its hosts.
         self.chain = scope.chain
+        self.qualified = scope.qualified
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
         self.own = read_declarations(scope.node)
@@ -974,6 +1005,45 @@ class Names:
             is_target=found.name in scope.targets,
             is_equivalenced=found.name in scope.equivalenced,
         )
+
+    def find_variable(self, name: str) -> Variable | Unknown | None:
+        """
+        Find the ``Variable`` that the lower-case ``name`` stands for in the
+        routine, as ``resolver.Resolver.find_meaning`` finds it.
+
+        Returns UNKNOWN where the sources do not show what the name means, and
+        None where no scope names it.
+        """
+        found = self.resolver.find_meaning(self.chain, name)
+        if not isinstance(found, Declared):
+            return found
+        return Variable(self.read_scope_name(found), found.name)
+
+    def read_scope_name(self, found: Declared) -> str:
+        """
+        Read the name of the scope where the resolver found a name.
+
+        It is the name of a module, or the qualified name of the routine or of
+        a host (see ``Variable``).
+
+        ``config::step`` for a local of ``step`` found in its internal routine
+        ``config::step::inner``.
+        Raises ``ValueError`` for a scope that is none of these, such as a
+        BLOCK construct.
+        """
+        if found.module is not None:
+            return found.module
+
+        node = self.resolver.find_declaring_node(found)
+        if kind_of(node) == "Module":
+            return get_module_name(node)
+
+        # Each host drops one part of the qualified name: ``config::step`` of
+        # ``config::step::inner``.
+        for place, scope in enumerate(self.chain):
+            if scope is node:
+                return self.qualified.rsplit("::", place)[0]
+        raise ValueError(f"Expected {found.name} to be named in a routine")
 
     def find_entity(self, name: str) -> Entity | None:
         """
