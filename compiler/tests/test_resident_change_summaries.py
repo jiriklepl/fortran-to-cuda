@@ -2581,3 +2581,48 @@ def test_separate_module_procedure_without_body_gives_reason():
             "calls set, which no source defines",
         )
     }
+
+
+PROCEDURE_DECLARED = dedent("""\
+    module m
+      implicit none
+      integer :: k = 0, buf(4) = 0
+      abstract interface
+        subroutine work_i(n)
+          integer, intent(in) :: n
+        end subroutine
+        subroutine send_i(b, n)
+          integer, intent(in) :: b(*), n
+        end subroutine
+      end interface
+      procedure(work_i) :: work
+      procedure(send_i) :: mpi_send
+    contains
+      subroutine s_work()
+        call work(1)
+      end subroutine
+      subroutine s_send()
+        call mpi_send(buf, 4)
+      end subroutine
+    end module
+    subroutine work(n)
+      use m, only: k
+      integer, intent(in) :: n
+      k = n
+    end subroutine
+    """)
+
+
+def test_routine_of_procedure_declaration_resolves_to_external_routine():
+    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_work"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "k")}
+
+
+def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
+    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_send"]
+
+    assert summary.is_known()
+    assert summary.handed.may_keep(Variable("m", "buf"), False)
+    assert not summary.may_change(Variable("m", "buf"), aliased=False)

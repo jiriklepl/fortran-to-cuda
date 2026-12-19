@@ -42,10 +42,12 @@ from compiler.frontend.syntax import (
     get_literal_kind,
     get_module_name,
     get_operator,
+    get_procedure_interface,
     get_result_name,
     get_routine_name,
     kind_of,
     list_actual_arguments,
+    list_attributes,
     list_children,
     list_declared_names,
     list_entity_names,
@@ -53,6 +55,7 @@ from compiler.frontend.syntax import (
     list_prefix_specs,
     list_procedure_names,
     list_reference_parts,
+    list_written_in,
     parse_alone,
     parse_fortran,
     read_generic_binding,
@@ -1837,11 +1840,85 @@ def _resolve_declared(
     qualified = _read_qualified_name(found, lookup)
     if qualified is not None and qualified in routines.dummy_names:
         return Callees((Callee(qualified),))
+
+    declaration = _find_procedure_declaration(node, name)
+    if declaration is not None:
+        return _resolve_external(name, routines) or _resolve_declared_procedure(
+            name, declaration, lookup.enter(node), routines
+        )
     if not _declares_external(found, node, scope.variables.get(name)):
         return Callees(reason=f"calls {name}, which no source defines")
 
     return _resolve_external(name, routines) or _resolve_interface(
         name, _find_interface_body(node, name), routines
+    )
+
+
+def _find_procedure_declaration(node: Base, name: str) -> Base | None:
+    """
+    Find the PROCEDURE statement of a scope that declares an external routine
+    ``name``: ``procedure(work_i) :: work``, which no POINTER makes a
+    procedure pointer.
+    """
+    return next(
+        (
+            statement
+            for statement in _list_specification_statements(node)
+            if kind_of(statement) == "Procedure_Declaration_Stmt"
+            and name in list_declared_names(statement)
+            and not any(
+                _POINTER.search(attribute.lower())
+                for attribute in list_attributes(statement)
+            )
+        ),
+        None,
+    )
+
+
+def _resolve_declared_procedure(
+    name: str, declaration: Base, lookup: _Lookup, routines: SourceRoutines
+) -> Callees:
+    """
+    Resolve the name of an external routine that no source defines, which the
+    PROCEDURE statement ``declaration`` of the scope of ``lookup`` declares.
+
+    Where the description names it **Outside code**, the interface that the
+    statement names tells its **Dummy arguments**.
+    """
+    if not _is_listed_outside(name, routines):
+        return Callees(reason=f"calls {name}, which no source defines")
+
+    interface = get_procedure_interface(declaration)
+    found = None if interface is None else lookup.find_meaning(interface)
+    body = (
+        _find_interface_named(
+            lookup.modules.resolver.find_declaring_node(found), found.name
+        )
+        if isinstance(found, Declared)
+        else None
+    )
+    return Callees(outside=(OutsideCode(body, described=True),))
+
+
+def _find_interface_named(node: Base, name: str) -> Base | None:
+    """
+    Find the interface ``name`` that a scope declares: an interface body, also
+    an abstract one, or a routine that the scope writes.
+    """
+    bodies = (
+        body
+        for statement in _list_specification_statements(node)
+        if kind_of(statement) == "Interface_Block"
+        for body in list_children(statement)
+    )
+    return next(
+        (
+            body
+            for body in (*bodies, *list_written_in(node))
+            if (header := _find_header(body)) is not None
+            and get_routine_name(header) == name
+        ),
+        None,
     )
 
 

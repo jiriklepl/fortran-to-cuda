@@ -850,6 +850,17 @@ def list_attributes(statement: Base) -> list[str]:
     return [str(item) for item in list_children(attributes)]
 
 
+def get_procedure_interface(statement: Base) -> str | None:
+    """
+    Read the lower-case name of the interface that a PROCEDURE statement
+    gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.
+
+    None for ``procedure() :: work`` and for a type, ``procedure(real)``.
+    """
+    interface = statement.items[0]
+    return str(interface).lower() if kind_of(interface) == "Name" else None
+
+
 def list_type_parameters(statement: Base) -> list[str]:
     """
     List the lower-case type parameter names of a ``Derived_Type_Stmt``.
