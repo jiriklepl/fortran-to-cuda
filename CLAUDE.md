@@ -7,6 +7,10 @@ The pull request that finishes the issue says `Closes #12` in its description.
 Only a short summary or clarification of a decision is allowed in the body.
 It is recommended that the body stays empty for most commits.
 
+## Verification
+
+Which checks fit which change: `docs/verification.md`.
+
 ## Agent skills
 
 ### Issue tracker

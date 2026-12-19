@@ -8,8 +8,16 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.names import Located, Modules, Names, Reach, Unchanged
+from compiler.resident.names import (
+    Located,
+    Modules,
+    Names,
+    Reach,
+    Unchanged,
+    Variable,
+)
 from compiler.resident.procedures import list_procedures
 from compiler.tests.ir_support import narrow
 
@@ -446,3 +454,43 @@ def test_a_variable_that_a_statement_stores_is_none_of_one_call():
     # With a TARGET statement besides, nothing is told of v.
     assert names.locate("v") is None
     assert names.find_reach("v") is Reach.ANYTHING
+
+
+KEYED = dedent("""\
+    module settings
+    implicit none
+    integer :: mode = 1
+    contains
+    subroutine set()
+    mode = 2
+    end subroutine
+    end module
+    module config
+    use settings, only: m2 => mode
+    implicit none
+    contains
+    subroutine step(k)
+    integer :: k
+    call inner()
+    contains
+    subroutine inner()
+    use outside, only: other
+    integer :: j
+    j = k + m2 + other
+    end subroutine
+    end subroutine
+    end module
+    """)
+
+
+def test_variable_is_keyed_by_declaring_scope_and_its_name_there():
+    inner = _read_names(KEYED, "config::step::inner", [])
+    module = _read_names(KEYED, "settings::set", [])
+
+    # A rename and the module's own name give one key; a local of the
+    # routine and one of its host differ.
+    assert inner.find_variable("m2") == Variable("settings", "mode")
+    assert module.find_variable("mode") == Variable("settings", "mode")
+    assert inner.find_variable("j") == Variable("config::step::inner", "j")
+    assert inner.find_variable("k") == Variable("config::step", "k")
+    assert inner.find_variable("other") is UNKNOWN

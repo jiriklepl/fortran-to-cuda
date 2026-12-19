@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
+    Allocate_Stmt,
     Assignment_Stmt,
     Call_Stmt,
     Data_Ref,
@@ -90,6 +91,7 @@ from compiler.scopes.resident_syntax import (
     collect_inquired_arguments,
     collect_other_names,
     collect_pointer_objects,
+    list_allocated_objects,
     list_subscripts_of,
     write_text_of,
 )
@@ -860,7 +862,7 @@ class _ArrayUses:
 
     def note_writes_in(self, node: Base) -> None:
         """
-        Note the arrays that ``node`` assigns, reads into and deallocates.
+        Note writes, including allocation of components and deallocation.
 
         What an assignment through a pointer component changes is not known.
         """
@@ -884,6 +886,12 @@ class _ArrayUses:
 
         for statement in walk(node, Deallocate_Stmt):
             self.released.update(self.collect_named_arrays(statement))
+
+        for statement in walk(node, Allocate_Stmt):
+            for target in list_allocated_objects(statement):
+                if kind_of(target) == "Data_Ref":
+                    root = find_leading_name(target)
+                    self.written.update(self.collect_named_arrays(root))
 
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """
@@ -1461,7 +1469,7 @@ def _find_whole_field(
     """
     Find what ``objects%field`` accesses.
 
-    ``objects`` is a rank-one array of derived type and ``field`` a field of its
+    ``objects`` is an array of derived type and ``field`` a field of its
     elements. None for any other reference.
     """
     if kind_of(reference) != "Data_Ref" or [
@@ -1469,13 +1477,16 @@ def _find_whole_field(
     ] != ["Name", "Name"]:
         return None
 
-    binding = analysis._find_binding(routine.scope, reference.items[0])
-    if binding is None or binding.rank != 1:
+    objects, field = list_reference_parts(reference)
+    binding = analysis._find_binding(routine.scope, objects)
+    if binding is None or binding.rank < 1:
         return None
+
+    subscripts = ",".join("1" * binding.rank)
     return find_known_access(
         analysis,
         routine.scope,
-        Data_Ref(f"{reference.items[0]}(1) % {reference.items[1]}"),
+        Data_Ref(f"{objects}({subscripts}) % {field}"),
     )
 
 
@@ -1577,6 +1588,12 @@ def list_touched_arrays(uses: ArrayUses) -> list[ArrayItem]:
                 else _OptionalArrayKeys(object=uses.objects[root])
                 if root in uses.objects
                 else _OptionalArrayKeys()
+            ),
+            **(
+                {"object_rank": binding.component_object.rank}
+                if "element_field" in binding.attributes
+                and binding.component_object.rank > 1
+                else {}
             ),
             "exists": sorted(
                 EXISTS[name]

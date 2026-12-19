@@ -29,6 +29,7 @@ from compiler.frontend.resolver import (
     Resolution,
     Resolver,
     ScopeNames,
+    Unknown,
     list_listed_names,
 )
 from compiler.frontend.syntax import (
@@ -124,9 +125,19 @@ ELEMENTWISE_OPERATIONS = frozenset(
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
 
-# A generic interface that may give an intrinsic operator, or assignment, a
-# routine of its own.
-_REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
+# The generic spec of an operator or of assignment, as an interface, a
+# binding or a USE statement writes it: ``operator(+)`` or ``assignment(=)``.
+_GENERIC_SPEC = re.compile(r"(?i)\b(operator|assignment)\s*\(\s*([^)\s]+)\s*\)")
+
+# The relational operators that have two forms, by the one with dots.
+_RELATIONAL = {
+    ".eq.": "==",
+    ".ne.": "/=",
+    ".lt.": "<",
+    ".le.": "<=",
+    ".gt.": ">",
+    ".ge.": ">=",
+}
 
 # What makes a variable more than storage of one call of its routine, besides
 # keeping its value from call to call (see ``Names.keeps_value``).
@@ -249,6 +260,27 @@ class Entity(NamedTuple):
 
     # None for a name of the routine or of its hosts.
     module: str | None
+
+    name: str
+
+
+class Variable(NamedTuple):
+    """
+    A variable by the scope that declares it and its name there.
+
+    Two names of one variable give one: ``mode`` of module ``settings`` is
+    ``Variable("settings", "mode")`` inside the module and after
+    ``use settings, only: m2 => mode``.
+    A variable of a **Routine** and one of its host differ, where ``Entity``
+    gives both ``module=None``: ``Variable("config::step", "k")`` and
+    ``Variable("config::step::inner", "k")``.
+    """
+
+    # The lower-case name of the module that declares the variable, or the
+    # qualified name of the routine or main program, as
+    # ``Procedure.qualified`` writes it: ``settings``, ``config::step`` or
+    # ``$program::main``.
+    scope: str
 
     name: str
 
@@ -511,6 +543,61 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     )
 
 
+def is_intrinsic_type(type_spec: str) -> bool:
+    """
+    Tell whether a **Type spec** is of an intrinsic type, such as
+    ``real(8)``, which no generic interface gives an assignment or an
+    operator of its own.
+    """
+    return _INTRINSIC_TYPE.match(normalize(type_spec)) is not None
+
+
+def read_generic_specs(text: str) -> frozenset[str]:
+    """
+    Read the generic specs of operators and of assignment that a statement
+    writes, in lower case and with the symbol of a relational operator:
+    ``operator(==)`` for ``interface operator(.EQ.)``.
+    """
+    return frozenset(
+        f"{kind.lower()}({_RELATIONAL.get(symbol.lower(), symbol.lower())})"
+        for kind, symbol in _GENERIC_SPEC.findall(text)
+    )
+
+
+class Redefinitions(NamedTuple):
+    """
+    What may run, in a scope, a routine that no name shows: the generic
+    interface of an intrinsic operator or of assignment, a FINAL binding, or a
+    module that the sources do not hold.
+    """
+
+    # The operators and assignment, by their generic specs (see
+    # ``read_generic_specs``): ``operator(+)``, ``assignment(=)``.
+    specs: frozenset[str] = frozenset()
+
+    finalizes: bool = False
+
+    # Whether a module that the sources do not hold may give an operator,
+    # assignment or finalization a routine.
+    outside: bool = False
+
+    def may_run(self) -> bool:
+        """Tell whether a routine that no name shows may run."""
+        return bool(self.specs) or self.finalizes or self.outside
+
+    def join(self, other: Redefinitions) -> Redefinitions:
+        """Join what may run here and what may run by ``other``."""
+        return Redefinitions(
+            self.specs | other.specs,
+            self.finalizes or other.finalizes,
+            self.outside or other.outside,
+        )
+
+
+# What a module that uses itself, on the way, is taken to redefine.
+_ANY_REDEFINITION = Redefinitions(finalizes=True, outside=True)
+
+
 class Modules:
     """
     What the modules of a project declare, read from their sources when a name
@@ -528,11 +615,13 @@ class Modules:
             lambda node: _read_scope(node, self.resolver.find_scope_names(node))
         )
 
-        # Whether each routine, by its node, and each module, by its name, the
+        # What each routine, by its node, and each module, by its name, the
         # nature of its USE statement and whether it is accessible, may give an
         # operator, assignment or finalization a routine.
-        self._redefining: dict[int, bool] = {}
-        self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
+        self._redefining: dict[int, Redefinitions] = {}
+        self._modules_redefining: dict[
+            tuple[str, str, bool], Redefinitions
+        ] = {}
 
     @classmethod
     def read(cls, own: str, others: Sequence[str]) -> Modules:
@@ -563,7 +652,14 @@ class Modules:
 
     def may_redefine(self, routine: Procedure) -> bool:
         """
-        Tell whether a routine that no name shows may be called in ``routine``.
+        Tell whether a routine that no name shows may be called in ``routine``
+        (see ``read_redefinitions``).
+        """
+        return self.read_redefinitions(routine).may_run()
+
+    def read_redefinitions(self, routine: Procedure) -> Redefinitions:
+        """
+        Read what may call, in ``routine``, a routine that no name shows.
 
         An intrinsic operator or an assignment may call one where a generic
         interface for it is accessible: defined in the routine or a host, or
@@ -576,15 +672,25 @@ class Modules:
         """
         key = id(routine.node)
         if key not in self._redefining:
-            self._redefining[key] = any(
-                self._redefines(node, accessible=True)
-                for node in (routine.node, *routine.hosts)
-            )
+            redefinitions = Redefinitions()
+            for node in (routine.node, *routine.hosts):
+                redefinitions = redefinitions.join(
+                    self._redefines(node, accessible=True)
+                )
+            self._redefining[key] = redefinitions
         return self._redefining[key]
 
-    def _redefines(self, node: Base, accessible: bool) -> bool:
+    def read_redefinitions_in(self, block: Base) -> Redefinitions:
         """
-        Tell whether a scope gives an operator, assignment or finalization a
+        Read what may call, in a BLOCK construct, a routine that no name shows,
+        by what the construct itself declares and brings (see
+        ``read_redefinitions``).
+        """
+        return self._redefines(block, accessible=True)
+
+    def _redefines(self, node: Base, accessible: bool) -> Redefinitions:
+        """
+        Read what a scope gives an operator, assignment or finalization a
         routine.
 
         It does by a binding of a derived type it defines, by a generic
@@ -592,36 +698,46 @@ class Modules:
         Where the scope is not ``accessible`` from the one asked about, only the
         bindings of derived types count.
         """
+        redefinitions = Redefinitions()
         specification = find_part(node, "Specification_Part")
         for item in walk(specification) if specification is not None else ():
             kind = kind_of(item)
             if kind == "Use_Stmt":
                 statement = read_use_statement(item)
                 only = statement.only
-                if (accessible and only and _REDEFINING.search(str(item))) or (
+                if accessible and only:
+                    redefinitions = redefinitions.join(
+                        Redefinitions(read_generic_specs(str(item)))
+                    )
+                redefinitions = redefinitions.join(
                     self._module_redefines(statement, accessible and not only)
-                ):
-                    return True
-            elif kind == "Final_Binding" or (
-                (
-                    kind == "Generic_Binding"
-                    or (kind == "Interface_Stmt" and accessible)
                 )
-                and _REDEFINING.search(str(item))
+            elif kind == "Final_Binding":
+                redefinitions = redefinitions.join(
+                    Redefinitions(finalizes=True)
+                )
+            elif kind == "Generic_Binding" or (
+                kind == "Interface_Stmt" and accessible
             ):
-                return True
-        return False
+                redefinitions = redefinitions.join(
+                    Redefinitions(read_generic_specs(str(item)))
+                )
+        return redefinitions
 
-    def _module_redefines(self, used: UseStatement, accessible: bool) -> bool:
+    def _module_redefines(
+        self, used: UseStatement, accessible: bool
+    ) -> Redefinitions:
         """
-        Tell whether the module of a USE statement gives an operator, an
+        Read what the module of a USE statement gives an operator, an
         assignment or a finalization a routine.
         """
 
-        def read_redefines() -> bool:
+        def read_redefines() -> Redefinitions:
             node = self.resolver.find_used(used)
             if node is None:
-                return self.resolver.may_bring_any_name(used)
+                return Redefinitions(
+                    outside=self.resolver.may_bring_any_name(used)
+                )
 
             return self._redefines(node, accessible)
 
@@ -629,7 +745,7 @@ class Modules:
         return compute_once(
             self._modules_redefining,
             (used.module, used.nature, accessible),
-            provisional=True,
+            provisional=_ANY_REDEFINITION,
             compute=read_redefines,
         )
 
@@ -753,6 +869,36 @@ def read_path(reference: Base) -> list[str] | None:
     ]
 
 
+def read_scope_name(
+    found: Declared, resolver: Resolver, chain: Sequence[Base], qualified: str
+) -> str:
+    """
+    Read the name of the scope where the resolver found a name, asked in the
+    scopes ``chain`` of the routine ``qualified``.
+
+    It is the name of a module, or the qualified name of the routine or of a
+    host (see ``Variable``).
+
+    ``config::step`` for a local of ``step`` found in its internal routine
+    ``config::step::inner``.
+    Raises ``ValueError`` for a scope that is none of these, such as a
+    BLOCK construct.
+    """
+    if found.module is not None:
+        return found.module
+
+    node = resolver.find_declaring_node(found)
+    if kind_of(node) == "Module":
+        return get_module_name(node)
+
+    # Each host drops one part of the qualified name: ``config::step`` of
+    # ``config::step::inner``.
+    for place, scope in enumerate(chain):
+        if scope is node:
+            return qualified.rsplit("::", place)[0]
+    raise ValueError(f"Expected {found.name} to be named in a routine")
+
+
 class Names:
     """
     What the scopes of one routine declare, and what reaches them from
@@ -768,6 +914,7 @@ class Names:
 
         # Innermost first: the routine, then its hosts.
         self.chain = scope.chain
+        self.qualified = scope.qualified
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
         self.own = read_declarations(scope.node)
@@ -977,6 +1124,26 @@ class Names:
             is_target=found.name in scope.targets,
             is_equivalenced=found.name in scope.equivalenced,
         )
+
+    def find_variable(self, name: str) -> Variable | Unknown | None:
+        """
+        Find the ``Variable`` that the lower-case ``name`` stands for in the
+        routine, as ``resolver.Resolver.find_meaning`` finds it.
+
+        Returns UNKNOWN where the sources do not show what the name means, and
+        None where no scope names it.
+        """
+        found = self.resolver.find_meaning(self.chain, name)
+        if not isinstance(found, Declared):
+            return found
+        return Variable(self.read_scope_name(found), found.name)
+
+    def read_scope_name(self, found: Declared) -> str:
+        """
+        Read the name of the scope where the resolver found a name (see
+        ``read_scope_name``).
+        """
+        return read_scope_name(found, self.resolver, self.chain, self.qualified)
 
     def find_entity(self, name: str) -> Entity | None:
         """

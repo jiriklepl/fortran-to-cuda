@@ -35,7 +35,7 @@ from compiler.resident.directives import expand_directives, find_stay_holders
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
-from compiler.resident.list_gathers import gather_lists
+from compiler.resident.list_gathers import gather_lists, guard_list_gathers
 from compiler.resident.named_constants import (
     IntegerConstants,
     collect_integer_constants,
@@ -60,7 +60,11 @@ from compiler.resident.storage import (
     lend_storage,
     make_arrays_addressable,
 )
-from compiler.resident.switches import find_switch_branches, write_switch
+from compiler.resident.switches import (
+    SwitchBranches,
+    find_switch_branches,
+    write_switch,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -241,6 +245,9 @@ class Selection:
       parts, in an order of the compiler's, as if an OpenMP ``reduction`` clause
       said so: its last bits can differ from the host's (see
       ``compiler.resident.reductions``).
+    - ``outside_code`` names, by name or pattern, routines without a body in
+      the sources that are **Outside code** (see
+      ``change_summaries.summarize_changes``).
     """
 
     procedures: tuple[str, ...]
@@ -250,6 +257,7 @@ class Selection:
     native_rejections: bool = True
     reach: tuple[str, ...] = ()
     reorder_sums: tuple[str, ...] = ()
+    outside_code: tuple[str, ...] = ()
 
     @property
     def selected(self) -> Selected:
@@ -344,9 +352,20 @@ class HostAudit:
         extracted: Mapping[str, Any],
         packages: Sequence[Mapping[str, Any]],
         selected: Selected,
+        gathered: Iterable[Mapping[str, Any]] = (),
     ) -> None:
         self.selected = selected
         self.bound = collect_bound_resources(packages)
+        gathered = [record for record in gathered if record.get("compiled")]
+        self.gatherers = {
+            f"{record['procedure']}::{record['tag'].removesuffix('_')}"
+            for record in gathered
+        }
+        self.gathered_tables = {
+            table["resource"]
+            for record in gathered
+            for table in record.get("tables", ())
+        }
 
         # Fields of elements that host code may reach in an array no item of it
         # names (``inside``).
@@ -482,9 +501,17 @@ class HostAudit:
     def find_need(self, code: Mapping[str, Any]) -> Need | None:
         """Find what a piece of host code needs; None where it needs nothing."""
         items = {
-            item["resource"]: item
+            item["resource"]: (
+                item
+                if may_hold_kept(item, self.bound)
+                else {**item, "gathered": True}
+            )
             for item in code["arrays"]
             if may_hold_kept(item, self.bound)
+            or (
+                item["access"] != "read"
+                and item["resource"] in self.gathered_tables
+            )
         }
         if code.get("acknowledged"):
             return None
@@ -502,7 +529,14 @@ class HostAudit:
         behind: set[str] = set()
         for item in code.get("reached", ()):
             use = touched.get(item["resource"])
-            if use is None or not may_hold_kept(item, self.bound):
+            held = may_hold_kept(item, self.bound)
+            if use is None or not (
+                held
+                or (
+                    (use["written"] or use["released"])
+                    and item["resource"] in self.gathered_tables
+                )
+            ):
                 continue
 
             behind.add(item["resource"])
@@ -512,7 +546,14 @@ class HostAudit:
 
             forgets = forgets or use["released"]
             access = "write" if use["written"] else "read"
-            known = items.get(item["resource"], {**item, "access": "read"})
+            known = items.get(
+                item["resource"],
+                {
+                    **item,
+                    "access": "read",
+                    **({} if held else {"gathered": True}),
+                },
+            )
             items[item["resource"]] = {
                 **known,
                 "handed": False,
@@ -609,7 +650,12 @@ class HostAudit:
                             "text": statement["text"],
                             "access": need.access,
                         },
-                        {**statement, "arrays": need.records},
+                        {
+                            **statement,
+                            "arrays": need.records,
+                            "gathering": statement["procedure"]
+                            in self.gatherers,
+                        },
                     )
                 )
         return found
@@ -985,6 +1031,21 @@ def _settle_array_statements(
     return package
 
 
+class _GatherSwitch(NamedTuple):
+    """The decision on a gather and where each alternative stands."""
+
+    record: dict[str, Any]
+    branches: SwitchBranches
+
+    def find_idle_span(self) -> tuple[int, int]:
+        """Return the lines of the branch that will not run."""
+        return (
+            self.branches.original
+            if self.record["compiled"]
+            else self.branches.rewritten
+        )
+
+
 def _settle_gathers(
     package: dict[str, Any],
     gathered: Iterable[dict[str, Any]],
@@ -992,7 +1053,8 @@ def _settle_gathers(
 ) -> dict[str, Any]:
     """
     Keep the nest that reads gathered copies of lists where all of it
-    compiled, else the original nest beside it.
+    compiled and no active entry writes a gathered field on the device, else
+    the original nest beside it.
 
     The two stand in the branches of a switch (see
     ``compiler.resident.switches``), so only one of them runs.
@@ -1002,11 +1064,13 @@ def _settle_gathers(
     Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
     it is not.
     """
+    switches: list[_GatherSwitch] = []
     for record in gathered:
         routine = record["procedure"]
         branches = find_switch_branches(
             sources.texts[record["source"]], record["tag"]
         )
+        switches.append(_GatherSwitch(record, branches))
         failed = [
             item
             for key in ("rejected", "descended")
@@ -1026,7 +1090,54 @@ def _settle_gathers(
                 )
             )
 
-        idle = branches.original if record["compiled"] else branches.rewritten
+    # Turning a switch off can expose another writer in the original nest.
+    changed = bool(switches)
+    while changed:
+        changed = False
+        written_fields: set[str] = set()
+        for entry in package["entries"]:
+            entry_nests = entry["entry_nests"]
+            if any(
+                _stands_in(
+                    entry_nests,
+                    switch.record["procedure"],
+                    switch.find_idle_span(),
+                )
+                for switch in switches
+            ):
+                continue
+
+            written = set(entry_nests["written_resources"])
+            for resource in entry_nests["resources"]:
+                if resource["resource"] in written and "of" in resource:
+                    written_fields.add(
+                        resource.get("field_origin", resource["of"])
+                    )
+
+        for switch in switches:
+            record = switch.record
+            if not record["compiled"]:
+                continue
+
+            overlap = sorted(
+                {
+                    field.split("::")[-1]
+                    for field in record["fields"]
+                    for written in written_fields
+                    if _is_same_field(field, written)
+                }
+            )
+            if overlap:
+                record["compiled"] = False
+                record["reason"] = (
+                    "an entry writes a gathered field on the device: "
+                    + ", ".join(overlap)
+                )
+                changed = True
+
+    for switch in switches:
+        routine = switch.record["procedure"]
+        idle = switch.find_idle_span()
         package = {
             **package,
             **{
@@ -1047,6 +1158,24 @@ def _settle_gathers(
             },
         }
     return package
+
+
+def _is_same_field(gathered: str, written: str) -> bool:
+    """
+    Tell whether a gathered field, ``module::type%field``, may be the one an
+    entry writes: ``module::type%field`` or ``type%field``.
+
+    A side that names no module of the type (a type a main program or a
+    routine declares, ``$program::point%n`` or ``::point%n``) matches by the
+    type's name alone.
+    """
+    gathered_module, _, gathered_field = gathered.rpartition("::")
+    written_module, _, written_field = written.rpartition("::")
+    return gathered_field == written_field and (
+        gathered_module == written_module
+        or not gathered_module.isidentifier()
+        or not written_module.isidentifier()
+    )
 
 
 def _stands_in(
@@ -1527,6 +1656,7 @@ def prepare(
             lowered,
             host_nests,
             sources,
+            gathered=gathered,
         )
 
         spliced = splice_resident_entries(
@@ -1542,6 +1672,7 @@ def prepare(
             spliced,
             host.temporaries,
             [*lowered, *gathered],
+            gathered=gathered,
         )
 
         # What stands in for the copies that calls would hand routines that see
@@ -1587,7 +1718,9 @@ def prepare(
         ),
         "private_arrays": _make_report_records(passes.private_arrays, ()),
         "constant_arrays": _make_report_records(passes.constant_arrays, ()),
-        "gathered_lists": _make_report_records(passes.gathered_lists, {"tag"}),
+        "gathered_lists": _make_report_records(
+            passes.gathered_lists, {"tag", "fields", "tables"}
+        ),
         "strips": _make_report_records(passes.strips, ()),
         "automatic": _make_report_records(passes.automatic, ()),
         "followed": followed,
@@ -1758,6 +1891,8 @@ def _build_final_texts(
     spliced: Mapping[str, Any],
     temporaries: Iterable[Mapping[str, Any]],
     switched: Iterable[Mapping[str, Any]],
+    *,
+    gathered: Iterable[Mapping[str, Any]] = (),
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
@@ -1809,6 +1944,17 @@ def _build_final_texts(
                 write_switch(record["tag"]),
                 write_switch(record["tag"], compiled=False),
             )
+
+    gathers_by_source: dict[Path, list[Mapping[str, Any]]] = {}
+    for record in gathered:
+        if record.get("compiled"):
+            gathers_by_source.setdefault(record["source"], []).append(record)
+
+    for source_path, records in gathers_by_source.items():
+        updated = guard_list_gathers(texts[source_path], records)
+        if updated != texts[source_path]:
+            texts[source_path] = updated
+            touched.add(source_path)
 
     added: dict[str, str] = {}
     if project.edit is not None:
@@ -1904,6 +2050,8 @@ def _find_host_access(
     reductions: Iterable[dict[str, Any]],
     host_nests: Mapping[int, list[dict[str, Any]]],
     sources: _Sources,
+    *,
+    gathered: Iterable[Mapping[str, Any]] = (),
 ) -> _HostAccess:
     """
     Find the access that the host code of the watched routines needs.
@@ -1953,7 +2101,7 @@ def _find_host_access(
         if (item["source"], item["first_line"], item["last_line"]) not in lent
     ]
 
-    judge = HostAudit(extracted, packages, watched)
+    judge = HostAudit(extracted, packages, watched, gathered=gathered)
     audited = judge.list_findings(reached)
     findings = [finding for finding, _statement in audited]
 

@@ -1,9 +1,8 @@
 # Coding standards
 
-How the Python code of the compiler, under `compiler/`, is written. These rules are for a reviewer and for whoever
-writes the code.
-The sections "READMEs" and "Comments" also hold for the READMEs, the scripts under `scripts/` and the workflows under
-`.github/`.
+How the Python code of the compiler, under `compiler/`, and of the scripts, under `scripts/`, is written.
+These rules are for a reviewer and for whoever writes the code.
+The sections "READMEs" and "Comments" also hold for the READMEs and the workflows under `.github/`.
 
 Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
 place of an explanation.
@@ -11,7 +10,7 @@ place of an explanation.
 ## Formatting and lint
 
 `pyproject.toml` holds the formatting and lint rules, under `[tool.ruff]`. Code passes them when
-`python -m ruff check compiler` and `python -m ruff format --check compiler`, run from the repository root, both pass.
+`python -m ruff check .` and `python -m ruff format --check .`, run from the repository root, both pass.
 The pre-commit hook `scripts/pre-commit` runs them.
 The rules ruff checks are not repeated here.
 
@@ -22,6 +21,8 @@ It checks the 80-column limit with Ruff's W505 and covers exceptions such as tra
 It also flags some positional reads of known fparser fields and multiline Fortran built without `dedent`.
 Existing findings in the same file can move to other lines without blocking a commit.
 GitHub runs the same check on the whole change.
+`python scripts/check_standards.py --all` checks every module in the working folder.
+`--summary` counts the violations of each rule; see [verification](docs/verification.md#coding-standards).
 
 ## Names over positions
 

@@ -25,6 +25,10 @@ of an input tree)::
     # Modules that the application's own build generates (see below).
     generated = ["BuildInfo"]
 
+    # Routines without a body in the sources that change only what they are
+    # given (see below).
+    outside_code = ["MPI_*"]
+
     # The only sources whose own arrays get the TARGET a binding needs;
     # without the key, those of every source.
     addressable = ["elmm:src/a.f90", ...]
@@ -106,6 +110,15 @@ runs the specialization where they hold, and its body as written otherwise: a
 run in which they do not hold is still right, and slower. What is refused, and
 what is not checked (a called routine that changes a tested module variable
 during the call), is in ``compiler.resident.specialize``.
+
+``outside_code`` names routines, by name or pattern, that the sources give no
+body and that cannot change the application's variables but through their
+arguments, such as the routines of an MPI library that a source declares by an
+interface of its own. A call of one changes its arguments that its interface
+does not give INTENT(IN) or VALUE, and they may keep what they are given. They
+run a routine of the application only where a call of one of them hands it
+that routine. Any other routine without a body in the sources may change
+anything.
 
 A routine is named by its name alone (``Step``: the routine of that name in
 whichever module it stands, or in the main program), an internal routine after
@@ -1006,6 +1019,7 @@ def load(path: Path) -> Application:
             "addressable",
             "selection",
             "assume",
+            "outside_code",
             "rewrite",
             "edit",
             "build",
@@ -1073,6 +1087,7 @@ def load(path: Path) -> Application:
         _read_optional(selected, "minimum_nests", int, 0, "selection"),
         reach=_read_strings(selected, "reach", "selection"),
         reorder_sums=_read_strings(selected, "reorder_sums", "selection"),
+        outside_code=_read_strings(value, "outside_code", path.name),
     )
 
     build = value.get("build", {})

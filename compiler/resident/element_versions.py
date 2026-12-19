@@ -193,7 +193,7 @@ _SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
 _DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
 
 # The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``.
-_CONDITIONAL = re.compile(r"\s*!\$(?:\s|$)")
+OPENMP_ONLY_LINE = re.compile(r"\s*!\$(?:\s|$)")
 
 # The start of a line of either kind, which a compiler may read as more than a
 # comment.
@@ -344,7 +344,7 @@ class _Caller:
         named = any(
             str(item).lower() == name
             if isinstance(item, Name)
-            else _CONDITIONAL.match(str(item))
+            else OPENMP_ONLY_LINE.match(str(item))
             and re.search(rf"(?i)\b(use|{name})\b", str(item)) is not None
             if isinstance(item, Comment)
             else kind_of(item) == "Include_Stmt"
@@ -596,7 +596,7 @@ def _find_unread_line(node: Base) -> str | None:
     """
     for item in walk(node):
         kind = kind_of(item)
-        if kind == "Comment" and _CONDITIONAL.match(str(item)):
+        if kind == "Comment" and OPENMP_ONLY_LINE.match(str(item)):
             return "a line that only OpenMP compiles"
         if kind == "Include_Stmt" or kind.startswith("Cpp_"):
             return "an INCLUDE line or a line of the preprocessor"

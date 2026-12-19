@@ -177,7 +177,9 @@ def write_has_elements(array: str) -> str:
     return f"size({array},kind=c_size_t) > 0"
 
 
-def write_observe_field(domain: str, objects: str, member: str) -> str:
+def write_observe_field(
+    domain: str, objects: str, member: str, rank: int = 1
+) -> str:
     """
     Write the statement that has ``domain`` bring the field ``member`` of the
     elements of ``objects`` up to date on the host, where ``objects`` has an
@@ -187,7 +189,10 @@ def write_observe_field(domain: str, objects: str, member: str) -> str:
     elements: ``c_loc(p(lbound(p, 1))%x)`` and ``size(p,kind=c_size_t)`` for
     the field ``x`` of ``p``.
     """
-    first = f"c_loc({objects}(lbound({objects}, 1))%{member})"
+    indices = ", ".join(
+        f"lbound({objects}, {axis})" for axis in range(1, rank + 1)
+    )
+    first = f"c_loc({objects}({indices})%{member})"
     count = f"size({objects},kind=c_size_t)"
     return (
         f"if ({write_has_elements(objects)}) "
@@ -614,6 +619,10 @@ class _Named(NamedTuple):
     # Empty for what is no such field.
     first: str
 
+    # Rank of the array of derived type that holds the field.
+    # Zero for what is no such field.
+    owner_rank: int = 0
+
 
 @dataclass
 class _Bound:
@@ -714,17 +723,18 @@ class _Bound:
             owner = spelled[root.split("(", 1)[0]] + head[head.index("(") :]
 
         name = owner + declared[len(head) :]
+        vector = element and "vector_field" in binding.get("attributes", ())
+        owner_rank = (binding["rank"] - (1 if vector else 0)) if element else 0
+        indices = ",".join(
+            f"lbound({owner},{axis})" for axis in range(1, owner_rank + 1)
+        )
         first = (
-            f"{owner}(lbound({owner},1))%{name.rsplit('%', 1)[1]}"
-            if element
-            else ""
+            f"{owner}({indices})%{name.rsplit('%', 1)[1]}" if element else ""
         )
 
         # A vector field of the elements has its own axis ahead of the
         # elements'.
-        return _Named(
-            owner, name, element, element and binding["rank"] == 2, first
-        )
+        return _Named(owner, name, element, vector, first, owner_rank)
 
     def _write_lower_bound(
         self, dummy: Mapping[str, Any], named: _Named, dimension: int
@@ -736,7 +746,7 @@ class _Bound:
             return (
                 f"lbound({named.first},1)"
                 if dimension == 1
-                else f"lbound({named.owner},1)"
+                else f"lbound({named.owner},{dimension - 1})"
             )
 
         if dummy["resource"] in self.stand_ins.names:
@@ -818,10 +828,15 @@ class _Bound:
             if named.vector
             else ""
         )
+        extents = (
+            f", &\n          extents=shape({owner},kind=c_size_t)"
+            if named.owner_rank > 1
+            else ""
+        )
         self.registration.append(f"""\
         {handle}=resident%bind_field(c_loc({named.first}), &
           int(storage_size({owner})/{_BYTE},c_size_t),size({owner},kind=c_size_t),{kind}, &
-          {written},origin='{origin}'{extent})""")
+          {written},origin='{origin}'{extent}{extents})""")
         if any("may_be" in item for item in self.bindings.values()):
             # A list may be a part of an array whose field another dummy
             # argument binds, or the other way round: binding the one makes the
@@ -1582,6 +1597,7 @@ def _write_precise_block(
     active: str,
     opening: bool,
     bound: Collection[str] = (),
+    gathering: bool = False,
 ) -> list[str]:
     """
     Write a block that announces each array's **Host access** before the
@@ -1636,8 +1652,11 @@ def _write_precise_block(
             [item for item in items if not item.get("exists")],
             *([item] for item in items if item.get("exists")),
         ]
+        extra = (
+            ", gathering=.true." if gathering and action == "host_takes" else ""
+        )
         return [
-            f"{margin}  if ({find_flag(group[0])}) call resident%{action}([ &\n{write_handles(group)}])"
+            f"{margin}  if ({find_flag(group[0])}) call resident%{action}([ &\n{write_handles(group)}]{extra})"
             for group in groups
             if group
         ]
@@ -1745,6 +1764,7 @@ def _write_precise_block(
             find_flag(item),
             item["object"],
             item["name"][len(item["object"]) + 1 :],
+            item.get("object_rank", 1),
         )
 
     for item in objects:
@@ -1755,6 +1775,14 @@ def _write_precise_block(
             item["access"] != "read",
             item["field"] or _holds_fields(item["resource"], bound),
         )
+
+    # A changed array of derived type that is not there yet may be given
+    # elements whose lists stand where a dead table's did.
+    body += [
+        f"{margin}  if ({_HOST} .and. .not. {find_flag(item)}) call resident%host_gives_elements()"
+        for item in objects
+        if item.get("exists") and not item["field"] and item["access"] != "read"
+    ]
 
     for item in pointing:
         body += _write_objects_taken(
@@ -1856,7 +1884,10 @@ def write_host_access_block(
             end block
     """
     arrays = [
-        item for item in code.get("arrays", ()) if may_hold_kept(item, bound)
+        item
+        for item in code.get("arrays", ())
+        if may_hold_kept(item, bound)
+        or (item["access"] != "read" and item.get("gathered"))
     ]
     if "arrays" not in code:
         return write_published_native_block()
@@ -1916,6 +1947,7 @@ def write_host_access_block(
             active,
             opening,
             bound,
+            gathering=code.get("gathering", False),
         )
     else:
         body = _write_domain_block(margin, active, "publish", not opening)
@@ -1928,7 +1960,7 @@ def write_host_access_block(
 
 
 def _write_field_observed(
-    margin: str, condition: str, objects: str, member: str
+    margin: str, condition: str, objects: str, member: str, rank: int = 1
 ) -> list[str]:
     """
     Write the statements that bring a field of the elements of an array of
@@ -1937,7 +1969,7 @@ def _write_field_observed(
     return indent(
         dedent(f"""\
             if ({condition}) then
-              {write_observe_field("resident", objects, member)}
+              {write_observe_field("resident", objects, member, rank)}
             end if"""),
         margin,
     ).split("\n")

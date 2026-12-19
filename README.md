@@ -12,6 +12,8 @@ source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
+[`docs/verification.md`](docs/verification.md) says which checks fit which change.
+
 Two git hooks check the code.
 The pre-commit hook runs `ruff` (the formatter and linter) and checks `GLOSSARY.md`.
 It also checks staged Python files under `compiler/` for new violations of [coding standards](CODING_STANDARDS.md).
@@ -34,7 +36,8 @@ It writes what it prints to `pre-push.log` in the git folder too; follow a runni
 tail -f "$(git rev-parse --git-path pre-push.log)"
 ```
 It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
-GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
+GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
+Its runners have no GPU, so the tests marked `cuda` skip there.
 
 Run the pre-commit checks together with `scripts/pre-commit` or separately with
 ```bash
@@ -42,6 +45,10 @@ python -m ruff check .
 python -m ruff format --check .
 python scripts/check_glossary.py GLOSSARY.md
 python scripts/check_standards.py
+```
+With `--all`, `check_standards.py` checks every module in the working folder, and with `--summary` it counts violations and files per rule instead of listing them:
+```bash
+python scripts/check_standards.py --all --summary
 ```
 
 To find the pyright errors that your change adds to the compiler, compare the working folder with a base revision, such as `main` or a commit id:

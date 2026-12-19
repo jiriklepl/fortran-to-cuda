@@ -26,8 +26,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_allocation_object,
     get_argument_list,
     kind_of,
+    list_children,
     require_part,
 )
 
@@ -293,6 +295,14 @@ def collect_assigned_scalars(
     return assigned
 
 
+def list_allocated_objects(statement: Base) -> list[Base]:
+    """List ALLOCATE targets, including those taking their shape from SOURCE."""
+    return [
+        get_allocation_object(item) if kind_of(item) == "Allocation" else item
+        for item in list_children(require_part(statement, "Allocation_List"))
+    ]
+
+
 def collect_allocation_shapes(node: Base) -> set[int]:
     """
     Collect the ids of what the ALLOCATE statements in ``node`` allocate.
@@ -302,12 +312,8 @@ def collect_allocation_shapes(node: Base) -> set[int]:
     """
     found: set[int] = set()
     for statement in walk(node, Allocate_Stmt):
-        _, allocations, options = statement.items
-        found.update(
-            id(item.items[0] if kind_of(item) == "Allocation" else item)
-            for item in allocations.items
-        )
-
+        found.update(map(id, list_allocated_objects(statement)))
+        options = find_part(statement, "Alloc_Opt_List")
         for option in options.items if options is not None else ():
             if str(option.items[0]).upper() == "MOLD":
                 value = option.items[1]

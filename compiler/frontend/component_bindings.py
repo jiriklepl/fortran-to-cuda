@@ -695,14 +695,14 @@ def _read_element_field(
 ) -> ComponentAccess:
     """
     Read what ``objects(i)%field`` accesses: one numeric field of the elements
-    of a rank-one array of derived type.
+    of an array of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
     structures, which the ``element_field`` attribute tells consumers. A field
     that is itself a vector of fixed size, ``objects(i)%vector`` or one element
-    of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
-    first, then that of ``objects``. The array of derived type may be the list
+    of it, ``objects(i)%vector(k)``, has the vector's axis first,
+    then those of ``objects``. The array of derived type may be the list
     of one element of a table, ``table(i, j)%objects`` (see ``_bind_list``).
     """
     *selector, reference, member = node.items
@@ -730,12 +730,12 @@ def _read_element_field(
 
     indices = tuple(list_children(reference.items[1]))
     if (
-        root.rank != 1
-        or len(indices) != 1
-        or kind_of(indices[0]) == "Subscript_Triplet"
+        root.rank < 1
+        or len(indices) != root.rank
+        or any(kind_of(item) == "Subscript_Triplet" for item in indices)
     ):
         raise CompilationError(
-            "source component needs one element of a rank-one array of derived type: "
+            "source component needs one element of an array of derived type: "
             + str(node)
         )
 
@@ -786,13 +786,16 @@ def _read_element_field(
         if vector
         else ((), (), ())
     )
+    attributes = (field_binding.attributes | {"element_field"}) - {
+        "allocatable"
+    }
+    if vector:
+        attributes = attributes | {"vector_field"}
     binding = replace(
         field_binding,
         name=root.name + "%" + str(member).lower(),
         rank=root.rank + len(own[0]),
-        attributes=frozenset(
-            (field_binding.attributes | {"element_field"}) - {"allocatable"}
-        ),
+        attributes=frozenset(attributes),
         lower_bounds=(*own[0], *root.lower_bounds),
         lower_bound_nodes=(*own[1], *root.lower_bound_nodes),
         shape_nodes=(*own[2], *root.shape_nodes),

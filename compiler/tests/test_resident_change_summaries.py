@@ -1,0 +1,2003 @@
+"""
+Each **Routine** of the sources gets a summary of what it may change,
+following its calls.
+"""
+
+import os
+import tomllib
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+from fparser.two.utils import walk
+
+from compiler.frontend.syntax import kind_of, parse_fortran
+from compiler.resident.associations import Scopes
+from compiler.resident.change_summaries import (
+    Reason,
+    ReasonKind,
+    summarize_changes,
+)
+from compiler.resident.names import Modules, Names, Variable
+from compiler.resident.procedures import list_procedures
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# A directory of ELMM's configured sources at the pin of
+# benchmarks/elmm/master.toml, as a preparation writes them under
+# ``resident/configured``, or as the parallel build preprocesses them with
+# ``PAR``.
+# Reading them all takes minutes, so the test that does runs only where this
+# names them.
+ELMM_CONFIGURED = os.environ.get("ELMM_CONFIGURED")
+
+SETTINGS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+    contains
+      subroutine set()
+        mode = 2
+      end subroutine
+    end module
+    """)
+
+
+def test_module_variable_change_is_summarized():
+    summary = summarize_changes([SETTINGS])["settings::set"]
+
+    assert summary.variables == {Variable("settings", "mode")}
+    assert summary.is_known()
+
+
+STEP = dedent("""\
+    module config
+      implicit none
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        integer :: k
+        k = 0
+        call inner()
+        v = k
+      contains
+        subroutine inner()
+          integer :: j
+          j = 1
+          k = j
+        end subroutine
+      end subroutine
+    end module
+    """)
+
+
+def test_host_variable_change_from_internal_routine_is_summarized():
+    summary = summarize_changes([STEP])["config::step::inner"]
+
+    assert summary.variables == {Variable("config::step", "k")}
+
+
+def test_own_locals_are_left_out():
+    summaries = summarize_changes([STEP])
+
+    assert Variable("config::step::inner", "j") not in (
+        summaries["config::step::inner"].variables
+    )
+    assert summaries["config::step"].variables == set()
+
+
+ARGUMENTS = dedent("""\
+    module fields
+      implicit none
+      integer :: a, b, c, d, e
+    contains
+      subroutine update()
+        call give(a, b, c, d)
+        e = twice(e)
+      end subroutine
+
+      subroutine give(out, inout, in, by_value)
+        integer, intent(out) :: out
+        integer, intent(inout) :: inout
+        integer, intent(in) :: in
+        integer, value :: by_value
+        out = in
+        inout = inout + by_value
+        by_value = 0
+      end subroutine
+
+      integer function twice(x)
+        integer, intent(in) :: x
+        twice = 2 * x
+      end function
+    end module
+    """)
+
+
+def test_actual_argument_changes_through_intent_out_or_inout_dummy():
+    summaries = summarize_changes([ARGUMENTS])
+
+    assert summaries["fields::give"].changed_dummies == {"out", "inout"}
+    assert summaries["fields::update"].variables == {
+        Variable("fields", "a"),
+        Variable("fields", "b"),
+        Variable("fields", "e"),
+    }
+
+
+POINTERS = dedent("""\
+    module pointers
+      implicit none
+      integer, target :: t = 1
+      integer :: x = 1
+      integer, pointer :: p => null()
+    contains
+      subroutine store()
+        p = 2
+      end subroutine
+    end module
+    """)
+
+
+def test_store_aliased_counts_against_targets_only():
+    summary = summarize_changes([POINTERS])["pointers::store"]
+    (store,) = (
+        routine
+        for routine in list_procedures(parse_fortran(POINTERS))
+        if routine.qualified == "pointers::store"
+    )
+    names = Names(store, Modules.read(POINTERS, []))
+
+    assert summary.stores_aliased
+    for name, changed in (("t", True), ("x", False)):
+        aliasing = names.read_aliasing([[name]])
+        assert (
+            summary.may_change(
+                Variable("pointers", name), aliasing.target or aliasing.pointer
+            )
+            == changed
+        )
+
+
+def test_target_dummy_changed_aliased_changes_actual():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: x = 1
+        contains
+          subroutine s(d)
+            integer, target :: d
+            integer, pointer :: p
+            p => d
+            p = 3
+          end subroutine
+          subroutine caller()
+            call s(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.variables == {Variable("m", "x")}
+
+
+def test_actual_function_reference_with_pointer_result_stores_through_it():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          function get() result(p)
+            integer, pointer :: p
+            p => t
+          end function
+          subroutine set_out(v)
+            integer, intent(out) :: v
+            v = 5
+          end subroutine
+          subroutine caller()
+            call set_out(get())
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.stores_aliased
+
+
+MUTUAL = dedent("""\
+    module ping
+      implicit none
+      integer :: a = 0, b = 0
+    contains
+      recursive subroutine even(n)
+        integer, intent(in) :: n
+        a = n
+        if (n > 0) call odd(n - 1)
+      end subroutine
+
+      recursive subroutine odd(n)
+        integer, intent(in) :: n
+        b = n
+        if (n > 0) call even(n - 1)
+      end subroutine
+    end module
+    """)
+
+
+def test_routines_calling_each_other_share_their_changes():
+    summaries = summarize_changes([MUTUAL])
+
+    both = {Variable("ping", "a"), Variable("ping", "b")}
+    assert summaries["ping::even"].variables == both
+    assert summaries["ping::odd"].variables == both
+
+
+def test_call_that_no_source_defines_gives_reason():
+    source = dedent("""\
+        module outside
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine step()
+            call configure(mode)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["outside::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "outside::step",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls configure, which no source defines",
+        )
+    }
+    assert summary.may_change(Variable("outside", "mode"), aliased=False)
+
+
+def test_unrecognized_statement_gives_reason():
+    source = dedent("""\
+        subroutine jump(k)
+          integer, intent(inout) :: k
+          go to 10
+          k = 1
+        10 continue
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::jump"]
+
+    assert summary.reasons == {
+        Reason(
+            "$external::jump",
+            ReasonKind.UNRECOGNIZED_STATEMENT,
+            "has a statement that the summary does not recognize: GO TO 10",
+        )
+    }
+
+
+def test_statements_that_change_nothing_give_no_reason():
+    source = dedent("""\
+        module report
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine check(k)
+            integer, intent(in) :: k
+            if (k > mode) stop 1
+            print *, k
+            write (*, *) k
+            !$omp parallel do
+            do mode = 1, k
+            end do
+            !$omp end parallel do
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["report::check"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("report", "mode")}
+
+
+def test_renamed_module_variable_is_one_variable():
+    source = dedent("""\
+        module config
+          use settings, only: m2 => mode
+          implicit none
+        contains
+          subroutine step()
+            m2 = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS, source])["config::step"]
+
+    assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_function_reference_adds_what_function_changes():
+    source = dedent("""\
+        module config
+          use settings, only: mode
+          implicit none
+        contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            v = inner()
+          contains
+            integer function inner()
+              mode = 2
+              inner = 1
+            end function
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([SETTINGS, source])
+
+    assert summaries["config::step::inner"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries["config::step"].variables == {Variable("settings", "mode")}
+    assert summaries["config::step"].changed_dummies == {"v"}
+
+
+def test_host_dummy_changed_by_internal_routine_is_changed_dummy():
+    source = dedent("""\
+        module config
+          implicit none
+        contains
+          subroutine step(mode)
+            integer, intent(inout) :: mode
+            call inner()
+          contains
+            subroutine inner()
+              mode = 2
+            end subroutine
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["config::step::inner"].variables == {
+        Variable("config::step", "mode")
+    }
+    assert summaries["config::step"].variables == set()
+    assert summaries["config::step"].changed_dummies == {"mode"}
+
+
+def test_associate_name_changes_variable_of_its_selector():
+    source = dedent("""\
+        module config
+          use settings, only: mode
+          implicit none
+        contains
+          subroutine step()
+            associate (m => mode)
+              m = 2
+            end associate
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([SETTINGS, source])["config::step"]
+
+    assert summary.variables == {Variable("settings", "mode")}
+
+
+def test_structure_constructor_calls_nothing():
+    source = dedent("""\
+        module shapes
+          implicit none
+          type point
+            integer :: x, y
+          end type
+          type(point) :: origin
+        contains
+          subroutine reset()
+            origin = point(0, 0)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["shapes::reset"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("shapes", "origin")}
+
+
+def test_callees_are_listed():
+    summaries = summarize_changes([MUTUAL])
+
+    assert summaries.list_called_routines("ping::even") == {"ping::odd"}
+
+
+def test_constructor_of_generic_interface_runs_specific_routine():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: made = 0
+          type point
+            integer :: x
+          end type
+          interface point
+            module procedure make_point
+          end interface
+        contains
+          function make_point(x) result(p)
+            integer, intent(in) :: x
+            type(point) :: p
+            made = made + 1
+            p%x = x
+          end function
+          subroutine caller()
+            type(point) :: q
+            q = point(3)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "made")}
+
+
+def test_output_where_sources_define_input_or_output_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: count = 0
+          type :: t
+            integer :: a
+          contains
+            procedure :: wf
+            generic :: write(formatted) => wf
+          end type
+        contains
+          subroutine wf(dtv, unit, iotype, vlist, iostat, iomsg)
+            class(t), intent(in) :: dtv
+            integer, intent(in) :: unit
+            character(*), intent(in) :: iotype
+            integer, intent(in) :: vlist(:)
+            integer, intent(out) :: iostat
+            character(*), intent(inout) :: iomsg
+            count = count + 1
+            iostat = 0
+          end subroutine
+          subroutine caller()
+            type(t) :: o
+            o%a = 1
+            print *, o
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert not summary.is_known()
+
+
+def test_character_function_reference_is_call_and_range_is_substring():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            character(len=4) :: g, text, y
+            text = 'abcd'
+            y = g(1)
+            y = text(1:2)
+          end subroutine
+        end module
+        character(len=4) function g(n)
+          use m, only: mode
+          integer :: n
+          mode = n
+          g = 'abcd'
+        end function
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_routine_declared_external_resolves_to_its_body():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+            external :: ext
+            call ext()
+          end subroutine
+        end module
+        subroutine ext()
+          use m, only: mode
+          mode = 2
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_line_that_only_openmp_compiles_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine caller()
+        !$  mode = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_undeclared_name_of_internal_routine_gives_reason():
+    source = dedent("""\
+        subroutine host()
+          k = 1
+          call inner()
+        contains
+          subroutine inner()
+            k = 2
+          end subroutine
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::host::inner"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNSEEN_VARIABLE
+    }
+
+
+def test_saved_variable_of_block_counts_as_routine_own():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine s()
+            block
+              integer, save :: n = 0
+              integer :: k
+              k = 1
+              n = n + k
+            end block
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.variables == {Variable("m::s", "n")}
+
+
+def test_defined_assignment_of_block_runs_routine():
+    source = dedent("""\
+        module ops
+          implicit none
+          integer :: hits = 0
+          type :: w
+            integer :: v = 0
+          end type
+          interface assignment(=)
+            module procedure assign_w
+          end interface
+        contains
+          subroutine assign_w(a, b)
+            type(w), intent(out) :: a
+            type(w), intent(in) :: b
+            hits = hits + 1
+            a%v = b%v
+          end subroutine
+        end module
+        module user
+          implicit none
+        contains
+          subroutine s()
+            block
+              use ops, only: w, assignment(=)
+              type(w) :: x, y
+              x = y
+            end block
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("ops", "hits")}
+
+
+def test_reassociation_through_pointer_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          type :: holder
+            integer, pointer :: p => null()
+          end type
+          type(holder), pointer :: through => null()
+          type(holder) :: plain
+          integer, target :: x = 1
+        contains
+          subroutine repoint()
+            through%p => x
+          end subroutine
+          subroutine point()
+            plain%p => x
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["m::repoint"].stores_aliased
+    assert not summaries["m::point"].stores_aliased
+
+
+def test_change_of_target_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine set()
+            t = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::set"]
+
+    # A pointer to ``t`` sees the change under another name.
+    assert summary.may_change(Variable("m", "p"), aliased=True)
+
+
+def test_procedure_pointer_gives_reason():
+    source = dedent("""\
+        subroutine f()
+        end subroutine
+        subroutine g()
+        end subroutine
+        subroutine caller()
+          external :: f, g
+          pointer :: f
+          f => g
+          call f()
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::caller"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRESOLVED_CALL
+    }
+
+
+def test_implicit_locals_are_left_out():
+    source = dedent("""\
+        subroutine count()
+          k = 0
+          do i = 1, 3
+            k = k + i
+          end do
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["$external::count"]
+
+    assert summary.variables == set()
+
+
+def test_target_changed_as_actual_argument_stores_aliased():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine change(x)
+            integer, intent(out) :: x
+            x = 2
+          end subroutine
+          subroutine caller()
+            call change(t)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.may_change(Variable("m", "p"), aliased=True)
+
+
+def test_line_that_only_openmp_compiles_in_module_gives_reason():
+    source = dedent("""\
+        module n
+          implicit none
+          integer :: k = 0
+        end module
+        module m
+        !$ use n, only: k
+        contains
+          subroutine s()
+            k = 1
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRECOGNIZED_STATEMENT
+    }
+
+
+def test_literal_substring_as_actual_argument_designates_nothing():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine show(text)
+            character(*), intent(inout) :: text
+            text = 'x'
+          end subroutine
+          subroutine caller()
+            call show('abcdef'(2:3))
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::caller"]
+
+    assert summary.is_known()
+    assert summary.variables == set()
+
+
+def test_two_routines_of_one_qualified_name_are_refused():
+    source = dedent("""\
+        subroutine f()
+        end subroutine
+        """)
+
+    with pytest.raises(ValueError, match=r"\$external::f"):
+        summarize_changes([source, source])
+
+
+def test_statement_changes_follow_calls():
+    summaries = summarize_changes([MUTUAL])
+    (even,) = (
+        routine
+        for routine in list_procedures(parse_fortran(MUTUAL))
+        if routine.qualified == "ping::even"
+    )
+    scopes = Scopes(even, Names(even, summaries.modules))
+    (call,) = (node for node in walk(even.node) if kind_of(node) == "Call_Stmt")
+
+    changes = summaries.list_statement_changes(call, scopes)
+
+    assert changes.variables == {Variable("ping", "a"), Variable("ping", "b")}
+    assert not changes.reasons
+
+
+@pytest.mark.skipif(
+    ELMM_CONFIGURED is None, reason="ELMM_CONFIGURED names no sources"
+)
+def test_elmm_assumed_routines_have_known_summaries():
+    description = tomllib.loads(
+        (ROOT / "benchmarks/elmm/master.toml").read_text()
+    )
+    summaries = summarize_changes(
+        (
+            path.read_text()
+            for path in sorted(Path(ELMM_CONFIGURED or "").glob("*.f90"))
+        ),
+        description.get("outside_code", ()),
+    )
+
+    assumed = [
+        qualified
+        for assumption in description["assume"]
+        for name in assumption["procedures"]
+        for qualified in summaries
+        if qualified.endswith("::" + name.lower())
+    ]
+
+    # Each of them has one summary.
+    assert len(assumed) == sum(
+        len(assumption["procedures"]) for assumption in description["assume"]
+    )
+    reasons = {
+        reason
+        for qualified in assumed
+        for reason in summaries[qualified].reasons
+    }
+    assert not reasons
+
+
+def test_intrinsic_subroutine_changes_out_and_inout_arguments():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, allocatable :: a(:), b(:)
+          integer :: rate = 0, n = 4
+        contains
+          subroutine s()
+            call move_alloc(a, b)
+            call system_clock(count_rate=rate)
+            call mvbits(n, 0, 1, rate, 2)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("m", "a"),
+        Variable("m", "b"),
+        Variable("m", "rate"),
+    }
+
+
+def test_intrinsic_function_changes_nothing():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: a(4) = 0, k = 0
+        contains
+          subroutine s()
+            k = rank(a)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "k")}
+
+
+COUNTERS = dedent("""\
+    module counters
+      implicit none
+      integer :: ints = 0, reals = 0
+      interface pick
+        module procedure pick_int, pick_real
+      end interface
+    contains
+      subroutine pick_int(x)
+        integer, intent(in) :: x
+        ints = ints + x
+      end subroutine
+      subroutine pick_real(x)
+        real, intent(in) :: x
+        reals = reals + 1
+      end subroutine
+    end module
+    """)
+
+
+def test_generic_interface_runs_each_specific_routine():
+    source = dedent("""\
+        module user
+          use counters, only: choose => pick
+          implicit none
+        contains
+          subroutine s()
+            call choose(1)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([COUNTERS, source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("counters", "ints"),
+        Variable("counters", "reals"),
+    }
+
+
+def test_generic_interface_extended_by_another_module_runs_both():
+    source = dedent("""\
+        module more
+          use counters, only: pick
+          implicit none
+          integer :: logicals = 0
+          interface pick
+            module procedure pick_logical
+          end interface
+        contains
+          subroutine pick_logical(x)
+            logical, intent(in) :: x
+            logicals = logicals + 1
+          end subroutine
+          subroutine s()
+            call pick(.true.)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([COUNTERS, source])["more::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("counters", "ints"),
+        Variable("counters", "reals"),
+        Variable("more", "logicals"),
+    }
+
+
+SHAPES = dedent("""\
+    module shapes
+      implicit none
+      integer :: grown = 0, shrunk = 0
+      type :: shape
+        integer :: n = 0
+      contains
+        procedure :: grow
+        procedure, nopass :: count => count_shapes
+      end type
+      type, extends(shape) :: square
+      contains
+        procedure :: grow => grow_square
+      end type
+      type(square), target :: board
+    contains
+      subroutine grow(self, by)
+        class(shape), intent(inout) :: self
+        integer, intent(in) :: by
+        self%n = self%n + by
+        grown = grown + 1
+      end subroutine
+      subroutine grow_square(self, by)
+        class(square), intent(inout) :: self
+        integer, intent(in) :: by
+        self%n = self%n + 2 * by
+        shrunk = shrunk + 1
+      end subroutine
+      integer function count_shapes()
+        count_shapes = grown
+      end function
+    end module
+    """)
+
+
+def test_type_bound_call_runs_every_binding_of_its_name():
+    source = dedent("""\
+        module user
+          use shapes, only: shape, board
+          implicit none
+        contains
+          subroutine s(other)
+            class(shape), intent(inout) :: other
+            integer :: k
+            call board%grow(1)
+            call other%grow(by=2)
+            k = board%count()
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([SHAPES, source])
+
+    assert summaries["user::s"].is_known()
+    assert summaries["user::s"].variables == {
+        Variable("shapes", "board"),
+        Variable("shapes", "grown"),
+        Variable("shapes", "shrunk"),
+    }
+    assert summaries["user::s"].changed_dummies == {"other"}
+
+
+def test_procedure_pointer_component_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          abstract interface
+            subroutine action()
+            end subroutine
+          end interface
+          type :: holder
+            procedure(action), pointer, nopass :: run => null()
+          end type
+          type(holder) :: h
+        contains
+          subroutine s()
+            call h%run()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert {reason.kind for reason in summary.reasons} == {
+        ReasonKind.UNRESOLVED_CALL
+    }
+
+
+OPERATORS = dedent("""\
+    module vectors
+      implicit none
+      integer :: added = 0, twiced = 0
+      type :: vec
+        real :: x = 0
+      end type
+      interface operator(+)
+        module procedure add
+      end interface
+      interface operator(.twice.)
+        module procedure twice
+      end interface
+    contains
+      function add(a, b) result(c)
+        type(vec), intent(in) :: a, b
+        type(vec) :: c
+        added = added + 1
+        c%x = a%x + b%x
+      end function
+      function twice(a) result(c)
+        type(vec), intent(in) :: a
+        type(vec) :: c
+        twiced = twiced + 1
+        c%x = 2 * a%x
+      end function
+    end module
+    """)
+
+
+def test_defined_and_extended_operators_run_their_routines():
+    source = dedent("""\
+        module user
+          use vectors
+          implicit none
+        contains
+          subroutine s(u, v)
+            type(vec), intent(inout) :: u
+            type(vec), intent(in) :: v
+            u = u + .twice. v
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([OPERATORS, source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("vectors", "added"),
+        Variable("vectors", "twiced"),
+    }
+
+
+def test_intrinsic_operator_without_extension_runs_nothing():
+    source = dedent("""\
+        module user
+          use vectors, only: vec
+          implicit none
+        contains
+          subroutine s(k)
+            integer, intent(inout) :: k
+            k = k + 1
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([OPERATORS, source])["user::s"]
+
+    assert summary.is_known()
+    assert summary.variables == set()
+
+
+def test_finalizer_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: finalized = 0
+          type :: handle
+            integer :: id = 0
+          contains
+            final :: close_handle
+          end type
+        contains
+          subroutine close_handle(h)
+            type(handle), intent(inout) :: h
+            finalized = finalized + 1
+          end subroutine
+          subroutine s()
+            type(handle) :: h
+            h%id = 1
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert (
+        Reason("m::s", ReasonKind.UNRESOLVED_CALL, "may run a FINAL binding")
+        in summary.reasons
+    )
+
+
+def test_dummy_procedure_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine apply(f)
+            external :: f
+            call f()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::apply"]
+
+    assert summary.reasons == {
+        Reason(
+            "m::apply",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls the dummy procedure f",
+        )
+    }
+
+
+def test_interface_without_body_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+          interface
+            subroutine custom(k)
+              integer :: k
+            end subroutine
+          end interface
+        contains
+          subroutine s()
+            call custom(mode)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.reasons == {
+        Reason(
+            "m::s",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls custom, which has an interface but no body in the sources",
+        )
+    }
+
+
+def test_routine_of_module_that_no_source_holds_changes_its_arguments():
+    source = dedent("""\
+        module exchange
+          use mpi
+          implicit none
+          integer :: buffer(8) = 0, count = 8, mode = 1
+        contains
+          subroutine s()
+            integer :: ierr
+            call mpi_bcast(buffer, count, mpi_integer, 0, mpi_comm_world, ierr)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["exchange::s"].is_known()
+    assert summaries["exchange::s"].variables == {
+        Variable("exchange", "buffer"),
+        Variable("exchange", "count"),
+    }
+    assert summaries.handed.may_keep(Variable("exchange", "buffer"), False)
+    assert not summaries.handed.may_keep(Variable("exchange", "mode"), False)
+
+
+C_SORT = dedent("""\
+    module sorting
+      use iso_c_binding
+      implicit none
+      integer :: compared = 0
+      integer, target :: keys(4) = 0
+      integer :: size = 4, mode = 1
+      interface
+        subroutine qsort(base, n, width, compare) bind(c, name='qsort')
+          import :: c_ptr, c_size_t, c_funptr
+          type(c_ptr), value :: base
+          integer(c_size_t), value :: n, width
+          type(c_funptr), value :: compare
+        end subroutine
+        subroutine c_fill(n, values) bind(c)
+          import :: c_int
+          integer(c_int), intent(in) :: n
+          integer(c_int) :: values(*)
+        end subroutine
+      end interface
+    contains
+      integer(c_int) function compare(a, b) bind(c)
+        integer(c_int), intent(in) :: a, b
+        compared = compared + 1
+        compare = a - b
+      end function
+      subroutine sort()
+        call qsort(c_loc(keys), 4_c_size_t, 4_c_size_t, c_funloc(compare))
+      end subroutine
+      subroutine fill()
+        call c_fill(size, keys)
+      end subroutine
+    end module
+    """)
+
+
+def test_bind_c_interface_without_body_is_outside_code():
+    summaries = summarize_changes([C_SORT])
+
+    assert summaries["sorting::fill"].is_known()
+    assert summaries["sorting::fill"].variables == {
+        Variable("sorting", "keys"),
+        Variable("sorting", "compared"),
+    }
+
+
+def test_routine_handed_to_outside_code_counts_as_called_by_it():
+    summaries = summarize_changes([C_SORT])
+
+    assert summaries.handed.routines == {"sorting::compare"}
+    assert summaries.handed.may_keep(Variable("sorting", "keys"), True)
+    assert summaries["sorting::sort"].is_known()
+    assert summaries["sorting::sort"].variables == {
+        Variable("sorting", "compared")
+    }
+
+
+def test_variable_handed_through_dummy_argument_is_kept():
+    source = dedent("""\
+        module exchange
+          use mpi
+          implicit none
+          integer :: field(8) = 0
+        contains
+          subroutine receive(a)
+            integer, intent(inout) :: a(:)
+            integer :: request, ierr
+            call mpi_irecv(a, 8, mpi_integer, 0, 0, mpi_comm_world, request, ierr)
+          end subroutine
+          subroutine s()
+            call receive(field)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("exchange", "field"), False)
+
+
+def test_generic_interface_of_bind_c_bodies_is_outside_code():
+    source = dedent("""\
+        module checks
+          use iso_c_binding
+          implicit none
+          real(c_double) :: total = 0
+          integer :: mode = 1
+          interface is_bad
+            logical(c_bool) function is_bad_float(x) bind(c, name='isnanf')
+              import :: c_float, c_bool
+              real(c_float), value :: x
+            end function
+            logical(c_bool) function is_bad_double(x) bind(c, name='isnan')
+              import :: c_double, c_bool
+              real(c_double), value :: x
+            end function
+          end interface
+        contains
+          subroutine s()
+            if (is_bad(total)) mode = 2
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["checks::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("checks", "mode")}
+
+
+def test_specific_routine_that_cannot_take_arguments_is_left_out():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: one = 0, two = 0
+          interface bump
+            module procedure bump_one, bump_two
+          end interface
+        contains
+          subroutine bump_one(a)
+            integer, intent(in) :: a
+            one = one + a
+          end subroutine
+          subroutine bump_two(a, b)
+            integer, intent(in) :: a, b
+            two = two + a + b
+          end subroutine
+          subroutine s()
+            call bump(1, b=2)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "two")}
+
+
+def test_substring_of_equivalenced_variable_calls_nothing():
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          integer function last_byte(x)
+            integer, intent(in) :: x
+            character(4) :: bytes
+            integer :: t
+            equivalence (t, bytes)
+            t = x
+            last_byte = ichar(bytes(4:4))
+          end function
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::last_byte"]
+
+    assert summary.is_known()
+
+
+def test_dummy_procedure_handed_to_outside_code_makes_its_calls_unknown():
+    source = dedent("""\
+        module app
+          use lib
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine callback()
+            mode = 2
+          end subroutine
+          subroutine register(f)
+            external :: f
+            call lib_register(f)
+          end subroutine
+          subroutine run()
+            call lib_run()
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert not summaries["app::run"].is_known()
+
+
+def test_procedure_pointer_target_is_called_by_outside_code():
+    source = dedent("""\
+        module app
+          use lib
+          implicit none
+          integer :: mode = 1
+          procedure(callback), pointer :: hook => callback
+        contains
+          subroutine callback()
+            mode = 2
+          end subroutine
+          subroutine run()
+            call lib_run()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::run"]
+
+    assert Variable("app", "mode") in summary.variables
+
+
+def test_bind_c_routine_is_called_by_outside_code():
+    source = dedent("""\
+        module app
+          use lib
+          implicit none
+          integer :: mode = 1
+          character(*), parameter :: label = 'on_event'
+        contains
+          subroutine on_event() bind(c, name=label)
+            mode = 2
+          end subroutine
+          subroutine run()
+            call lib_run()
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::run"]
+
+    assert summary.variables == {Variable("app", "mode")}
+
+
+def test_unknown_intrinsic_subroutine_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          character(len=16) :: arg = ''
+        contains
+          subroutine s()
+            intrinsic :: getarg
+            call getarg(0, arg)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.reasons == {
+        Reason(
+            "m::s",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls the intrinsic getarg, which the summary does not know",
+        )
+    }
+
+
+def test_call_of_intrinsic_function_name_calls_external_subroutine():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+        contains
+          subroutine s()
+            call scale(mode)
+          end subroutine
+        end module
+        subroutine scale(k)
+          integer :: k
+          k = 2 * k
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_generic_interface_of_intrinsic_name_keeps_intrinsic():
+    source = dedent("""\
+        module m
+          implicit none
+          real :: x = 0
+          interface random_number
+            module procedure random_integer
+          end interface
+        contains
+          subroutine random_integer(k)
+            integer, intent(in) :: k
+          end subroutine
+          subroutine s()
+            call random_number(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.variables == {Variable("m", "x")}
+
+
+def test_generic_interface_of_host_stays_candidate():
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: mode = 1
+          interface set
+            module procedure set_real
+          end interface
+        contains
+          subroutine set_real(x)
+            real, intent(in) :: x
+            mode = 2
+          end subroutine
+          subroutine set_int(k)
+            integer, intent(in) :: k
+          end subroutine
+          subroutine s()
+            interface set
+              module procedure set_int
+            end interface
+            call set(1.0)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.variables == {Variable("m", "mode")}
+
+
+def test_binding_of_type_extending_outside_type_is_outside_code():
+    source = dedent("""\
+        module app
+          use lib, only: base
+          implicit none
+          type, extends(base) :: mine
+            integer :: k = 1
+          end type
+          type :: other
+          contains
+            procedure :: go => other_go
+          end type
+          type(mine), target :: state
+        contains
+          subroutine other_go(self)
+            class(other), intent(in) :: self
+          end subroutine
+          subroutine s()
+            call state%go()
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["app::s"].variables == {Variable("app", "state")}
+    assert summaries.handed.may_keep(Variable("app", "state"), False)
+
+
+def test_final_binding_of_extension_gives_reason_wherever_base_is():
+    source = dedent("""\
+        module bases
+          implicit none
+          type :: base
+          end type
+        end module
+        module extensions
+          use bases
+          implicit none
+          integer :: finalized = 0
+          type, extends(base) :: extension
+          contains
+            final :: finish
+          end type
+        contains
+          subroutine finish(x)
+            type(extension), intent(inout) :: x
+            finalized = finalized + 1
+          end subroutine
+        end module
+        module users
+          use bases
+          implicit none
+        contains
+          subroutine drop(x)
+            class(base), allocatable, intent(inout) :: x
+            deallocate(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["users::drop"]
+
+    assert not summary.is_known()
+
+
+def test_outside_assignment_keeps_derived_operands_only():
+    source = dedent("""\
+        module app
+          use lib, only: handle
+          implicit none
+          type(handle), target :: kept
+          integer :: count = 0
+        contains
+          subroutine s(h)
+            type(handle), intent(in) :: h
+            kept = h
+            count = count + 1
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("app", "kept"), False)
+    assert not summaries.handed.may_keep(Variable("app", "count"), False)
+
+
+def test_override_of_outside_type_is_called_by_outside_code():
+    source = dedent("""\
+        module app
+          use lib, only: base, run
+          implicit none
+          integer :: other = 1
+          type, extends(base) :: worker
+          contains
+            procedure :: work => my_work
+          end type
+        contains
+          subroutine my_work(self)
+            class(worker), intent(inout) :: self
+            other = 5
+          end subroutine
+          subroutine callback(w)
+            type(worker), intent(inout) :: w
+            call run(w)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::callback"]
+
+    assert Variable("app", "other") in summary.variables
+
+
+def test_binding_name_of_source_type_may_be_outside_type_binding():
+    source = dedent("""\
+        module app
+          use lib, only: lib_t
+          implicit none
+          integer :: mode = 1
+          type :: mine
+          contains
+            procedure :: step => my_step
+          end type
+        contains
+          subroutine my_step(self, k)
+            class(mine), intent(in) :: self
+            integer, intent(in) :: k
+          end subroutine
+          subroutine s(x)
+            type(lib_t), intent(inout) :: x
+            call x%step(mode)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert Variable("app", "mode") in summary.variables
+
+
+def test_external_routine_of_intrinsic_name_stays_candidate():
+    source = dedent("""\
+        module state
+          implicit none
+          integer :: mode = 1
+        end module
+        module app
+          implicit none
+        contains
+          subroutine s()
+            integer :: p
+            p = 0
+            call split('a b', ' ', p)
+          end subroutine
+        end module
+        subroutine split(text, set, pos)
+          use state, only: mode
+          character(*), intent(in) :: text, set
+          integer, intent(inout) :: pos
+          mode = 2
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert summary.variables == {Variable("state", "mode")}
+
+
+def test_renamed_c_loc_hands_its_argument():
+    source = dedent("""\
+        module app
+          use iso_c_binding, only: c_ptr, address => c_loc
+          implicit none
+          integer, target :: buffer(4) = 0
+          type(c_ptr) :: kept
+        contains
+          subroutine keep()
+            kept = address(buffer)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("app", "buffer"), False)
+
+
+def test_outside_code_stores_through_pointer_component_of_argument():
+    source = dedent("""\
+        module app
+          use lib, only: poke
+          implicit none
+          type :: box
+            integer, pointer :: p => null()
+          end type
+          type(box) :: b
+        contains
+          subroutine s()
+            call poke(b)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["app::s"]
+
+    assert summary.may_change(Variable("app", "mode"), aliased=True)
+
+
+def test_pointer_of_outside_code_hands_its_target():
+    source = dedent("""\
+        module app
+          use hooks, only: hook
+          implicit none
+          integer, target :: mode = 1
+        contains
+          subroutine attach()
+            hook => mode
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.may_keep(Variable("app", "mode"), True)
+
+
+def test_final_binding_of_component_of_extension_gives_reason():
+    source = dedent("""\
+        module bases
+          implicit none
+          type :: base
+          end type
+        end module
+        module parts
+          implicit none
+          type :: part
+          contains
+            final :: finish
+          end type
+        contains
+          subroutine finish(x)
+            type(part), intent(inout) :: x
+          end subroutine
+        end module
+        module extensions
+          use bases
+          use parts
+          implicit none
+          type, extends(base) :: extension
+            type(part) :: piece
+          end type
+        end module
+        module users
+          use bases
+          implicit none
+        contains
+          subroutine drop(x)
+            class(base), allocatable, intent(inout) :: x
+            deallocate(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["users::drop"]
+
+    assert not summary.is_known()
+
+
+LISTED_OUTSIDE = dedent("""\
+    module exchange
+      implicit none
+      integer :: field(8) = 0, count = 8, mode = 1
+      interface
+        subroutine MPI_Send(buf, count, ierror)
+          integer :: buf(*)
+          integer, intent(in) :: count
+          integer :: ierror
+        end subroutine
+        subroutine custom(k)
+          integer :: k
+        end subroutine
+      end interface
+    contains
+      subroutine send()
+        integer :: ierr
+        call MPI_Send(field, count, ierr)
+      end subroutine
+      subroutine other()
+        call custom(mode)
+      end subroutine
+    end module
+    """)
+
+
+def test_interface_that_description_lists_as_outside_code_is_outside_code():
+    summaries = summarize_changes([LISTED_OUTSIDE], outside_code=["MPI_*"])
+
+    assert summaries["exchange::send"].is_known()
+    assert summaries["exchange::send"].variables == {
+        Variable("exchange", "field")
+    }
+    assert summaries.handed.may_keep(Variable("exchange", "field"), False)
+    assert not summaries.handed.may_keep(Variable("exchange", "mode"), False)
+    assert not summaries["exchange::other"].is_known()
+
+
+def test_described_outside_code_runs_only_routines_handed_to_it():
+    source = dedent("""\
+        module app
+          use iso_c_binding, only: c_funloc, c_funptr
+          implicit none
+          integer :: buffer(4) = 0, threads = 0, combined = 0
+          type(c_funptr) :: started
+          interface
+            subroutine MPI_Op_create(fn, ierror)
+              external :: fn
+              integer :: ierror
+            end subroutine
+            subroutine MPI_Allreduce(buf, ierror)
+              integer :: buf(*)
+              integer :: ierror
+            end subroutine
+          end interface
+        contains
+          subroutine combine()
+            combined = combined + 1
+          end subroutine
+          subroutine thread()
+            threads = threads + 1
+          end subroutine
+          subroutine setup()
+            integer :: ierr
+            started = c_funloc(thread)
+            call MPI_Op_create(combine, ierr)
+          end subroutine
+          subroutine reduce()
+            integer :: ierr
+            call MPI_Allreduce(buffer, ierr)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source], outside_code=["mpi_*"])["app::reduce"]
+
+    assert summary.is_known()
+    assert summary.variables == {
+        Variable("app", "buffer"),
+        Variable("app", "combined"),
+    }
+
+
+def test_binding_of_closed_source_type_runs_no_outside_code():
+    source = dedent("""\
+        module app
+          use lib, only: lib_t
+          implicit none
+          integer :: visited = 0
+          type :: list
+          contains
+            procedure :: for_each
+          end type
+          type(list) :: items
+        contains
+          subroutine for_each(self, f)
+            class(list), intent(in) :: self
+            external :: f
+          end subroutine
+          subroutine visit()
+            visited = visited + 1
+          end subroutine
+          subroutine s()
+            call items%for_each(visit)
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries.handed.routines == set()
+    assert summaries["app::s"].variables == set()
+
+
+def test_use_of_outside_module_in_routine_leaves_host_names_seen():
+    source = dedent("""\
+        module user
+          implicit none
+          integer :: x = 0, count = 0
+        contains
+          subroutine bar(k)
+            integer, intent(inout) :: k
+            count = count + 1
+          end subroutine
+          subroutine s()
+            use lib
+            x = 5
+            call bar(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert {Variable("user", "x"), Variable("user", "count")} <= (
+        summary.variables
+    )
+
+
+def test_external_routine_beside_use_of_outside_module_stays_candidate():
+    source = dedent("""\
+        module state
+          implicit none
+          integer :: count = 0
+        end module
+        module user
+          use lib
+          implicit none
+        contains
+          subroutine s()
+            call foo()
+          end subroutine
+        end module
+        subroutine foo()
+          use state, only: count
+          count = count + 1
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert Variable("state", "count") in summary.variables
+
+
+def test_bind_c_variable_may_change_in_any_call_of_outside_code():
+    source = dedent("""\
+        module m
+          use iso_c_binding, only: c_int
+          implicit none
+          integer(c_int), bind(c, name='mode') :: mode = 1
+          interface
+            subroutine poke() bind(c)
+            end subroutine
+          end interface
+        contains
+          subroutine s()
+            call poke()
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["m::s"].variables == {Variable("m", "mode")}
+    assert summaries.handed.may_keep(Variable("m", "mode"), False)

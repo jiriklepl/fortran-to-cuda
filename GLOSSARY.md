@@ -25,6 +25,11 @@ A **Routine** in which the compiler looks for **Nests** and tries to turn them i
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
+**Followed routine**:
+A **Routine** that a **Selected routine** reaches by calls and that names arrays it does not own, or reaches one that
+does. Its statements get **Host access** of their own where they stand, as those of a **Selected routine** do; a call
+into a **Routine** that is not followed gets one **Host access** at the call, for all that the routine may do.
+
 **Entry candidate**:
 A module subroutine that could become an **Entry** as a whole.
 A **Selected routine** differs: its **Nests** become **Entries**, not the routine itself.
@@ -44,6 +49,14 @@ _Avoid_: helper copy, copied helper, helper clone
 A **Version** without some of the original **Routine**'s optional **Dummy arguments**.
 Calls that leave those arguments out can use the pruned copy.
 _Avoid_: routine version, helper version
+
+**Outside code**:
+A **Routine** that the application's sources do not hold and that cannot name the application's variables: one of a
+module that no source holds, such as `mpi`, one with a BIND(C) interface and no body in the sources, or one that the
+application's description lists, such as an MPI routine that a source declares by an interface of its own. It
+changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
+call, as `MPI_Wait` completes an `MPI_Irecv`.
+_Avoid_: external routine (a routine outside any module, which the sources may hold), library
 
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.

@@ -149,11 +149,11 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     its extent or its bounds.
 
     That is as the first argument of SIZE without DIM, or of SIZE, LBOUND or
-    UBOUND along its one dimension: ``size(cells)`` or ``ubound(cells, 1)``.
+    UBOUND along one of its dimensions: ``size(cells)`` or ``ubound(cells, 1)``.
     """
     parent = getattr(getattr(reference, "parent", None), "parent", None)
     if not (
-        binding.rank == 1
+        binding.rank >= 1
         and str(binding.dtype).lower().startswith("type")
         and (kind_of(reference) == "Name" or "list" in binding.attributes)
         and parent is not None
@@ -168,10 +168,14 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     if not arguments or arguments[0] is not reference:
         return False
 
-    return (intrinsic == "size" and len(arguments) == 1) or (
+    if intrinsic == "size" and len(arguments) == 1:
+        return True
+
+    dimension = str(arguments[1]).strip() if len(arguments) == 2 else ""
+    return (
         intrinsic in {"size", "lbound", "ubound"}
-        and len(arguments) == 2
-        and str(arguments[1]) == "1"
+        and dimension.isdigit()
+        and 1 <= int(dimension) <= binding.rank
     )
 
 
@@ -1017,33 +1021,52 @@ class Rewriter:
         if original_array is not None and is_element_count(
             original_array, arguments[0]
         ):
-            # Every element field has the extent of its array of derived type,
-            # along its last axis: a vector field has its own axis ahead of it.
-            fields = sorted(
-                (name, captures[root].rank)
+            # Every element field has the shape of its array of derived type,
+            # after a vector field's own axis.
+            # Prefer a scalar element field when one is present.
+            fields = {
+                name: captures[root]
                 for root, name in names.items()
-                if getattr(captures[root], "component_object", None) is not None
+                if "element_field" in captures[root].attributes
                 and captures[root].component_object.root == original_array.root
-                and "element_field" in captures[root].attributes
-            )
+            }
             if not fields:
                 raise CompilationError(
                     "SIZE of an array of derived type needs one of its fields in the entry nests"
                 )
 
-            name, rank = fields[0]
+            name = min(fields, key=lambda name: (fields[name].rank, name))
+            field_rank = fields[name].rank
+            is_vector = "vector_field" in fields[name].attributes
+            offset = 1 if is_vector else 0
+            if intrinsic == "size" and len(arguments) == 1:
+                if not is_vector:
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name})"
+                    )
+                if original_array.rank == 1:
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name},2)"
+                    )
+                return parse_alone(
+                    F.Parenthesis, f"(SIZE({name}) / SIZE({name},1))"
+                )
+
+            axis = offset + int(str(arguments[1]).strip())
             if intrinsic == "size":
                 return parse_alone(
                     F.Intrinsic_Function_Reference,
-                    f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})",
+                    f"SIZE({name})"
+                    if field_rank == 1
+                    else f"SIZE({name},{axis})",
                 )
 
             # The field is given the bounds of its array along that axis.
-            lower = self.interface.lowers[name, rank]
+            lower = self.interface.lowers[name, axis]
             return (
                 F.Name(lower)
                 if intrinsic == "lbound"
-                else _build_last_index(lower, name, rank)
+                else _build_last_index(lower, name, axis)
             )
 
         if (

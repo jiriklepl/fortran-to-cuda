@@ -492,6 +492,8 @@ class _ProcedureScan:
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
         }
+        if element and binding.component_object.rank > 1:
+            item["object_rank"] = binding.component_object.rank
         if is_askable_pointer(owner, self.facts.assigned_pointers):
             item["pointer"] = True
 
@@ -1031,6 +1033,16 @@ class _SelectedProcedure(_ProcedureScan):
             # What the field is a field of, for host code that reaches it in
             # ways of its own.
             records[resource]["of"] = typename[1] + "%" + "%".join(access.path)
+            schema = self.analysis.derived_types.resolve(
+                access.root_binding.declaring_scope or self.routine.scope,
+                typename[1],
+            )
+            if schema is not None:
+                records[resource]["field_origin"] = (
+                    f"{schema.scope.module}::{schema.name}%"
+                    + "%".join(access.path)
+                )
+
             if "list" in access.root_binding.attributes:
                 records[resource]["may_be"] = list_same_fields(
                     self.analysis, access
