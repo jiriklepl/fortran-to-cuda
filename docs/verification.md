@@ -72,7 +72,7 @@ A module that does not parse or is not UTF-8 is not scanned: it is named and the
 
 ## Supplying inputs
 
-The tests need no ELMM inputs.
+The default test run skips one optional ELMM test unless you set `ELMM_CONFIGURED`.
 Inputs are environment variables and command-line flags; no settings file holds them.
 Keep your own paths in your shell, not in a tracked file.
 
@@ -88,6 +88,26 @@ Without the archive and without network, its tests skip.
 ELMM's inputs are source trees, one `--input NAME=PATH` for each that the description names.
 `benchmarks/elmm/master.toml` names `elmm`, `PoisFFT`, `VkFFT` and `solver`, and each must be a checkout of the revision that the description pins.
 [`containers/README.md`](../containers/README.md) shows how to check them out.
+
+### Optional ELMM test
+
+`test_elmm_assumed_routines_have_known_summaries` checks the routines listed under `[[assume]]` in
+[`benchmarks/elmm/master.toml`](../benchmarks/elmm/master.toml).
+Use ELMM at the revision pinned in `[inputs.elmm]` in that file.
+Set `ELMM_CONFIGURED` to the absolute path of the directory containing the preprocessed `*.f90` files.
+The test reads files directly in that directory. It can take several minutes.
+
+A [preparation](#elmm-preparation-versus-builds) with `--prepare-only` is enough.
+For example, if you prepared `benchmarks/elmm/master.toml` with `--output out/elmm`, run
+
+```bash
+export ELMM_CONFIGURED="$PWD/out/elmm/resident/configured"
+python -m pytest compiler/tests/test_resident_change_summaries.py::test_elmm_assumed_routines_have_known_summaries
+```
+
+The parallel build's sources preprocessed with `PAR` also work.
+Exporting the absolute path lets the pre-push hook find the same files from its temporary checkout.
+Run `unset ELMM_CONFIGURED` to skip this test again.
 
 ## ELMM: preparation versus builds
 
