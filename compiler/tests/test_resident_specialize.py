@@ -953,8 +953,9 @@ class Program:
     A program whose routine `config::step`, in the last of `sources`, tests
     `condition`; `main` calls it, and the original prints `prints`.
 
-    Where `must_specialize` is set, the program only reads what the condition
-    tests: refusing it would be an allowlist that refuses everything.
+    Where `must_specialize` is set, `specialize` must keep the routine: the
+    program only reads what the condition tests, and a check that refused it
+    would refuse too much.
     """
 
     sources: tuple[str, ...]
@@ -1789,7 +1790,8 @@ PROGRAMS = [
         prints="10",
         must_specialize=True,
     ),
-    # Pointers to the TARGET `mode`.
+    # Pointers to the TARGET `mode`. A pointer that only reads it is refused
+    # too.
     *(
         program(
             name, STEP_WITH_POINTER.format(statement=statement), prints=prints
