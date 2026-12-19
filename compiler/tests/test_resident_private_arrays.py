@@ -233,6 +233,21 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
         ),
         ({"more": "real :: other(size(line))\n"}, "another declaration"),
         ({"body": "  m = m\n" + BODY}, "bounds of a loop"),
+        # Statements that give a name a value without assigning it.
+        ({"body": BODY + "\n  write(6, *, iostat=m) j"}, "bounds of a loop"),
+        ({"body": BODY + "\n  open(newunit=m, file='f')"}, "bounds of a loop"),
+        (
+            {"body": BODY + "\n  print *, (u(m, j), m = 1, 2)"},
+            "bounds of a loop",
+        ),
+        (
+            {"body": BODY + "\n  do 10 m = 1, 2\n10 continue"},
+            "bounds of a loop",
+        ),
+        (
+            {"body": BODY + "\n  associate(a => m)\n  a = 1\n  end associate"},
+            "bounds of a loop",
+        ),
     ],
 )
 def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
