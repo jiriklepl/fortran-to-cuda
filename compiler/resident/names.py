@@ -41,9 +41,11 @@ from compiler.frontend.syntax import (
     get_reference_name,
     kind_of,
     list_children,
+    list_common_blocks,
     list_declared_names,
     list_entity_names,
     list_equivalence_objects,
+    list_equivalence_sets,
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
@@ -380,6 +382,9 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
+    # The COMMON block of each member, empty for blank COMMON.
+    common_blocks: Mapping[str, str]
+
     # The first INCLUDE line of the scope's own, whose file may add attributes
     # (see ``resolver.ScopeNames``).
     include: str | None
@@ -420,8 +425,8 @@ def list_subscripts(reference: Base) -> list[Base]:
 
 def _read_object_name(item: Base) -> str:
     """
-    Read the lower-case name of the variable that an object of an EQUIVALENCE
-    statement starts from: ``t`` for ``t(1)``.
+    Read the lower-case name of the variable that an object of a COMMON or
+    EQUIVALENCE statement starts from: ``t`` for ``t(1)``.
     """
     return str(
         next(name for name in walk(item) if kind_of(name) == "Name")
@@ -582,6 +587,33 @@ def _read_exposures(
     return found
 
 
+def _read_common_blocks(node: Base) -> dict[str, str]:
+    """Read each variable's COMMON block, including through EQUIVALENCE."""
+    blocks: dict[str, str] = {}
+    aliases: dict[str, set[str]] = {}
+
+    for statement in list_children(find_part(node, "Specification_Part")):
+        if kind_of(statement) == "Common_Stmt":
+            for block in list_common_blocks(statement):
+                for item in block.objects:
+                    blocks[_read_object_name(item)] = block.name
+        elif kind_of(statement) == "Equivalence_Stmt":
+            for group in list_equivalence_sets(statement):
+                first, *others = map(_read_object_name, group)
+                aliases.setdefault(first, set()).update(others)
+                for other in others:
+                    aliases.setdefault(other, set()).add(first)
+
+    pending = list(blocks)
+    while pending:
+        name = pending.pop()
+        for alias in aliases.get(name, ()):
+            if alias not in blocks:
+                blocks[alias] = blocks[name]
+                pending.append(alias)
+    return blocks
+
+
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     """
     Read what a module, a routine or a BLOCK construct declares and brings, of
@@ -627,6 +659,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared),
+        common_blocks=_read_common_blocks(node),
         include=names.include,
     )
 

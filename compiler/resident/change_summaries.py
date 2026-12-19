@@ -824,12 +824,24 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         """
         return self._called[qualified]
 
+    def find_common_block(self, variable: Variable) -> str | None:
+        """Find the COMMON block of a variable, empty for blank COMMON."""
+        scopes = self._scopes.get(variable.scope)
+        node = (
+            scopes.routine.node
+            if scopes is not None
+            else self.modules.find_module(variable.scope)
+        )
+        if node is None:
+            return None
+
+        return self.modules.read_scope(node).common_blocks.get(variable.name)
+
     def is_module_or_common(self, variable: Variable) -> bool:
         """Tell whether a variable belongs to a module or stands in COMMON."""
-        scopes = self._scopes.get(variable.scope)
         return (
-            scopes is None
-            or scopes.names.find_exposure(variable.name) == "in COMMON"
+            variable.scope not in self._scopes
+            or self.find_common_block(variable) is not None
         )
 
     def may_stop_or_do_io(self, qualified: str) -> bool:

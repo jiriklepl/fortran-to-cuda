@@ -525,6 +525,15 @@ class _LoopChanges:
                 (self.loop,), self.scopes.routine, self.names
             )
 
+        # Two routines may name the same COMMON storage differently.
+        if isinstance(variable, Variable):
+            block = self.summaries.find_common_block(variable)
+            if block is not None and any(
+                self.summaries.find_common_block(changed) == block
+                for changed in self.variables
+            ):
+                return True
+
         return variable in self.variables or (
             self.unknown
             and (

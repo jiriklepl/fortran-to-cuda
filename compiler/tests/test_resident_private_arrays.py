@@ -1156,3 +1156,62 @@ def test_loop_changes_implicit_or_block_bound(statement, block):
         source = source.replace("implicit none", "")
 
     assert_refused(source, CHANGING)
+
+
+@pytest.mark.parametrize("block", ["state", "", "other"])
+def test_loop_call_writes_common_bound_under_another_name(block):
+    source = write_counted_loop(
+        "k",
+        "call bump()",
+        more=dedent(f"""\
+            integer :: k
+            common /{block}/ k
+            """),
+        first="k = 1\n",
+        routine=dedent(f"""\
+            subroutine bump()
+              integer :: extent
+              common /{"STATE" if block else ""}/ extent
+              extent = 2
+            end subroutine
+            """),
+    )
+    if block == "other":
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0].get("expanded")
+    else:
+        assert_refused(source, CHANGING)
+
+
+@pytest.mark.parametrize("changed", ["extent", "alias"])
+@pytest.mark.parametrize(
+    "storage",
+    [
+        dedent("""\
+            common /state/ extent
+            equivalence (alias, extent)
+            """),
+        dedent("""\
+            equivalence (alias, extent)
+            common /state/ extent
+            """),
+    ],
+)
+def test_bound_function_requires_unchanged_common_with_equivalence(
+    storage, changed
+):
+    source = write_counted_loop(
+        "width()",
+        "call reset()",
+        routine=dedent("""\
+            integer function width()
+              width = 4
+            end function
+            subroutine reset()
+              integer :: extent, alias
+              {storage}
+              {changed} = 2
+            end subroutine
+            """).format(storage=storage, changed=changed),
+    )
+    assert_refused(source, CALLING)
