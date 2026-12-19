@@ -1187,6 +1187,7 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Callees:
         for block in walk(find_part(routine.node, "Execution_Part"))
         if kind_of(block) == "Block_Construct"
     ]
+
     # An IMPLICIT statement may give an undeclared local a derived type.
     implicit = any(
         kind_of(statement) == "Implicit_Stmt"
@@ -1194,6 +1195,7 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Callees:
         for node in (*blocks, *routine.chain)
         for statement in walk(_list_specification_statements(node))
     )
+
     finalizing = [
         block
         for block in blocks

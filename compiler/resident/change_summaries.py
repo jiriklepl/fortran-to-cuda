@@ -217,6 +217,12 @@ _INTRINSIC_REDUCTIONS = frozenset(
     }
 )
 
+# The directives of a specification part that change nothing on the host,
+# whatever their clauses: they tell what a device or a SIMD loop may run, or
+# what the program needs of the implementation.
+# ``declare variant`` is none: it may run another routine in place of one.
+_DECLARING = frozenset({"declare target", "declare simd", "requires"})
+
 # The OpenMP constructs whose directives change nothing by themselves, by the
 # words of their names, and the other directives that change nothing but
 # what their clauses or arguments change (see ``_read_changed_items``).
@@ -229,11 +235,6 @@ _OPENMP_CONSTRUCTS = frozenset(
         *("ordered", "scope", "loop", "parallel loop"),
     }
 )
-# The directives of a specification part that change nothing on the host,
-# whatever their clauses: they tell what a device or a SIMD loop may run, or
-# what the program needs of the implementation.
-# ``declare variant`` is none: it may run another routine in place of one.
-_DECLARING = frozenset({"declare target", "declare simd", "requires"})
 _OPENMP_DIRECTIVES = frozenset(
     {
         *_OPENMP_CONSTRUCTS,
