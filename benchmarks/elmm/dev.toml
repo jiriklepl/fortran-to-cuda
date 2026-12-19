@@ -51,6 +51,9 @@ program = "elmm:src/main.f90"
 # until a later call completes it; it runs a routine of ELMM only where a call of one of them hands it that
 # routine. Any other routine without a body in the sources may change any variable. The serial build declares
 # none of these.
+# A module that no source holds, such as `mpi`, is taken to bring only names that these patterns match: any other
+# name is ELMM's own wherever such a module is used, also in a routine whose own USE of it could otherwise hide the
+# name of its host. Specialization relies on it, and a name of such a module that no pattern matches makes it unsound.
 outside_code = ["MPI_*"]
 
 # ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the

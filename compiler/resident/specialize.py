@@ -630,6 +630,9 @@ def specialize(
     It assumes too that the bodies of the sources are the ones linked, and
     that **Outside code** reaches only what the program hands it, COMMON
     blocks and BIND(C) variables by their names.
+    Where the summaries were given ``outside_code`` patterns, a module that
+    no source holds brings only names that they match (see
+    ``change_summaries.summarize_changes``).
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
