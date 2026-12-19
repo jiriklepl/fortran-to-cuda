@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError, replace
 from itertools import product
+from typing import Any
 
 import pytest
 
@@ -377,9 +378,10 @@ def test_planner_mixes_source_and_wide_subscripts_without_changing_ir():
     assert result.loops is original.loops
     assert result.schedule is original.schedule
     assert original.addressing is None
+    # Typed Any: the checker rejects the assignment the test makes fail.
+    frozen: Any = addressing
     with pytest.raises(FrozenInstanceError):
-        # The assignment to a read-only field is what the test makes fail.
-        addressing.wide_iterators = ()  # pyright: ignore[reportAttributeAccessIssue]
+        frozen.wide_iterators = ()
 
 
 def test_reports_count_repeated_occurrences_with_source_symbol_names():
