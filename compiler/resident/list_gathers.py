@@ -1275,14 +1275,7 @@ def _check_kind_names(
     that the routine and its hosts give names.
     Raises ``Unchanged`` where the routine may read one of them otherwise.
     """
-    module = read.module or next(
-        (
-            get_module_name(host)
-            for host in scope.hosts
-            if kind_of(host) == "Module"
-        ),
-        None,
-    )
+    module = read.module or _find_module_name(scope)
     selector = find_kind_selector(spec)
     if module is None or selector is None:
         # The routine defines the type itself, or the field is of the default
@@ -1317,6 +1310,18 @@ def _check_kind_names(
                 f"the kind {name} of the field {read.field} is another "
                 f"constant in {scope.qualified} than in {module}"
             )
+
+
+def _find_module_name(scope: Procedure) -> str | None:
+    """Find the name of the module that holds a routine, if one does."""
+    return next(
+        (
+            get_module_name(host)
+            for host in scope.hosts
+            if kind_of(host) == "Module"
+        ),
+        None,
+    )
 
 
 def _list_kind_names(selector: Base) -> list[str]:
@@ -2182,7 +2187,11 @@ def _collect_helper_plan(
             )
         if caller_table != table:
             local_tables[caller_table] = table
-        reads[key] = read.with_table(caller_table)
+
+        # A type of the Helper's module is not one of the caller's.
+        reads[key] = read.with_table(caller_table)._replace(
+            module=read.module or _find_module_name(callee)
+        )
 
     called_versions: dict[str, str] = {}
     subcalls = _collect_helper_calls(execution, callee, known, callee_names)

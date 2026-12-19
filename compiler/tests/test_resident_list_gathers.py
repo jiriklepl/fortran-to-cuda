@@ -1670,3 +1670,66 @@ def test_gathers_lists_that_helper_of_a_third_module_reads(tmp_path):
     ]
     assert printed[0] == printed[1]
 
+
+# The kind of the field coef, which walls names wp.
+KIND_WALLS = SPLIT_WALLS.replace(
+    "implicit none\n", "implicit none\ninteger, parameter :: wp = 8\n", 1
+).replace("real(8) :: coef", "real(wp) :: coef")
+
+
+@pytest.mark.parametrize(
+    ("walls", "driver", "reason"),
+    [
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace(
+                "use walls, only: points, w, interp",
+                "use walls, only: point, w, interp\n"
+                "  type(point), allocatable :: points(:)",
+            ),
+            "the table points read in walls::interp is not visible in "
+            "driver::interpolate",
+        ),
+        (
+            KIND_WALLS,
+            SPLIT_DRIVER.replace(
+                "implicit none\n",
+                "implicit none\ninteger, parameter :: wp = 4\n",
+            ),
+            "the kind wp of the field coef is another constant in "
+            "driver::interpolate than in walls",
+        ),
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace(
+                "w(i) = interp(i)",
+                "w(i) = interp(i)\n    points(i)%ip(1)%coef = 0",
+            ),
+            "the nest assigns the table of the lists: points",
+        ),
+        (
+            SPLIT_WALLS,
+            SPLIT_DRIVER.replace("  integer :: i\n", "  integer :: i, walls\n"),
+            "driver::interpolate names walls otherwise, and could not use the "
+            "module of a version",
+        ),
+    ],
+    ids=["shadowed table", "kind", "assigned list", "module named"],
+)
+def test_nest_calling_helper_of_another_source_keeps_reason(
+    walls, driver, reason
+):
+    texts = {"walls": walls, "driver": driver}
+    gathered, records = gather_lists_across(texts, ["driver::interpolate"])
+    assert gathered == texts
+    assert [record.get("reason") for _source, record in records] == [reason]
+
+
+def test_helper_in_source_that_is_only_read_keeps_lists():
+    gathered, records = gather_lists(
+        SPLIT_DRIVER, ["driver::interpolate"], [SPLIT_WALLS]
+    )
+    assert gathered == SPLIT_DRIVER
+    assert [record.get("reason") for record in records] == [
+        "walls::interp stands in a source that is not rewritten"
+    ]
