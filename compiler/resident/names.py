@@ -33,6 +33,7 @@ from compiler.frontend.resolver import (
     list_listed_names,
 )
 from compiler.frontend.syntax import (
+    declares_procedure_pointers,
     find_part,
     get_array_specs,
     get_extended_type,
@@ -56,6 +57,7 @@ from compiler.resident.procedures import (
     list_names_in,
     list_written_in,
     normalize,
+    read_chain_scope_name,
     read_declarations,
     read_heading,
 )
@@ -523,6 +525,19 @@ def _collect_attributed(
     )
 
 
+def _collect_procedure_pointers(node: Base) -> frozenset[str]:
+    """
+    Collect the procedure pointers that the PROCEDURE statements of a scope
+    declare: ``gp`` of ``procedure(f_i), pointer :: gp => null()``.
+    """
+    return frozenset(
+        name
+        for statement in list_children(find_part(node, "Specification_Part"))
+        if declares_procedure_pointers(statement)
+        for name in list_declared_names(statement)
+    )
+
+
 def _read_exposures(
     node: Base, declared: Mapping[str, Declaration]
 ) -> dict[str, str]:
@@ -605,7 +620,8 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         attributed=names.attributed,
         pointers=_collect_attributed(
             declared, elsewhere, "pointer", "Pointer_Stmt"
-        ),
+        )
+        | _collect_procedure_pointers(node),
         targets=_collect_attributed(
             declared, elsewhere, "target", "Target_Stmt"
         ),
@@ -939,8 +955,8 @@ def read_scope_name(
     Read the name of the scope where the resolver found a name, asked in the
     scopes ``chain`` of the routine ``qualified``.
 
-    It is the name of a module, or the qualified name of the routine or of a
-    host (see ``Variable``).
+    It is the name of a module or a submodule, or the qualified name of the
+    routine or of a host (see ``Variable``).
 
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.
@@ -954,11 +970,9 @@ def read_scope_name(
     if kind_of(node) == "Module":
         return get_module_name(node)
 
-    # Each host drops one part of the qualified name: ``config::step`` of
-    # ``config::step::inner``.
     for place, scope in enumerate(chain):
         if scope is node:
-            return qualified.rsplit("::", place)[0]
+            return read_chain_scope_name(chain, qualified, place)
     raise ValueError(f"Expected {found.name} to be named in a routine")
 
 

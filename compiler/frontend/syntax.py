@@ -508,11 +508,23 @@ def _set_symbol_tables_aside() -> Iterator[None]:
         SYMBOL_TABLES._current_scope = scope
 
 
+# The syntax classes of a submodule's specification part, which only add
+# constraint C1112 to those of other scopes, by the names of those.
+_CONSTRAINED_KINDS = {
+    "Specification_Part_C1112": "Specification_Part",
+    "Implicit_Part_C1112": "Implicit_Part",
+}
+
+
 def kind_of(node: object) -> str:
     """
     Return the name of a node's syntax class, such as ``Assignment_Stmt``.
+
+    A submodule's specification part is a ``Specification_Part``, as any
+    other scope's.
     """
-    return type(node).__name__
+    kind = type(node).__name__
+    return _CONSTRAINED_KINDS.get(kind, kind)
 
 
 def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
@@ -724,6 +736,31 @@ def get_specifier(specifier: Base) -> Specifier:
     return Specifier(keyword, value)
 
 
+def get_namelist_group(statement: Base) -> str | None:
+    """
+    Read the lower-case name that a READ statement gives a namelist group:
+    ``grp`` of ``read (buf, nml=grp)`` and of ``read (buf, grp)``.
+
+    A second specifier without a keyword names a group or, as ``fmt`` of
+    ``read (buf, fmt) k``, a format; a statement with an input list has a
+    format.
+    Returns None where the statement names no group.
+    """
+    has_input = find_part(statement, "Input_Item_List") is not None
+    for place, specifier in enumerate(
+        list_children(find_part(statement, "Io_Control_Spec_List"))
+    ):
+        keyword, value = get_specifier(specifier)
+        if keyword == "NML" or (
+            keyword is None
+            and place == 1
+            and not has_input
+            and kind_of(value) == "Name"
+        ):
+            return str(value).lower()
+    return None
+
+
 class KeywordArgument(NamedTuple):
     """An actual argument given by keyword: ``n=3``."""
 
@@ -772,6 +809,47 @@ def get_module_name(module: Base, *, lower: bool = True) -> str:
     return name.lower() if lower else name
 
 
+class SubmoduleNames(NamedTuple):
+    """
+    The lower-case names of a submodule and of its parent.
+
+    ``submodule (flow:base) step`` is ``SubmoduleNames("flow", "base",
+    "step")``; ``submodule (flow) base`` has no parent submodule.
+    """
+
+    # The module whose submodule it is, or whose submodule's submodule.
+    ancestor: str
+
+    # The submodule whose submodule it is; None where that is the module.
+    parent: str | None
+
+    name: str
+
+    def write_unit_name(self) -> str:
+        """Write the name of the submodule among units: ``flow:step``."""
+        return f"{self.ancestor}:{self.name}"
+
+    def write_parent_name(self) -> str:
+        """
+        Write the name of its parent among units: ``flow:base``, or ``flow``
+        where the parent is the module.
+        """
+        if self.parent is None:
+            return self.ancestor
+        return f"{self.ancestor}:{self.parent}"
+
+
+def get_submodule_names(submodule: Base) -> SubmoduleNames:
+    """Read the names of a submodule and of its parent."""
+    statement = require_part(submodule, "Submodule_Stmt")
+    ancestor, parent = statement.items[0].items
+    return SubmoduleNames(
+        str(ancestor).lower(),
+        None if parent is None else str(parent).lower(),
+        str(statement.items[1]).lower(),
+    )
+
+
 def get_access_spec(statement: Base) -> str:
     """
     Read what a PUBLIC or PRIVATE statement says: ``public`` or ``private``.
@@ -808,6 +886,28 @@ def list_attributes(statement: Base) -> list[str]:
         else statement.items[1]
     )
     return [str(item) for item in list_children(attributes)]
+
+
+def declares_procedure_pointers(statement: Base) -> bool:
+    """
+    Tell whether a statement is a PROCEDURE statement that declares procedure
+    pointers: ``procedure(f_i), pointer :: gp``.
+    """
+    return kind_of(statement) == "Procedure_Declaration_Stmt" and any(
+        attribute.lower() == "pointer"
+        for attribute in list_attributes(statement)
+    )
+
+
+def get_procedure_interface(statement: Base) -> str | None:
+    """
+    Read the lower-case name of the interface that a PROCEDURE statement
+    gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.
+
+    None for ``procedure() :: work`` and for a type, ``procedure(real)``.
+    """
+    interface = statement.items[0]
+    return str(interface).lower() if kind_of(interface) == "Name" else None
 
 
 def list_type_parameters(statement: Base) -> list[str]:
@@ -1426,6 +1526,15 @@ def list_prefix_specs(header: Base) -> set[str]:
     return {
         str(item).lower() for item in list_children(get_header_prefix(header))
     }
+
+
+def is_separate_module_procedure(header: Base) -> bool:
+    """
+    Tell whether a routine's header has the MODULE prefix: that of a separate
+    module procedure, ``module subroutine set()``, whose interface body and
+    body each have one.
+    """
+    return "module" in list_prefix_specs(header)
 
 
 def is_declared_pure(routine: Base) -> bool:
