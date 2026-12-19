@@ -97,6 +97,11 @@ from compiler.resident.names import (
     Variable,
     read_generic_specs,
 )
+from compiler.resident.openmp_directives import (
+    NAME,
+    list_tokens,
+    read_directive,
+)
 from compiler.resident.procedures import (
     Procedure,
     collapse_blanks,
@@ -189,33 +194,9 @@ _ROUTINE_PARTS = frozenset(
     {"Internal_Subprogram_Part", "Module_Subprogram_Part"}
 )
 
-# A line of an OpenMP directive, and what follows its sentinel:
-# `` parallel`` of ``!$omp parallel``.
-_OPENMP_DIRECTIVE = re.compile(r"(?i)\s*!\$omp\b(.*)")
-
-# The start of a line that a compiler may read as more than a comment.
-_SENTINEL = re.compile(r"\s*!\$")
-
 # A directive that declares a reduction (see
 # ``SourceRoutines.declares_reductions``).
 _DECLARING_REDUCTION = re.compile(r"(?i)\s*declare\s*reduction\b")
-
-# A token of a directive that runs no routine by itself: a literal constant,
-# a name, an intrinsic operator, a parenthesis or a separator.
-# A defined operator, ``.add.``, runs its function: it is no token.
-_TOKEN = re.compile(
-    r"""(?ix)\s*(
-        '(?:[^']|'')*' | "(?:[^"]|"")*"
-        | \.(?:true|false)\.(?:_\w+)?
-        | \.(?:eq|ne|lt|le|gt|ge|and|or|not|eqv|neqv)\.
-        | (?:\d+(?:\.(?![a-z]+\.)\d*)? | \.\d+)(?:[edq][+-]?\d+)?(?:_\w+)?
-        | [a-z_]\w*
-        | \*\* | // | == | /= | <= | >= | [-+*/<>(),:]
-    )"""
-)
-
-# A name: ``num_threads`` of ``num_threads(4)``.
-_NAME = re.compile(r"(?i)[a-z_]\w*")
 
 # An intrinsic operator, which a generic interface may give a routine:
 # ``==`` or ``.eq.``.
@@ -988,7 +969,7 @@ def _find_comment_reason(
             comment
         )
 
-    directive = _read_directive(comment)
+    directive = read_directive(comment)
     if directive is None:
         return "has an OpenMP directive that does not end: " + collapse_blanks(
             comment
@@ -1006,85 +987,17 @@ def _find_comment_reason(
     return None
 
 
-def _read_directive(comment: Base) -> str | None:
-    """
-    Read the OpenMP directive that a comment opens, its lines joined as the
-    compiler joins them, without its sentinels and comments.
-
-    ``!$omp parallel &`` and ``!$omp& num_threads(nt())`` make
-    `` parallel  num_threads(nt())``.
-    Empty for another comment, and for a line that continues a directive.
-    Returns None where the last line goes on.
-    """
-    opening = _OPENMP_DIRECTIVE.match(str(comment))
-    if opening is None:
-        return ""
-
-    siblings = list_children(comment.parent)
-    place = next(
-        place for place, sibling in enumerate(siblings) if sibling is comment
-    )
-    before = _read_directive_line(reversed(siblings[:place]))
-    if before is not None and before.endswith("&"):
-        return ""
-
-    text = _cut_comment(opening[1]).rstrip()
-    after = iter(siblings[place + 1 :])
-    while text.endswith("&"):
-        line = _read_directive_line(after)
-        if line is None:
-            return None
-
-        # A line that goes on with ``&`` goes on right after it.
-        text = text.removesuffix("&") + (
-            line.removeprefix("&") if line.startswith("&") else " " + line
-        )
-    return text
-
-
-def _read_directive_line(siblings: Iterator[Base]) -> str | None:
-    """
-    Read the next line of an OpenMP directive among ``siblings``, past blank
-    lines and other comments, without its sentinel and comment.
-
-    Returns None where the next line that holds code is no such line.
-    """
-    for sibling in siblings:
-        if kind_of(sibling) != "Comment":
-            return None
-
-        line = _OPENMP_DIRECTIVE.match(str(sibling))
-        if line is not None:
-            return _cut_comment(line[1]).strip()
-        if _SENTINEL.match(str(sibling)):
-            return None
-    return None
-
-
-def _cut_comment(line: str) -> str:
-    """Cut what follows the ``!`` of a comment off a line of a directive."""
-    quote = None
-    for place, char in enumerate(line):
-        if quote is not None:
-            quote = None if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "!":
-            return line[:place]
-    return line
-
-
 def _may_run_routine(
     directive: str, redefinitions: Redefinitions, declares_reductions: bool
 ) -> bool:
     """
     Tell whether an OpenMP directive may run a routine, the text of its lines
-    joined (see ``_read_directive``).
+    joined (see ``openmp_directives.read_directive``).
 
     It may not where the arguments of each of its clauses hold only the tokens
-    of ``_TOKEN``, no operator that ``redefinitions`` give a routine of the
-    sources, and
-    each reduction is one that OpenMP defines:
+    of ``openmp_directives.list_tokens``, no operator that ``redefinitions``
+    give a routine of the sources, and each reduction is one that OpenMP
+    defines:
     ``parallel do schedule(dynamic, 1000) reduction(+:s)`` runs none.
     Where ``declares_reductions``, a source declares a reduction, which may
     give ``+`` of a type a combiner of its own: then any reduction may.
@@ -1094,7 +1007,7 @@ def _may_run_routine(
     if _DECLARING_REDUCTION.match(directive):
         return True
 
-    tokens = _list_tokens(directive)
+    tokens = list_tokens(directive)
     if tokens is None:
         return True
 
@@ -1106,7 +1019,7 @@ def _may_run_routine(
         if token == "(":
             # In the arguments of a clause, a name followed by ``(`` may be a
             # function reference.
-            if depth > 0 and _NAME.fullmatch(tokens[place - 1]):
+            if depth > 0 and NAME.fullmatch(tokens[place - 1]):
                 return True
             if depth == 0:
                 awaiting_identifier = (
@@ -1141,24 +1054,6 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
     return bool(
         read_generic_specs(f"operator({operator})") & redefinitions.specs
     )
-
-
-def _list_tokens(text: str) -> list[str] | None:
-    """
-    List the tokens of ``_TOKEN`` that ``text`` holds.
-
-    Returns None where it holds another.
-    """
-    tokens: list[str] = []
-    place = 0
-    end = len(text.rstrip())
-    while place < end:
-        token = _TOKEN.match(text, place)
-        if token is None:
-            return None
-        tokens.append(token[1])
-        place = token.end()
-    return tokens
 
 
 def _add_call(
