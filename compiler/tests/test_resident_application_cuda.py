@@ -10,34 +10,26 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import prepare
 from compiler.tests.resident_application_support import (
     BOX,
-    count_build_jobs,
     make_box_project,
-    require_cuda_toolchain,
 )
 
 pytestmark = pytest.mark.cuda
 
 
 @pytest.fixture(scope="module")
-def binaries(tmp_path_factory, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def binaries(tmp_path_factory, resident_builder):
     root = tmp_path_factory.mktemp("box")
-    prepared = prepare(make_box_project(), root / "prepared", fortran=fortran)
-    return build(
+    prepared = prepare(
+        make_box_project(), root / "prepared", fortran=resident_builder.fortran
+    )
+    return resident_builder(
         prepared,
         root / "built",
         name="box",
         programs={"box": BOX / "main.f90"},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
 

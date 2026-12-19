@@ -273,41 +273,31 @@ MAIN = dedent("""\
 @pytest.mark.cuda
 def test_the_device_fills_the_masked_cells_as_the_source_does(
     tmp_path: Path,
-    build_cache,
+    resident_builder,
 ) -> None:
     import os
     import subprocess
 
-    from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import (
-        count_build_jobs,
-        require_cuda_toolchain,
-    )
 
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "cells.f90", tmp_path / "main.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("cells::smooth",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (1, [])
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

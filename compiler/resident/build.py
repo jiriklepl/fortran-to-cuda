@@ -104,7 +104,41 @@ _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
-class ObjectLibrary:
+class Toolchain:
+    """The compilers by absolute path and the CUDA architecture of a build."""
+
+    fortran: Path
+    cxx: Path
+    nvcc: Path
+    architecture: str
+
+    @classmethod
+    def resolve(
+        cls, *, fortran: str, cxx: str, nvcc: str, architecture: str
+    ) -> Toolchain:
+        """
+        Find the compilers by name on PATH or by a given path.
+
+        Keep symbolic links so wrappers such as ccache see the name they
+        dispatch on. A missing compiler raises FileNotFoundError.
+        """
+
+        def find_compiler_path(tool: str) -> Path:
+            found = shutil.which(tool)
+            if found is None:
+                raise FileNotFoundError(f"No such compiler: {tool}")
+            return Path(found).absolute()
+
+        return cls(
+            fortran=find_compiler_path(fortran),
+            cxx=find_compiler_path(cxx),
+            nvcc=find_compiler_path(nvcc),
+            architecture=architecture,
+        )
+
+
+@dataclass(frozen=True)
+class Library:
     """
     Sources compiled together into one set of objects and Fortran modules.
 
@@ -132,14 +166,9 @@ class ObjectLibrary:
 class RuntimeLibrary:
     """The **Runtime library** as an application's build links it."""
 
-    # The build directory of its project, which an application's configure
-    # starts from.
-    output: Path
-
-    archive: Path
-
-    # Where its Fortran modules are, such as `fort_resident_domain.mod`.
-    modules: Path
+    target: str
+    prologue: tuple[str, ...]
+    checks_from: Path
 
 
 @dataclass(frozen=True)
@@ -149,7 +178,7 @@ class Executable:
     name: str
     source: Path
 
-    # The name of its ``ObjectLibrary``.
+    # The name of its ``Library``.
     library: str
 
 
@@ -170,7 +199,7 @@ def write_cmake_path(path: Path) -> str:
 
 def write_cmake_lists(
     name: str,
-    libraries: Sequence[ObjectLibrary],
+    libraries: Sequence[Library],
     executables: Iterable[Executable],
     *,
     include_directories: Iterable[Path] = (),
@@ -182,7 +211,7 @@ def write_cmake_lists(
     strict_fp: bool = True,
 ) -> str:
     """
-    Write the text of a CMake project for object libraries and executables.
+    Write a CMake project for object or static libraries and executables.
 
     ``prologue`` lines come before the targets, for dependencies the
     application brings (``find_library``, ``add_subdirectory``, interface
@@ -427,21 +456,6 @@ def run_logged(
         write_record(receipt, record)
 
 
-def find_compiler_path(tool: str) -> Path:
-    """
-    Find the absolute path of the compiler ``tool``.
-
-    ``tool`` is a path or a name a shell would look up on ``PATH``. Symbolic
-    links are kept, so that a wrapper such as ccache is still called by the
-    name it dispatches on. Raises FileNotFoundError where there is no such
-    compiler.
-    """
-    found = shutil.which(tool)
-    if found is None:
-        raise FileNotFoundError(f"No such compiler: {tool}")
-    return Path(found).absolute()
-
-
 def copy_compiler_checks(configured: Path, output: Path) -> None:
     """
     Start the build directory ``output`` from the checks of ``configured``.
@@ -526,9 +540,7 @@ def identify_tool(path: Path) -> str:
     return f"{path}:{status.st_size}:{status.st_mtime_ns}:{version}"
 
 
-def identify_toolchain(
-    *, fortran: str, cxx: str, nvcc: str, architecture: str
-) -> dict[str, object]:
+def identify_toolchain(toolchain: Toolchain) -> dict[str, object]:
     """
     Identify what configuring a project depends on, for a **Build cache** key.
 
@@ -540,19 +552,15 @@ def identify_toolchain(
     programs = [
         shutil.which(name) for name in ("cmake", os.environ.get("CC") or "cc")
     ]
-    compilers = [find_compiler_path(tool) for tool in (fortran, cxx, nvcc)]
+    compilers = [toolchain.fortran, toolchain.cxx, toolchain.nvcc]
     return {
         "programs": [
             identify_tool(Path(program))
-            for program in programs + compilers
+            for program in (*programs, *compilers)
             if program is not None
         ],
         "configure": write_configure_command(
-            Path("/project"),
-            fortran=fortran,
-            cxx=cxx,
-            nvcc=nvcc,
-            architecture=architecture,
+            Path("/project"), toolchain=toolchain
         ),
     }
 
@@ -566,10 +574,7 @@ def configure_toolchain(
     cache: Path,
     identity: dict[str, object],
     *,
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
 ) -> Path:
     """
     Configure an empty project once for each toolchain in the **Build cache**.
@@ -582,13 +587,7 @@ def configure_toolchain(
 
     def fill(directory: Path) -> None:
         (directory / "CMakeLists.txt").write_text(text)
-        configure_and_compile(
-            directory,
-            fortran=fortran,
-            cxx=cxx,
-            nvcc=nvcc,
-            architecture=architecture,
-        )
+        configure_and_compile(directory, toolchain=toolchain)
 
     name = TOOLCHAIN_PROJECT + "-" + write_digest({**identity, "project": text})
     return fill_cache_entry(cache, name, fill) / OUTPUT
@@ -598,10 +597,7 @@ def build_runtime_library(
     directory: Path,
     *,
     cache: Path | None,
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
     jobs: int,
     fortran_options: Sequence[str],
     definitions: Sequence[str],
@@ -622,7 +618,7 @@ def build_runtime_library(
         return write_cmake_lists(
             RUNTIME_PROJECT,
             [
-                ObjectLibrary(
+                Library(
                     RUNTIME_PROJECT,
                     tuple(runtime / name for name in RESIDENT_SOURCES),
                     link=("CUDA::cudart",),
@@ -641,10 +637,7 @@ def build_runtime_library(
         (library / "CMakeLists.txt").write_text(write_project(runtime))
         configure_and_compile(
             library,
-            fortran=fortran,
-            cxx=cxx,
-            nvcc=nvcc,
-            architecture=architecture,
+            toolchain=toolchain,
             jobs=jobs,
             checks_from=checks_from,
         )
@@ -655,17 +648,8 @@ def build_runtime_library(
         fill(library)
     else:
         cache = cache.resolve()
-        identity = identify_toolchain(
-            fortran=fortran, cxx=cxx, nvcc=nvcc, architecture=architecture
-        )
-        toolchain = configure_toolchain(
-            cache,
-            identity,
-            fortran=fortran,
-            cxx=cxx,
-            nvcc=nvcc,
-            architecture=architecture,
-        )
+        identity = identify_toolchain(toolchain)
+        checks = configure_toolchain(cache, identity, toolchain=toolchain)
 
         # The project as it would be for a runtime at `/runtime`: its
         # directory depends on the key.
@@ -677,51 +661,48 @@ def build_runtime_library(
         library = fill_cache_entry(
             cache,
             RUNTIME_PROJECT + "-" + write_digest(key),
-            lambda library: fill(library, toolchain),
+            lambda library: fill(library, checks),
         )
 
     output = library / OUTPUT
     return RuntimeLibrary(
-        output,
-        output / f"lib{RUNTIME_PROJECT}_objects.a",
-        output / (RUNTIME_PROJECT + "-modules"),
+        target=RUNTIME_TARGET,
+        prologue=write_runtime_import(output),
+        checks_from=output,
     )
 
 
-def write_runtime_import(library: RuntimeLibrary) -> list[str]:
+def write_runtime_import(output: Path) -> tuple[str, ...]:
     """
-    Write the CMake lines that import ``library`` as ``resident_runtime``.
+    Import the **Runtime library** from its build directory as resident_runtime.
 
-    A library that links ``resident_runtime`` gets the runtime's objects and
-    Fortran modules, and what they link with. The link names OpenMP after the
-    archive: a linker that drops a shared library that nothing before it needs
-    (``--as-needed``) would otherwise drop it where only the runtime calls it.
+    The link names OpenMP after the archive so that a linker with
+    ``--as-needed`` keeps it when only the runtime calls it.
     """
+    archive = output / f"lib{RUNTIME_PROJECT}_objects.a"
+    modules = output / (RUNTIME_PROJECT + "-modules")
     properties = {
-        "IMPORTED_LOCATION": write_cmake_path(library.archive),
+        "IMPORTED_LOCATION": write_cmake_path(archive),
         "IMPORTED_LINK_INTERFACE_LANGUAGES": f'"{RUNTIME_LANGUAGES}"',
-        "INTERFACE_INCLUDE_DIRECTORIES": write_cmake_path(library.modules),
+        "INTERFACE_INCLUDE_DIRECTORIES": write_cmake_path(modules),
         "INTERFACE_LINK_LIBRARIES": '"CUDA::cudart;OpenMP::OpenMP_Fortran"',
     }
-    return [
+    return (
         f"add_library({RUNTIME_TARGET} STATIC IMPORTED)",
         f"set_target_properties({RUNTIME_TARGET} PROPERTIES\n  "
         + "\n  ".join(f"{name} {value}" for name, value in properties.items())
         + "\n)",
-    ]
+    )
 
 
 def write_configure_command(
-    directory: Path, *, fortran: str, cxx: str, nvcc: str, architecture: str
+    directory: Path, *, toolchain: Toolchain
 ) -> list[str]:
     """
     Write the command that configures ``directory`` into its build.
 
     The compilers are as ``configure_and_compile`` takes them.
     """
-    fortran_path, cxx_path, nvcc_path = (
-        find_compiler_path(tool) for tool in (fortran, cxx, nvcc)
-    )
     return [
         "cmake",
         "-S",
@@ -731,21 +712,18 @@ def write_configure_command(
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
-        f"-DCMAKE_Fortran_COMPILER={fortran_path}",
-        f"-DCMAKE_CXX_COMPILER={cxx_path}",
-        f"-DCMAKE_CUDA_COMPILER={nvcc_path}",
-        f"-DCMAKE_CUDA_HOST_COMPILER={cxx_path}",
-        f"-DCMAKE_CUDA_ARCHITECTURES={architecture}",
+        f"-DCMAKE_Fortran_COMPILER={toolchain.fortran}",
+        f"-DCMAKE_CXX_COMPILER={toolchain.cxx}",
+        f"-DCMAKE_CUDA_COMPILER={toolchain.nvcc}",
+        f"-DCMAKE_CUDA_HOST_COMPILER={toolchain.cxx}",
+        f"-DCMAKE_CUDA_ARCHITECTURES={toolchain.architecture}",
     ]
 
 
 def configure_and_compile(
     directory: Path,
     *,
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
     jobs: int = 2,
     checks_from: Path | None = None,
     configure_timeout: float = CONFIGURE_TIMEOUT,
@@ -754,9 +732,7 @@ def configure_and_compile(
     """
     Configure and compile ``directory/CMakeLists.txt`` with CMake.
 
-    Returns the directory of the build, ``directory/build``. ``fortran``,
-    ``cxx`` and ``nvcc`` are the compilers, as ``find_compiler_path`` takes
-    them, and ``architecture`` is the CUDA architecture. A configure starts from
+    Returns the build directory, ``directory/build``. A configure starts from
     the compiler checks of the build directory ``checks_from``, where given (see
     ``copy_compiler_checks``). Raises ValueError where the environment sets one
     of ``HIDDEN_OPTIONS``.
@@ -772,13 +748,7 @@ def configure_and_compile(
 
     directory = directory.resolve()
     output = directory / OUTPUT
-    command = write_configure_command(
-        directory,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
-    )
+    command = write_configure_command(directory, toolchain=toolchain)
     if checks_from is not None:
         output.mkdir(parents=True, exist_ok=True)
         copy_compiler_checks(checks_from, output)
@@ -829,10 +799,7 @@ def build(
     *,
     name: str,
     programs: Mapping[str, Path],
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
     jobs: int = 2,
     native: bool = True,
     fortran_options: Sequence[str] = FORTRAN_OPTIONS,
@@ -868,11 +835,21 @@ def build(
             "Program sources are not project sources: " + ", ".join(missing)
         )
 
+    library = build_runtime_library(
+        directory,
+        cache=cache,
+        toolchain=toolchain,
+        jobs=jobs,
+        fortran_options=fortran_options,
+        definitions=prepared["defines"],
+        strict_fp=strict_fp,
+    )
+
     libraries = [
-        ObjectLibrary(
+        Library(
             RESIDENT,
             tuple(list_resident_sources(prepared, programs=mains.values())),
-            link=("CUDA::cudart", RUNTIME_TARGET),
+            link=("CUDA::cudart", library.target),
         )
     ]
     executables = [
@@ -881,7 +858,7 @@ def build(
     ]
     if native:
         libraries.append(
-            ObjectLibrary(
+            Library(
                 NATIVE,
                 tuple(
                     Path(path) for path in known if path not in mains.values()
@@ -893,18 +870,6 @@ def build(
             for target, source in mains.items()
         ]
 
-    library = build_runtime_library(
-        directory,
-        cache=cache,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=jobs,
-        fortran_options=fortran_options,
-        definitions=prepared["defines"],
-        strict_fp=strict_fp,
-    )
     include = sorted({Path(path).parent for path in known}) + [runtime]
     (directory / "CMakeLists.txt").write_text(
         write_cmake_lists(
@@ -914,18 +879,15 @@ def build(
             include_directories=include,
             definitions=tuple(prepared["defines"]),
             fortran_options=fortran_options,
-            prologue=write_runtime_import(library),
+            prologue=library.prologue,
             strict_fp=strict_fp,
         )
     )
     output = configure_and_compile(
         directory,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
+        toolchain=toolchain,
         jobs=jobs,
-        checks_from=library.output,
+        checks_from=library.checks_from,
     )
     return {
         executable.name: output / executable.name for executable in executables

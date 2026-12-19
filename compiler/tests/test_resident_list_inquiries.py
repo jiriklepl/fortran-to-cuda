@@ -9,11 +9,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -82,27 +79,22 @@ def test_a_nest_over_a_list_that_asks_for_its_bounds_is_an_entry(
 
 @pytest.mark.cuda
 def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "scatter.f90", tmp_path / "main.f90"
     module.write_text(SCATTER)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("work::scatter",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

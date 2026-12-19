@@ -11,12 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 
 pytestmark = pytest.mark.cuda
 
@@ -96,31 +91,24 @@ class _Printed(NamedTuple):
     native_values: str
 
 
-def _run(tmp_path, build_cache, walls):
+def _run(tmp_path, resident_builder, walls):
     """
     Prepare, build and run the program with the module ``walls``, beside its
     native build.
     """
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
     module.write_text(walls)
     program.write_text(INTERPOLATING)
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.fortran,
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="interpolating",
         programs={"interpolating": program},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value
@@ -150,9 +138,9 @@ def _run(tmp_path, build_cache, walls):
     ids=["only", "plain"],
 )
 def test_renamed_array_leaves_host_array_to_its_name(
-    tmp_path, renaming, build_cache
+    tmp_path, renaming, resident_builder
 ):
     walls = WALLS.replace("use tables, only: far => points", renaming)
-    printed = _run(tmp_path, build_cache, walls)
+    printed = _run(tmp_path, resident_builder, walls)
     assert printed.values == printed.native_values
     assert printed.values.split() == ["1.2500", "5.0000", "12.5000"]

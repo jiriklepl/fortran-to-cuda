@@ -10,12 +10,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_private_arrays import EXCHANGE, FILTER
 
 pytestmark = pytest.mark.cuda
@@ -90,28 +85,23 @@ class Filter(NamedTuple):
     ],
 )
 def test_the_filtered_field_is_the_native_one(
-    tmp_path, module_text, name, selection, buffers, launches, build_cache
+    tmp_path, module_text, name, selection, buffers, launches, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / f"{name}.f90", tmp_path / "filtering.f90"
     module.write_text(module_text)
     source.write_text(MAIN.replace("use filters", f"use {name}"))
     project = ResidentProject((module, source), selection)
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
     assert prepared["temporaries"] == [
         {"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers
     ]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="filtering",
         programs={"filtering": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

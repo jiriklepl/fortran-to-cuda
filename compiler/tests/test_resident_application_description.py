@@ -35,9 +35,9 @@ from compiler.resident.application import (
     snapshot_inputs,
 )
 from compiler.resident.build import (
-    ObjectLibrary,
+    Library,
+    Toolchain,
     configure_and_compile,
-    find_compiler_path,
     write_cmake_lists,
 )
 from compiler.resident.project import Assumption, Selection, _qualify
@@ -672,10 +672,10 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
     text = write_cmake_lists(
         "a",
         [
-            ObjectLibrary(
+            Library(
                 "native", sources, **make_native_options(build, strict_fp=False)
             ),
-            ObjectLibrary("resident", sources),
+            Library("resident", sources),
         ],
         [
             resident_build.Executable(
@@ -1724,19 +1724,21 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.chdir(work)
 
-    # A bare name is found on PATH, even where the working directory has a file
-    # of that name.
-    assert find_compiler_path("cxx") == tools / "cxx"
+    def resolve(cxx):
+        return Toolchain.resolve(
+            fortran="fc", cxx=cxx, nvcc="nvcc", architecture="86"
+        )
 
-    # A name with a directory is a path, relative to the working directory.
-    assert find_compiler_path("bin/cxx") == Path.cwd() / "bin/cxx"
-    assert find_compiler_path("./cxx") == Path.cwd() / "cxx"
-
-    # A symbolic link stays the name it is called by, as a wrapper such as
-    # ccache needs.
-    assert find_compiler_path("wrapper") == tools / "wrapper"
+    # Only a bare name searches PATH.
+    assert resolve("cxx").cxx == tools / "cxx"
+    assert resolve("bin/cxx").cxx == work / "bin/cxx"
+    assert resolve("./cxx").cxx == work / "cxx"
     with pytest.raises(FileNotFoundError, match="No such compiler: missing"):
-        find_compiler_path("missing")
+        resolve("missing")
+
+    # Keep a wrapper's name for ccache, even when PATH changes before the build.
+    toolchain = resolve("wrapper")
+    monkeypatch.setenv("PATH", "")
 
     # CMake, which runs in the build directory, is given each compiler's path.
     commands = []
@@ -1745,13 +1747,7 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
         "run_logged",
         lambda argv, *rest, **options: commands.append(argv),
     )
-    configure_and_compile(
-        tmp_path / "project",
-        fortran="fc",
-        cxx="wrapper",
-        nvcc="nvcc",
-        architecture="86",
-    )
+    configure_and_compile(tmp_path / "project", toolchain=toolchain)
     assert {
         f"-DCMAKE_Fortran_COMPILER={tools / 'fc'}",
         f"-DCMAKE_CXX_COMPILER={tools / 'wrapper'}",

@@ -8,41 +8,29 @@ import subprocess
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.resident_element_sums_support import MAIN, SUMS
 
 pytestmark = pytest.mark.cuda
 
 
 def test_a_profile_summed_through_partial_sums_is_the_native_one(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"
     module.write_text(SUMS)
     source.write_text(MAIN)
     prepared = prepare(
         ResidentProject((module, source), Selection(("sums::exchange",))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.fortran,
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="summing",
         programs={"summing": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

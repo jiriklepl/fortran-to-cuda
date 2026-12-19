@@ -308,7 +308,7 @@ from compiler.resident.anchors import (
     find_unique_span,
     strip_inline_comment,
 )
-from compiler.resident.build import NATIVE
+from compiler.resident.build import NATIVE, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import expand_directives
 from compiler.resident.editing import (
@@ -2334,10 +2334,7 @@ def build(
     given: Mapping[str, Path],
     directory: Path,
     *,
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
     jobs: int,
     strict_fp: bool = True,
     cache: Path | None = None,
@@ -2348,27 +2345,23 @@ def build(
     The native and the resident object library and each ``[[executable]]`` are
     built in ``directory``, where ``prepare`` wrote ``prepared``. ``given``
     are the paths that the command line gives for the inputs, of which the
-    ones that the preparation did not need are snapshotted now. ``fortran``,
-    ``cxx`` and ``nvcc`` are the compilers, and ``architecture`` is the CUDA
-    architecture, such as ``80``. A build that is not ``strict_fp`` compiles
-    the native library with the options of ``[build.native]``. The **Runtime
-    library** comes from the **Build cache** ``cache``, where given. Returns the
-    record, which is also written as ``built.json``.
+    ones that the preparation did not need are snapshotted now.
+    With ``strict_fp=False``, the native library uses the options of
+    ``[build.native]``. The **Runtime library** comes from the **Build cache**
+    ``cache``, where given. Returns the record also written as ``built.json``.
     """
+    from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
-        RUNTIME_TARGET,
-        ObjectLibrary,
+        Library,
         build_runtime_library,
         configure_and_compile,
         list_resident_sources,
         snapshot_directory,
         write_cmake_lists,
         write_cmake_path,
-        write_runtime_import,
     )
-    from compiler.resident.build import Executable as CMakeExecutable
 
-    if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", architecture):
+    if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", toolchain.architecture):
         raise ValueError("An explicit CUDA architecture is required")
 
     check_buildable_in(application, directory)
@@ -2431,10 +2424,7 @@ def build(
     library = build_runtime_library(
         directory,
         cache=cache,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
+        toolchain=toolchain,
         jobs=jobs,
         fortran_options=application.build.fortran_options,
         definitions=definitions,
@@ -2443,18 +2433,18 @@ def build(
     text = write_cmake_lists(
         application.name,
         [
-            ObjectLibrary(
+            Library(
                 NATIVE,
                 tuple(native),
                 link=(NATIVE_LIBRARIES,),
                 **make_native_options(application.build, strict_fp),
             ),
-            ObjectLibrary(
+            Library(
                 RESIDENT_OBJECTS,
                 tuple(resident),
                 link=(
                     NATIVE_LIBRARIES,
-                    RUNTIME_TARGET,
+                    library.target,
                     *application.build.gpu.link,
                 ),
             ),
@@ -2469,7 +2459,7 @@ def build(
         definitions=definitions,
         fortran_options=application.build.fortran_options,
         prologue=[
-            *write_runtime_import(library),
+            *library.prologue,
             *_write_prologue(application, paths, write_cmake_path),
         ],
         source_options=_collect_source_options(application, prepared, places),
@@ -2484,12 +2474,9 @@ def build(
     }
     output = configure_and_compile(
         directory,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
+        toolchain=toolchain,
         jobs=jobs,
-        checks_from=library.output,
+        checks_from=library.checks_from,
     )
     if any(
         read_identity(path)["sha256"] != digest

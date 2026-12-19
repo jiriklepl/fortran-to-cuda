@@ -9,12 +9,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 
 pytestmark = pytest.mark.cuda
 
@@ -84,27 +79,22 @@ MAIN = dedent("""
 
 def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_others(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "levels.f90", tmp_path / "march.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("levels::*",), minimum_nests=2)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="march",
         programs={"march": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

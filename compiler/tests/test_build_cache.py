@@ -11,11 +11,10 @@ import pytest
 
 from compiler.resident import build as resident_build
 from compiler.resident.build import (
-    RuntimeLibrary,
+    Toolchain,
     build_runtime_library,
     copy_compiler_checks,
     fill_cache_entry,
-    write_runtime_import,
 )
 from compiler.resident.project import PreparedProject
 
@@ -155,10 +154,9 @@ def build_fake_runtime(
     return build_runtime_library(
         directory,
         cache=cache,
-        fortran="fc",
-        cxx="cxx",
-        nvcc="nvcc",
-        architecture="86",
+        toolchain=Toolchain.resolve(
+            fortran="fc", cxx="cxx", nvcc="nvcc", architecture="86"
+        ),
         jobs=1,
         fortran_options=fortran_options,
         definitions=definitions,
@@ -173,18 +171,19 @@ def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
     cache = tmp_path / "link"
     first = build_fake_runtime(tmp_path / "a", cache)
     assert build_fake_runtime(tmp_path / "b", cache) == first
-    assert first.output.parent.parent == tmp_path / "cache"
-    assert first.archive == first.output / "libruntime_objects.a"
-    assert first.modules == first.output / "runtime-modules"
+    assert first.checks_from.parent.parent == tmp_path / "cache"
 
     # The toolchain is configured first; the library's configure starts from it.
     [(toolchain, _), (library, checks_from)] = fake_toolchain
     assert toolchain.name.startswith("toolchain-")
-    assert (library, checks_from) == (first.output.parent, toolchain / "build")
+    assert (library, checks_from) == (
+        first.checks_from.parent,
+        toolchain / "build",
+    )
 
     # Each option the runtime is compiled with is part of the key.
     others = {
-        library.output
+        library.checks_from
         for library in (
             build_fake_runtime(
                 tmp_path / "c",
@@ -196,7 +195,7 @@ def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
         )
     }
     assert len(others) == 3
-    assert first.output not in others
+    assert first.checks_from not in others
 
     # One toolchain serves every option.
     assert len(fake_toolchain) == 5
@@ -207,7 +206,10 @@ def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
     # A changed compiler is a new toolchain and a new library.
     nvcc = tmp_path / "tools/nvcc"
     os.utime(nvcc, ns=(0, nvcc.stat().st_mtime_ns + 1))
-    assert build_fake_runtime(tmp_path / "d", cache).output != first.output
+    assert (
+        build_fake_runtime(tmp_path / "d", cache).checks_from
+        != first.checks_from
+    )
     assert fake_toolchain[-2][0] != toolchain
 
 
@@ -218,7 +220,7 @@ def test_runtime_library_is_static_library_of_runtime_sources(
     library = build_fake_runtime(tmp_path / "app", None)
     directory = tmp_path / "app/runtime-library"
     assert fake_toolchain == [(directory, None)]
-    assert library.output == directory / "build"
+    assert library.checks_from == directory / "build"
 
     text = (directory / "CMakeLists.txt").read_text()
     assert "add_library(runtime_objects STATIC" in text
@@ -226,18 +228,16 @@ def test_runtime_library_is_static_library_of_runtime_sources(
     assert "project(runtime LANGUAGES C CXX Fortran CUDA)" in text
 
 
-def test_runtime_import_names_archive_and_modules(tmp_path):
-    library = RuntimeLibrary(
-        tmp_path / "build",
-        tmp_path / "build/libruntime_objects.a",
-        tmp_path / "build/runtime-modules",
-    )
-    assert "\n".join(write_runtime_import(library)) == dedent(f"""\
+def test_runtime_import_names_archive_and_modules(tmp_path, fake_toolchain):
+    library = build_fake_runtime(tmp_path, None)
+    assert library.target == "resident_runtime"
+    assert library.checks_from == tmp_path / "runtime-library/build"
+    assert "\n".join(library.prologue) == dedent(f"""\
         add_library(resident_runtime STATIC IMPORTED)
         set_target_properties(resident_runtime PROPERTIES
-          IMPORTED_LOCATION "{tmp_path}/build/libruntime_objects.a"
+          IMPORTED_LOCATION "{tmp_path}/runtime-library/build/libruntime_objects.a"
           IMPORTED_LINK_INTERFACE_LANGUAGES "CXX;CUDA;Fortran"
-          INTERFACE_INCLUDE_DIRECTORIES "{tmp_path}/build/runtime-modules"
+          INTERFACE_INCLUDE_DIRECTORIES "{tmp_path}/runtime-library/build/runtime-modules"
           INTERFACE_LINK_LIBRARIES "CUDA::cudart;OpenMP::OpenMP_Fortran"
         )""")
 

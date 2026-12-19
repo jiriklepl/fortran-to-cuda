@@ -8,19 +8,15 @@ import subprocess
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.resident_lists_support import LISTS, MAIN
 
 pytestmark = pytest.mark.cuda
 
 
-def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_fields_of_lists_are_kept_as_the_arrays_they_are(
+    tmp_path, resident_builder
+):
     module, source = tmp_path / "lists.f90", tmp_path / "listing.f90"
     module.write_text(LISTS)
     source.write_text(MAIN)
@@ -34,20 +30,14 @@ def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path, build_cache):
     prepared = prepare(
         ResidentProject((module, source), Selection(selected, minimum_nests=0)),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.fortran,
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="listing",
         programs={"listing": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

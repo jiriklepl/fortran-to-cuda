@@ -9,11 +9,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -74,27 +71,22 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
 @pytest.mark.cuda
 def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "molds.f90", tmp_path / "main.f90"
     module.write_text(MOLDS)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("molds::step",), minimum_nests=2)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

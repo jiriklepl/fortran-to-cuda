@@ -356,19 +356,13 @@ PRODUCTS_MAIN = dedent("""\
 @pytest.mark.cuda
 def test_split_loops_run_on_the_device_as_the_source_runs(
     tmp_path: Path,
-    build_cache,
+    resident_builder,
 ) -> None:
     import os
     import subprocess
 
-    from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import (
-        count_build_jobs,
-        require_cuda_toolchain,
-    )
 
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "products.f90", tmp_path / "main.f90"
     module.write_text(PRODUCTS)
     source.write_text(PRODUCTS_MAIN)
@@ -376,24 +370,20 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
         (module, source),
         Selection(("products::atax", "products::bicg"), minimum_nests=2),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
 
     # Each procedure is one entry: no loop of it is left on the host.
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (2, [])
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

@@ -1,9 +1,17 @@
 """Fixtures that the compiler's tests share."""
 
 import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+
+from compiler.resident import application
+from compiler.resident.build import Toolchain, build
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 
 
 @pytest.fixture(scope="session")
@@ -18,6 +26,57 @@ def build_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         root = root.parent
     return root / "build-cache"
+
+
+@dataclass(frozen=True)
+class ResidentBuilder:
+    """Build resident programs with the test worker's **Toolchain**."""
+
+    toolchain: Toolchain
+    jobs: int
+    cache: Path
+
+    @property
+    def fortran(self) -> str:
+        """The compiler for preparing the project's sources."""
+        return str(self.toolchain.fortran)
+
+    def with_fortran(self, compiler: str) -> "ResidentBuilder":
+        """Keep this worker's settings with another Fortran compiler."""
+        toolchain = replace(self.toolchain, fortran=Path(compiler).absolute())
+        return replace(self, toolchain=toolchain)
+
+    def __call__(self, prepared, directory, **options) -> dict[str, Path]:
+        return build(
+            prepared,
+            directory,
+            toolchain=self.toolchain,
+            jobs=self.jobs,
+            cache=self.cache,
+            **options,
+        )
+
+    def build_application(self, description, prepared, given, directory):
+        """Build an application prepared from a TOML description."""
+        return application.build(
+            description,
+            prepared,
+            given,
+            directory,
+            toolchain=self.toolchain,
+            jobs=self.jobs,
+            cache=self.cache,
+        )
+
+
+@pytest.fixture(scope="session")
+def resident_builder(build_cache: Path) -> ResidentBuilder:
+    """Share the **Build cache** and the worker's share of build jobs."""
+    return ResidentBuilder(
+        toolchain=require_cuda_toolchain(),
+        jobs=count_build_jobs(),
+        cache=build_cache,
+    )
 
 
 @pytest.fixture(

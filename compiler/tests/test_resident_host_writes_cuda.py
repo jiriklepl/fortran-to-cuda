@@ -7,12 +7,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
@@ -50,9 +45,13 @@ FIELD_CHANGES, INDEX_CHANGES = (
 @pytest.mark.parametrize(
     "host", FIELD_CHANGES.values(), ids=list(FIELD_CHANGES)
 )
-def test_change_of_field_reaches_entry(tmp_path, host, build_cache):
+def test_change_of_field_reaches_entry(tmp_path, host, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, host.module, write_host_writes(host), *ENTRIES
+        tmp_path,
+        resident_builder,
+        host.module,
+        write_host_writes(host),
+        *ENTRIES,
     )
     assert "w(4), w(5):      9.0     8.0" in native.output
     assert device.output == native.output
@@ -61,9 +60,13 @@ def test_change_of_field_reaches_entry(tmp_path, host, build_cache):
 @pytest.mark.parametrize(
     "host", INDEX_CHANGES.values(), ids=list(INDEX_CHANGES)
 )
-def test_change_of_index_array_reaches_check(tmp_path, host, build_cache):
+def test_change_of_index_array_reaches_check(tmp_path, host, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, host.module, write_host_writes(host), *ENTRIES
+        tmp_path,
+        resident_builder,
+        host.module,
+        write_host_writes(host),
+        *ENTRIES,
     )
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
@@ -73,10 +76,10 @@ def test_change_of_index_array_reaches_check(tmp_path, host, build_cache):
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
 
 
-def test_call_setting_index_array_keeps_its_access(tmp_path, build_cache):
+def test_call_setting_index_array_keeps_its_access(tmp_path, resident_builder):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         WALLS,
         write_host_writes(write_single("call set_xis()", "add_a")),
         *ENTRIES,
@@ -86,25 +89,27 @@ def test_call_setting_index_array_keeps_its_access(tmp_path, build_cache):
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
 
 
-def test_write_through_pointer_reaches_entry(tmp_path, build_cache):
+def test_write_through_pointer_reaches_entry(tmp_path, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, POINTED, SHIFTING, *SHIFTING_ENTRIES
+        tmp_path, resident_builder, POINTED, SHIFTING, *SHIFTING_ENTRIES
     )
     assert native.output == "sum: 2000013000000\n"
     assert device.output == native.output
 
 
-def test_field_written_through_dummy_reaches_host_loop(tmp_path, build_cache):
+def test_field_written_through_dummy_reaches_host_loop(
+    tmp_path, resident_builder
+):
     device, native = build_and_run(
-        tmp_path, build_cache, HANDED, HANDING, *HANDED_ENTRIES
+        tmp_path, resident_builder, HANDED, HANDING, *HANDED_ENTRIES
     )
     assert native.output == "sum: 2000041000136\n"
     assert device.output == native.output
 
 
-def test_field_read_by_host_loop_comes_from_entry(tmp_path, build_cache):
+def test_field_read_by_host_loop_comes_from_entry(tmp_path, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, GASES, BUOYANT, *BUOYANT_ENTRIES
+        tmp_path, resident_builder, GASES, BUOYANT, *BUOYANT_ENTRIES
     )
     assert native.output.split() == ["9.00"] * 4
     assert device.output == native.output
@@ -131,13 +136,13 @@ ALLOCATED_ASSOCIATING = dedent("""\
 
 
 def test_associate_names_of_allocatable_arrays_keep_native_values(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     module = ASSOCIATING.replace(
         "real :: a(10), b(10)", "real, allocatable :: a(:), b(:)"
     )
     device, native = build_and_run(
-        tmp_path, build_cache, module, ALLOCATED_ASSOCIATING, "m::s"
+        tmp_path, resident_builder, module, ALLOCATED_ASSOCIATING, "m::s"
     )
     assert device.output == native.output
 
@@ -218,9 +223,8 @@ VERSIONED = {
 
 def test_field_read_through_element_version_of_other_module_is_current(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     sources = []
     for name, text in VERSIONED.items():
         sources.append(tmp_path / name)
@@ -230,19 +234,13 @@ def test_field_read_through_element_version_of_other_module_is_current(
             tuple(sources), Selection(("user::scale", "user::sample"))
         ),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.fortran,
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": sources[-1]},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     # Before the nest of ``sample`` the host reads the field the entry wrote.

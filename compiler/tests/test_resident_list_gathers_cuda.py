@@ -10,16 +10,11 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import (
     PreparedProject,
     ResidentProject,
     Selection,
     prepare,
-)
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
 )
 from compiler.tests.test_resident_list_gathers import (
     DUMMY_TABLE,
@@ -52,7 +47,7 @@ class _Run(NamedTuple):
 
 def _run_interpolating(
     tmp_path,
-    build_cache,
+    resident_builder,
     walls,
     program_text=INTERPOLATING,
     *,
@@ -66,7 +61,6 @@ def _run_interpolating(
     A ``driver``, the source of a module ``driver``, holds the selected
     ``interpolate`` in place of ``walls``.
     """
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
     module.write_text(walls)
     program.write_text(program_text)
@@ -82,19 +76,13 @@ def _run_interpolating(
             (*modules, program), Selection((selected, *also_select))
         ),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.fortran,
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="interpolating",
         programs={"interpolating": program},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -135,9 +123,9 @@ def _count_launches(trace):
 
 
 def test_interpolations_from_gathered_lists_are_the_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, build_cache, WALLS)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -148,7 +136,7 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(
 
 def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     # A defined assignment changes a list where the nest names none, and no
     # entry takes it.
@@ -183,7 +171,7 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
                 end module"""),
         )
     )
-    run = _run_interpolating(tmp_path, build_cache, flagging)
+    run = _run_interpolating(tmp_path, resident_builder, flagging)
     assert run.values == run.native_values
     assert [
         record["compiled"] for record in run.prepared["gathered_lists"]
@@ -192,10 +180,10 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
 
 
 def test_rank_two_table_interpolations_are_the_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     run = _run_interpolating(
-        tmp_path, build_cache, WALLS_RANK_TWO, INTERPOLATING_RANK_TWO
+        tmp_path, resident_builder, WALLS_RANK_TWO, INTERPOLATING_RANK_TWO
     )
     assert not run.prepared["selection"]["rejected"]
     assert [
@@ -208,7 +196,7 @@ def test_rank_two_table_interpolations_are_the_native_ones(
 
 
 def test_multiline_list_reference_interpolations_are_the_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     multiline = WALLS.replace(
         "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
@@ -218,7 +206,7 @@ def test_multiline_list_reference_interpolations_are_the_native_ones(
                 xi)
         """),
     )
-    run = _run_interpolating(tmp_path, build_cache, multiline)
+    run = _run_interpolating(tmp_path, resident_builder, multiline)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])
@@ -229,9 +217,9 @@ def test_multiline_list_reference_interpolations_are_the_native_ones(
 
 
 def test_helper_list_read_interpolations_are_the_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, build_cache, WALLS_HELPER)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])
@@ -242,9 +230,9 @@ def test_helper_list_read_interpolations_are_the_native_ones(
 
 
 def test_nested_element_version_helper_lists_are_the_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, build_cache, WALLS_NESTED_HELPER)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_NESTED_HELPER)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])
@@ -255,12 +243,12 @@ def test_nested_element_version_helper_lists_are_the_native_ones(
 
 
 def test_element_helper_of_another_source_interpolations_are_native(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
     run = _run_interpolating(
         tmp_path,
-        build_cache,
+        resident_builder,
         ELEMENT_WALLS,
         program.replace("call interpolate()", "call interpolate(u)"),
         driver=ELEMENT_DRIVER,
@@ -279,7 +267,7 @@ def _count_uploads(trace):
 
 
 def test_repeated_calls_without_list_change_upload_copies_once(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     program = dedent("""\
         program repeated
@@ -304,7 +292,7 @@ def test_repeated_calls_without_list_change_upload_copies_once(
         !$fort close
         end program
         """)
-    run = _run_interpolating(tmp_path, build_cache, WALLS, program)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS, program)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
@@ -316,7 +304,7 @@ def test_repeated_calls_without_list_change_upload_copies_once(
 
 
 def test_refreshing_one_gather_does_not_invalidate_another(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     loop = WALLS[WALLS.index("  do i =") : WALLS.index("end subroutine")]
     walls = WALLS.replace("end subroutine", loop + "end subroutine")
@@ -341,7 +329,7 @@ def test_refreshing_one_gather_does_not_invalidate_another(
         !$fort close
         end program
         """)
-    run = _run_interpolating(tmp_path, build_cache, walls, program)
+    run = _run_interpolating(tmp_path, resident_builder, walls, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 12
 
@@ -351,7 +339,7 @@ def test_refreshing_one_gather_does_not_invalidate_another(
 
 
 def test_host_mutations_in_one_stay_without_bound_element_field(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     walls = dedent("""\
         module walls
@@ -423,14 +411,18 @@ def test_host_mutations_in_one_stay_without_bound_element_field(
         end program
         """)
     run = _run_interpolating(
-        tmp_path, build_cache, walls, program, also_select=("walls::run_stay",)
+        tmp_path,
+        resident_builder,
+        walls,
+        program,
+        also_select=("walls::run_stay",),
     )
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 4
 
 
 def test_dummy_table_refreshes_when_different_tables_passed(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     program = dedent("""\
         program two_tables
@@ -457,13 +449,13 @@ def test_dummy_table_refreshes_when_different_tables_passed(
         !$fort close
         end program
         """)
-    run = _run_interpolating(tmp_path, build_cache, DUMMY_TABLE, program)
+    run = _run_interpolating(tmp_path, resident_builder, DUMMY_TABLE, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 2
 
 
 def test_table_built_anew_where_the_last_one_stood_is_gathered_again(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     # Each step builds its table while it has none, and the table goes at the
     # end of the step: the next one may stand at the same address with the
@@ -511,7 +503,11 @@ def test_table_built_anew_where_the_last_one_stood_is_gathered_again(
         end program
         """)
     run = _run_interpolating(
-        tmp_path, build_cache, walls, program, also_select=("walls::drive",)
+        tmp_path,
+        resident_builder,
+        walls,
+        program,
+        also_select=("walls::drive",),
     )
     assert (
         "host_gives_elements"
@@ -523,7 +519,7 @@ def test_table_built_anew_where_the_last_one_stood_is_gathered_again(
 
 def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     walls = WALLS.replace(
         "end module",
@@ -561,7 +557,7 @@ def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
         """)
     run = _run_interpolating(
         tmp_path,
-        build_cache,
+        resident_builder,
         walls,
         program,
         also_select=("walls::update_coefs",),

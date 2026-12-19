@@ -12,12 +12,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_automatic_arrays import TRANSPORT
 
 pytestmark = pytest.mark.cuda
@@ -57,8 +52,7 @@ MAIN = dedent("""\
     """)
 
 
-def test_the_advected_field_is_the_native_one(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_the_advected_field_is_the_native_one(tmp_path, resident_builder):
     module, source = tmp_path / "transport.f90", tmp_path / "advecting.f90"
     module.write_text(TRANSPORT)
     source.write_text(MAIN)
@@ -66,7 +60,9 @@ def test_the_advected_field_is_the_native_one(tmp_path, build_cache):
         (module, source),
         Selection(("transport::advect", "transport::take"), minimum_nests=3),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.fortran
+    )
     summary = prepared["selection"]
     assert summary["rejected"] == []
 
@@ -81,17 +77,11 @@ def test_the_advected_field_is_the_native_one(tmp_path, build_cache):
         for record in prepared["helpers"]
         if "version" in record
     ] == ["limited_fort_1"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="advecting",
         programs={"advecting": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
