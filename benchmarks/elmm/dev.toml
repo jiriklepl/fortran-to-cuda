@@ -52,6 +52,7 @@ program = "elmm:src/main.f90"
 # routine. Any other routine without a body in the sources may change any variable. The serial build declares
 # none of these.
 outside_code = ["MPI_*"]
+
 # ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the
 # program prints it at start-up: this build has none, and prints nothing of it.
 generated = ["BuildInfo"]
