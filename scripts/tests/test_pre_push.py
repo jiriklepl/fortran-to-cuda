@@ -89,6 +89,13 @@ class Repository:
         self.run_git("commit", "-q", "-m", f"Change {path}")
         return self.run_git("rev-parse", "HEAD")
 
+    def set_identity(self) -> None:
+        """Set the author of commits and turn off signing them and tags."""
+        self.run_git("config", "user.name", "Test")
+        self.run_git("config", "user.email", "test@example.com")
+        self.run_git("config", "commit.gpgsign", "false")
+        self.run_git("config", "tag.gpgsign", "false")
+
     def write_stand_in(self, status: int) -> None:
         """Make the tests that the stand-in runs exit with `status`."""
         python = self.folder / ".venv/bin/python"
@@ -170,10 +177,7 @@ def repository(tmp_path: Path) -> Repository:
     )
 
     repository = Repository(folder, tmp_path / "runs.jsonl")
-    repository.run_git("config", "user.name", "Test")
-    repository.run_git("config", "user.email", "test@example.com")
-    repository.run_git("config", "commit.gpgsign", "false")
-    repository.run_git("config", "tag.gpgsign", "false")
+    repository.set_identity()
     repository.write_stand_in(status=0)
     repository.commit("compiler/code.py", "first")
     return repository
@@ -396,6 +400,126 @@ def test_new_branch_compares_with_merge_base_of_remote_main(repository):
     assert result.returncode == 0, result.stderr
     assert "pre-push: refs/heads/topic changes none of" in result.stderr
     assert repository.read_runs() == []
+
+
+def test_warns_about_branch_behind_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    # The warning does not stop the push.
+    assert result.returncode == 0, result.stderr
+    warning = f"pre-push: refs/heads/topic does not contain origin/main {remote_main[:8]}"
+    assert warning in result.stderr
+    assert warning in (repository.folder / ".git/pre-push.log").read_text()
+    (run,) = repository.read_runs()
+    assert run.code == "changed"
+
+
+def test_does_not_warn_about_branch_containing_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("update-ref", "refs/remotes/origin/main", start)
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "does not contain" not in result.stderr
+    hook_log = (repository.folder / ".git/pre-push.log").read_text()
+    assert "does not contain" not in hook_log
+
+
+def test_does_not_warn_about_tag_behind_remote_main(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("tag", "v1", start)
+
+    result = repository.push(f"refs/tags/v1 {start} refs/tags/v1 {ABSENT}")
+
+    assert result.returncode == 0, result.stderr
+    assert "does not contain" not in result.stderr
+
+
+def test_does_not_warn_without_remote(repository):
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}", remote=None
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "does not contain" not in result.stderr
+
+
+def test_fetches_main_of_configured_remote(repository, tmp_path):
+    # The remote's main moves on in another clone after this one fetched.
+    remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(repository.folder), str(remote)],
+        check=True,
+        env=read_environment(),
+    )
+    repository.run_git("remote", "add", "origin", str(remote))
+    repository.run_git("fetch", "-q", "origin")
+    other_clone = Repository(tmp_path / "other", tmp_path / "other-runs.jsonl")
+    subprocess.run(
+        ["git", "clone", "-q", str(remote), str(other_clone.folder)],
+        check=True,
+        env=read_environment(),
+    )
+    other_clone.set_identity()
+    moved = other_clone.commit("compiler/code.py", "later on main")
+    other_clone.run_git("push", "-q", "--no-verify", "origin", "main")
+
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repository.run_git("rev-parse", "refs/remotes/origin/main") == moved
+    assert (
+        f"pre-push: refs/heads/topic does not contain origin/main {moved[:8]}"
+        in result.stderr
+    )
+
+
+def test_failed_fetch_compares_with_last_fetch(repository, tmp_path):
+    repository.run_git("remote", "add", "origin", str(tmp_path / "missing.git"))
+    start = repository.run_git("rev-parse", "HEAD")
+    remote_main = repository.commit("compiler/code.py", "later on main")
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "-c", "topic", start)
+    pushed = repository.commit("compiler/code.py", "changed")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "pre-push: could not fetch main of origin." in result.stderr
+    assert (
+        f"pre-push: refs/heads/topic does not contain origin/main {remote_main[:8]}"
+        in result.stderr
+    )
+    (run,) = repository.read_runs()
+    assert run.code == "changed"
 
 
 @pytest.mark.parametrize("remote_is_parent", [False, True])
