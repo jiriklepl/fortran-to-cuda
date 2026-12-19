@@ -793,3 +793,270 @@ def test_line_handed_to_internal_procedure_is_filtered_by_entries_too(
         for names in re.findall(r"schedule fastest-first \[(.*?)\]", plan)
     ]
     assert schedules == [3] * 10
+
+
+def write_counted_loop(
+    limit, statement, *, routine="", internal=False, **kwargs
+):
+    """Write a loop whose body calls a module or internal routine."""
+    source = write_line_source(
+        dedent(f"""\
+            do i = 1, {limit}
+              line(i) = u(i, j)
+              {statement}
+            end do"""),
+        after=f"contains\n{routine}" if internal else "",
+        **kwargs,
+    )
+    if internal:
+        return source
+    return source.replace("end module", f"{routine}end module")
+
+
+CHANGING = "the bounds of a loop around it change while the loops run"
+
+
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize("changes_bound", [False, True])
+def test_loop_call_may_change_module_or_host_bound(internal, changes_bound):
+    limit = "k" if internal else "nmod"
+    changed = limit if changes_bound else "other"
+    source = write_counted_loop(
+        limit,
+        "call bump()",
+        more="integer :: k\n",
+        first="k = 1\n",
+        routine=dedent(f"""\
+            subroutine bump()
+              integer :: other
+              {changed} = 4
+            end subroutine
+            """),
+        internal=internal,
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if changes_bound:
+        assert text == source
+        assert records[0].get("reason") == CHANGING
+    else:
+        assert records[0].get("expanded")
+
+
+def test_function_in_body_changes_module_bound():
+    source = write_counted_loop(
+        "nmod",
+        "s = bump()",
+        routine=dedent("""\
+            integer function bump()
+              nmod = nmod + 1
+              bump = nmod
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CHANGING
+
+
+@pytest.mark.parametrize(
+    ("limit", "call", "expanded"),
+    [
+        ("nmod", "call missing()", False),
+        ("k", "call missing(k)", False),
+        ("k", "call missing()", True),
+    ],
+)
+def test_unknown_call_may_change_only_bounds_it_reaches(limit, call, expanded):
+    source = write_counted_loop(
+        limit,
+        call,
+        more="integer :: k\n",
+        first="k = n\n",
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if expanded:
+        assert records[0].get("expanded")
+    else:
+        assert text == source
+        assert records[0].get("reason") == CHANGING
+
+
+def test_call_may_change_bound_through_pointer():
+    source = write_counted_loop(
+        "k",
+        "call bump()",
+        more="integer, target :: k\ninteger, pointer :: p\n",
+        first="k = 1\np => k\n",
+        internal=True,
+        routine=dedent("""\
+            subroutine bump()
+              p = p + 1
+            end subroutine
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CHANGING
+
+
+CALLING = "a bound of a loop around it calls a function"
+
+
+@pytest.mark.parametrize(
+    ("effect", "expanded"),
+    [
+        ("", True),
+        ("nmod = 4", False),
+        ("call missing()", False),
+        ("p = 4", False),
+    ],
+)
+def test_bound_function_needs_known_summary_without_changes(effect, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              {effect}
+              width = 4
+            end function
+            """),
+    ).replace("integer :: nmod", "integer :: nmod\ninteger, pointer :: p")
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if expanded:
+        assert records[0].get("expanded")
+        assert "allocate(line(0:n, 1:m, 1:width()))" in text
+    else:
+        assert text == source
+        assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    "effect", ["print *, 4", "stop", "error stop", "flush(6)"]
+)
+def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              call report()
+              width = 4
+            end function
+            subroutine report()
+              if (nmod == 0) {effect}
+            end subroutine
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+def test_bound_cannot_repeat_internal_function():
+    source = write_counted_loop(
+        "width()",
+        "",
+        internal=True,
+        routine=dedent("""\
+            integer function width()
+              width = n
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    ("statement", "expanded"),
+    [
+        ("s = 0", True),
+        ("k = 2", False),
+        ("call reset()", False),
+        ("call reset_common()", False),
+    ],
+)
+def test_bound_function_requires_stable_arguments_module_and_common(
+    statement, expanded
+):
+    source = write_counted_loop(
+        "width(k)",
+        statement,
+        more="integer :: k\n",
+        first="k = n\n",
+        routine=dedent("""\
+            integer function width(size)
+              integer, intent(in) :: size
+              width = size
+            end function
+            subroutine reset()
+              nmod = 2
+            end subroutine
+            subroutine reset_common()
+              integer :: value
+              common /state/ value
+              value = 2
+            end subroutine
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    if expanded:
+        assert records[0].get("expanded")
+    else:
+        assert text == source
+        assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize(
+    ("effect", "expanded"), [("call log_step()", True), ("k = k + 1", False)]
+)
+def test_prepare_follows_calls_across_sources_without_assumptions(
+    tmp_path, effect, expanded
+):
+    sizes = tmp_path / "sizes.f90"
+    sizes.write_text(
+        dedent(f"""\
+        module sizes
+          integer :: k = 4
+        contains
+          subroutine report()
+            {effect}
+          end subroutine
+        end module
+        """)
+    )
+    lines = tmp_path / "lines.f90"
+    lines.write_text(
+        dedent("""\
+        module lines
+          use sizes, only: width => k, report
+          implicit none
+        contains
+          subroutine smooth(u, n, m)
+            integer, intent(in) :: n, m
+            real, intent(inout) :: u(0:n, m)
+            real :: line(0:n)
+            integer :: i, j
+            !$omp parallel do private(i, j, line)
+            do j = 1, m
+              do i = 1, width
+                line(i) = u(i, j)
+                call report()
+              end do
+            end do
+            !$omp end parallel do
+          end subroutine
+        end module
+        """)
+    )
+    selection = Selection(("lines::smooth",), outside_code=("log_step",))
+    result = prepare(
+        ResidentProject((sizes, lines), selection),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = result["private_arrays"]
+    assert record["array"] == "line"
+    assert record.get("expanded", False) == expanded
