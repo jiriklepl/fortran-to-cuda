@@ -135,6 +135,7 @@ from compiler.frontend.syntax import (
     get_label,
     get_literal_kind,
     get_module_name,
+    get_parent,
     get_reference_name,
     get_result_name,
     get_routine_name,
@@ -1480,13 +1481,7 @@ def _is_whole_reference(item: Base) -> bool:
         or (
             kind == "Part_Ref" and find_parent_of_kind(item, "Data_Ref") is None
         )
-        or (
-            kind == "Name"
-            and all(
-                find_parent_of_kind(item, reference) is None
-                for reference in _REFERENCES
-            )
-        )
+        or (kind == "Name" and kind_of(get_parent(item)) not in _REFERENCES)
     )
 
 
