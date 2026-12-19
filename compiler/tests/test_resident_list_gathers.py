@@ -3,6 +3,7 @@ A nest that reads the lists of the elements of a table where it chooses the
 element reads gathered copies of them.
 """
 
+import json
 import subprocess
 from textwrap import dedent, indent
 
@@ -10,6 +11,10 @@ import pytest
 
 from compiler.resident.list_gathers import gather_lists
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.scopes.resident_entries import (
+    compile_resident_entries,
+    export_resident_entries,
+)
 from compiler.tests.resident_application_support import require_fortran
 
 
@@ -2220,20 +2225,55 @@ def _add_sibling_loop(walls, assignment):
     )
 
 
-@pytest.mark.parametrize(
-    ("walls", "choice"),
-    [
-        (WALLS, "the statements change which list they use: points(i)%ip"),
-        (WALLS_HELPER, "a helper chooses the list it uses: points(p)%ip"),
-    ],
-    ids=["direct", "helper"],
-)
+LIST_CHOICES = [
+    pytest.param(
+        WALLS,
+        "the statements change which list they use: points(i)%ip",
+        id="direct",
+    ),
+    pytest.param(
+        WALLS_HELPER,
+        "a helper chooses the list it uses: points(p)%ip",
+        id="helper",
+    ),
+]
+
+
+@pytest.mark.parametrize(("walls", "choice"), LIST_CHOICES)
+def test_list_choice_rejection_matches_saved_device_entries(
+    tmp_path, walls, choice
+):
+    source = tmp_path / "walls.f90"
+    source.write_text(walls)
+    exported = export_resident_entries(
+        [source], ["walls::interpolate"], tmp_path / "exported"
+    )
+    record = compile_resident_entries(exported, tmp_path / "entries")
+    (rejected,) = record["rejected"]
+    assert rejected["reason"] == choice
+    saved = json.loads((tmp_path / "entries/device-entries.json").read_text())
+    assert saved == json.loads(json.dumps(record))
+
+
+@pytest.mark.parametrize(("walls", "choice"), LIST_CHOICES)
 def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
     tmp_path, walls, choice
 ):
-    stepped = _add_sibling_loop(walls, "v(i) = v(i-1) + 1")
-    prepared = _prepare_sources(
-        tmp_path, {"walls": stepped}, ("walls::interpolate",)
+    native_reasons = {}
+
+    def record_reason(rejected, original):
+        native_reasons[rejected["first_line"]] = rejected["reason"]
+
+    source = tmp_path / "walls.f90"
+    source.write_text(_add_sibling_loop(walls, "v(i) = v(i-1) + 1"))
+    prepared = prepare(
+        ResidentProject(
+            (source,),
+            Selection(("walls::interpolate",), minimum_nests=0),
+            native=record_reason,
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
     )
     (record,) = prepared["gathered_lists"]
     assert record["compiled"] is False
@@ -2245,6 +2285,12 @@ def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
     assert choosing["reason"] == f"{choice} ({record['reason']})"
     assert "RAW loop-carried conflict involving v;" in dependent["reason"]
     assert record["reason"] not in dependent["reason"]
+
+    # Only the selection summary adds the failure of the whole gather.
+    assert native_reasons == {
+        choosing["first_line"]: choice,
+        dependent["first_line"]: dependent["reason"],
+    }
 
 
 def test_piece_that_chooses_list_reports_device_writer(tmp_path):
