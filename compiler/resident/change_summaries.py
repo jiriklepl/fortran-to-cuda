@@ -113,6 +113,7 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     list_procedures,
+    map_units,
     normalize,
 )
 
@@ -594,10 +595,12 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # routines read (see ``summarize_changes`` for ``outside_code``).
         self.modules = Modules(Resolver.read(texts, outside_code))
 
+        # A submodule's ancestors may stand in other sources.
+        units = map_units(map(parse_fortran, texts))
         named = [
             Scopes(routine, Names(routine, self.modules))
             for text in texts
-            for routine in list_procedures(parse_fortran(text))
+            for routine in list_procedures(parse_fortran(text), units)
         ]
         repeated = sorted(
             qualified
@@ -1561,7 +1564,7 @@ def _may_be_host_implicit(name: str, scopes: Scopes) -> bool:
     return any(
         name in list_names_in(find_part(host, part))
         for host in hosts
-        if kind_of(host) != "Module"
+        if kind_of(host) not in {"Module", "Submodule"}
         for part in ("Specification_Part", "Execution_Part")
     )
 

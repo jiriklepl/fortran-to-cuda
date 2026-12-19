@@ -85,6 +85,7 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     normalize,
+    read_chain_scope_name,
     read_declarations,
     read_heading,
     read_routine_name,
@@ -942,7 +943,7 @@ class _Lookup(NamedTuple):
             return _Lookup(
                 (),
                 self.chain[place:],
-                self.qualified.rsplit("::", place)[0],
+                read_chain_scope_name(self.chain, self.qualified, place),
                 self.modules,
             )
         return _Lookup.look_in_module(node, self.modules)

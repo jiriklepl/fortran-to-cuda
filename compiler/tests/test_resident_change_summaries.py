@@ -2462,3 +2462,43 @@ def test_name_of_outside_module_beside_host_reference_is_outside_code():
     summary = summarize_changes([source])["exchange::send::post"]
 
     assert summary.is_known()
+
+
+SEPARATE_SETTINGS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+      interface
+        module subroutine set()
+        end subroutine
+      end interface
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        call set()
+        v = mode
+      end subroutine
+    end module
+    """)
+
+
+def test_routine_of_submodule_is_summarized_under_its_module():
+    submodule = dedent("""\
+        submodule (settings) settings_impl
+          implicit none
+        contains
+          module subroutine set()
+            mode = 2
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([SEPARATE_SETTINGS + submodule])
+
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries["settings::step"].is_known()
+    assert summaries["settings::step"].variables == {
+        Variable("settings", "mode")
+    }

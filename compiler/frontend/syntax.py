@@ -508,11 +508,23 @@ def _set_symbol_tables_aside() -> Iterator[None]:
         SYMBOL_TABLES._current_scope = scope
 
 
+# The syntax classes of a submodule's specification part, which only add
+# constraint C1112 to those of other scopes, by the names of those.
+_CONSTRAINED_KINDS = {
+    "Specification_Part_C1112": "Specification_Part",
+    "Implicit_Part_C1112": "Implicit_Part",
+}
+
+
 def kind_of(node: object) -> str:
     """
     Return the name of a node's syntax class, such as ``Assignment_Stmt``.
+
+    A submodule's specification part is a ``Specification_Part``, as any
+    other scope's.
     """
-    return type(node).__name__
+    kind = type(node).__name__
+    return _CONSTRAINED_KINDS.get(kind, kind)
 
 
 def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
@@ -770,6 +782,34 @@ def get_module_name(module: Base, *, lower: bool = True) -> str:
     """
     name = str(require_part(module, "Module_Stmt").items[1])
     return name.lower() if lower else name
+
+
+class SubmoduleNames(NamedTuple):
+    """
+    The lower-case names of a submodule and of its parent.
+
+    ``submodule (flow:base) step`` is ``SubmoduleNames("flow", "base",
+    "step")``; ``submodule (flow) base`` has no parent submodule.
+    """
+
+    # The module whose submodule it is, or whose submodule's submodule.
+    ancestor: str
+
+    # The submodule whose submodule it is; None where that is the module.
+    parent: str | None
+
+    name: str
+
+
+def get_submodule_names(submodule: Base) -> SubmoduleNames:
+    """Read the names of a submodule and of its parent."""
+    statement = require_part(submodule, "Submodule_Stmt")
+    ancestor, parent = statement.items[0].items
+    return SubmoduleNames(
+        str(ancestor).lower(),
+        None if parent is None else str(parent).lower(),
+        str(statement.items[1]).lower(),
+    )
 
 
 def get_access_spec(statement: Base) -> str:

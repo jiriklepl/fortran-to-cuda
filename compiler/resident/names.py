@@ -56,6 +56,7 @@ from compiler.resident.procedures import (
     list_names_in,
     list_written_in,
     normalize,
+    read_chain_scope_name,
     read_declarations,
     read_heading,
 )
@@ -939,8 +940,8 @@ def read_scope_name(
     Read the name of the scope where the resolver found a name, asked in the
     scopes ``chain`` of the routine ``qualified``.
 
-    It is the name of a module, or the qualified name of the routine or of a
-    host (see ``Variable``).
+    It is the name of a module or a submodule, or the qualified name of the
+    routine or of a host (see ``Variable``).
 
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.
@@ -954,11 +955,9 @@ def read_scope_name(
     if kind_of(node) == "Module":
         return get_module_name(node)
 
-    # Each host drops one part of the qualified name: ``config::step`` of
-    # ``config::step::inner``.
     for place, scope in enumerate(chain):
         if scope is node:
-            return qualified.rsplit("::", place)[0]
+            return read_chain_scope_name(chain, qualified, place)
     raise ValueError(f"Expected {found.name} to be named in a routine")
 
 
