@@ -951,25 +951,27 @@ is specialized only where nothing that it runs may change a variable that the
 conditions test: neither its own statements nor any routine that they may
 call, its internal routines and the routines of other sources among them.
 The change summaries of all sources tell, by variable and not by name, so a
-USE rename or a host's variable counts as what it is. A routine is refused
-where a summary shows such a change, where a summary is unknown, as for a call
-of a routine that no source defines, and where a tested variable is one that
-**Outside code** may keep; the error names the calls on the way to the change.
-Refused as well are a routine that uses a tested name for an index or for an
-associate name of another variable, conditions that decide no branch of a
-routine, conditions that call a function other than an intrinsic one, and
-tested variables that the routine's statements cannot speak for: one whose
-declaration no source shows, and one that is VOLATILE, ASYNCHRONOUS, BIND(C),
-a coarray, or in COMMON or EQUIVALENCE. The check assumes what the Fortran
-standard lets a compiler assume: the program keeps the rules for **Actual
-arguments** that share storage, and no other thread changes a tested variable
-during the call. It assumes too that the bodies of the sources are the ones
-linked, and that **Outside code** reaches only what the program hands it, and
-COMMON blocks and BIND(C) variables by their names. Where the description's
-`outside_code` lists patterns, a module that no source holds, such as `mpi`, is
-taken to bring only names that they match: a name of such a module that no
-pattern matches would make the check unsound. The conditions are for values
-that are set before the time step, such as a configuration.
+USE rename or a host's variable counts as what it is, and an OpenMP clause
+that changes its list items, such as `linear(k)` or `reduction(+: s)`, counts
+as a change of them. A routine is refused where a summary shows such a change,
+where a summary is unknown, as for a call of a routine that no source defines,
+and where a tested variable is one that **Outside code** may keep; the error
+names the calls on the way to the change. Refused as well are a routine that
+uses a tested name for an index or for an associate name of another variable,
+conditions that decide no branch of a routine, conditions that call a function
+other than an intrinsic one, and tested variables that the routine's
+statements cannot speak for: one whose declaration no source shows, and one
+that is VOLATILE, ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in
+COMMON or EQUIVALENCE. The check assumes what the Fortran standard lets a
+compiler assume: the program keeps the rules for **Actual arguments** that
+share storage, and no other thread changes a tested variable during the call.
+It assumes too that the bodies of the sources are the ones linked, and that
+**Outside code** reaches only what the program hands it, and COMMON blocks and
+BIND(C) variables by their names. Where the description's `outside_code` lists
+patterns, a module that no source holds, such as `mpi`, is taken to bring only
+names that they match: a name of such a module that no pattern matches would
+make the check unsound. The conditions are for values that are set before the
+time step, such as a configuration.
 
 Calls keep nests apart as well: a small routine that is called once per
 field, such as a halo update, gives each call its own entries. A selection
