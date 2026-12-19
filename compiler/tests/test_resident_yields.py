@@ -8,9 +8,11 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.resident.yields import (
+    AddedEntry,
     Comparison,
     EntryKey,
     Yield,
+    collect_entry_sequential,
     collect_gather_statements,
     collect_reasons,
     collect_statements,
@@ -18,6 +20,7 @@ from compiler.resident.yields import (
     compare_entries,
     compute_yield,
     count_entry_keys,
+    list_added_entries,
     normalize_yield,
 )
 from compiler.tests.resident_application_support import (
@@ -400,6 +403,209 @@ def test_entry_that_appears_more_often_is_added():
         [],
         [EntryKey("m::step", ((10, 20),))],
     )
+
+
+def make_sequential_entry(procedure, *spans, sequential=0):
+    """Make a package entry with the given total sequential loop count."""
+    return {
+        "entry_nests": {
+            "procedure": procedure,
+            "source_loop_spans": [list(span) for span in spans],
+        },
+        "entry": {"region_execution": [{"sequential_loops": sequential}]},
+    }
+
+
+def test_added_entry_with_sequential_loops_and_gather_is_not_worse():
+    before_packages = [{"entries": [make_sequential_entry("m::ib", (1, 4))]}]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4)),
+                make_sequential_entry("m::ib", (10, 14), sequential=1),
+                make_sequential_entry("m::ib", (20, 24), sequential=2),
+            ]
+        }
+    ]
+    before_audit = []
+    found_audit = [
+        {
+            "procedure": "m::ib::fort_gath1",
+            "text": "c(n) = p(e)%c",
+            "access": "arrays",
+        },
+        {
+            "procedure": "m::ib::fort_gath1_count",
+            "text": "t = size(p(e)%ip)",
+            "access": "read",
+        },
+    ]
+
+    before = compute_yield(before_packages, {"rejected": []}, before_audit)
+    found = compute_yield(found_packages, {"rejected": []}, found_audit)
+    before_entries = collect_entry_sequential(before_packages)
+    found_entries = collect_entry_sequential(found_packages)
+
+    assert list_added_entries(before_entries, found_entries) == [
+        AddedEntry(EntryKey("m::ib", ((10, 14),)), 1),
+        AddedEntry(EntryKey("m::ib", ((20, 24),)), 2),
+    ]
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        gather_statements=collect_gather_statements(found_audit),
+        before_entries=before_entries,
+        found_entries=found_entries,
+    )
+    assert comparison.worse == []
+    assert comparison.better == []
+    assert comparison.gather_costs == [
+        "ib: gather runs 2 host statements taking arrays from the device, "
+        "0 before"
+    ]
+    assert comparison.added_sequential == [
+        "m::ib, lines 10-14 (1 sequential loop)",
+        "m::ib, lines 20-24 (2 sequential loops)",
+    ]
+
+
+def test_matched_entry_sequential_increase_is_worse_beside_added_entry():
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4), sequential=2),
+                make_sequential_entry("m::ib", (10, 14), sequential=1),
+            ]
+        }
+    ]
+    before = compute_yield(before_packages, {"rejected": []}, [])
+    found = compute_yield(found_packages, {"rejected": []}, [])
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        before_entries=collect_entry_sequential(before_packages),
+        found_entries=collect_entry_sequential(found_packages),
+    )
+    assert comparison.worse == [
+        "ib: entries run 2 loops one iteration after another, 0 before"
+    ]
+    assert comparison.added_sequential == [
+        "m::ib, lines 10-14 (1 sequential loop)"
+    ]
+
+
+def test_routine_with_removed_and_added_entries_falls_back_to_routine_total():
+    # Simulates a line shift (1-4 -> 2-5) with a sequential loop regression.
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {"entries": [make_sequential_entry("m::ib", (2, 5), sequential=1)]}
+    ]
+    before = compute_yield(before_packages, {"rejected": []}, [])
+    found = compute_yield(found_packages, {"rejected": []}, [])
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        before_entries=collect_entry_sequential(before_packages),
+        found_entries=collect_entry_sequential(found_packages),
+    )
+    assert comparison.worse == [
+        "ib: entries run 1 loops one iteration after another, 0 before"
+    ]
+    assert comparison.added_sequential == []
+
+
+def test_duplicate_entry_key_matches_base_multiplicity_and_treats_surplus_as_added():
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4), sequential=3),
+                make_sequential_entry("m::ib", (1, 4), sequential=0),
+            ]
+        }
+    ]
+    before = compute_yield(before_packages, {"rejected": []}, [])
+    found = compute_yield(found_packages, {"rejected": []}, [])
+    before_entries = collect_entry_sequential(before_packages)
+    found_entries = collect_entry_sequential(found_packages)
+
+    assert list_added_entries(before_entries, found_entries) == [
+        AddedEntry(EntryKey("m::ib", ((1, 4),)), 3)
+    ]
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        before_entries=before_entries,
+        found_entries=found_entries,
+    )
+    assert comparison.worse == []
+    assert comparison.added_sequential == [
+        "m::ib, lines 1-4 (3 sequential loops)"
+    ]
+
+
+def test_gather_increase_without_added_entry_in_same_routine_is_worse():
+    before_packages = [{"entries": [make_sequential_entry("m::other", (1, 4))]}]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::other", (1, 4)),
+                make_sequential_entry("m::other", (10, 14)),
+            ]
+        }
+    ]
+    found_audit = [
+        {
+            "procedure": "m::ib::fort_gath1",
+            "text": "c(n) = p(e)%c",
+            "access": "arrays",
+        }
+    ]
+    before = compute_yield(before_packages, {"rejected": []}, [])
+    found = compute_yield(found_packages, {"rejected": []}, found_audit)
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        gather_statements=collect_gather_statements(found_audit),
+        before_entries=collect_entry_sequential(before_packages),
+        found_entries=collect_entry_sequential(found_packages),
+    )
+    assert comparison.worse == [
+        "ib: gather runs 1 host statements taking arrays from the device, "
+        "0 before\n      c(n) = p(e)%c"
+    ]
+    assert comparison.gather_costs == []
+
+
+def test_collect_entry_sequential_reads_legacy_region_key():
+    legacy = {
+        "region": {
+            "procedure": "m::walls",
+            "source_loop_spans": [[5, 8], [9, 12]],
+        },
+        "entry": {"region_execution": [{"sequential_loops": 2}]},
+    }
+
+    assert collect_entry_sequential([{"entries": [legacy]}]) == {
+        EntryKey("m::walls", ((5, 8), (9, 12))): [2]
+    }
 
 
 @pytest.mark.skipif(

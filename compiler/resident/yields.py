@@ -366,9 +366,22 @@ def compare(
 
     # A loop that no longer runs its iterations at once costs time and nothing
     # else: no nest is lost.
+    if before_entries is not None and found_entries is not None:
+        now_sequential, earlier_sequential, added_sequential = (
+            _compare_entry_sequential(
+                before["sequential"],
+                found["sequential"],
+                before_entries,
+                found_entries,
+            )
+        )
+    else:
+        now_sequential = found["sequential"]
+        earlier_sequential = before["sequential"]
+
     compare_counts(
-        found["sequential"],
-        before["sequential"],
+        now_sequential,
+        earlier_sequential,
         "entries run {now} loops one iteration after another, {earlier} before",
         lambda _procedure: "",
     )
@@ -456,6 +469,181 @@ class EntryChanges(NamedTuple):
     removed: list[EntryKey]
 
 
+class AddedEntry(NamedTuple):
+    """An added **Entry** and the count of its **Sequential loops**."""
+
+    key: EntryKey
+    sequential_loops: int
+
+    def format(self) -> str:
+        """
+        Write the entry as ``flow::step, lines 10-20``, adding its sequential
+        loop count when non-zero.
+        """
+        if not self.sequential_loops:
+            return self.key.format()
+
+        noun = "loop" if self.sequential_loops == 1 else "loops"
+        return (
+            f"{self.key.format()} ({self.sequential_loops} sequential {noun})"
+        )
+
+
+class _MatchedEntryCounts(NamedTuple):
+    """Matched sequential-loop counts for one **EntryKey**, plus extras."""
+
+    matched_before: list[int]
+    matched_found: list[int]
+    extra: list[int]
+
+
+def _read_entry_nests(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Read the **Entry nests** record, accepting the legacy ``region`` key."""
+    if "region" in item and "entry_nests" not in item:
+        return item["region"]
+    return item["entry_nests"]
+
+
+def _read_entry_key(item: Mapping[str, Any]) -> EntryKey:
+    """Read the ``EntryKey`` of one package entry item."""
+    nests = _read_entry_nests(item)
+    procedure = nests["procedure"]
+    spans = tuple((first, last) for first, last in nests["source_loop_spans"])
+    return EntryKey(procedure, spans)
+
+
+def _match_entry_counts(
+    before: Sequence[int], found: Sequence[int]
+) -> _MatchedEntryCounts:
+    """
+    Pair occurrences of one **EntryKey** without depending on input order.
+
+    Identical counts match first; remaining occurrences pair smallest to
+    smallest up to the base multiplicity, leaving surplus counts in ``extra``.
+    """
+    before_counts = Counter(before)
+    found_counts = Counter(found)
+    common = before_counts & found_counts
+    matched_before = sorted(common.elements())
+    matched_found = list(matched_before)
+
+    rem_before = sorted((before_counts - common).elements())
+    rem_found = sorted((found_counts - common).elements())
+    paired = min(len(rem_before), len(rem_found))
+    matched_before.extend(rem_before[:paired])
+    matched_found.extend(rem_found[:paired])
+    return _MatchedEntryCounts(
+        matched_before, matched_found, rem_found[paired:]
+    )
+
+
+def collect_entry_sequential(
+    packages: Iterable[Mapping[str, Any]],
+) -> dict[EntryKey, list[int]]:
+    """
+    Collect each **Entry**'s sequential loop count, grouped by ``EntryKey``.
+
+    Multiple entries sharing a key keep sorted counts.
+    """
+    counts: dict[EntryKey, list[int]] = {}
+    for package in packages:
+        for item in package["entries"]:
+            key = _read_entry_key(item)
+            loops = sum(
+                region["sequential_loops"]
+                for region in item["entry"]["region_execution"]
+            )
+            counts.setdefault(key, []).append(loops)
+
+    return {key: sorted(loops) for key, loops in counts.items()}
+
+
+def list_added_entries(
+    before: Mapping[EntryKey, Sequence[int]],
+    found: Mapping[EntryKey, Sequence[int]],
+) -> list[AddedEntry]:
+    """
+    List **Entries** added in ``found`` with their sequential loop counts.
+
+    When an ``EntryKey`` appears more times in ``found`` than in ``before``,
+    unchanged occurrences match first and the surplus entries are added.
+    """
+    added: list[AddedEntry] = []
+    for key in sorted(found):
+        matched = _match_entry_counts(before.get(key, ()), found[key])
+        for loops in matched.extra:
+            added.append(AddedEntry(key, loops))
+
+    return added
+
+
+def _group_keys_by_routine(
+    entries: Mapping[EntryKey, Sequence[int]],
+) -> dict[str, list[EntryKey]]:
+    """Group ``EntryKey`` values by routine name with module prefix dropped."""
+    grouped: dict[str, list[EntryKey]] = {}
+    for key in entries:
+        grouped.setdefault(_drop_module(key.routine), []).append(key)
+    return grouped
+
+
+def _compare_entry_sequential(
+    before_totals: Mapping[str, int],
+    found_totals: Mapping[str, int],
+    before_entries: Mapping[EntryKey, Sequence[int]],
+    found_entries: Mapping[EntryKey, Sequence[int]],
+) -> tuple[dict[str, int], dict[str, int], list[str]]:
+    """
+    Build per-routine sequential totals for matched **Entries**, falling back to
+    routine totals when a routine lost at least one **Entry**.
+    """
+    before_by_routine = _group_keys_by_routine(before_entries)
+    found_by_routine = _group_keys_by_routine(found_entries)
+    removed_routines = {
+        _drop_module(key.routine)
+        for key, loops in before_entries.items()
+        if len(loops) > len(found_entries.get(key, ()))
+    }
+
+    now: dict[str, int] = {}
+    earlier: dict[str, int] = {}
+    routines = sorted(
+        {
+            *before_totals,
+            *found_totals,
+            *before_by_routine,
+            *found_by_routine,
+        }
+    )
+    for procedure in routines:
+        if procedure in removed_routines or (
+            procedure not in before_by_routine
+            and procedure not in found_by_routine
+        ):
+            now[procedure] = found_totals.get(procedure, 0)
+            earlier[procedure] = before_totals.get(procedure, 0)
+            continue
+
+        matched_now = 0
+        matched_earlier = 0
+        for key in before_by_routine.get(procedure, ()):
+            matched = _match_entry_counts(
+                before_entries[key], found_entries.get(key, ())
+            )
+            matched_earlier += sum(matched.matched_before)
+            matched_now += sum(matched.matched_found)
+        now[procedure] = matched_now
+        earlier[procedure] = matched_earlier
+
+    added_sequential = [
+        entry.format()
+        for entry in list_added_entries(before_entries, found_entries)
+        if entry.sequential_loops
+        and _drop_module(entry.key.routine) not in removed_routines
+    ]
+    return now, earlier, added_sequential
+
+
 def count_entry_keys(
     packages: Iterable[Mapping[str, Any]],
 ) -> Counter[EntryKey]:
@@ -468,17 +656,7 @@ def count_entry_keys(
     counts: Counter[EntryKey] = Counter()
     for package in packages:
         for item in package["entries"]:
-            # The base revision may have written the old package key.
-            if "region" in item and "entry_nests" not in item:
-                nests = item["region"]
-            else:
-                nests = item["entry_nests"]
-
-            procedure = nests["procedure"]
-            spans = tuple(
-                (first, last) for first, last in nests["source_loop_spans"]
-            )
-            counts[EntryKey(procedure, spans)] += 1
+            counts[_read_entry_key(item)] += 1
 
     return counts
 
