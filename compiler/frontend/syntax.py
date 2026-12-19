@@ -15,6 +15,7 @@ import re
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
@@ -30,11 +31,13 @@ from fparser.common.readfortran import (
 )
 from fparser.two.Fortran2003 import (
     Execution_Part,
+    Function_Subprogram,
     Internal_Subprogram_Part,
     Module_Stmt,
     Name,
     Program,
     Specification_Part,
+    Subroutine_Subprogram,
 )
 from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.parser import ParserFactory
@@ -1304,9 +1307,51 @@ def get_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
+def join_module_routine(body: Base, interface: Base) -> Base:
+    """
+    Give a separate body its interface's **Header** and declarations.
+
+    A fresh routine keeps parent links within it. Neither shared tree changes.
+    """
+    function = find_part(interface, "Function_Stmt")
+    header = function or require_part(interface, "Subroutine_Stmt")
+    routine = object.__new__(
+        Function_Subprogram if function else Subroutine_Subprogram
+    )
+    routine.parent = body.parent
+    routine.string = body.string
+    routine.item = None
+
+    # Copy only the parts of this routine. Stop at both roots and share
+    # their source readers, which hold the remaining lines of each file.
+    memo = {
+        id(body): routine,
+        id(interface): routine,
+        id(body.string): body.string,
+        id(interface.string): interface.string,
+    }
+    opening = require_part(body, "Module_Routine_Stmt")
+    routine.content = deepcopy(
+        [header if part is opening else part for part in body.content], memo
+    )
+    declarations = find_part(interface, "Specification_Part")
+    if declarations is not None:
+        local = find_part(routine, "Specification_Part")
+        if local is None:
+            routine.content.insert(
+                body.content.index(opening) + 1,
+                deepcopy(declarations, memo),
+            )
+        else:
+            memo[id(declarations)] = local
+            local.content[:0] = deepcopy(declarations.content, memo)
+
+    return routine
+
+
 def get_routine_name(statement: Base, *, lower: bool = True) -> str:
     """
-    Get a routine's name from its ``Subroutine_Stmt`` or ``Function_Stmt``.
+    Get a routine's name from the statement that opens its body.
 
     For ``subroutine Scale(arr, val)``: ``scale``, or ``Scale`` with
     ``lower=False``.
