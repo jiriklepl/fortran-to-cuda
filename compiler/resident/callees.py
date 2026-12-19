@@ -11,7 +11,8 @@ Where it may run what the sources do not show, it gives the reason.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
 from fnmatch import fnmatchcase
 from typing import NamedTuple
 
@@ -27,6 +28,7 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
     find_part,
+    get_argument_list,
     get_assignment_target,
     get_assignment_value,
     get_bound_name,
@@ -36,6 +38,8 @@ from compiler.frontend.syntax import (
     get_generic_name,
     get_header_binding,
     get_initial_target,
+    get_keyword_argument,
+    get_literal_kind,
     get_module_name,
     get_operator,
     get_result_name,
@@ -54,18 +58,21 @@ from compiler.frontend.syntax import (
     read_generic_binding,
     read_specific_binding,
     require_part,
+    unwrap_parentheses,
     walk_ancestors,
 )
 from compiler.frontend.uses import read_use_statement
-from compiler.resident.associations import Scopes
+from compiler.resident.associations import Scopes, calls_function
+from compiler.resident.editing import find_top_level_parts
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
+    Entity,
     Modules,
     Named,
     Names,
     Redefinitions,
     Variable,
-    is_intrinsic_type,
+    list_path_parts,
     list_subscripts,
     read_generic_specs,
     read_path,
@@ -76,6 +83,7 @@ from compiler.resident.procedures import (
     Procedure,
     collapse_blanks,
     list_dummy_names,
+    list_names_in,
     normalize,
     read_declarations,
     read_heading,
@@ -127,6 +135,60 @@ _INTRINSIC_OPERATIONS = frozenset(
         "Or_Operand",
     }
 )
+
+
+class _Category(Enum):
+    """The intrinsic types, by the intrinsic operations that they take."""
+
+    NUMERIC = "numeric"
+
+    # Numeric, but with no ordering: ``<`` of two COMPLEX values is no
+    # intrinsic operation.
+    COMPLEX = "complex"
+
+    LOGICAL = "logical"
+
+    # Of the default kind: CHARACTER values of two kinds take no intrinsic
+    # operation together.
+    CHARACTER = "character"
+
+
+# Each intrinsic type spec, in normalized text, by its category.
+_CATEGORIES = (
+    (re.compile(r"(?:complex|doublecomplex)(?![a-z0-9_])"), _Category.COMPLEX),
+    (
+        re.compile(r"(?:integer|real|doubleprecision)(?![a-z0-9_])"),
+        _Category.NUMERIC,
+    ),
+    (re.compile(r"logical(?![a-z0-9_])"), _Category.LOGICAL),
+    (re.compile(r"character(?![a-z0-9_])(?!.*kind)"), _Category.CHARACTER),
+)
+
+# The category of each kind of literal constant.
+_LITERAL_CATEGORIES = {
+    "Int_Literal_Constant": _Category.NUMERIC,
+    "Real_Literal_Constant": _Category.NUMERIC,
+    "Complex_Literal_Constant": _Category.COMPLEX,
+    "Logical_Literal_Constant": _Category.LOGICAL,
+    "Char_Literal_Constant": _Category.CHARACTER,
+}
+
+# The intrinsic operators, in lower case, by the operands they take.
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "**"})
+_EQUALITY = frozenset({"==", "/=", ".eq.", ".ne."})
+_ORDERING = frozenset({"<", "<=", ">", ">=", ".lt.", ".le.", ".gt.", ".ge."})
+_LOGICAL_OPERATORS = frozenset({".not.", ".and.", ".or.", ".eqv.", ".neqv."})
+
+# An intrinsic type spec, in normalized text, with its kind: ``real(kind=rp)``.
+_TYPE_AND_KIND = re.compile(
+    r"(integer|real|complex|logical|doubleprecision)(?:\((?:kind=)?(\w+)\))?"
+)
+
+_OPTIONAL = re.compile(r"\boptional\b")
+
+# The attributes that make two **Dummy arguments** of one type, kind and rank
+# distinguishable.
+_POINTER_OR_ALLOCATABLE = re.compile(r"\b(?:pointer|allocatable)\b")
 
 # The type spec of an object of a derived type, in normalized text, with the
 # name of the type: ``class(grid)``.
@@ -329,6 +391,32 @@ class Callee(NamedTuple):
     passed: str | None = None
 
 
+class ArgumentType(NamedTuple):
+    """
+    The intrinsic type, kind and rank of an argument, by which a reference
+    of a generic interface takes a routine of it.
+
+    ``ArgumentType("real(kinds::rp)", 1)`` for ``real(rp) :: to(:)``, where
+    ``rp`` is the constant of the module ``kinds``.
+    """
+
+    # The type with its kind, a named kind as ``module::name``.
+    type_and_kind: str
+
+    rank: int
+
+
+class DummyType(NamedTuple):
+    """What a **Dummy argument** takes of an **Actual argument**."""
+
+    # None where the sources do not show it, for a type other than an
+    # intrinsic one, and for a POINTER or ALLOCATABLE one, which another
+    # routine of one generic interface may differ from by that alone.
+    argument: ArgumentType | None
+
+    optional: bool
+
+
 class OutsideCode(NamedTuple):
     """**Outside code** that a call may run."""
 
@@ -340,10 +428,13 @@ class OutsideCode(NamedTuple):
     # Whether the description names it (see ``SourceRoutines.outside_code``).
     described: bool = False
 
-    # Whether it may change the **Actual arguments** where no interface
+    # Whether it is the routine of a defined operation or assignment, which
+    # the operation runs with no interface that the sources show.
+    # It changes none of its operands, and keeps one only through a pointer
+    # (see ``change_summaries``).
+    # Other outside code changes its **Actual arguments** where no interface
     # tells.
-    # It may keep the operands of an operation, but changes none.
-    changes_arguments: bool = True
+    defines_operation: bool = False
 
 
 class Callees(NamedTuple):
@@ -397,6 +488,10 @@ class SourceRoutines(NamedTuple):
     # Whether a source gives a derived type a routine of defined input or
     # output, which a READ, WRITE or PRINT statement may run.
     defines_io: bool
+
+    # The type of each **Dummy argument** of each routine of the sources, by
+    # its name.
+    dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
     # Whether a source may declare a reduction for OpenMP, whose combiner a
     # reduction clause may run (see ``_DECLARED_REDUCTION``).
@@ -487,6 +582,13 @@ def read_source_routines(
             for scopes in routines
             if _has_pointer_result(scopes.names)
         ),
+        dummy_types={
+            scopes.routine.qualified: {
+                dummy: _read_dummy_type(dummy, scopes.names)
+                for dummy in list_dummy_names(scopes.routine.node)
+            }
+            for scopes in routines
+        },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
         declares_reductions=any(
             _DECLARED_REDUCTION.search(text) for text in texts
@@ -1051,22 +1153,21 @@ def list_hidden_calls(
         for operation in operations
         for spec in read_generic_specs(f"operator({get_operator(operation)})")
     }
+    # Only an operation that the standard gives no meaning for the types of
+    # its operands may be a defined one: one with an operand of a derived
+    # type, or with operands such as two LOGICAL ones for ``+``.
     operands = [
         operand
         for operation in operations
+        if _read_operation_type(operation, statement, scopes) is None
         for operand in list_operands(operation)
     ]
     if kind_of(statement) == "Assignment_Stmt":
         specs.add("assignment(=)")
-        operands += [
-            get_assignment_target(statement),
-            get_assignment_value(statement),
-        ]
-    operands = [
-        operand
-        for operand in operands
-        if _may_have_derived_type(operand, statement, scopes)
-    ]
+        target = get_assignment_target(statement)
+        value = get_assignment_value(statement)
+        if not _is_intrinsic_assignment(target, value, statement, scopes):
+            operands += [target, value]
 
     found = join_callees(
         [
@@ -1078,35 +1179,435 @@ def list_hidden_calls(
             resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
     )
-    if not redefinitions.outside:
+    if not redefinitions.outside or not _may_redefine_or_finalize(
+        statement, parts, operands, scopes
+    ):
         return [Call(found, [])]
 
-    # **Outside code** that the operations may run may keep their operands.
-    outside = Callees(outside=(OutsideCode(changes_arguments=False),))
+    # **Outside code** that the operations may run may keep their operands,
+    # through pointers.
+    outside = Callees(outside=(OutsideCode(defines_operation=True),))
     return [Call(found, []), Call(outside, operands)]
 
 
-def _may_have_derived_type(operand: Base, at: Base, scopes: Scopes) -> bool:
+def _may_redefine_or_finalize(
+    statement: Base,
+    parts: Iterable[Base],
+    operands: Sequence[Base],
+    scopes: Scopes,
+) -> bool:
     """
-    Tell whether an operand at ``at`` may be of a derived type.
+    Tell whether a statement may run a routine of **Outside code** that no
+    name shows, where ``operands`` are those of its operations that may be
+    defined ones (see ``list_hidden_calls``).
 
-    A literal is not, nor a variable or component that its type declaration
-    gives an intrinsic type.
+    One may run where an operation or the assignment may be a defined one,
+    where a DEALLOCATE statement or the result of a function reference may
+    be finalized.
+    ``mode = 0`` and ``if (mode <= 0) k = 1`` of INTEGER variables run none.
     """
-    kind = kind_of(operand)
-    if kind.endswith("_Literal_Constant"):
+    return (
+        bool(operands)
+        or kind_of(statement) == "Deallocate_Stmt"
+        or any(
+            calls_function(node, node, scopes)
+            for part in parts
+            for node in walk(part)
+        )
+    )
+
+
+def _is_intrinsic_assignment(
+    target: Base, value: Base, at: Base, scopes: Scopes
+) -> bool:
+    """
+    Tell whether the standard gives the assignment of ``value`` to
+    ``target`` at ``at`` its meaning by their types and ranks.
+
+    It does for numeric to numeric, LOGICAL to LOGICAL and CHARACTER of the
+    default kind to the same, of a scalar or of a value of the target's
+    rank.
+    """
+    assigned = _read_operand_type(target, at, scopes)
+    given = _read_operand_type(value, at, scopes)
+    if (
+        assigned is None
+        or given is None
+        or given.rank not in {0, assigned.rank}
+    ):
         return False
 
+    categories = {assigned.category, given.category}
+    return (
+        categories <= {_Category.NUMERIC, _Category.COMPLEX}
+        or categories == {_Category.LOGICAL}
+        or categories == {_Category.CHARACTER}
+    )
+
+
+class _OperandType(NamedTuple):
+    """
+    The intrinsic type and rank of an operand: ``_OperandType(NUMERIC, 1)``
+    for ``k(:)`` of an INTEGER array ``k``.
+    """
+
+    category: _Category
+    rank: int
+
+
+def _read_operation_type(
+    operation: Base, at: Base, scopes: Scopes
+) -> _OperandType | None:
+    """
+    Read the type of the result of an operation at ``at`` that the standard
+    gives its meaning by the types and ranks of its operands.
+
+    Returns None where it does not, or where those are not known: the
+    operation may then be a defined one.
+    Operands of two ranks have no intrinsic meaning unless one is a scalar.
+    """
+    operands = [
+        _read_operand_type(operand, at, scopes)
+        for operand in list_operands(operation)
+    ]
+    if None in operands:
+        return None
+
+    ranks = {operand.rank for operand in operands if operand} - {0}
+    if len(ranks) > 1:
+        return None
+
+    category = _read_result_category(
+        get_operator(operation).lower(),
+        {operand.category for operand in operands if operand},
+    )
+    return (
+        None
+        if category is None
+        else _OperandType(category, max(ranks, default=0))
+    )
+
+
+def _read_result_category(
+    operator: str, categories: set[_Category]
+) -> _Category | None:
+    """
+    Read the category of the result of the intrinsic ``operator`` on
+    operands of ``categories``: LOGICAL for ``<`` of numeric operands.
+
+    Returns None where the operator is no intrinsic one of them.
+    """
+    numeric = {_Category.NUMERIC, _Category.COMPLEX}
+    if operator in _ARITHMETIC and categories <= numeric:
+        return (
+            _Category.COMPLEX
+            if _Category.COMPLEX in categories
+            else _Category.NUMERIC
+        )
+    if operator == "//" and categories == {_Category.CHARACTER}:
+        return _Category.CHARACTER
+    if operator in _EQUALITY and (
+        categories <= numeric or categories == {_Category.CHARACTER}
+    ):
+        return _Category.LOGICAL
+    if operator in _ORDERING and categories in (
+        {_Category.NUMERIC},
+        {_Category.CHARACTER},
+    ):
+        return _Category.LOGICAL
+    if operator in _LOGICAL_OPERATORS and categories == {_Category.LOGICAL}:
+        return _Category.LOGICAL
+    return None
+
+
+def _read_operand_type(
+    operand: Base, at: Base, scopes: Scopes
+) -> _OperandType | None:
+    """
+    Read the intrinsic type and rank of an operand at ``at``: a literal, an
+    intrinsic operation, or a variable, its element, its section by
+    triplets, or its component.
+
+    Returns None for a derived type, a CHARACTER of another kind than the
+    default, and where the sources do not show the type or the rank.
+    """
+    operand = unwrap_parentheses(operand)
+    kind = kind_of(operand)
+    if kind in _INTRINSIC_OPERATIONS:
+        return _read_operation_type(operand, at, scopes)
+    if kind in _LITERAL_CATEGORIES:
+        if kind == "Char_Literal_Constant" and get_literal_kind(operand):
+            return None
+        return _OperandType(_LITERAL_CATEGORIES[kind], 0)
+
     path = read_path(operand)
-    if path is None:
-        return True
-    if len(path) > 1:
-        declared = scopes.names.find_component(path)
-        type_spec = None if declared is None else declared.dtype
-    else:
-        found = scopes.find(path[0], at)
-        type_spec = found.type_spec if isinstance(found, Named) else None
-    return type_spec is None or not is_intrinsic_type(type_spec)
+    if path is None or kind not in {"Name", "Part_Ref", "Data_Ref"}:
+        return None
+
+    found = _find_declaration(path[0], at, scopes)
+    if found is None:
+        return None
+
+    declared, rank = found.declaration, _read_rank(found.declaration.bounds)
+    if kind == "Part_Ref":
+        rank = _read_selected_rank(operand, rank, at, scopes)
+    elif kind == "Data_Ref":
+        if any(kind_of(part) != "Name" for part in list_path_parts(operand)):
+            return None
+        for place in range(2, len(path) + 1):
+            component = scopes.names.find_component(path[:place])
+            if component is None or rank is None:
+                return None
+            declared = component
+            rank += _read_rank(component.bounds) or 0
+    category = _categorize(declared.dtype)
+    if category is None or rank is None:
+        return None
+    return _OperandType(category, rank)
+
+
+def _read_selected_rank(
+    reference: Base, rank: int | None, at: Base, scopes: Scopes
+) -> int | None:
+    """
+    Read the rank of what subscripts select of an array of ``rank``: 0 for
+    ``a(i, j)``, 1 for ``a(1:n, j)`` and for ``a(v, j)`` with an array
+    ``v``.
+
+    Returns None where the rank is not known, as for a function reference.
+    """
+    subscripts = get_argument_list(reference)
+    if not rank or subscripts is None:
+        return None
+
+    parts = list_children(subscripts)
+    if len(parts) != rank:
+        return None
+
+    selected = 0
+    for part in parts:
+        if kind_of(part) == "Subscript_Triplet":
+            selected += 1
+            continue
+
+        found = _read_operand_type(part, at, scopes)
+        if found is None or found.rank > 1:
+            return None
+        selected += found.rank
+    return selected
+
+
+def _categorize(type_spec: str) -> _Category | None:
+    """
+    Read the category of a **Type spec**: NUMERIC for ``real(8)``, None for
+    ``type(grid)`` and for ``character(kind=ucs4)``.
+    """
+    normalized = normalize(type_spec)
+    for pattern, category in _CATEGORIES:
+        if pattern.match(normalized):
+            return category
+    return None
+
+
+class _FoundDeclaration(NamedTuple):
+    """The declaration of a variable, and the module that declares it."""
+
+    # None for a variable of the routine or of its hosts.
+    module: str | None
+
+    declaration: Declaration
+
+
+def _find_declaration(
+    name: str, at: Base, scopes: Scopes
+) -> _FoundDeclaration | None:
+    """
+    Find the declaration of the variable ``name`` at ``at``.
+
+    Where modules that no source holds may bring the name too, it stands
+    for the one variable that the sources show: a valid program has no two
+    at hand in one scope.
+    Returns None where the sources do not show it, and where such a module
+    may bring the name in a scope inside the one that declares it, where it
+    hides the declared variable.
+    """
+    found = scopes.find(name, at)
+    if isinstance(found, Named) and found.located is not None:
+        return _FoundDeclaration(*found.located)
+
+    origins = find_origins_at(name, at, scopes)
+    if origins is None or origins.hidden or len(origins.declared) != 1:
+        return None
+
+    origin = origins.declared[0]
+    scope = scopes.names.modules.read_declaring(origin)
+    declared = scope.variables.get(origin.name)
+    return (
+        None if declared is None else _FoundDeclaration(origin.module, declared)
+    )
+
+
+def takes_arguments(
+    routine: str,
+    matched: Mapping[str, Base],
+    at: Base,
+    scopes: Scopes,
+    routines: SourceRoutines,
+) -> bool:
+    """
+    Tell whether a routine of the sources takes the **Actual arguments**
+    ``matched`` of a call at ``at``, by its **Dummy arguments**.
+
+    It does where each has the type, kind and rank of its dummy argument,
+    and each dummy argument that none is for is OPTIONAL.
+    The routines of one generic interface must differ so that no call may
+    take two: a call that a routine of the sources takes runs it, and no
+    routine that a module that no source holds adds to the interface.
+    Tells False where the sources do not show a type, kind or rank, and
+    where such a module may bring the called name in a scope inside the one
+    that declares it.
+    """
+    types = routines.dummy_types.get(routine)
+    called = next(iter(list_names_in(at)), None)
+    if types is None or called is None or not matched.keys() <= types.keys():
+        return False
+
+    origins = find_origins_at(called, at, scopes)
+    if origins is not None and origins.hidden:
+        return False
+
+    for dummy, wanted in types.items():
+        actual = matched.get(dummy)
+        if actual is None:
+            if not wanted.optional:
+                return False
+            continue
+
+        if (
+            wanted.argument is None
+            or _read_argument_type(actual, at, scopes) != wanted.argument
+        ):
+            return False
+    return True
+
+
+def _read_dummy_type(dummy: str, names: Names) -> DummyType:
+    """Read what a **Dummy argument** of a routine takes (see ``DummyType``)."""
+    declared = names.own.get(dummy)
+    if declared is None:
+        return DummyType(None, optional=False)
+
+    optional = _OPTIONAL.search(declared.attributes) is not None
+    if _POINTER_OR_ALLOCATABLE.search(declared.attributes):
+        return DummyType(None, optional)
+
+    type_and_kind = _read_type_and_kind(
+        declared.dtype, names.find_module_variable
+    )
+    rank = _read_rank(declared.bounds)
+    if type_and_kind is None or rank is None:
+        return DummyType(None, optional)
+    return DummyType(ArgumentType(type_and_kind, rank), optional)
+
+
+def _read_argument_type(
+    actual: Base, at: Base, scopes: Scopes
+) -> ArgumentType | None:
+    """
+    Read the type, kind and rank of an **Actual argument** at ``at`` that
+    names a whole variable (see ``ArgumentType``).
+
+    Returns None for any other actual argument, and where the sources do
+    not show the variable's declaration or its kind.
+    """
+    keyword = get_keyword_argument(actual)
+    value = actual if keyword is None else keyword.value
+    if kind_of(value) != "Name":
+        return None
+
+    name = str(value).lower()
+    found = _find_declaration(name, at, scopes)
+    if found is None:
+        return None
+
+    type_and_kind = _read_type_and_kind(
+        found.declaration.dtype,
+        lambda kind: _resolve_kind(kind, name, found, at, scopes),
+    )
+    rank = _read_rank(found.declaration.bounds)
+    if type_and_kind is None or rank is None:
+        return None
+    return ArgumentType(type_and_kind, rank)
+
+
+def _resolve_kind(
+    kind: str,
+    variable: str,
+    declared: _FoundDeclaration,
+    at: Base,
+    scopes: Scopes,
+) -> Entity | None:
+    """
+    Resolve the named kind ``kind`` of the declaration of ``variable``, as
+    the scope that declares it sees the name.
+
+    Returns None where the sources do not show the constant.
+    """
+    modules = scopes.names.modules
+    if declared.module is not None:
+        return modules.find_variable_within(declared.module, kind)
+
+    # A host's variable takes its kind as the host sees it.
+    own = scopes.names.own
+    if variable not in own and kind in own:
+        return None
+
+    entity = scopes.names.find_module_variable(kind)
+    if entity is not None:
+        return entity
+
+    origins = find_origins_at(kind, at, scopes)
+    if origins is None or origins.hidden or len(origins.declared) != 1:
+        return None
+    origin = origins.declared[0]
+    return None if origin.module is None else Entity(origin.module, origin.name)
+
+
+def _read_type_and_kind(
+    type_spec: str, resolve: Callable[[str], Entity | None]
+) -> str | None:
+    """
+    Read the intrinsic type and kind of a **Type spec**, a named kind by the
+    module constant that ``resolve`` finds for it: ``real(kinds::rp)`` for
+    ``real(rp)``, ``integer(8)`` for ``integer(kind=8)``.
+
+    Returns None for another type, and for a kind that ``resolve`` does not
+    find.
+    """
+    found = _TYPE_AND_KIND.fullmatch(normalize(type_spec))
+    if found is None:
+        return None
+
+    base, kind = found[1], found[2]
+    if kind is None or kind.isdigit():
+        return base if kind is None else f"{base}({kind})"
+
+    entity = resolve(kind)
+    if entity is None or entity.module is None:
+        return None
+    return f"{base}({entity.module}::{entity.name})"
+
+
+def _read_rank(bounds: str | None) -> int | None:
+    """
+    Read the rank that the bounds of a declaration give: 0 for a scalar,
+    2 for ``0:n+1,size(a,2)``, None for an assumed-rank ``..``.
+    """
+    if bounds is None:
+        return 0
+    if ".." in bounds:
+        return None
+    return len(find_top_level_parts(bounds, ","))
 
 
 def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
@@ -1219,11 +1720,12 @@ def _resolve_name(
             Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
             # Where no scope names it, those modules may bring no such name:
             # it is an intrinsic or an external routine.
+            # Where none of them may bring it, it is one of those alone.
             Callees()
             if origins.declared
-            else _resolve_undeclared(name, routines, call)._replace(
-                reason=None
-            ),
+            else _resolve_undeclared(name, routines, call)._replace(reason=None)
+            if origins.outside or origins.intrinsic
+            else _resolve_undeclared(name, routines, call),
         ]
     )
 

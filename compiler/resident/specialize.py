@@ -33,23 +33,22 @@ from compiler.frontend.syntax import (
     get_argument_list,
     get_item_span,
     get_left_operand,
-    get_pointer_target,
     kind_of,
     list_children,
-    list_entity_names,
     parse_alone,
     parse_fortran,
-    unwrap_substring,
-    walk_ancestors,
 )
 from compiler.resident.associations import (
-    Change,
     Scopes,
     calls_function,
-    list_call_argument_references,
-    list_changed_references,
-    list_changes,
     list_given_names,
+)
+from compiler.resident.change_summaries import (
+    ChangeStep,
+    ChangeSummaries,
+    FollowedChanges,
+    Handed,
+    list_own_statements,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -60,8 +59,6 @@ from compiler.resident.editing import (
 )
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
-    Aliasing,
-    Modules,
     Names,
     Variable,
     list_path_parts,
@@ -69,9 +66,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import (
     LOOP,
-    Procedure,
     collapse_blanks,
-    list_names_in,
     list_procedures,
     normalize,
 )
@@ -609,6 +604,7 @@ def specialize(
     procedures: Iterable[str],
     conditions: Sequence[str],
     constants: IntegerConstants,
+    summaries: ChangeSummaries,
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case
@@ -620,37 +616,43 @@ def specialize(
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a routine reads
-    those that it sees. An IF branch is folded when the conditions decide it.
+    those that it sees. ``summaries`` are the change summaries of all
+    sources, ``text`` among them (see ``change_summaries.summarize_changes``).
+    An IF branch is folded when the conditions decide it.
+
     A routine tests the conditions once at entry and runs the original body
-    when they do not hold, so nothing it calls may change what they test: that
-    is not checked where a callee reaches a tested variable as a module
-    variable or by host association.
+    when they do not hold, so nothing that it runs may change what they
+    test: neither its own statements nor any routine they call, as the
+    summaries tell.
+    The check assumes what the standard lets a compiler assume: that the
+    program keeps the rules for **Actual arguments** that share storage,
+    and that no other thread changes a tested variable during the call.
+    It assumes too that the bodies of the sources are the ones linked, and
+    that **Outside code** reaches only what the program hands it, COMMON
+    blocks and BIND(C) variables by their names.
+    Where the summaries were given ``outside_code`` patterns, a module that
+    no source holds brings only names that they match (see
+    ``change_summaries.summarize_changes``).
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
     the sources do not show its declaration, or it is VOLATILE,
     ASYNCHRONOUS, BIND(C), a coarray, or in COMMON or EQUIVALENCE (see
-    ``_find_tested_variables``).
-    Raises it too when a statement of a routine may change a tested variable
-    by any of its names, or a name whose meaning the sources do not show
-    (see ``associations.list_changes`` and
-    ``associations.Scopes.find_variable``).
-    A statement may change a tested variable also where it passes the
-    variable to a function reference or defined operation (see
-    ``associations.calls_function``), targets it with a pointer assignment,
-    changes a variable that may alias it through TARGET or POINTER, or makes
-    it VOLATILE or ASYNCHRONOUS in a BLOCK construct.
+    ``_find_tested_variables``), or **Outside code** may keep it (see
+    ``change_summaries.Handed``).
+    Raises it too when a statement of a routine, or a routine that it may
+    run, may change a tested variable, or where the summaries cannot name
+    all that it may change (see ``ChangeSummaries.list_statement_changes``):
+    the message names the statements on the way, from the routine's own.
     Raises it as well when a statement gives a tested name to an index or to
-    an associate name of another variable, reads a namelist group whose
-    objects the sources do not show, or when the body cannot be written
-    twice.
+    an associate name of another variable, or when the body cannot be
+    written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
     lines = text.splitlines(keepends=True)
-    modules = Modules(constants.resolver)
     edits: list[Edit] = []
     for name in procedures:
         scope = scopes.get(name.lower())
@@ -660,7 +662,12 @@ def specialize(
         known = Conditions(conditions, constants.find_values(scope))
         edits.append(
             _specialize_procedure(
-                scope, Names(scope, modules), name, lines, conditions, known
+                Scopes(scope, Names(scope, summaries.modules)),
+                summaries,
+                name,
+                lines,
+                conditions,
+                known,
             )
         )
 
@@ -686,7 +693,7 @@ def _refuse_calling_conditions(
 
 
 def _find_tested_variables(
-    known: Conditions, names: Names, name: str
+    known: Conditions, names: Names, handed: Handed, name: str
 ) -> frozenset[Variable]:
     """
     Find the variables that the conditions ``known`` test in the routine
@@ -694,8 +701,9 @@ def _find_tested_variables(
 
     Raises ValueError where a tested variable is one that the routine's
     statements cannot speak for: the sources do not show what its name means
-    or where it is declared, or code may reach it without naming it, as it
-    may a VOLATILE variable (see ``Names.find_exposure``).
+    or where it is declared, code may reach it without naming it, as it
+    may a VOLATILE variable (see ``Names.find_exposure``), or **Outside
+    code** may keep it, as ``handed`` tells.
     """
     tested: set[Variable] = set()
     for base in sorted(
@@ -716,8 +724,29 @@ def _find_tested_variables(
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
             )
+
+        aliased = _is_aliased(
+            names, [path for path in known.paths if path[0] == base]
+        )
+        if handed.may_keep(variable, aliased):
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, which outside code may keep"
+            )
+
         tested.add(variable)
     return frozenset(tested)
+
+
+def _is_aliased(names: Names, paths: Sequence[Sequence[str]]) -> bool:
+    """
+    Tell whether a pointer may reach what the tested variable paths
+    ``paths`` select: whether a variable or part of them has TARGET or
+    POINTER (see ``Names.read_aliasing``).
+
+    ``[["cfg", "mode"]]`` is aliased where ``cfg`` has TARGET.
+    """
+    aliasing = names.read_aliasing(paths)
+    return aliasing.target or aliasing.pointer
 
 
 def _collect_tested_paths(node: Base) -> list[list[str]]:
@@ -746,72 +775,75 @@ def _collect_tested_paths(node: Base) -> list[list[str]]:
     ]
 
 
-def _may_alias_tested(
+def _refuse_changing_statement(
     statement: Base,
-    calls: Sequence[Base],
-    aliasing: Aliasing,
     scopes: Scopes,
-) -> bool:
+    summaries: ChangeSummaries,
+    tested: frozenset[Variable],
+    aliased: bool,
+    name: str,
+) -> None:
     """
-    Tell whether ``statement`` may change a tested variable through pre-existing
-    TARGET or POINTER aliasing.
-    """
-    if not (aliasing.target or aliasing.pointer):
-        return False
+    Refuse a statement of the routine ``name`` that may change a variable of
+    ``tested``, following its calls (see
+    ``ChangeSummaries.list_statement_changes``), or that may change what the
+    summaries cannot name.
 
-    references = [
-        *list_changed_references(statement),
-        *(
-            ref
-            for call in calls
-            for ref in list_call_argument_references(call, scopes)
-        ),
-    ]
-    # A store through a pointer, or into a TARGET dummy, which may share its
-    # storage with another TARGET.
-    return any(
-        scopes.may_designate_pointer(ref.node, ref.node)
-        or (ref.whole_object and scopes.may_hold_pointer(ref.node, ref.node))
-        or scopes.may_designate_target(ref.node, ref.node)
-        for ref in references
+    ``aliased`` tells whether a pointer may reach a tested variable.
+    The message names the statements on the way to the change.
+    """
+    changes = summaries.list_statement_changes(statement, scopes)
+    if changes.reasons:
+        reason = min(
+            changes.reasons,
+            key=lambda each: (each.routine, each.kind.value, each.text),
+        )
+        steps = summaries.trace_statement_changes(
+            statement, scopes, lambda found: reason in found.reasons
+        )
+        raise _make_refusal(
+            name,
+            _write_steps(steps) + f", where {reason.routine} {reason.text}",
+        )
+
+    def changes_tested(found: FollowedChanges) -> bool:
+        return bool(found.variables & tested) or (
+            aliased and found.stores_aliased
+        )
+
+    if changes_tested(changes):
+        steps = summaries.trace_statement_changes(
+            statement, scopes, changes_tested
+        )
+        raise _make_refusal(name, _write_steps(steps))
+
+
+def _make_refusal(name: str, detail: str) -> ValueError:
+    """
+    Make the error that refuses the routine ``name`` for what ``detail``
+    names: ``Procedure config::step may change what an assumed condition
+    tests: mode = 2``.
+    """
+    return ValueError(
+        f"Procedure {name} may change what an assumed condition tests: {detail}"
     )
 
 
-def _list_exposed_names(statement: Base) -> list[Change]:
+def _write_steps(steps: Sequence[ChangeStep]) -> str:
     """
-    List the names that a VOLATILE or ASYNCHRONOUS statement of a BLOCK
-    construct gives the attribute, each at the construct: while it runs,
-    code may change them without naming them.
+    Write the statements on the way to a change, each after the first with
+    its routine: ``CALL reset -> settings::reset: CALL set ->
+    settings::set: mode = 2``.
     """
-    if kind_of(statement) not in {"Volatile_Stmt", "Asynchronous_Stmt"}:
-        return []
-
-    block = next(
-        above
-        for above in walk_ancestors(statement)
-        if kind_of(above) == "Block_Construct"
+    return " -> ".join(
+        step.statement if position == 0 else f"{step.routine}: {step.statement}"
+        for position, step in enumerate(steps)
     )
-    return [Change(name, block) for name in list_entity_names(statement)]
-
-
-def _list_targeted_names(statement: Base) -> set[str]:
-    """
-    List the lower-case base names that pointer assignments in ``statement``
-    target: ``mode`` for ``p => mode``, ``p => mode(1)``, or ``p => mode(1:2)``.
-    """
-    targeted: set[str] = set()
-    for item in walk(statement, Fortran2003.Pointer_Assignment_Stmt):
-        target = unwrap_substring(get_pointer_target(item))
-        first = list_path_parts(target)[0]
-        path = read_path(unwrap_substring(first))
-        if path is not None:
-            targeted.add(path[0])
-    return targeted
 
 
 def _specialize_procedure(
-    procedure: Procedure,
-    names: Names,
+    scopes: Scopes,
+    summaries: ChangeSummaries,
     name: str,
     lines: Sequence[str],
     conditions: Iterable[str],
@@ -821,19 +853,20 @@ def _specialize_procedure(
     Give one routine its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
-    ``names`` are those of ``procedure``, ``conditions`` the texts that the
-    IF tests, and ``known`` what they decide. Raises ValueError as
-    ``specialize`` says.
+    ``scopes`` are those of the routine, ``summaries`` tell what its
+    statements may change, ``conditions`` are the texts that the IF tests,
+    and ``known`` what they decide.
+    Raises ValueError as ``specialize`` says.
     """
-    execution = find_part(procedure.node, "Execution_Part")
+    routine = scopes.routine
+    names = scopes.names
+    execution = find_part(routine.node, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
-    scopes = Scopes(procedure, names)
-    aliasing = names.read_aliasing(known.paths)
-
     _refuse_calling_conditions(conditions, scopes, name)
-    tested = _find_tested_variables(known, names, name)
+    tested = _find_tested_variables(known, names, summaries.handed, name)
+    aliased = _is_aliased(names, known.paths)
 
     for node in walk(execution):
         item = getattr(node, "item", None)
@@ -845,59 +878,21 @@ def _specialize_procedure(
                 f"Procedure {name} has a labelled or named statement; its body cannot be written twice"
             )
 
-        # A statement counts with its parts, such as its specifiers.
-        if not kind_of(node).endswith("_Stmt"):
-            continue
-
-        # The conditions are tested once, at entry: the body must not be able to
-        # change them.
-        changes = list_changes(node, procedure, names)
-        unknown = changes.describe_unknown_groups()
-        if unknown is not None:
-            raise ValueError(
-                f"Procedure {name} {unknown}: " + collapse_blanks(node)
-            )
-
-        # Each name that the statement may change, targets with a pointer,
-        # passes to a function or makes VOLATILE, with the node whose scopes
-        # say what it means.
-        calls = [
-            expr for expr in walk(node) if calls_function(expr, expr, scopes)
-        ]
-        changed = [
-            *changes.named,
-            *(Change(target, node) for target in _list_targeted_names(node)),
-            *_list_exposed_names(node),
-            *(
-                Change(called, node)
-                for expr in calls
-                for called in list_names_in(expr)
-            ),
-        ]
-        changed_variables = {
-            scopes.find_variable(change.name, change.at) for change in changed
-        } | changes.object_variables
-
         # Where the body gives a tested name to another variable, an IF on
         # that name could be decided as if it tested the variable.
-        hiding = {
-            item.name for item in list_given_names(node) if not item.whole
-        }
-
-        # A name whose meaning the sources do not show may be another name of
-        # a tested variable.
-        changes_tested = UNKNOWN in changed_variables or bool(
-            changed_variables & tested
-        )
-        if (
-            hiding & known.names
-            or changes_tested
-            or _may_alias_tested(node, calls, aliasing, scopes)
+        if kind_of(node).endswith("_Stmt") and any(
+            item.name in known.names
+            for item in list_given_names(node)
+            if not item.whole
         ):
-            raise ValueError(
-                f"Procedure {name} may change what an assumed condition tests: "
-                + collapse_blanks(node)
-            )
+            raise _make_refusal(name, collapse_blanks(node))
+
+    # The conditions are tested once, at entry: nothing that the body runs
+    # may change them.
+    for statement in list_own_statements(routine):
+        _refuse_changing_statement(
+            statement, scopes, summaries, tested, aliased, name
+        )
 
     first, last = read_statement_span(execution)
     folder = Folder(lines, known)

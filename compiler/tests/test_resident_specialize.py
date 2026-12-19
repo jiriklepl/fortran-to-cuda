@@ -11,6 +11,7 @@ from textwrap import dedent, indent
 import pytest
 
 from compiler.frontend.syntax import parse_fortran
+from compiler.resident.change_summaries import summarize_changes
 from compiler.resident.named_constants import (
     NO_CONSTANTS,
     collect_integer_constants,
@@ -154,6 +155,7 @@ def specialize_step(source):
         ["config::step"],
         ("mode == 1",),
         collect_integer_constants([source]),
+        summarize_changes([source]),
     )
 
 
@@ -360,7 +362,11 @@ def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
     config = write_config("integer, parameter :: flag = 2", "use unrelated")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
         specialize(
-            UNRELATED + config, ["config::step"], ("mode == 1",), NO_CONSTANTS
+            UNRELATED + config,
+            ["config::step"],
+            ("mode == 1",),
+            NO_CONSTANTS,
+            summarize_changes([UNRELATED + config]),
         )
 
 
@@ -371,6 +377,7 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
         ["faces::apply"],
         ("bc(west) == PERIODIC", "bc(east) == PERIODIC"),
         constants,
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     head, rest = result.split("""\
     if ((bc(west) == PERIODIC) .and. &
@@ -429,7 +436,11 @@ end module
 def test_an_else_if_that_becomes_the_first_branch_is_an_if():
     constants = collect_integer_constants([CONSTANTS])
     result = specialize(
-        SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
+        SOURCE,
+        ["faces::apply"],
+        ("bc(west) == WALL",),
+        constants,
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     folded = result.split("    if ((bc(west) == WALL)) then\n")[1].split(
         """\
@@ -465,6 +476,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         ["faces::apply"],
         ("mode == 2",),
         collect_integer_constants([CONSTANTS]),
+        summarize_changes([CONSTANTS, SOURCE]),
     )
     folded = result.split("    if ((mode == 2)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET"
@@ -482,7 +494,11 @@ def test_an_order_comparison_of_known_values_is_decided_too():
     )
     constants = collect_integer_constants([CONSTANTS])
     folded = specialize(
-        source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
+        source,
+        ["faces::apply"],
+        ("bc(west) == PERIODIC",),
+        constants,
+        summarize_changes([CONSTANTS, source]),
     ).split("    else\n    if (bc(west)==INLET")[0]
     assert (
         """\
@@ -499,6 +515,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         ["faces::apply"],
         ("bc(west) == PERIODIC",),
         constants,
+        summarize_changes([CONSTANTS, source]),
     ).split("    else\n    if (bc(west)==INLET")[0]
     assert (
         """\
@@ -533,6 +550,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
             ["faces::apply"],
             conditions,
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, SOURCE]),
         )
 
 
@@ -555,6 +573,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             ["faces::apply"],
             ("bc(west) == PERIODIC",),
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, named]),
         )
 
     with pytest.raises(
@@ -565,6 +584,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             ["faces::missing"],
             ("bc(west) == PERIODIC",),
             collect_integer_constants([CONSTANTS]),
+            summarize_changes([CONSTANTS, SOURCE]),
         )
 
 
@@ -581,7 +601,7 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
             do i = 1, n   ! every point
 
               if (viscosity <= 0) then
-                call stop_run()
+                stop 1
               else if (u(i) > 0) then
                 u(i) = viscosity * u(i)
               end if
@@ -590,7 +610,13 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
           end subroutine
         end module
         """)
-    text = specialize(source, ["walls::visc"], ("viscosity > 0",), NO_CONSTANTS)
+    text = specialize(
+        source,
+        ["walls::visc"],
+        ("viscosity > 0",),
+        NO_CONSTANTS,
+        summarize_changes([source]),
+    )
     folded = text[
         text.index("if ((viscosity > 0)) then") : text.index(
             "    else\n    do i"
@@ -599,7 +625,7 @@ def test_a_bound_decides_the_comparisons_it_settles_also_inside_loops():
 
     # The bound settles the first comparison, not the second; what lies between
     # the statements stays.
-    assert "stop_run" not in folded
+    assert "stop 1" not in folded
     assert (
         """\
       if (u(i) > 0) then
@@ -638,7 +664,13 @@ def test_a_logical_variable_or_its_negation_decides_the_branches_on_it():
           end subroutine
         end module
         """)
-    text = specialize(source, ["flags::step"], (".not. buoyant",), NO_CONSTANTS)
+    text = specialize(
+        source,
+        ["flags::step"],
+        (".not. buoyant",),
+        NO_CONSTANTS,
+        summarize_changes([source]),
+    )
     folded = text[
         text.index("if ((.not. buoyant)) then") : text.index(
             "    else\n    do i"
@@ -773,6 +805,60 @@ def test_prepare_specializes_test_of_array_of_another_source(
     assert "if ((bc(west) == PERIODIC)) then" in text
 
 
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test(
+    tmp_path,
+):
+    kinds = tmp_path / "kinds.f90"
+    kinds.write_text(
+        dedent("""\
+            module kinds
+              implicit none
+              integer, parameter :: west = 1, PERIODIC = 3
+              integer :: bc(2)
+            contains
+              subroutine reset()
+                bc = 0
+              end subroutine
+            end module
+            """)
+    )
+    faces = tmp_path / "faces.f90"
+    faces.write_text(
+        dedent("""\
+            module faces
+              use kinds
+              implicit none
+            contains
+              subroutine apply(u)
+                real, intent(inout) :: u(:)
+                call reset()
+                if (bc(west) == PERIODIC) then
+                  u = 1.0
+                end if
+              end subroutine
+            end module
+            """)
+    )
+    with pytest.raises(ValueError, match="kinds::reset: bc = 0"):
+        prepare(
+            ResidentProject(
+                (kinds, faces),
+                Selection(
+                    ("*::apply",),
+                    assumptions=(
+                        Assumption(("*::apply",), ("bc(west) == PERIODIC",)),
+                    ),
+                ),
+            ),
+            tmp_path / "prepared",
+            fortran=require_fortran(),
+        )
+
+
 # Soundness of **Specialization**: each program below changes, only reads, or
 # hides under its name a variable that the conditions of its routine test.
 # `specialize` must refuse the routine, or keep what the program prints.
@@ -846,6 +932,9 @@ class Program:
     The modules of `outside` come before `sources` in the program, but they are
     code that no source holds: `specialize` does not see them.
 
+    `outside_code` holds the patterns of the names that the modules of
+    `outside` may bring, as a description's `outside_code` gives them.
+
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
     refused it would refuse too much.
@@ -857,6 +946,7 @@ class Program:
     routine: str = "config::step"
     conditions: tuple[str, ...] = ("mode == 1",)
     outside: tuple[str, ...] = ()
+    outside_code: tuple[str, ...] = ()
     must_specialize: bool = False
 
 
@@ -1564,6 +1654,15 @@ OUTSIDE_MODE = dedent("""\
     end module
     """)
 
+# An external routine that no source holds, which changes its argument.
+POKE_MODE = dedent("""\
+    subroutine poke_mode(m)
+      implicit none
+      integer, intent(inout) :: m
+      m = 2
+    end subroutine
+    """)
+
 # A routine that no source holds, which changes the COMMON block `shared`.
 OUTSIDE_COMMON = dedent("""\
     subroutine change_shared()
@@ -1744,12 +1843,15 @@ def list_settings_program(
     internal="",
     routines="",
     settings=SETTINGS,
+    outside=(),
+    outside_code=(),
     marks=(),
     must_specialize=False,
 ):
     """
     List the program of `settings`, a variant of `SETTINGS`, and
-    `config::step` of `write_settings_step`.
+    `config::step` of `write_settings_step`, beside the modules `outside`
+    that no source holds.
     """
     return list_program(
         name,
@@ -1758,6 +1860,8 @@ def list_settings_program(
         prints=prints,
         main=CALL_STEP_OF_SETTINGS,
         conditions=(condition,),
+        outside=outside,
+        outside_code=outside_code,
         must_specialize=must_specialize,
         marks=marks,
     )
@@ -2409,6 +2513,104 @@ OUTSIDE_CODE = [
         main=SET_MODE_AND_CALL_STEP,
         outside=(OUTSIDE_COMMON,),
     ),
+    # Intrinsic assignment and intrinsic operators on intrinsic types run no
+    # routine of `outside`, which `inspect` uses wholesale.
+    list_settings_program(
+        "intrinsic operations beside a module of outside code",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use outside
+              integer, intent(out) :: k
+              k = 0
+              if (mode <= 0) k = 1
+            end subroutine
+            """),
+        outside=(OUTSIDE_TARGET,),
+        must_specialize=True,
+    ),
+    # `outside` brings only `ext`, as the patterns say: neither `put` nor
+    # `mode` of the host is hidden in `inspect`.
+    list_settings_program(
+        "names that the patterns of outside code leave to the host",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use outside
+              integer, intent(out) :: k
+              call put(k, mode)
+            end subroutine
+            """),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer :: mode = 1
+              interface put
+                module procedure put_int
+              end interface
+            contains
+              subroutine put_int(to, from)
+                integer, intent(out) :: to
+                integer, intent(in) :: from
+                to = from
+              end subroutine
+            end module
+            """),
+        outside=(OUTSIDE_TARGET,),
+        outside_code=("ext",),
+        must_specialize=True,
+    ),
+    # `outside` brings only `ext`, as the patterns say, so `poke_mode` is an
+    # external routine that no source holds, which may change its argument.
+    list_settings_program(
+        "external routine beside a module of outside code",
+        "call inspect()",
+        prints="2",
+        routines=dedent("""\
+            subroutine inspect()
+              use outside
+              call poke_mode(mode)
+            end subroutine
+            """),
+        outside=(OUTSIDE_TARGET, POKE_MODE),
+        outside_code=("ext",),
+    ),
+    # `put_int` takes the arguments of `put`: no routine of `outside` that
+    # extends `put` may take them too.
+    # `settings` and `outside` are used in one scope: neither hides the
+    # other's names.
+    list_settings_program(
+        "generic call that a routine of the sources takes beside outside code",
+        "call inspect(k)",
+        prints="1",
+        routines=dedent("""\
+            subroutine inspect(k)
+              use settings
+              use outside
+              integer, intent(out) :: k
+              call put(k, mode)
+            end subroutine
+            """),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer :: mode = 1
+              interface put
+                module procedure put_int
+              end interface
+            contains
+              subroutine put_int(to, from)
+                integer, intent(out) :: to
+                integer, intent(in) :: from
+                to = from
+              end subroutine
+            end module
+            """),
+        outside=(OUTSIDE_TARGET,),
+        must_specialize=True,
+    ),
 ]
 
 
@@ -2426,7 +2628,6 @@ HOLES_OF_153 = [
                 inner = 0
               end function
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "internal subroutine changes mode",
@@ -2438,7 +2639,6 @@ HOLES_OF_153 = [
                 mode = 2
               end subroutine
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "USE rename changes mode",
@@ -2446,12 +2646,10 @@ HOLES_OF_153 = [
         prints="2",
         use="use settings, only: mode, m2 => mode",
     ),
-    # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
         "routine of another module changes mode",
         "call set()",
         prints="2",
-        marks=fail_until(157),
     ),
     list_settings_program(
         "routine of the same module changes mode",
@@ -2462,7 +2660,6 @@ HOLES_OF_153 = [
               mode = 2
             end subroutine
             """),
-        marks=fail_until(157),
     ),
     list_settings_program(
         "condition calls a function",
@@ -2503,7 +2700,6 @@ ROUTINES_READING_MODE = [
             """),
         must_specialize=True,
     ),
-    # #157 has to give `specialize` the text of `SETTINGS` too.
     list_settings_program(
         "routine of another module reads mode",
         "k = get_mode()",
@@ -2542,6 +2738,265 @@ ROUTINES_READING_MODE = [
 ]
 
 
+# `settings` for the programs that hand `outside` the tested TARGET `bc`.
+SETTINGS_WITH_TARGET = dedent("""\
+    module settings
+      implicit none
+      integer, target :: bc(2) = 1
+    end module
+    """)
+
+
+def write_keeping_outside(declarations, routines):
+    """
+    Write the module `outside`, which no source holds: its routines keep
+    pointers to what they are given, and `poke` stores 2 through them.
+
+    `declarations` and `routines` start at the second column.
+    """
+    return dedent("""\
+        module outside
+          implicit none
+          integer, pointer :: kept(:) => null()
+        {declarations}contains
+          subroutine poke()
+            if (associated(kept)) kept = 2
+          end subroutine
+        {routines}end module
+        """).format(declarations=declarations, routines=routines)
+
+
+def write_inspecting_config(
+    declarations, statements, module_declarations="", module_routines=""
+):
+    """
+    Write `config::step`, which tests `bc(1) == 1` after `inspect` runs
+    `statements` beside a wholesale USE of `outside`.
+    """
+    return dedent("""\
+        module config
+          use settings
+          implicit none
+        {module_declarations}contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            k = 0
+            call inspect(k)
+            if (bc(1) == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+
+          subroutine inspect(k)
+            use outside
+            integer, intent(inout) :: k
+        {declarations}{statements}    call poke()
+          end subroutine
+        {module_routines}end module
+        """).format(
+        module_declarations=module_declarations,
+        declarations=declarations,
+        statements=statements,
+        module_routines=module_routines,
+    )
+
+
+def list_keeping_program(
+    name, outside, config, settings=SETTINGS_WITH_TARGET, outside_code=()
+):
+    """List a program where `outside` keeps `bc`, which then prints 2."""
+    return list_program(
+        name,
+        settings,
+        config,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        conditions=("bc(1) == 1",),
+        outside=(outside,),
+        outside_code=outside_code,
+    )
+
+
+# Operations and calls beside a module of outside code that may run its
+# routines: by their ranks, by POINTER against ALLOCATABLE, or by a name of
+# `outside` that hides the host's.
+OUTSIDE_ROUTINES_OF_OPERATIONS = [
+    list_keeping_program(
+        "assignment of an array to a scalar",
+        write_keeping_outside(
+            "  interface assignment(=)\n    module procedure from_array\n"
+            "  end interface\n",
+            dedent("""\
+                  subroutine from_array(a, b)
+                    integer, intent(out) :: a
+                    integer, intent(in), target :: b(:)
+                    a = 0
+                    kept => b
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config("", "    k = bc\n"),
+    ),
+    list_keeping_program(
+        "sum of arrays of two ranks",
+        write_keeping_outside(
+            "  interface operator(+)\n    module procedure add21\n"
+            "  end interface\n",
+            dedent("""\
+                  integer function add21(a, b)
+                    integer, intent(in) :: a(:, :)
+                    integer, intent(in), target :: b(:)
+                    add21 = 0
+                    kept => b
+                  end function
+                """),
+        ),
+        write_inspecting_config(
+            "    integer :: w(2, 2)\n", "    w = 0\n    k = w + bc\n"
+        ),
+    ),
+    list_keeping_program(
+        "generic call of a POINTER where the sources take an ALLOCATABLE",
+        write_keeping_outside(
+            "  interface put\n    module procedure put_pointer\n"
+            "  end interface\n",
+            dedent("""\
+                  subroutine put_pointer(to, from)
+                    integer, pointer :: to(:)
+                    integer, intent(in), target :: from(:)
+                    kept => from
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "    integer, pointer :: p(:)\n",
+            "    p => null()\n    call put(p, bc)\n",
+        ),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer, target :: bc(2) = 1
+              interface put
+                module procedure put_allocatable
+              end interface
+            contains
+              subroutine put_allocatable(to, from)
+                integer, allocatable, intent(inout) :: to(:)
+                integer, intent(in) :: from(:)
+              end subroutine
+            end module
+            """),
+    ),
+    list_keeping_program(
+        "variable of outside code hides the host's",
+        write_keeping_outside(
+            dedent("""\
+                  type t
+                    integer :: v = 0
+                  end type
+                  type(t) :: x
+                  interface operator(+)
+                    module procedure add
+                  end interface
+                """),
+            dedent("""\
+                  function add(a, b)
+                    type(t), intent(in) :: a
+                    integer, intent(in), target :: b(:)
+                    integer :: add(2)
+                    add = 0
+                    kept => b
+                  end function
+                """),
+        ),
+        write_inspecting_config(
+            "    integer :: w(2)\n",
+            "    w = x + bc\n",
+            module_declarations="  integer :: x(2) = 0\n",
+        ),
+    ),
+    list_keeping_program(
+        "kind of outside code hides the host's",
+        write_keeping_outside(
+            "  integer, parameter :: rk = 8\n"
+            "  interface put\n    module procedure put_8\n  end interface\n",
+            dedent("""\
+                  subroutine put_8(to, from)
+                    integer(8), intent(in) :: to
+                    integer, intent(in), target :: from(:)
+                    kept => from
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "    integer(rk) :: r\n", "    r = 0\n    call put(r, bc)\n"
+        ),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer, parameter :: rk = 4
+              integer, target :: bc(2) = 1
+              interface put
+                module procedure put_4
+              end interface
+            contains
+              subroutine put_4(to, from)
+                integer(rk), intent(in) :: to
+                integer, intent(in) :: from(:)
+              end subroutine
+            end module
+            """),
+    ),
+    list_keeping_program(
+        "routine of outside code hides the host's",
+        write_keeping_outside(
+            "",
+            dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in), target :: a(:)
+                    kept => a
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "",
+            "    call foo(bc)\n",
+            module_routines=dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in) :: a(:)
+                  end subroutine
+                """),
+        ),
+    ),
+    # The patterns name each name of `outside`: its `foo` hides the host's.
+    list_keeping_program(
+        "routine of outside code that the patterns name hides the host's",
+        write_keeping_outside(
+            "",
+            dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in), target :: a(:)
+                    kept => a
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "",
+            "    call foo(bc)\n",
+            module_routines=dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in) :: a(:)
+                  end subroutine
+                """),
+        ),
+        outside_code=("foo", "poke", "kept"),
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -2552,6 +3007,7 @@ PROGRAMS = [
     *POINTERS_BESIDE_MODE,
     *OTHER_NAMES_OF_MODE,
     *OUTSIDE_CODE,
+    *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
 ]
@@ -2567,14 +3023,14 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
 
-    # As `prepare` does, give `specialize` the text of the routine's source
-    # alone.
+    # As `prepare` does, give `specialize` the summaries of all sources.
     try:
         text = specialize(
             program.sources[-1],
             [program.routine],
             program.conditions,
             collect_integer_constants(program.sources),
+            summarize_changes(program.sources, program.outside_code),
         )
     except ValueError as refusal:
         if program.must_specialize:
@@ -2643,22 +3099,15 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
             ["config::step"],
             ("mode == 1",),
             collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
         )
 
 
-# Statements after which nothing that a program prints changes, but a store
-# through the pointer, or code that no source shows, could change `mode`.
+# Statements after which nothing that a program prints changes, but code that
+# no source shows could change `mode`.
 @pytest.mark.parametrize(
     "statement",
     [
-        pytest.param(
-            """\
-            block
-                  integer, pointer :: p
-                  p => m2
-                end block""",
-            id="pointer assignment to a rename",
-        ),
         pytest.param(
             """\
             block
@@ -2690,4 +3139,144 @@ def test_statement_reaching_tested_variable_is_refused(statement):
             ["config::step"],
             ("mode == 1",),
             collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
+        )
+
+
+def test_refusal_names_each_call_to_change():
+    config = write_settings_step(
+        statement="call reset()",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=dedent("""\
+            subroutine reset()
+              call set()
+            end subroutine
+            """),
+    )
+    with pytest.raises(
+        ValueError,
+        match="tests: CALL reset -> config::reset: CALL set -> settings::set: "
+        "mode = 2$",
+    ):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
+        )
+
+
+def test_tested_variable_that_outside_code_may_keep_is_refused():
+    # `send` of a module that no source holds may keep `mode` and change it
+    # during any later call of outside code.
+    settings = SETTINGS.replace(
+        "contains\n",
+        dedent("""\
+            contains
+              subroutine share()
+                use transport, only: send
+                call send(mode)
+              end subroutine
+            """),
+    )
+    config = write_settings_step(
+        statement="k = 0",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines="",
+    )
+    with pytest.raises(ValueError, match="tests mode, which outside code"):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([settings, config]),
+            summarize_changes([settings, config]),
+        )
+
+
+def test_refusal_follows_changed_argument_into_callee():
+    config = write_settings_step(
+        statement="call forward(mode)",
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=dedent("""\
+            subroutine forward(x)
+              integer, intent(inout) :: x
+              call change(x)
+            end subroutine
+
+            subroutine change(y)
+              integer, intent(inout) :: y
+              y = 2
+            end subroutine
+            """),
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"tests: CALL forward\(mode\) -> config::forward: "
+        r"CALL change\(x\) -> config::change: y = 2$",
+    ):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
+        )
+
+
+@pytest.mark.parametrize(
+    ("statement", "routines", "steps"),
+    [
+        pytest.param(
+            "call show(mode)",
+            dedent("""\
+            subroutine show(x)
+              integer, intent(inout) :: x
+              print *, x
+              call set()
+            end subroutine
+            """),
+            r"CALL show\(mode\) -> config::show: CALL set -> settings::set: "
+            r"mode = 2$",
+            id="argument that the callee only reads",
+        ),
+        pytest.param(
+            "call count(mode, 2)",
+            dedent("""\
+            recursive subroutine count(x, n)
+              integer, intent(inout) :: x
+              integer, intent(in) :: n
+              if (n > 0) call count(x, n - 1)
+              x = x + 1
+            end subroutine
+            """),
+            r"CALL count\(mode, 2\) -> config::count: x = x \+ 1$",
+            id="recursive routine",
+        ),
+    ],
+)
+def test_refusal_traces_argument_only_where_callee_changes_it(
+    statement, routines, steps
+):
+    config = write_settings_step(
+        statement=statement,
+        condition="mode == 1",
+        use="use settings",
+        internal="",
+        routines=routines,
+    )
+    with pytest.raises(ValueError, match="tests: " + steps):
+        specialize(
+            config,
+            ["config::step"],
+            ("mode == 1",),
+            collect_integer_constants([SETTINGS, config]),
+            summarize_changes([SETTINGS, config]),
         )

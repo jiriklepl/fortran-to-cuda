@@ -18,7 +18,7 @@ For::
 
 the summaries of ``settings::set`` and ``settings::reset`` both name
 ``Variable("settings", "mode")``.
-They are meant for **Specialization**, to tell whether a call may change what
+**Specialization** reads them to tell whether a call may change what
 its conditions test.
 
 The summary counts a change wherever the routine's body has it.
@@ -35,9 +35,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -85,6 +86,7 @@ from compiler.resident.callees import (
     resolve_call,
     resolve_name_at,
     resolve_redefinitions,
+    takes_arguments,
 )
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
@@ -96,6 +98,7 @@ from compiler.resident.names import (
     read_generic_specs,
 )
 from compiler.resident.procedures import (
+    Procedure,
     collapse_blanks,
     collect_escaping_names,
     list_dummy_names,
@@ -375,6 +378,30 @@ class FollowedChanges(NamedTuple):
     reasons: frozenset[Reason]
 
 
+class _Sought(NamedTuple):
+    """A change that a trace looks for (see ``trace_statement_changes``)."""
+
+    is_sought: Callable[[FollowedChanges], bool]
+
+    # The **Dummy argument** whose change it is, keyed as a variable of its
+    # routine, or None for the change that the trace started with.
+    variable: Variable | None = None
+
+
+class ChangeStep(NamedTuple):
+    """
+    A statement on the way from a statement to a change, through the calls
+    it makes: ``ChangeStep("settings::set", "mode = 2")``.
+    """
+
+    # The qualified name of the routine whose statement it is (see
+    # ``ChangeSummaries``).
+    routine: str
+
+    # Its text, its blanks collapsed.
+    statement: str
+
+
 class _Actual(NamedTuple):
     """What an **Actual argument** of a call designates."""
 
@@ -500,10 +527,11 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def __init__(self, texts: Iterable[str], outside_code: Iterable[str] = ()):
         texts = list(texts)
+        outside_code = tuple(outside_code)
 
         # What the modules of the sources declare: what ``Names`` of their
-        # routines read.
-        self.modules = Modules(Resolver.read(texts))
+        # routines read (see ``summarize_changes`` for ``outside_code``).
+        self.modules = Modules(Resolver.read(texts, outside_code))
 
         named = [
             Scopes(routine, Names(routine, self.modules))
@@ -527,6 +555,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         )
 
         routines = [_read_routine(scopes, self.routines) for scopes in named]
+
+        # The scopes of each routine of the sources, whose statements
+        # ``trace_statement_changes`` reads.
+        self._scopes = {scopes.routine.qualified: scopes for scopes in named}
 
         # The summaries of the routines of the sources, of intrinsic routines
         # and of **Outside code**, which calls may run.
@@ -584,14 +616,119 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         ``_HOLDING``): ask about each statement of a body, and about each
         comment, which may be a line that only OpenMP compiles.
         """
-        changes = _apply_calls(
-            _read_statement(statement, scopes, self.routines), self._callees
+        return _freeze(
+            _apply_calls(
+                _read_statement(statement, scopes, self.routines),
+                self._callees,
+            )
         )
-        return FollowedChanges(
-            frozenset(changes.variables),
-            changes.stores_aliased,
-            frozenset(changes.reasons),
-        )
+
+    def trace_statement_changes(
+        self,
+        statement: Base,
+        scopes: Scopes,
+        is_sought: Callable[[FollowedChanges], bool],
+    ) -> tuple[ChangeStep, ...]:
+        """
+        List the statements from ``statement`` to a change that ``is_sought``
+        tells, through the calls on the way.
+
+        ``statement`` is one of the routine of ``scopes`` (see
+        ``list_statement_changes``).
+        For ``CALL reset``, where ``settings::reset`` calls ``set``, which
+        does ``mode = 2``, and ``is_sought`` tells a change of
+        ``Variable("settings", "mode")``, the steps are ``CALL reset``,
+        ``CALL set`` and ``mode = 2``.
+        A change of an **Actual argument** is traced into the callee as a
+        change of its **Dummy argument**.
+        The steps end at a call of what the sources hold no statements of,
+        such as **Outside code**.
+        Returns the statement alone where no statement shows the change.
+        """
+        traced = self._trace(statement, scopes, _Sought(is_sought), set())
+        return traced or (_write_step(statement, scopes),)
+
+    def _trace(
+        self,
+        statement: Base,
+        scopes: Scopes,
+        sought: _Sought,
+        entered: set[tuple[str, Variable | None]],
+    ) -> tuple[ChangeStep, ...] | None:
+        """
+        Trace as ``trace_statement_changes`` does, into no routine that
+        ``entered`` holds for the same sought change, and add each routine
+        entered to it.
+
+        Returns None where the statement makes no such change, or makes it
+        only through a routine entered before.
+        """
+        read = _read_statement(statement, scopes, self.routines)
+        if not sought.is_sought(_freeze(_apply_calls(read, self._callees))):
+            return None
+
+        step = _write_step(statement, scopes)
+        if sought.is_sought(_freeze(read)):
+            return (step,)
+
+        for call in read.calls:
+            summary = self._callees[call.callee]
+            callee = self._scopes.get(call.callee)
+
+            # A change of an **Actual argument** is a change of its **Dummy
+            # argument** in the callee.
+            for dummy, actual in call.actuals.items():
+                passed = _Changes()
+                passed.change(actual)
+                if dummy not in summary.changed_dummies or not sought.is_sought(
+                    _freeze(passed)
+                ):
+                    continue
+
+                if callee is None:
+                    return (step,)
+
+                changed = Variable(call.callee, dummy)
+                inner = self._enter(
+                    callee,
+                    _Sought(partial(_changes_variable, changed), changed),
+                    entered,
+                )
+                if inner is not None:
+                    return (step, *inner)
+
+            if not sought.is_sought(_freeze(summary)):
+                continue
+
+            if callee is None:
+                return (step,)
+
+            inner = self._enter(callee, sought, entered)
+            if inner is not None:
+                return (step, *inner)
+        return None
+
+    def _enter(
+        self,
+        scopes: Scopes,
+        sought: _Sought,
+        entered: set[tuple[str, Variable | None]],
+    ) -> tuple[ChangeStep, ...] | None:
+        """
+        Trace a change from the first statement of the routine of ``scopes``
+        that makes it (see ``_trace``), unless the routine was entered for it
+        before.
+        """
+        key = (scopes.routine.qualified, sought.variable)
+        if key in entered:
+            return None
+
+        entered.add(key)
+        for statement in list_own_statements(scopes.routine):
+            traced = self._trace(statement, scopes, sought, entered)
+            if traced is not None:
+                return traced
+        return None
 
 
 def summarize_changes(
@@ -603,6 +740,9 @@ def summarize_changes(
 
     ``outside_code`` names routines that are **Outside code** where the
     sources give them no body, by name or pattern: ``MPI_*``.
+    Where it names any, a module that no source holds brings only names
+    that it matches: no other name of such a module hides one of the
+    sources.
     """
     return ChangeSummaries(texts, outside_code)
 
@@ -668,10 +808,21 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
         direct,
     )
 
-    # The statements of its execution part, and its comments anywhere but in
-    # its internal routines.
-    # A comment of a host counts too, but in the host's statements and
-    # routines: a line that only OpenMP compiles may give a name a meaning.
+    for statement in list_own_statements(routine):
+        direct.add(_read_statement(statement, scopes, routines))
+    return direct
+
+
+def list_own_statements(routine: Procedure) -> Iterator[Base]:
+    """
+    List the statements and comments whose changes a routine's summary
+    counts as its own: those of its execution part, and its comments anywhere
+    but in its internal routines.
+
+    A comment of a host counts too, but in the host's statements and
+    routines: a line that only OpenMP compiles may give a name a meaning.
+    For ``subroutine step(v)`` with the body ``v = 1``, it lists ``v = 1``.
+    """
     for scope in routine.chain:
         for part in list_children(scope):
             kind = kind_of(part)
@@ -684,8 +835,7 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
                 if kind_of(node) == "Comment" or (
                     kind == "Execution_Part" and kind_of(node).endswith("_Stmt")
                 ):
-                    direct.add(_read_statement(node, scopes, routines))
-    return direct
+                    yield node
 
 
 def _read_statement(
@@ -789,6 +939,21 @@ def _read_statement(
             changes.reasons.add(variable)
         elif variable is not None:
             changes.variables.add(variable)
+
+    # A namelist READ changes the objects of its group also where the
+    # routine sees them by another name or by none.
+    for variable in found.object_variables:
+        if isinstance(variable, Variable):
+            changes.variables.add(variable)
+        elif variable is not None:
+            changes.reasons.add(
+                Reason(
+                    qualified,
+                    ReasonKind.UNSEEN_VARIABLE,
+                    "reads a namelist group of an object that the sources"
+                    " do not show: " + collapse_blanks(statement),
+                )
+            )
 
     # A call stores into what its callee and its arguments do.
     references = (
@@ -1016,6 +1181,9 @@ def _add_call(
     A routine whose **Dummy arguments** the actual arguments cannot match,
     by their number or their keywords, is none that the call runs: a
     generic interface may have such specific routines.
+    Where a routine of the sources takes the actual arguments by their
+    types, no **Outside code** that the name may also bring runs (see
+    ``callees.takes_arguments``).
     """
     qualified = scopes.routine.qualified
     callees = call.callees
@@ -1048,6 +1216,12 @@ def _add_call(
         )
         is not None
     ]
+    if call.receiver is None and any(
+        takes_arguments(callee.routine, found, at, scopes, routines)
+        for callee, found in matched
+    ):
+        # The routines of one generic interface take no call together.
+        outside = []
     if call.receiver is not None:
         # The object of a type-bound call of **Outside code** goes to it.
         for code, found in outside:
@@ -1114,6 +1288,9 @@ def _add_outside_call(
     It changes each actual argument whose dummy argument its interface gives
     neither INTENT(IN) nor VALUE, all where none tells, and keeps each but
     for a VALUE one.
+    The routine of a defined operation changes no operand, and keeps one
+    only through a pointer: once it returns, a pointer to a dummy argument
+    is undefined unless the actual argument has TARGET.
     It may run each routine of the sources that it was handed.
     """
     changes.calls.append(
@@ -1123,7 +1300,7 @@ def _add_outside_call(
     if interface is not None:
         changed = list_changed_dummies(interface, scopes.names.modules)
     else:
-        changed = matched.keys() if code.changes_arguments else frozenset()
+        changed = frozenset() if code.defines_operation else matched.keys()
     copied = frozenset() if interface is None else list_value_dummies(interface)
     for dummy, actual in matched.items():
         read = _read_actual(actual, at, scopes, routines)
@@ -1133,6 +1310,8 @@ def _add_outside_call(
             read = read._replace(aliased=True)
         if dummy in changed:
             changes.change(read)
+        if code.defines_operation:
+            read = read._replace(variable=None)
         if dummy not in copied:
             changes.hand(read, code.described)
 
@@ -1318,6 +1497,28 @@ def _keeps_block_value(found: Declared, names: Names) -> bool:
                 find_part(found.node, "Specification_Part")
             )
         )
+    )
+
+
+def _write_step(statement: Base, scopes: Scopes) -> ChangeStep:
+    """Write a statement of the routine of ``scopes`` as a ``ChangeStep``."""
+    return ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
+
+
+def _changes_variable(variable: Variable, changes: FollowedChanges) -> bool:
+    """Tell whether ``changes`` name a change of ``variable``."""
+    return variable in changes.variables
+
+
+def _freeze(changes: _Changes | ChangeSummary) -> FollowedChanges:
+    """
+    Freeze what statements change, their calls applied, or what a summary
+    names.
+    """
+    return FollowedChanges(
+        frozenset(changes.variables),
+        changes.stores_aliased,
+        frozenset(changes.reasons),
     )
 
 
