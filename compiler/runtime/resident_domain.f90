@@ -60,6 +60,7 @@ module fort_resident_domain
   type :: field_mirror
     integer(c_intptr_t) :: first=0
     integer(c_size_t) :: stride=0, count=0, bytes=0
+    integer(c_size_t), allocatable :: extents(:)
     integer(c_int) :: element_type=0
     integer(c_int64_t) :: handle=0
     logical :: written=.false.
@@ -82,6 +83,9 @@ module fort_resident_domain
     ! It can also keep it while generation is unchanged and so is the write
     ! version of the arrays it read, which the function ``written`` gives.
     integer(c_int64_t) :: stamp=0
+    ! The last stamp that may have changed a table. Refreshing the copies
+    ! changes their values for index checks but cannot change other lists.
+    integer(c_int64_t) :: list_stamp=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
     integer, private :: outer_threads=0
@@ -126,6 +130,7 @@ module fort_resident_domain
     procedure :: written
     procedure :: host_takes
     procedure :: host_objects
+    procedure :: host_gives_elements
     procedure :: release
     procedure :: lent_bytes
     procedure :: work_real32_3
@@ -829,14 +834,15 @@ contains
     enddo
   end subroutine
 
-  ! Bind one field of every element of a rank-one array of derived type.
+  ! Bind one field of every element of an array of derived type.
   ! first is the address of the field in the first element, stride the size of
   ! one element in bytes. A field that is a vector has extent values in each
-  ! element and is bound as an array of two axes, the vector's first. The
-  ! values are copied from the structures when the field is first bound and
-  ! stay bound until the next publication, or until the field is bound in
-  ! another way: the handle a caller holds then names nothing (see kept).
-  function bind_field(self, first, stride, count, element_type, writing, origin, extent) result(handle)
+  ! element and is bound with the vector's axis first. An array of rank two or
+  ! more passes its extents. The values are copied from the structures when
+  ! the field is first bound and stay bound until the next publication, or
+  ! until the field is bound in another way: the handle a caller holds then
+  ! names nothing (see kept).
+  function bind_field(self, first, stride, count, element_type, writing, origin, extent, extents) result(handle)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
     integer(c_size_t), intent(in) :: stride, count
@@ -844,10 +850,12 @@ contains
     logical, intent(in) :: writing
     character(*), optional, intent(in) :: origin
     integer(c_size_t), optional, intent(in) :: extent
+    integer(c_size_t), optional, intent(in) :: extents(:)
     integer(c_int64_t) :: handle
     type(field_mirror) :: item
     ! The values of the field in one element, and the bytes of one value.
     integer(c_size_t) :: each, one
+    integer(c_size_t), allocatable :: dims(:)
     ! Memory one binding may set aside while it looks for a block no registration covers.
     integer(c_size_t), parameter :: avoided_limit=1073741824_c_size_t
     integer(c_size_t) :: set_aside
@@ -856,6 +864,19 @@ contains
     each=1
     if (present(extent)) each=extent
     if (count==0 .or. each==0 .or. .not. c_associated(first)) error stop 'invalid or empty resident field'
+    if (present(extents)) then
+      if (size(extents)==0 .or. any(extents==0)) error stop 'invalid or empty resident field'
+      if (product(extents)/=count) error stop 'invalid or empty resident field'
+      if (present(extent)) then
+        dims=[each,extents]
+      else
+        dims=extents
+      endif
+    else if (present(extent)) then
+      dims=[each,count]
+    else
+      dims=[count]
+    endif
     select case(element_type)
     case(FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL32)
       one=4
@@ -871,13 +892,15 @@ contains
       ! Bound in another way than before: see forget_fields.
       if (self%mirrors(i)%stride/=stride .or. self%mirrors(i)%count/=count .or. &
           self%mirrors(i)%element_type/=element_type .or. self%mirrors(i)%bytes/=one*each) cycle
+      if (size(self%mirrors(i)%extents)/=size(dims)) cycle
+      if (any(self%mirrors(i)%extents/=dims)) cycle
       self%mirrors(i)%written=self%mirrors(i)%written .or. writing
       handle=self%mirrors(i)%handle
       return
     enddo
     call forget_fields(self,item%first,stride,count,one*each,origin)
     item%stride=stride; item%count=count; item%element_type=element_type; item%written=writing
-    item%bytes=one*each
+    item%bytes=one*each; item%extents=dims
     if (stride<item%bytes) error stop 'invalid resident field stride'
     set_aside=0
     do
@@ -890,13 +913,8 @@ contains
         allocate(item%doubles(count*each))
       end select
       call copy_field(item,.true.)
-      if (present(extent)) then
-        item%handle=self%register_storage(mirror_address(item),[each,count],[1_c_int64_t,1_c_int64_t], &
-                                          element_type,one,.true.,.false.,origin,binding_probe)
-      else
-        item%handle=self%register_storage(mirror_address(item),[count],[1_c_int64_t],element_type,one, &
-                                          .true.,.false.,origin,binding_probe)
-      endif
+      item%handle=self%register_storage(mirror_address(item),dims,[(1_c_int64_t, i=1,size(dims))], &
+                                        element_type,one,.true.,.false.,origin,binding_probe)
       if (item%handle /= 0) exit
       ! The allocator returned memory that is still registered for an array its
       ! owner has freed. The copy is the domain's own, so it can live anywhere:
@@ -937,16 +955,21 @@ contains
   ! nothing that comes back, and what they write defines no value for the
   ! device. A field copy among the arrays goes back into its structures and
   ! is forgotten (see host_objects). One request begins all the arrays.
-  subroutine host_takes(self, handles)
+  subroutine host_takes(self, handles, gathering)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handles(:)
+    logical, optional, intent(in) :: gathering
     integer(c_int64_t), allocatable :: bound(:), forgotten(:)
     type(fort_scope_plan_binding), allocatable, target :: bindings(:)
     logical, allocatable :: copies(:)
+    logical :: writing_copies
     integer :: i
     bound=distinct_handles(handles)
     if (size(bound)==0) return
     self%stamp=self%stamp+1
+    writing_copies=.false.
+    if (present(gathering)) writing_copies=gathering
+    if (.not. writing_copies) self%list_stamp=self%stamp
     if (allocated(self%mirrors)) then
       copies=[(any(bound==self%mirrors(i)%handle), i=1,size(self%mirrors))]
       if (any(copies)) then
@@ -983,6 +1006,10 @@ contains
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: address
     integer :: i
+    if (writing) then
+      self%stamp=self%stamp+1
+      self%list_stamp=self%stamp
+    endif
     if (.not. allocated(self%mirrors)) return
     if (size(self%mirrors)==0) return
     allocate(shares(size(self%mirrors)))
@@ -998,11 +1025,20 @@ contains
     endif
     if (.not. any(shares)) return
     if (writing) then
-      self%stamp=self%stamp+1
       call forget_mirrors(self,shares)
     else
       call self%observe(pack(self%mirrors%handle,shares))
     endif
+  end subroutine
+
+  ! A host statement is about to change an array of derived type that is not
+  ! allocated or associated, and may give it elements. No copy stands in them,
+  ! but their lists may stand where a dead table's lists stood: list_stamp
+  ! advances, so that gathered copies of those lists are not taken for theirs.
+  subroutine host_gives_elements(self)
+    class(resident_domain), intent(inout) :: self
+    self%stamp=self%stamp+1
+    self%list_stamp=self%stamp
   end subroutine
 
   ! The field copies marked: back into their structures, unregistered, and freed.
@@ -1279,6 +1315,7 @@ contains
     integer :: i
     if (.not. allocated(self%storage)) return
     self%stamp=self%stamp+1
+    self%list_stamp=self%stamp
     handles=pack(self%storage%handle,.not. self%storage%persistent)
     call self%observe(handles)
     do i=1,size(handles)

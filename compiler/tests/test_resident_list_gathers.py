@@ -360,15 +360,25 @@ VECTORS = {
             {**VECTORS, "w(i) = s": "w(i) = make(s) + s"},
             "the nest calls a function whose result is of derived type: make",
         ),
-        # A function may read a list too, itself or through another, which an
-        # entry would read as one list for all the calls.
+        # A helper that reads a list that cannot be gathered is still refused.
         (
-            {"w(i) = s": "w(i) = s + first_coef(i)"},
-            "the nest calls a function that may read a list: first_coef",
-        ),
-        (
-            {"w(i) = s": "w(i) = s + twice_first_coef(i)"},
-            "the nest calls a function that may read a list: twice_first_coef",
+            {
+                "type(point), allocatable :: points(:)\n": dedent("""\
+                    type point_ptr
+                      type(stencil_point), pointer :: ip(:) => null()
+                    end type
+                    type(point), allocatable :: points(:)
+                    type(point_ptr), allocatable :: ptr_points(:)
+                    """),
+                "w(i) = s": "w(i) = s + ptr_first_coef(i)",
+                "end module": dedent("""\
+                    pure real(8) function ptr_first_coef(k)
+                      integer, intent(in) :: k
+                      ptr_first_coef = ptr_points(k)%ip(1)%coef
+                    end function
+                    end module"""),
+            },
+            "the nest calls a function that may read a list: ptr_first_coef",
         ),
         # The list is named for its size.
         (
@@ -380,17 +390,17 @@ VECTORS = {
             {"w(i) = s": "w(i) = s + sum(points(i)%ip(:)%coef)"},
             "the nest names a list in another way",
         ),
-        # The read goes on over two lines.
+        # A token split over two lines cannot be rewritten in place.
         (
             {
                 "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n": (
                     dedent("""\
-                        s = s + points(i)%ip(j)%coef * u(points(i)%ip(j) &
-                                                         %xi)
+                        s = s + points(i)%ip(j)%coef * u(poi&
+                                                         &nts(i)%ip(j)%xi)
                         """)
                 )
             },
-            "a read of a list does not stand on one line",
+            "a read of a list cannot be rewritten in place",
         ),
         # A read in the subscript of another would be written as it stands.
         (
@@ -751,3 +761,745 @@ def test_imported_index_kind_hides_default_kind_of_host():
     text, records = gather_lists(source, ["walls::interpolate"], [types])
     assert text == source
     assert "of a kind that an entry does not bind" in records[0]["reason"]
+
+
+WALLS_RANK_TWO = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:, :)
+    real(8), allocatable :: u(:), w(:, :)
+    contains
+    subroutine interpolate()
+      integer :: i, j, k
+      real(8) :: s
+      do k = lbound(points, 2), ubound(points, 2)
+        do i = lbound(points, 1), ubound(points, 1)
+          s = 0
+          do j = 1, points(i, k)%n
+            s = s + points(i, k)%ip(j)%coef * u(points(i, k)%ip(j)%xi)
+          end do
+          w(i, k) = s
+        end do
+      end do
+    end subroutine
+    end module
+    """)
+
+INTERPOLATING_RANK_TWO = dedent("""\
+    program interpolating_rank_two
+    use walls
+    implicit none
+    integer :: i, j, k, first
+    allocate(points(0:2, -1:0), u(12), w(0:2, -1:0))
+    u = [(0.5d0 * i, i = 1, 12)]
+    do k = -1, 0
+      do i = 0, 2
+        first = merge(0, 1, i == 1 .and. k == -1)
+        points(i, k)%n = mod(i + 2 * (k + 2), 3) + 1
+        allocate(points(i, k)%ip(first:points(i, k)%n))
+        do j = first, points(i, k)%n
+          points(i, k)%ip(j) = stencil_point( &
+            1 + mod(i + 3 * (k + 2) + 2 * j, 12), 0.25d0 * (i + j + k + 2))
+        end do
+      end do
+    end do
+    !$fort enter
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    deallocate(points(2, 0)%ip)
+    allocate(points(2, 0)%ip(4))
+    points(2, 0)%n = 4
+    points(2, 0)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
+    !$fort enter
+    call interpolate()
+    !$fort observe(w)
+    print '(6f10.4)', w
+    points(0, -1)%ip(1)%coef = 4
+    points(1, 0)%ip(1)%xi = 12
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    !$fort close
+    end program
+    """)
+
+
+def test_gathers_rank_two_table_with_column_major_loops():
+    changed, records = gather_lists(WALLS_RANK_TWO, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "integer, allocatable, save :: fort_gath1_start1(:, :)\n" in changed
+    assert (
+        "if (any(lbound(fort_gath1_start1) /= lbound(points)) .or. "
+        "any(ubound(fort_gath1_start1) /= ubound(points))) then\n"
+    ) in changed
+    assert (
+        "allocate(fort_gath1_start1(lbound(points, 1):ubound(points, 1), "
+        "lbound(points, 2):ubound(points, 2)))"
+    ) in changed
+    assert "fort_gath1_1_coef(fort_gath1_start1(i, k) + (j))" in changed
+    assert (
+        "fort_gath1_start1(fort_gath1_e1, fort_gath1_e2) = "
+        "fort_gath1_n + 1 - lbound(points(fort_gath1_e1, fort_gath1_e2)%ip, 1)"
+    ) in changed
+    assert changed.index(
+        "do fort_gath1_e2 = lbound(points, 2), ubound(points, 2)"
+    ) < changed.index("do fort_gath1_e1 = lbound(points, 1), ubound(points, 1)")
+
+
+def test_gathers_list_reference_split_over_lines_with_comments():
+    source = WALLS.replace(
+        "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
+        dedent("""\
+            s = s + points(i)%ip(j)% &  ! first comment
+                coef * u(points(i + &  ! second comment
+                0)% &  ! third comment
+                ip(j)%xi)
+        """),
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        "fort_gath1_1_coef( &! first comment\n"
+        "  fort_gath1_start1(i) + (j)) * u(fort_gath1_1_xi( &! second comment\n"
+        "! third comment\n"
+        "  fort_gath1_start1(i + 0) + (j)))"
+    ) in changed
+
+
+def test_gathered_reads_across_several_lines_match_the_original(
+    tmp_path,
+):
+    source = WALLS.replace(
+        "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
+        dedent("""\
+            s = s + points(i)%ip(j)%coef * u(points(i)% &
+              ip(j)% & ! the index
+              xi)
+        """),
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "! the index" in changed
+    fortran = require_fortran()
+    for name, text in (("original", source), ("gathered", changed)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "walls.f90").write_text(text)
+        (tmp_path / name / "interpolating.f90").write_text(INTERPOLATING)
+        subprocess.run(
+            [
+                fortran,
+                "-O0",
+                "-fcheck=all",
+                "walls.f90",
+                "interpolating.f90",
+                "-o",
+                "interpolating",
+            ],
+            cwd=tmp_path / name,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    orig = subprocess.run(
+        ["./interpolating"],
+        cwd=tmp_path / "original",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    gath = subprocess.run(
+        ["./interpolating"],
+        cwd=tmp_path / "gathered",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert orig.stdout == gath.stdout
+
+
+WALLS_HELPER = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp(p) result(s)
+      integer, intent(in) :: p
+      integer :: j
+      s = 0
+      do j = 1, points(p)%n
+        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+      end do
+    end function
+    subroutine interpolate()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = interp(i)
+      end do
+    end subroutine
+    end module
+    """)
+
+WALLS_NESTED_HELPER = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    pure real(8) function interp_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      integer :: j
+      s = 0
+      do j = 1, p%n
+        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
+      end do
+    end function
+    pure real(8) function eval_point(p, f) result(s)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:)
+      s = 2.0d0 * interp_point(p, f)
+    end function
+    subroutine interpolate()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = eval_point(points(i), u)
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS_HELPER.replace("pure real", "pure elemental real"))
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "a helper chooses the list" in rejected["reason"]
+
+
+def _check_helper_compiles(tmp_path, source):
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    module = tmp_path / "walls.f90"
+    module.write_text(changed)
+    subprocess.run(
+        [require_fortran(), "-ffree-line-length-none", "-fsyntax-only", module],
+        cwd=tmp_path,
+        check=True,
+    )
+
+
+def test_copy_arguments_do_not_fill_an_omitted_optional_argument(tmp_path):
+    source = WALLS_HELPER.replace("interp(p)", "interp(p, scale)").replace(
+        "  integer :: j",
+        "  real(8), optional, intent(in) :: scale\n  integer :: j",
+    )
+    _check_helper_compiles(tmp_path, source)
+
+
+def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(
+        WALLS_HELPER.replace("interp(i)", "interp(i) + interp(1)")
+    )
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+
+
+def test_long_helper_name_leaves_room_for_the_version(tmp_path):
+    source = WALLS_HELPER.replace("interp(", "interp" + "x" * 57 + "(")
+    _check_helper_compiles(tmp_path, source)
+
+
+def test_gathers_lists_read_inside_helper():
+    changed, records = gather_lists(WALLS_HELPER, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "interp_fort_gath1(" in changed
+    assert "fort_gath1_start1" in changed
+    assert "lbound(fort_gath1_start1, 1)" in changed
+    assert "fort_gath1_1_coef" in changed
+    assert "fort_gath1_1_xi" in changed
+    assert (
+        "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
+        " + (j))"
+    ) in changed
+
+
+def test_gathers_lists_read_in_direct_and_nested_helpers():
+    for call in ("first_coef(i)", "twice_first_coef(i)"):
+        source = WALLS.replace("w(i) = s", f"w(i) = s + {call}").replace(
+            "subroutine interpolate()",
+            CALLED + "subroutine interpolate()",
+        )
+        changed, records = gather_lists(source, ["walls::interpolate"])
+        assert [record.get("lists") for record in records] == [["points%ip"]]
+        assert "first_coef_fort_gath1(" in changed
+        if "twice_" in call:
+            assert "twice_first_coef_fort_gath1(" in changed
+
+
+def test_refuses_helper_whose_table_is_shadowed_in_caller():
+    shadowed = WALLS_HELPER.replace(
+        "  integer :: i\n",
+        "  integer :: i\n  type(point), allocatable :: points(:)\n",
+    )
+    changed, records = gather_lists(shadowed, ["walls::interpolate"])
+    assert changed == shadowed
+    assert "not visible in walls::interpolate" in records[0].get("reason", "")
+
+
+def test_gathers_rank_two_table_read_inside_helper():
+    source = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:, :)
+        real(8), allocatable :: u(:), w(:, :)
+        contains
+        pure real(8) function interp(p, q) result(s)
+          integer, intent(in) :: p, q
+          integer :: j
+          s = 0
+          do j = 1, points(p, q)%n
+            s = s + points(p, q)%ip(j)%coef * u(points(p, q)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i, k
+          do k = 1, size(points, 2)
+            do i = 1, size(points, 1)
+              w(i, k) = interp(i, k)
+            end do
+          end do
+        end subroutine
+        end module
+        """)
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "lbound(fort_gath1_start1, 1)" in changed
+    assert "lbound(fort_gath1_start1, 2)" in changed
+    assert (
+        "fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1, "
+        "(q) - fort_gath1_start1_lb2 + 1)"
+    ) in changed
+
+
+def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
+    source = WALLS.replace(
+        "end module",
+        dedent("""\
+            subroutine update_coefs(n)
+              integer, intent(in) :: n
+              integer :: j
+              do j = 1, n
+                points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
+              end do
+            end subroutine
+            end module"""),
+    )
+    path = tmp_path / "walls.f90"
+    path.write_text(source)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::update_coefs"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+    assert (
+        "an entry writes a gathered field on the device: stencil_point%coef"
+        in record["reason"]
+    )
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_device_writer_matches_the_declared_list_type(tmp_path, renamed):
+    declaration = (
+        "use walls, only: sample => stencil_point"
+        if renamed
+        else dedent("""\
+            type stencil_point
+              real(8) :: coef
+            end type
+            """)
+    )
+    writer = dedent("""\
+        module other
+        {declaration}
+        contains
+        subroutine change(values)
+          type({type_name}), intent(inout), contiguous :: values(:)
+          integer :: j
+          do j = 1, size(values)
+            values(j)%coef = 2.0d0
+          end do
+        end subroutine
+        end module
+        """).format(
+        declaration=declaration,
+        type_name="sample" if renamed else "stencil_point",
+    )
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS + writer)
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("walls::interpolate", "other::change"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] == (not renamed)
+    assert prepared["selection"]["entries"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("gathered", "written", "same"),
+    [
+        ("walls::point%n", "walls::point%n", True),
+        ("walls::point%n", "other::point%n", False),
+        ("walls::point%n", "point%n", True),
+        # A type that a main program declares has no module of its own.
+        ("::point%n", "$program::point%n", True),
+        ("::point%n", "walls::point%xi", False),
+    ],
+)
+def test_device_writer_of_type_outside_module_matches_by_type_name(
+    gathered, written, same
+):
+    from compiler.resident.project import _is_same_field
+
+    assert _is_same_field(gathered, written) == same
+
+
+def test_host_writes_to_gathered_table_without_bound_field_emit_access(
+    tmp_path,
+):
+    module_text = dedent("""\
+        module walls
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        integer :: limit, n_points
+        contains
+        subroutine interpolate()
+          integer :: i, j
+          real(8) :: s
+          do i = 1, n_points
+            s = 0
+            do j = 1, limit
+              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+            end do
+            w(i) = s
+          end do
+        end subroutine
+        subroutine mutate_points()
+          points(1)%ip(1)%coef = 3.0d0
+        end subroutine
+        subroutine drive()
+          !$fort enter
+          allocate(points(1)%ip(2))
+          points(1)%ip(1) = stencil_point(1, 1.0d0)
+          deallocate(points(1)%ip)
+          allocate(points(1)%ip, source=[stencil_point(1, 7.0d0)])
+          call mutate_points()
+          !$fort leave
+        end subroutine
+        end module
+        """)
+    path = tmp_path / "walls.f90"
+    path.write_text(module_text)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::drive"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "fort_gath1_key" in text
+    assert text.count("resident%host_objects(.true.") >= 4
+    before, _ = text.split("allocate(points(1)%ip, source=")
+    assert (
+        "resident%host_objects(.true."
+        in before.split("deallocate(points(1)%ip)")[-1]
+    )
+
+
+DUMMY_TABLE = dedent("""\
+    module walls
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine interpolate(points)
+      type(point), allocatable, intent(in) :: points(:)
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, points(i)%n
+          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+        end do
+        w(i) = s
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_guard_list_gathers_handles_dummy_and_skips_local_table():
+    from compiler.resident.list_gathers import guard_list_gathers
+
+    changed, records = gather_lists(DUMMY_TABLE, ["walls::interpolate"])
+    guarded = guard_list_gathers(changed, records)
+    assert "fort_gath1_key" in guarded
+    assert "fort_gath1_cacheable" in guarded
+    assert "if (allocated(points)) then" in guarded
+    assert "if (size(points) > 0) then" in guarded
+    assert "if (is_contiguous(points)) then" in guarded
+    assert "allocated(points) .and. size(points)" not in guarded
+
+    local_source = DUMMY_TABLE.replace(
+        "subroutine interpolate(points)\n"
+        "  type(point), allocatable, intent(in) :: points(:)",
+        "subroutine interpolate()\n  type(point), allocatable :: points(:)",
+    )
+    changed_local, records_local = gather_lists(
+        local_source, ["walls::interpolate"]
+    )
+    assert guard_list_gathers(changed_local, records_local) == changed_local
+
+
+def test_change_of_unallocated_table_moves_key_of_gathered_copies(tmp_path):
+    # A routine outside the sources builds each step's table while it has
+    # none: the table may stand where the last step's did.
+    walls = DUMMY_TABLE.replace(
+        "contains",
+        dedent("""\
+            interface
+              subroutine build(t, v)
+                import :: point
+                type(point), allocatable, intent(inout) :: t(:)
+                real(8), intent(in) :: v
+              end subroutine
+            end interface
+            contains
+            subroutine step(v)
+              real(8), intent(in) :: v
+              type(point), allocatable :: a(:)
+              call build(a, v)
+              call interpolate(a)
+            end subroutine
+            subroutine drive()
+              !$fort enter
+              call step(1.0d0)
+              call step(2.0d0)
+              !$fort leave
+            end subroutine"""),
+        1,
+    )
+    path = tmp_path / "walls.f90"
+    path.write_text(walls)
+    prepared = prepare(
+        ResidentProject(
+            (path,), Selection(("walls::interpolate", "walls::drive"))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    step = text[text.index("subroutine step") : text.index("call build(a, v)")]
+    assert [line.strip() for line in step.splitlines()][-5:-1] == [
+        "fort_host1 = allocated(a)",
+        "fort_host1 = fort_host1 .and. fort_host",
+        "if (fort_host1) call resident%host_objects(.true.)",
+        "if (fort_host .and. .not. fort_host1) call resident%host_gives_elements()",
+    ]
+
+
+def test_guard_list_gathers_does_not_cache_unallocated_module_table():
+    from compiler.resident.list_gathers import guard_list_gathers
+
+    changed, records = gather_lists(WALLS, ["walls::interpolate"])
+    guarded = guard_list_gathers(changed, records)
+    assert "if (.not. allocated(points)) fort_gath1_cacheable = .false." in (
+        guarded
+    )
+
+
+def test_forwarding_helper_must_see_the_same_field_kind():
+    wrapper = dedent("""\
+        pure real(8) function outer(p) result(s)
+          integer, parameter :: wp = 4
+          integer, intent(in) :: p
+          s = interp(p)
+        end function
+        """)
+    source = (
+        WALLS_HELPER.replace(
+            "implicit none", "implicit none\ninteger, parameter :: wp = 8"
+        )
+        .replace("real(8) :: coef", "real(wp) :: coef")
+        .replace(
+            "subroutine interpolate()", wrapper + "subroutine interpolate()"
+        )
+        .replace("w(i) = interp(i)", "w(i) = outer(i)")
+    )
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert "another constant in walls::outer" in records[0].get("reason", "")
+    assert changed == source
+
+
+def test_refuses_helper_whose_field_kind_differs_from_defining_module():
+    types = dedent("""\
+        module types
+        implicit none
+        integer, parameter :: wp = 8
+        type stencil_point
+          integer :: xi
+          real(wp) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        end module
+        """)
+    source = dedent("""\
+        module walls
+        use types, only: point, wp
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        contains
+        pure real(8) function interp(p) result(s)
+          integer, parameter :: wp = 4
+          integer, intent(in) :: p
+          integer :: j
+          s = 0
+          do j = 1, points(p)%n
+            s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = interp(i)
+          end do
+        end subroutine
+        end module
+        """)
+    changed, records = gather_lists(source, ["walls::interpolate"], [types])
+    assert changed == source
+    assert "another constant in walls::interp than in types" in records[0].get(
+        "reason", ""
+    )
+
+
+def test_gathers_helper_whose_table_is_use_renamed():
+    source = dedent("""\
+        module table_mod
+        implicit none
+        type stencil_point
+          integer :: xi
+          real(8) :: coef
+        end type
+        type point
+          integer :: n
+          type(stencil_point), allocatable :: ip(:)
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:), w(:)
+        end module
+        module walls
+        use table_mod, only: points, u, w
+        implicit none
+        contains
+        pure real(8) function interp(p) result(s)
+          use table_mod, only: pts => points
+          integer, intent(in) :: p
+          integer :: j
+          s = 0
+          do j = 1, pts(p)%n
+            s = s + pts(p)%ip(j)%coef * u(pts(p)%ip(j)%xi)
+          end do
+        end function
+        subroutine interpolate()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = interp(i)
+          end do
+        end subroutine
+        end module
+        """)
+    changed, records = gather_lists(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        "fort_gath1_1_coef(fort_gath1_start1((p) - fort_gath1_start1_lb1 + 1)"
+        " + (j))"
+    ) in changed

@@ -776,7 +776,7 @@ Forms beyond plain array loops that are supported in selected routines:
   host.
 
 - **Fields of an array of derived type.** A nest may read and write
-  `points(i)%field` for a rank-one array of derived type and a scalar REAL or
+  `points(i, j)%field` for an array of derived type and a scalar REAL or
   default INTEGER field, and read a default LOGICAL field, which the entry
   takes as the INTEGER words it is stored in. Each field used is one array resource. Its values are
   strided through the structures, so the domain keeps a contiguous copy
@@ -791,9 +791,13 @@ Forms beyond plain array loops that are supported in selected routines:
   `points` in each element of `faces`. The list is bound as the array it is
   when the entry is called. The subscripts of the table are therefore names
   or constants that the nest leaves alone. A nest of a selected routine that
-  goes from element to element of a rank-one table, and only reads REAL or
-  default INTEGER fields of their allocatable lists, runs on the device too;
-  `prepared.json` lists such nests under `gathered_lists`. Any other loop
+  goes from element to element of a table may read REAL or default INTEGER
+  fields of their rank-one allocatable lists on the device, including in
+  a pure helper. The table may have several dimensions. The compiler gathers
+  these fields and keeps the copies across calls until a host write or a new
+  stay may have changed them. A device write to a gathered field rules out
+  gathering. See `gathered_lists` in `prepared.json` for the decision.
+  Any other loop
   that goes from list to list is the host's, and what stands in it is an
   entry per list. A list
   that is not associated, that is empty, or whose elements stand apart
@@ -1024,7 +1028,7 @@ values stand, under whatever name an entry bound it. Where an entry binds a
 field through such a list, the array may have a name of its own in host
 code: every array of the list's type counts as one that entries may keep. A
 statement that reaches a kept field in a way no array stands for (through a
-pointer that is no element of a table, or in an array of higher rank) has
+pointer that is no element of a table) has
 all device values published first, and so has one whose array of derived
 type holds lists that entries may keep, which stand apart from its elements.
 A statement that changes such a field, that reads a field that is a vector,

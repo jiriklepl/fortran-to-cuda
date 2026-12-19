@@ -43,6 +43,9 @@ class ResourceRecord(BindingRecord):
     # statement runs.
     conditional: NotRequired[bool]
 
+    # The field under the type's defining name, even after a USE rename.
+    field_origin: NotRequired[str]
+
 
 class Structure(TypedDict):
     """
@@ -144,6 +147,9 @@ class ArrayItem(TypedDict):
     # of a field, the array of derived type whose elements have it, and of an
     # array named by an associate name, the array the name stands for.
     object: NotRequired[str]
+
+    # Rank of the array holding an element field, when greater than one.
+    object_rank: NotRequired[int]
 
     # ``read``, ``write`` or ``release``; an array that a called routine reaches
     # gets it from the audit.
