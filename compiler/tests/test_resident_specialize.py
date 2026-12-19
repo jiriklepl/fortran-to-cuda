@@ -3478,10 +3478,12 @@ COUNT_THREAD = dedent("""\
     """)
 
 
-def write_step_body(body):
+def write_step_running(body, routines=""):
     """
-    Write `config::step`, which runs `body` to set `v`; `body` starts at the
-    first column.
+    Write `config::step`, which runs `body` to set `v`.
+
+    `routines` are those of `config` after `step`.
+    Both start at the first column; this indents them.
     """
     return dedent("""\
         module config
@@ -3491,8 +3493,8 @@ def write_step_body(body):
           subroutine step(v)
             integer, intent(out) :: v
         {body}  end subroutine
-        end module
-        """).format(body=indent(body, "    "))
+        {routines}end module
+        """).format(body=indent(body, "    "), routines=indent(routines, "  "))
 
 
 # `kinds` and `other` give `fast` values of their own.
@@ -3613,7 +3615,7 @@ OPENMP_ONLY_LINES = [
     # Without OpenMP, the IF has no other branch, and it is folded away.
     list_program(
         "ELSE that only OpenMP compiles",
-        write_step_body(
+        write_step_running(
             dedent("""\
                 v = 0
                 if (mode == 2) then
@@ -3630,7 +3632,7 @@ OPENMP_ONLY_LINES = [
     ),
     list_program(
         "ELSE IF that only OpenMP compiles",
-        write_step_body(
+        write_step_running(
             dedent("""\
                 v = 0
                 if (mode == 2) then
@@ -3647,7 +3649,7 @@ OPENMP_ONLY_LINES = [
     ),
     list_program(
         "ELSE that only OpenMP compiles after chosen branch",
-        write_step_body(
+        write_step_running(
             dedent("""\
                 if (mode == 1) then
                   v = 1
@@ -3663,7 +3665,7 @@ OPENMP_ONLY_LINES = [
     ),
     list_program(
         "line that only OpenMP compiles continues statement",
-        write_step_body(
+        write_step_running(
             dedent("""\
                 v = 0 + &
                 !$ & 5 + &
@@ -3680,13 +3682,80 @@ OPENMP_ONLY_LINES = [
     ),
     list_program(
         "line that only OpenMP compiles continues condition",
-        write_step_body(
+        write_step_running(
             dedent("""\
                 v = 0
                 if (mode == 1 &
                 !$ & .and. v == 0 &
                 ) then
                   v = 1
+                end if
+                """)
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    # A continuation line that only OpenMP compiles may start with `!$&`.
+    list_program(
+        "continuation line that only OpenMP compiles continues condition",
+        write_step_running(
+            dedent("""\
+                if (mode == 2 &
+                !$& .or. mode == 1 &
+                ) then
+                  v = 1
+                else
+                  v = 2
+                end if
+                """)
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    list_program(
+        "continuation line that only OpenMP compiles changes mode",
+        write_step_running(
+            dedent("""\
+                v = 0 + &
+                !$& bump() + &
+                  0
+                if (mode == 1) then
+                  v = v + 1
+                end if
+                """),
+            dedent("""\
+                integer function bump()
+                  mode = 2
+                  bump = 0
+                end function
+                """),
+        ),
+        prints="0",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+        serial=True,
+    ),
+    # gfortran reads a statement function, though a source defines `f`.
+    list_program(
+        "statement function of external name",
+        dedent("""\
+            integer function f(y)
+              integer, intent(in) :: y
+              f = y
+            end function
+            """)
+        + write_step_running(
+            dedent("""\
+                integer :: x
+                integer :: f
+                !$ f(x) = x + 1
+                v = 0
+                if (mode == 1) then
+                  v = v + 1
                 end if
                 """)
         ),
@@ -4346,7 +4415,7 @@ def test_constant_of_other_value_with_openmp_is_refused():
 
 
 def test_source_that_does_not_parse_with_openmp_is_refused():
-    source = write_step_body(
+    source = write_step_running(
         dedent("""\
             !$ error stop 'x', quiet=.true.
             if (mode == 1) v = 1
