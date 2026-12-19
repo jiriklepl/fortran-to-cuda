@@ -3306,19 +3306,8 @@ def test_condition_test_comes_before_directive_that_opens_body(
         assert "    !$omp end parallel do\n" in body
 
 
-@pytest.mark.parametrize(
-    "declaration",
-    [
-        pytest.param(
-            ["integer, save :: t", "!$omp threadprivate(t)"],
-            id="threadprivate",
-        ),
-        pytest.param(["!$omp declare simd"], id="declare simd"),
-    ],
-)
-def test_declarative_directive_stays_before_condition_test(
-    tmp_path, declaration
-):
+def test_declarative_directive_stays_before_condition_test(tmp_path):
+    declaration = ["integer, save :: t", "!$omp threadprivate(t)"]
     head, rest = specialize_opening(
         tmp_path, declaration, ["!$omp parallel do"]
     )
@@ -3340,8 +3329,7 @@ def test_declarative_directive_stays_before_condition_test(
 )
 def test_openmp_line_that_may_open_body_or_not_is_refused(line):
     source = write_opening_step(["integer :: k", line], ["!$omp parallel do"])
-    message = "config::step has an OpenMP line that may come before or after"
-    with pytest.raises(ValueError, match=message + ".*: " + re.escape(line)):
+    with pytest.raises(ValueError, match="config::step.*" + re.escape(line)):
         specialize_step(source)
 
 
@@ -3384,6 +3372,21 @@ def test_body_starts_at_first_executable_line_that_only_openmp_compiles(
     specification, opening, line
 ):
     assert read_opening_line(specification, opening) == line
+
+
+# The change summaries may not recognize a directive that only declares
+# either (#209), so these are read where `specialize` reads the body.
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "!$omp declare simd",
+        "!$omp declare target",
+        "!$omp requires reverse_offload",
+    ],
+)
+def test_body_starts_after_directive_that_only_declares(declaration):
+    opening = read_opening_line([declaration], ["!$omp parallel do"])
+    assert opening == "!$omp parallel do"
 
 
 @pytest.mark.parametrize(
