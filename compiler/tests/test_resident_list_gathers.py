@@ -1595,3 +1595,78 @@ def test_gathers_lists_that_helper_of_another_source_reads(tmp_path):
     ]
     assert printed[0] == printed[1]
     assert len(printed[0].splitlines()) == 3
+
+
+# A Helper that reads no list but calls interp, which does.
+TWICE = dedent("""\
+    pure real(8) function twice(p) result(s)
+      integer, intent(in) :: p
+      s = 2 * interp(p)
+    end function
+    """)
+
+
+def test_gathers_lists_that_nested_helper_of_another_source_reads(tmp_path):
+    texts = {
+        "walls": SPLIT_WALLS.replace("end module", TWICE + "end module"),
+        "driver": SPLIT_DRIVER.replace("w, interp", "w, twice").replace(
+            "interp(i)", "twice(i)"
+        ),
+    }
+    gathered, records = gather_lists_across(texts, ["driver::interpolate"])
+    assert [
+        (source, record.get("lists"), record.get("helper_versions"))
+        for source, record in records
+    ] == [("driver", ["points%ip"], ["walls::twice_fort_gath1"])]
+    assert "s = 2 * interp_fort_gath1(p, fort_gath1_start1" in gathered["walls"]
+    assert "public :: interp_fort_gath1" not in gathered["walls"]
+
+    printed = [
+        _run_split(tmp_path / "original", texts),
+        _run_split(tmp_path / "gathered", gathered),
+    ]
+    assert printed[0] == printed[1]
+
+
+def test_gathers_lists_that_helper_of_a_third_module_reads(tmp_path):
+    # walls holds the table, stencils the Helper that reads its lists, and
+    # outer the Helper that the selected routine calls.
+    interp_start = SPLIT_WALLS.index("pure real(8) function interp")
+    interp = SPLIT_WALLS[interp_start : SPLIT_WALLS.index("end module")]
+    texts = {
+        "walls": SPLIT_WALLS.replace(interp, ""),
+        "stencils": dedent("""\
+            module stencils
+            use walls, only: points, u
+            implicit none
+            contains
+            """)
+        + interp
+        + "end module\n",
+        "outer": dedent("""\
+            module outer
+            use stencils, only: interp
+            implicit none
+            contains
+            """)
+        + TWICE
+        + "end module\n",
+        "driver": SPLIT_DRIVER.replace(
+            "use walls, only: points, w, interp",
+            "use walls, only: points, w\n  use outer, only: twice",
+        ).replace("interp(i)", "twice(i)"),
+    }
+    gathered, records = gather_lists_across(texts, ["driver::interpolate"])
+    assert [record.get("helper_versions") for _source, record in records] == [
+        ["outer::twice_fort_gath1", "stencils::interp_fort_gath1"]
+    ]
+    assert "  public :: interp_fort_gath1\n" in gathered["stencils"]
+    assert "  use stencils, only: interp_fort_gath1\n" in gathered["outer"]
+    assert "use outer, only: twice_fort_gath1\n" in gathered["driver"]
+
+    printed = [
+        _run_split(tmp_path / "original", texts),
+        _run_split(tmp_path / "gathered", gathered),
+    ]
+    assert printed[0] == printed[1]
+
