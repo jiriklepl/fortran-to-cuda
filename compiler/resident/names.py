@@ -607,15 +607,6 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     )
 
 
-def is_intrinsic_type(type_spec: str) -> bool:
-    """
-    Tell whether a **Type spec** is of an intrinsic type, such as
-    ``real(8)``, which no generic interface gives an assignment or an
-    operator of its own.
-    """
-    return _INTRINSIC_TYPE.match(normalize(type_spec)) is not None
-
-
 def read_generic_specs(text: str) -> frozenset[str]:
     """
     Read the generic specs of operators and of assignment that a statement

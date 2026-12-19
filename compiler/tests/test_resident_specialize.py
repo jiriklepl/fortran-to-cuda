@@ -2517,12 +2517,15 @@ OUTSIDE_CODE = [
     ),
     # `put_int` takes the arguments of `put`: no routine of `outside` that
     # extends `put` may take them too.
+    # `settings` and `outside` are used in one scope: neither hides the
+    # other's names.
     list_settings_program(
         "generic call that a routine of the sources takes beside outside code",
         "call inspect(k)",
         prints="1",
         routines=dedent("""\
             subroutine inspect(k)
+              use settings
               use outside
               integer, intent(out) :: k
               call put(k, mode)
@@ -2673,6 +2676,239 @@ ROUTINES_READING_MODE = [
 ]
 
 
+# `settings` for the programs that hand `outside` the tested TARGET `bc`.
+SETTINGS_WITH_TARGET = dedent("""\
+    module settings
+      implicit none
+      integer, target :: bc(2) = 1
+    end module
+    """)
+
+
+def write_keeping_outside(declarations, routines):
+    """
+    Write the module `outside`, which no source holds: its routines keep
+    pointers to what they are given, and `poke` stores 2 through them.
+
+    `declarations` and `routines` start at the second column.
+    """
+    return dedent("""\
+        module outside
+          implicit none
+          integer, pointer :: kept(:) => null()
+        {declarations}contains
+          subroutine poke()
+            if (associated(kept)) kept = 2
+          end subroutine
+        {routines}end module
+        """).format(declarations=declarations, routines=routines)
+
+
+def write_inspecting_config(
+    declarations, statements, module_declarations="", module_routines=""
+):
+    """
+    Write `config::step`, which tests `bc(1) == 1` after `inspect` runs
+    `statements` beside a wholesale USE of `outside`.
+    """
+    return dedent("""\
+        module config
+          use settings
+          implicit none
+        {module_declarations}contains
+          subroutine step(v)
+            integer, intent(out) :: v
+            integer :: k
+            k = 0
+            call inspect(k)
+            if (bc(1) == 1) then
+              v = 1
+            else
+              v = 2
+            end if
+          end subroutine
+
+          subroutine inspect(k)
+            use outside
+            integer, intent(inout) :: k
+        {declarations}{statements}    call poke()
+          end subroutine
+        {module_routines}end module
+        """).format(
+        module_declarations=module_declarations,
+        declarations=declarations,
+        statements=statements,
+        module_routines=module_routines,
+    )
+
+
+def list_keeping_program(name, outside, config, settings=SETTINGS_WITH_TARGET):
+    """List a program where `outside` keeps `bc`, which then prints 2."""
+    return list_program(
+        name,
+        settings,
+        config,
+        prints="2",
+        main=CALL_STEP_OF_SETTINGS,
+        conditions=("bc(1) == 1",),
+        outside=(outside,),
+    )
+
+
+# Operations and calls beside a module of outside code that may run its
+# routines: by their ranks, by POINTER against ALLOCATABLE, or by a name of
+# `outside` that hides the host's.
+OUTSIDE_ROUTINES_OF_OPERATIONS = [
+    list_keeping_program(
+        "assignment of an array to a scalar",
+        write_keeping_outside(
+            "  interface assignment(=)\n    module procedure from_array\n"
+            "  end interface\n",
+            dedent("""\
+                  subroutine from_array(a, b)
+                    integer, intent(out) :: a
+                    integer, intent(in), target :: b(:)
+                    a = 0
+                    kept => b
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config("", "    k = bc\n"),
+    ),
+    list_keeping_program(
+        "sum of arrays of two ranks",
+        write_keeping_outside(
+            "  interface operator(+)\n    module procedure add21\n"
+            "  end interface\n",
+            dedent("""\
+                  integer function add21(a, b)
+                    integer, intent(in) :: a(:, :)
+                    integer, intent(in), target :: b(:)
+                    add21 = 0
+                    kept => b
+                  end function
+                """),
+        ),
+        write_inspecting_config(
+            "    integer :: w(2, 2)\n", "    w = 0\n    k = w + bc\n"
+        ),
+    ),
+    list_keeping_program(
+        "generic call of a POINTER where the sources take an ALLOCATABLE",
+        write_keeping_outside(
+            "  interface put\n    module procedure put_pointer\n"
+            "  end interface\n",
+            dedent("""\
+                  subroutine put_pointer(to, from)
+                    integer, pointer :: to(:)
+                    integer, intent(in), target :: from(:)
+                    kept => from
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "    integer, pointer :: p(:)\n",
+            "    p => null()\n    call put(p, bc)\n",
+        ),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer, target :: bc(2) = 1
+              interface put
+                module procedure put_allocatable
+              end interface
+            contains
+              subroutine put_allocatable(to, from)
+                integer, allocatable, intent(inout) :: to(:)
+                integer, intent(in) :: from(:)
+              end subroutine
+            end module
+            """),
+    ),
+    list_keeping_program(
+        "variable of outside code hides the host's",
+        write_keeping_outside(
+            dedent("""\
+                  type t
+                    integer :: v = 0
+                  end type
+                  type(t) :: x
+                  interface operator(+)
+                    module procedure add
+                  end interface
+                """),
+            dedent("""\
+                  function add(a, b)
+                    type(t), intent(in) :: a
+                    integer, intent(in), target :: b(:)
+                    integer :: add(2)
+                    add = 0
+                    kept => b
+                  end function
+                """),
+        ),
+        write_inspecting_config(
+            "    integer :: w(2)\n",
+            "    w = x + bc\n",
+            module_declarations="  integer :: x(2) = 0\n",
+        ),
+    ),
+    list_keeping_program(
+        "kind of outside code hides the host's",
+        write_keeping_outside(
+            "  integer, parameter :: rk = 8\n"
+            "  interface put\n    module procedure put_8\n  end interface\n",
+            dedent("""\
+                  subroutine put_8(to, from)
+                    integer(8), intent(in) :: to
+                    integer, intent(in), target :: from(:)
+                    kept => from
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "    integer(rk) :: r\n", "    r = 0\n    call put(r, bc)\n"
+        ),
+        settings=dedent("""\
+            module settings
+              implicit none
+              integer, parameter :: rk = 4
+              integer, target :: bc(2) = 1
+              interface put
+                module procedure put_4
+              end interface
+            contains
+              subroutine put_4(to, from)
+                integer(rk), intent(in) :: to
+                integer, intent(in) :: from(:)
+              end subroutine
+            end module
+            """),
+    ),
+    list_keeping_program(
+        "routine of outside code hides the host's",
+        write_keeping_outside(
+            "",
+            dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in), target :: a(:)
+                    kept => a
+                  end subroutine
+                """),
+        ),
+        write_inspecting_config(
+            "",
+            "    call foo(bc)\n",
+            module_routines=dedent("""\
+                  subroutine foo(a)
+                    integer, intent(in) :: a(:)
+                  end subroutine
+                """),
+        ),
+    ),
+]
+
+
 PROGRAMS = [
     *STATEMENTS_OF_APPLY,
     *STATEMENTS_CHANGING_MODE,
@@ -2683,6 +2919,7 @@ PROGRAMS = [
     *POINTERS_BESIDE_MODE,
     *OTHER_NAMES_OF_MODE,
     *OUTSIDE_CODE,
+    *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
     *ROUTINES_READING_MODE,
 ]
