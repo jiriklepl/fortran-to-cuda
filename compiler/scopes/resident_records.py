@@ -38,7 +38,7 @@ class DummyArgumentRecord(TypedDict):
 
 
 class ResourceRecord(BindingRecord):
-    """What an entry binds, as its region reports it and the export marks it."""
+    """What an entry binds, as its entry nests report it and export marks it."""
 
     # The nests name the array only where a condition decides whether the
     # statement runs.
@@ -59,11 +59,10 @@ class Structure(TypedDict):
     apart: NotRequired[bool]
 
 
-class IndexRequirement(TypedDict):
+class CheckedTuple(TypedDict):
     """
-    One subscript tuple of an array written through index values, for the check
-    the caller makes: one that the nest writes the array through, or one that
-    it only reads the array through.
+    A **Subscript tuple** through which a **Nest** writes or reads an array
+    via **Index arrays**, for the caller's **Index check**.
     """
 
     resource: str
@@ -107,8 +106,8 @@ class IndexRequirement(TypedDict):
 
 class StatementForm(TypedDict):
     """
-    The shape of host statements, as far as generated access around them depends
-    on it.
+    The shape of host statements, as far as generated **Host access** around
+    them depends on it.
     """
 
     kind: str
@@ -188,8 +187,8 @@ class HostUses(TypedDict):
 
 class HostCode(HostUses, StatementForm):
     """
-    How statements that stay on the host touch arrays, for the access they then
-    need.
+    How statements that stay on the host touch arrays, for the **Host access**
+    they then need.
     """
 
     runs: NotRequired[str]
@@ -247,7 +246,7 @@ class Rejection(TypedDict, total=False):
 
 
 def mark_as_alternative(
-    record: HostStatement | Rejection | EntryRegion,
+    record: HostStatement | Rejection | EntryNests,
     outer: Sequence[Sequence[int]],
 ) -> None:
     """
@@ -290,9 +289,10 @@ class IndependentRecord(TypedDict):
     private: list[str]
 
 
-class RegionRecord(TypedDict):
+class EntryNestsRecord(TypedDict):
     """
-    A region as its extraction reports it (``RegionExtraction.make_record``).
+    Entry nests as their extraction reports them
+    (``EntryNestsExtraction.make_record``).
     """
 
     source_identity: str
@@ -309,10 +309,10 @@ class RegionRecord(TypedDict):
     independent: NotRequired[list[IndependentRecord]]
 
 
-class EntryRegion(RegionRecord):
+class EntryNests(EntryNestsRecord):
     """
-    Nests exported as one entry: what ``RegionExtraction.make_record`` reports
-    and what the export adds.
+    Entry nests exported as one entry: what ``EntryNestsExtraction.make_record``
+    reports and what the export adds.
     """
 
     procedure: str
@@ -320,7 +320,7 @@ class EntryRegion(RegionRecord):
     input_path: str
     source_loop_spans: LineSpans
     structures: list[Structure]
-    injective: list[IndexRequirement]
+    checked_tuples: list[CheckedTuple]
 
     # For the case that the entry does not compile and the nests stay host code;
     # empty where it is not known.
@@ -373,17 +373,17 @@ class RetriedExport(TypedDict):
     """
 
     source_inputs: dict[str, str]
-    entries: list[EntryRegion]
+    entries: list[EntryNests]
     rejected: list[Rejection]
     host_statements: list[HostStatement]
 
 
 class CompiledEntry(TypedDict):
     """
-    An entry that compiled: its region, the directory of its sources and its
-    interface.
+    An entry that compiled: its entry nests, the directory of its sources and
+    its interface.
     """
 
-    region: EntryRegion
+    entry_nests: EntryNests
     directory: str
     entry: dict[str, Any]

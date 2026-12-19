@@ -1,7 +1,9 @@
 """
-The routines that the loops of a region call, and what such a call hands them.
+The routines that the loops of entry nests call, and what such a call hands
+them.
 
-A helper is a routine of the sources that a region can hold a copy of: one that
+A helper is a routine of the sources that entry nests can hold a copy of: one
+that
 changes nothing but its own variables and the arguments it says it changes. The
 questions here are asked of the original routines; nothing is rewritten.
 """
@@ -349,8 +351,8 @@ def is_same_named(
     visiting: tuple[str, ...] = (),
 ) -> bool:
     """
-    Tell whether every call of a helper in the region hands its dummy argument
-    the region's array of the same name.
+    Tell whether every call of a helper in the entry nests hands its dummy
+    argument the entry nests' array of the same name.
 
     The array comes whole and under that name at every call, in the nests
     and in the helpers that hand it on in turn.
@@ -398,7 +400,7 @@ def is_handed_on(
 ) -> bool:
     """
     Tell whether a helper names an array only to hand it whole to another helper
-    of the region.
+    of the entry nests.
 
     The copy of each helper declares its array dummy arguments from one and
     shifts its own element references by the bounds it declared, so the array

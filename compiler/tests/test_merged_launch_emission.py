@@ -22,16 +22,17 @@ def emit(
     *,
     declarations="real(8),intent(inout)::u(:),v(:),w(:)\nreal(8),intent(in)::x(:)",
 ):
-    source = f"""module faces
-contains
-subroutine update(u,v,w,x,n)
-{declarations}
-integer,intent(in)::n
-integer::i
-{body}
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module faces
+        contains
+        subroutine update(u,v,w,x,n)
+        {declarations}
+        integer,intent(in)::n
+        integer::i
+        {body}
+        end subroutine
+        end module
+        """).format(declarations=declarations, body=body)
     with TemporaryDirectory() as directory:
         path = Path(directory, "faces.f90")
         path.write_text(source)

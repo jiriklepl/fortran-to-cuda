@@ -1,12 +1,12 @@
 """
-Write array assignments that stand outside every loop as loop nests.
+Write array assignments that stand outside every loop as nests.
 
 A statement such as
 
     a = a + b(1:n) * w
 
-is a loop nest that the source does not spell out. Entries are made from loop
-nests, so in a selected routine such a statement is replaced by its nest, which
+is a nest that the source does not spell out. Entries are made from nests, so
+in a selected routine such a statement is replaced by its nest, which
 has one loop per dimension, the last dimension outermost:
 
     do fort_arr1_1 = lbound(a,1), ubound(a,1)
@@ -56,7 +56,9 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_alone,
     walk_ancestors,
@@ -134,7 +136,7 @@ class _Section(NamedTuple):
 
 
 class LoopNest(NamedTuple):
-    """The loop nest of an array assignment."""
+    """The nest of an array assignment."""
 
     # The lines of the nest, each with its indentation and its end of line.
     lines: list[str]
@@ -148,7 +150,7 @@ class LoopNest(NamedTuple):
 
 
 class LoweredArrayStatement(Place):
-    """An array assignment written as a loop nest."""
+    """An array assignment written as a nest."""
 
     lowered: bool
 
@@ -363,7 +365,7 @@ def write_loop_nest(
     otherwise: Sequence[str] | None = None,
 ) -> LoopNest | None:
     """
-    Write the loop nest of one array assignment or WHERE statement.
+    Write the nest of one array assignment or WHERE statement.
 
     For ``c(1:n, 1:m) = d(1:n, 1:m) * w``, with the number 1:
 
@@ -867,11 +869,8 @@ def _read_arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
     keyword that is not among ``keywords``, an argument given twice, or a
     positional argument that has no place.
     """
-    given = (
-        getattr(call.items[1], "items", ()) if call.items[1] is not None else ()
-    )
     found: dict[str, Base] = {}
-    for index, item in enumerate(given):
+    for index, item in enumerate(list_actual_arguments(call)):
         if kind_of(item) == "Actual_Arg_Spec":
             keyword, value = str(item.items[0]).lower(), item.items[1]
         elif index < len(keywords) and not found.keys() - set(keywords[:index]):
@@ -893,7 +892,7 @@ def _read_arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
 
 
 class _Assignment(NamedTuple):
-    """An assignment that stands in no loop nest, see ``_list_assignments``."""
+    """An assignment that stands in no nest, see ``_list_assignments``."""
 
     # The statement as it stands in the source: the assignment, the WHERE
     # statement, or the one-line IF that holds the assignment.
@@ -908,10 +907,10 @@ class _Assignment(NamedTuple):
 
 def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
     """
-    List the assignments that stand in no loop nest.
+    List the assignments that stand in no nest.
 
     Those are the ones outside every loop, in IF branches too, and those in the
-    body of a loop that holds a loop nest beside other statements: such a loop
+    body of a loop that holds a nest beside other statements: such a loop
     runs around nests, and an array assignment in its body is one more of them.
     """
     for node in nodes:
@@ -934,7 +933,7 @@ def lower_array_statements(
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
     """
-    Write the array assignments outside loops of one source as loop nests.
+    Write the array assignments outside loops of one source as nests.
 
     Only the selected routines are rewritten: ``procedures`` are
     ``module::name`` values or globs, as in a selection.
@@ -1377,9 +1376,9 @@ def _write_reduction(
 
     In a nest, where that cannot be, it stays as it is.
     """
-    function = str(call.items[0]).lower()
+    function = get_reference_name(call)
     keywords = _REDUCTIONS[function]
-    given = list_children(call.items[1])
+    given = list_actual_arguments(call)
     if (
         keywords[1] == "dim"
         and len(given) > 1
@@ -1805,7 +1804,7 @@ def lower_section_operations(
     for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
 
-        # The statements that stand in no loop nest, by their ids.
+        # The statements that stand in no nest, by their ids.
         outside = {
             id(item)
             for found in _list_assignments(execution.content)

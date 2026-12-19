@@ -201,7 +201,7 @@ _Avoid_: fission
 Running loops of a nest outside loops that enclose them in the source, such as `do i` outside `do j` where the source
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
-_Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+_Avoid_: axis order (the order in which the schedule runs the **Mapped loops** of a **Nest** over the GPU's threads)
 
 ## Index arrays
 
@@ -252,3 +252,16 @@ _Avoid_: place
 One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
 DEALLOCATE; a slot that no call has is idle.
 _Avoid_: piece, loan
+
+## Builds
+
+**Runtime library**:
+The resident runtime's sources (`compiler/runtime/`) compiled into a static library and its Fortran modules, which the
+resident build of an application links. It is compiled with the application's Fortran options, numerical options and
+definitions.
+
+**Build cache**:
+A directory that builds share, where each **Runtime library** is compiled once for its sources, compilers and options,
+and an empty project is configured once for each set of compilers. A configure starts from the compiler checks of one
+already configured, so CMake does not identify the compilers again.
+_Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)

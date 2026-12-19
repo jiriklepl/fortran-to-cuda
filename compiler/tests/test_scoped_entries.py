@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -29,160 +30,170 @@ from compiler.tests.test_scoped_runtime import (
 ROOT = Path(__file__).resolve().parents[2]
 
 SOURCES = {
-    "producer": """module source_producer
-contains
-subroutine producer(a,b,n)
-real(8),intent(in)::a(:)
-real(8),intent(out)::b(:)
-integer,intent(in)::n
-integer::i
-do i=-2,n-3
-  b(i+3)=2*a(i+3)+real(i,8)
-enddo
-end subroutine
-end module
-""",
-    "integer_host_setup": """module source_integer_host_setup
-contains
-subroutine integer_host_setup(a,b,n,limit)
-real(8),intent(inout)::a(:),b(:)
-integer,intent(in)::n,limit
-integer::i,last
-do i=1,n
-  a(i)=real(i,8)
-enddo
-last=limit
-do i=2,last
-  b(i)=a(i-1)+3
-enddo
-end subroutine
-end module
-""",
-    "consumer": """module source_consumer
-contains
-subroutine consumer(a,b,out,n)
-real(8),intent(in)::a(:),b(:)
-real(8),intent(out)::out(:)
-integer,intent(in)::n
-integer::i
-do i=-2,n-3
-  out(i+3)=a(i+3)+b(i+3)
-enddo
-end subroutine
-end module
-""",
-    "guarded": """module source_guarded
-contains
-subroutine guarded(a,n,m)
-real(8),intent(inout)::a(:,:)
-integer,intent(in)::n,m
-integer::i,j
-do j=1,n
-  do i=1,m
-    a(i,j)=a(i,j)+1
-  enddo
-enddo
-end subroutine
-end module
-""",
-    "two_stage": """module source_two_stage
-contains
-subroutine two_stage(a,b,out,n)
-real(8),intent(in)::a(:)
-real(8),intent(out)::b(:)
-real(8),intent(inout)::out(:)
-integer,intent(in)::n
-integer::i
-do i=-2,n-3
-  b(i+3)=a(i+3)+1
-enddo
-do i=-1,n-3
-  out(i+3)=b(i+2)+a(i+3)
-enddo
-end subroutine
-end module
-""",
-    "guarded_value": """module source_guarded_value
-contains
-subroutine guarded_value(a,n,flag,protected)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-logical,intent(in)::flag
-real(8),intent(in)::protected
-integer::i
-do i=1,n
-  if(flag) a(i)=protected
-enddo
-do i=1,n
-  a(i)=a(i)+1
-enddo
-end subroutine
-end module
-""",
-    "guarded_index": """module source_guarded_index
-contains
-subroutine guarded_index(a,n,flag,protected)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n,protected
-logical,intent(in)::flag
-integer::i
-do i=1,n
-  if(flag) a(i+protected)=1
-enddo
-do i=1,n
-  a(i)=a(i)+1
-enddo
-end subroutine
-end module
-""",
-    "guarded_host": """module source_guarded_host
-contains
-subroutine guarded_host(a,n,flag,protected)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n,protected
-logical,intent(in)::flag
-integer::i
-if(flag) then
-  do i=1,protected
-    a(i)=1
-  enddo
-endif
-do i=1,n
-  a(i)=a(i)+1
-enddo
-end subroutine
-end module
-""",
+    "producer": dedent("""\
+        module source_producer
+        contains
+        subroutine producer(a,b,n)
+        real(8),intent(in)::a(:)
+        real(8),intent(out)::b(:)
+        integer,intent(in)::n
+        integer::i
+        do i=-2,n-3
+          b(i+3)=2*a(i+3)+real(i,8)
+        enddo
+        end subroutine
+        end module
+        """),
+    "integer_host_setup": dedent("""\
+        module source_integer_host_setup
+        contains
+        subroutine integer_host_setup(a,b,n,limit)
+        real(8),intent(inout)::a(:),b(:)
+        integer,intent(in)::n,limit
+        integer::i,last
+        do i=1,n
+          a(i)=real(i,8)
+        enddo
+        last=limit
+        do i=2,last
+          b(i)=a(i-1)+3
+        enddo
+        end subroutine
+        end module
+        """),
+    "consumer": dedent("""\
+        module source_consumer
+        contains
+        subroutine consumer(a,b,out,n)
+        real(8),intent(in)::a(:),b(:)
+        real(8),intent(out)::out(:)
+        integer,intent(in)::n
+        integer::i
+        do i=-2,n-3
+          out(i+3)=a(i+3)+b(i+3)
+        enddo
+        end subroutine
+        end module
+        """),
+    "guarded": dedent("""\
+        module source_guarded
+        contains
+        subroutine guarded(a,n,m)
+        real(8),intent(inout)::a(:,:)
+        integer,intent(in)::n,m
+        integer::i,j
+        do j=1,n
+          do i=1,m
+            a(i,j)=a(i,j)+1
+          enddo
+        enddo
+        end subroutine
+        end module
+        """),
+    "two_stage": dedent("""\
+        module source_two_stage
+        contains
+        subroutine two_stage(a,b,out,n)
+        real(8),intent(in)::a(:)
+        real(8),intent(out)::b(:)
+        real(8),intent(inout)::out(:)
+        integer,intent(in)::n
+        integer::i
+        do i=-2,n-3
+          b(i+3)=a(i+3)+1
+        enddo
+        do i=-1,n-3
+          out(i+3)=b(i+2)+a(i+3)
+        enddo
+        end subroutine
+        end module
+        """),
+    "guarded_value": dedent("""\
+        module source_guarded_value
+        contains
+        subroutine guarded_value(a,n,flag,protected)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n
+        logical,intent(in)::flag
+        real(8),intent(in)::protected
+        integer::i
+        do i=1,n
+          if(flag) a(i)=protected
+        enddo
+        do i=1,n
+          a(i)=a(i)+1
+        enddo
+        end subroutine
+        end module
+        """),
+    "guarded_index": dedent("""\
+        module source_guarded_index
+        contains
+        subroutine guarded_index(a,n,flag,protected)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n,protected
+        logical,intent(in)::flag
+        integer::i
+        do i=1,n
+          if(flag) a(i+protected)=1
+        enddo
+        do i=1,n
+          a(i)=a(i)+1
+        enddo
+        end subroutine
+        end module
+        """),
+    "guarded_host": dedent("""\
+        module source_guarded_host
+        contains
+        subroutine guarded_host(a,n,flag,protected)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n,protected
+        logical,intent(in)::flag
+        integer::i
+        if(flag) then
+          do i=1,protected
+            a(i)=1
+          enddo
+        endif
+        do i=1,n
+          a(i)=a(i)+1
+        enddo
+        end subroutine
+        end module
+        """),
     # The nest is independent only where n keeps the copies apart.
-    "guarded_condition": """module source_guarded_condition
-contains
-subroutine guarded_condition(a,run,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::run,n
-integer::i
-if(run>0) then
-  do i=1,3
-    a(i+n)=a(i)
-  enddo
-endif
-end subroutine
-end module
-""",
+    "guarded_condition": dedent("""\
+        module source_guarded_condition
+        contains
+        subroutine guarded_condition(a,run,n)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::run,n
+        integer::i
+        if(run>0) then
+          do i=1,3
+            a(i+n)=a(i)
+          enddo
+        endif
+        end subroutine
+        end module
+        """),
     # Each iteration reads t after an inner loop that always assigns it.
-    "inner_loop_scalar": """module source_inner_loop_scalar
-contains
-subroutine inner_loop_scalar(a)
-integer,intent(inout)::a(:)
-integer::i,j,t
-do i=1,4
-  do j=1,2
-    t=i+j
-  enddo
-  a(i)=t
-enddo
-end subroutine
-end module
-""",
+    "inner_loop_scalar": dedent("""\
+        module source_inner_loop_scalar
+        contains
+        subroutine inner_loop_scalar(a)
+        integer,intent(inout)::a(:)
+        integer::i,j,t
+        do i=1,4
+          do j=1,2
+            t=i+j
+          enddo
+          a(i)=t
+        enddo
+        end subroutine
+        end module
+        """),
 }
 
 
@@ -430,23 +441,26 @@ def generated(tmp_path_factory):
 
     # Native references are compiled from the original source, not generated IR.
     reference = directory / "reference.f90"
-    reference.write_text("""subroutine reference_host(a,value,nx,ny,nz) bind(C)
-  use iso_c_binding
-  use native_host_module
-  integer(c_int),intent(in)::nx,ny,nz
-  real(c_double),intent(inout)::a(nx,ny,nz)
-  real(c_double),intent(in)::value
-  call native_host_coherence(a,value,nx,ny,nz)
-end subroutine
-subroutine reference_bounds(bounds,a,n) bind(C)
-  use iso_c_binding
-  use native_device_bounds_module
-  integer(c_int),intent(in)::n
-  integer(c_int),intent(inout)::bounds(4)
-  real(c_double),intent(inout)::a(8)
-  call native_device_bounds(bounds,a,n)
-end subroutine
-""")
+    reference.write_text(
+        dedent("""\
+            subroutine reference_host(a,value,nx,ny,nz) bind(C)
+              use iso_c_binding
+              use native_host_module
+              integer(c_int),intent(in)::nx,ny,nz
+              real(c_double),intent(inout)::a(nx,ny,nz)
+              real(c_double),intent(in)::value
+              call native_host_coherence(a,value,nx,ny,nz)
+            end subroutine
+            subroutine reference_bounds(bounds,a,n) bind(C)
+              use iso_c_binding
+              use native_device_bounds_module
+              integer(c_int),intent(in)::n
+              integer(c_int),intent(inout)::bounds(4)
+              real(c_double),intent(inout)::a(8)
+              call native_device_bounds(bounds,a,n)
+            end subroutine
+            """)
+    )
     native = directory / "reference.so"
     _run(
         [
@@ -951,64 +965,67 @@ def test_fortran_generated_modules_with_changing_shapes(generated, mode):
         require_gpu(lib)
 
     source = directory / "fortran_caller.f90"
-    source.write_text(f"""program caller
-  use iso_c_binding
-  use fort_scoped_memory
-  use {reports["producer"]["scoped"]["fortran_module"]}, only: produce=>run
-  use {reports["consumer"]["scoped"]["fortran_module"]}, only: consume=>run
-  implicit none
-  real(c_double), allocatable, target :: a(:),b(:),output(:)
-  integer(c_size_t),target :: extents(1)
-  integer(c_int64_t),target :: bounds(1)=[-2_c_int64_t]
-  integer(c_int64_t) :: context,ha,hb,ho
-  integer(c_int) :: n,execution_mode
-  integer :: iteration,i
-  type(fort_scope_layout) :: layout
-  type(fort_scope_stats) :: stats
-  character(4) :: argument
-  call get_command_argument(1,argument)
-  read(argument,*) execution_mode
-  do iteration=1,2
-    n=8+8*iteration
-    allocate(a(-2:n-3),b(-2:n-3),output(-2:n-3))
-    do i=-2,n-3
-      a(i)=real(i+3,c_double)*0.25_c_double
-    enddo
-    extents=n
-    call check(fort_scope_create(0_c_int,context))
-    layout=fort_scope_layout(1,FORT_SCOPE_REAL64,8_c_size_t,c_loc(a), &
-                            c_loc(extents),c_loc(bounds),int(iteration,c_int64_t))
-    call check(fort_scope_register(context,1_c_int64_t,int(iteration,c_int64_t),layout,1_c_int,ha))
-    layout%host=c_loc(b)
-    call check(fort_scope_register(context,2_c_int64_t,int(iteration,c_int64_t),layout,0_c_int,hb))
-    layout%host=c_loc(output)
-    call check(fort_scope_register(context,3_c_int64_t,int(iteration,c_int64_t),layout,0_c_int,ho))
-    call check(produce(context,execution_mode,ha,hb,n))
-    call check(consume(context,execution_mode,ha,hb,ho,n))
-    call check(fort_scope_wait(context))
-    call check(fort_scope_stats_get(context,stats))
-    if (execution_mode==FORT_SCOPE_GPU) then
-      if (stats%uploads/=1 .or. stats%downloads/=0 .or. stats%launches/=2) error stop 'transfer count'
-    else
-      if (stats%allocations/=0 .or. stats%launches/=0) error stop 'native CUDA activity'
-    endif
-    call check(fort_scope_close(context))
-    do i=-2,n-3
-      if (b(i)/=2*a(i)+real(i,c_double)) error stop 'producer field'
-      if (output(i)/=3*a(i)+real(i,c_double)) error stop 'consumer field'
-    enddo
-    deallocate(a,b,output)
-  enddo
-contains
-  subroutine check(status)
-    integer(c_int),intent(in)::status
-    if(status/=FORT_SCOPE_OK) then
-      print *,status
-      error stop 'runtime status'
-    endif
-  end subroutine
-end program
-""")
+    source.write_text(
+        dedent(f"""\
+            program caller
+              use iso_c_binding
+              use fort_scoped_memory
+              use {reports["producer"]["scoped"]["fortran_module"]}, only: produce=>run
+              use {reports["consumer"]["scoped"]["fortran_module"]}, only: consume=>run
+              implicit none
+              real(c_double), allocatable, target :: a(:),b(:),output(:)
+              integer(c_size_t),target :: extents(1)
+              integer(c_int64_t),target :: bounds(1)=[-2_c_int64_t]
+              integer(c_int64_t) :: context,ha,hb,ho
+              integer(c_int) :: n,execution_mode
+              integer :: iteration,i
+              type(fort_scope_layout) :: layout
+              type(fort_scope_stats) :: stats
+              character(4) :: argument
+              call get_command_argument(1,argument)
+              read(argument,*) execution_mode
+              do iteration=1,2
+                n=8+8*iteration
+                allocate(a(-2:n-3),b(-2:n-3),output(-2:n-3))
+                do i=-2,n-3
+                  a(i)=real(i+3,c_double)*0.25_c_double
+                enddo
+                extents=n
+                call check(fort_scope_create(0_c_int,context))
+                layout=fort_scope_layout(1,FORT_SCOPE_REAL64,8_c_size_t,c_loc(a), &
+                                        c_loc(extents),c_loc(bounds),int(iteration,c_int64_t))
+                call check(fort_scope_register(context,1_c_int64_t,int(iteration,c_int64_t),layout,1_c_int,ha))
+                layout%host=c_loc(b)
+                call check(fort_scope_register(context,2_c_int64_t,int(iteration,c_int64_t),layout,0_c_int,hb))
+                layout%host=c_loc(output)
+                call check(fort_scope_register(context,3_c_int64_t,int(iteration,c_int64_t),layout,0_c_int,ho))
+                call check(produce(context,execution_mode,ha,hb,n))
+                call check(consume(context,execution_mode,ha,hb,ho,n))
+                call check(fort_scope_wait(context))
+                call check(fort_scope_stats_get(context,stats))
+                if (execution_mode==FORT_SCOPE_GPU) then
+                  if (stats%uploads/=1 .or. stats%downloads/=0 .or. stats%launches/=2) error stop 'transfer count'
+                else
+                  if (stats%allocations/=0 .or. stats%launches/=0) error stop 'native CUDA activity'
+                endif
+                call check(fort_scope_close(context))
+                do i=-2,n-3
+                  if (b(i)/=2*a(i)+real(i,c_double)) error stop 'producer field'
+                  if (output(i)/=3*a(i)+real(i,c_double)) error stop 'consumer field'
+                enddo
+                deallocate(a,b,output)
+              enddo
+            contains
+              subroutine check(status)
+                integer(c_int),intent(in)::status
+                if(status/=FORT_SCOPE_OK) then
+                  print *,status
+                  error stop 'runtime status'
+                endif
+              end subroutine
+            end program
+            """)
+    )
     fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
     target = directory / ("fortran-caller-" + str(mode))
     _run(

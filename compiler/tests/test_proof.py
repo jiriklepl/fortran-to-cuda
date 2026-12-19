@@ -1,6 +1,7 @@
 """Structured dependence queries using only the baseline loop language."""
 
 from dataclasses import replace
+from textwrap import dedent
 
 import islpy as isl
 import pytest
@@ -201,23 +202,24 @@ def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
 def test_comment_before_if_keeps_original_branch_header(tmp_path):
     from compiler.frontend import lower_file
 
-    source = """module comment_case
-contains
-subroutine step(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-! Original branch explanation.
-if (a(i)>0) then
-  a(i)=a(i)*2
-else
-  a(i)=0
-endif
-enddo
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module comment_case
+        contains
+        subroutine step(a,n)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n
+        integer::i
+        do i=1,n
+        ! Original branch explanation.
+        if (a(i)>0) then
+          a(i)=a(i)*2
+        else
+          a(i)=0
+        endif
+        enddo
+        end subroutine
+        end module
+        """)
     (tmp_path / "comment_case.f90").write_text(source)
     function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
     loop = narrow(function.body.statements[0], Loop)

@@ -22,21 +22,25 @@ from compiler.tests.ir_support import narrow
 def lower(tmp_path, body, declarations="", arguments="a,n"):
     """Write an entry whose statements are `body` to a file, and lower it."""
     path = tmp_path / "language.f90"
-    path.write_text(f"""\
-! kernels
-module language_case
-integer,parameter::knd=kind(1.d0)
-contains
-! kernel
-subroutine entry({arguments})
-real(knd),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-{declarations}
-{body}
-end subroutine
-end module
-""")
+    path.write_text(
+        dedent("""\
+            ! kernels
+            module language_case
+            integer,parameter::knd=kind(1.d0)
+            contains
+            ! kernel
+            subroutine entry({arguments})
+            real(knd),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            {declarations}
+            {body}
+            end subroutine
+            end module
+            """).format(
+            arguments=arguments, declarations=declarations, body=body
+        )
+    )
     return lower_file(path, "entry")
 
 

@@ -5,7 +5,7 @@ a description that `python -m compiler.resident` reads. The description is TOML.
 
 - the source trees;
 - the sources the compiler reads;
-- the procedures whose loop nests become entries;
+- the procedures whose nests become entries;
 - the edits that connect the entries to the application's own code;
 - the build.
 
@@ -16,7 +16,7 @@ does.
 
 | Directory | Application | Source trees it needs |
 | --- | --- | --- |
-| `cdu/` | The zonal momentum advection kernel of ELMM (four OpenMP loop nests), with a driver that times it | none: its sources are here |
+| `cdu/` | The zonal momentum advection kernel of ELMM (four OpenMP nests), with a driver that times it | none: its sources are here |
 | `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 420 entries | pinned ELMM, PoisFFT, VkFFT and device Poisson solver checkouts |
 | `polybench/` | PolyBench/Fortran 1.0: 30 programs, one kernel each, described by a generator | the suite's archive, pinned by its sha256 |
 
@@ -87,7 +87,9 @@ its pinned revision or of a descendant.
 `--variant sp` builds single precision. `--fast-fp` replaces the strict
 options: it allows FMA contraction and fast CUDA division and square root, and
 it compiles the native executables with the options of ELMM's own release build
-(`[build.native]` of the description). The build writes four
+(`[build.native]` of the description). `--build-cache DIRECTORY` lets builds
+share the compiled runtime library: a build with the same compilers and
+options reuses what an earlier one compiled there. The build writes four
 executables:
 
 - `ELMM`, of the kind `gpu` (the resident one), and `ELMM-native`, of the
@@ -140,7 +142,7 @@ What the description contains:
   and binds the part of each.
 
   Each preparation writes what it made of them into its `prepared.json`
-  (`yields`): how many loop nests of each procedure entries cover, how many
+  (`yields`): how many nests of each procedure entries cover, how many
   stay on the host, how many loops entries run one iteration after another,
   and which host statements take arrays from the device or end the stay on
   it. A change of ELMM or of the compiler can cost any of these without

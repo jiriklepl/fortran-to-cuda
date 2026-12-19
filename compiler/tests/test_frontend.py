@@ -73,12 +73,14 @@ def write_one_routine(
     The line `! kernel` above the subroutine is the marker that discovery
     reports as `annotated`.
     """
-    return f"""\
-! kernel
-subroutine entry({arguments})
-{specification}
-{execution}
-end subroutine entry"""
+    return dedent("""\
+        ! kernel
+        subroutine entry({arguments})
+        {specification}
+        {execution}
+        end subroutine entry""").format(
+        arguments=arguments, specification=specification, execution=execution
+    )
 
 
 def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
@@ -118,26 +120,27 @@ def test_repeated_inline_calls_have_distinct_locals_and_shared_actuals(
 ) -> None:
     path = write_source_file(
         tmp_path,
-        """! kernel
-subroutine helper(out, inp, n)
-real(knd), intent(inout) :: out(:)
-real(knd), intent(in) :: inp(:)
-integer, intent(in) :: n
-integer :: i
-real(knd) :: t
-do i = 1, n
- t = inp(i) + 1.0_knd
- out(i) = t
-end do
-end subroutine helper
-! kernel
-subroutine entry(a,n)
-real(knd), intent(inout) :: a(:)
-integer, intent(in) :: n
-integer :: i
-call helper(a,a,n)
-call HELPER(a,a,N)
-end subroutine entry""",
+        dedent("""\
+            ! kernel
+            subroutine helper(out, inp, n)
+            real(knd), intent(inout) :: out(:)
+            real(knd), intent(in) :: inp(:)
+            integer, intent(in) :: n
+            integer :: i
+            real(knd) :: t
+            do i = 1, n
+             t = inp(i) + 1.0_knd
+             out(i) = t
+            end do
+            end subroutine helper
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: i
+            call helper(a,a,n)
+            call HELPER(a,a,N)
+            end subroutine entry"""),
     )
     function = lower_file(path, "entry")
     first, second = function.body.statements
@@ -173,22 +176,23 @@ def test_inlined_array_aliases_participate_in_dependence_analysis(
     subscript = "i" if offset == 0 else f"i{offset:+}"
     path = write_source_file(
         tmp_path,
-        f"""! kernel
-subroutine helper(out,inp,n)
-real(knd), intent(inout) :: out(:)
-real(knd), intent(in) :: inp(:)
-integer, intent(in) :: n
-integer :: i
-do i=2,n-1
- out(i)=inp({subscript})+1.0_knd
-enddo
-end subroutine helper
-! kernel
-subroutine entry(a,n)
-real(knd), intent(inout) :: a(:)
-integer, intent(in) :: n
-call helper(a,a,n)
-end subroutine entry""",
+        dedent(f"""\
+            ! kernel
+            subroutine helper(out,inp,n)
+            real(knd), intent(inout) :: out(:)
+            real(knd), intent(in) :: inp(:)
+            integer, intent(in) :: n
+            integer :: i
+            do i=2,n-1
+             out(i)=inp({subscript})+1.0_knd
+            enddo
+            end subroutine helper
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            call helper(a,a,n)
+            end subroutine entry"""),
     )
     function = lower_file(path, "entry")
     if offset == 0:
@@ -494,13 +498,14 @@ def test_readonly_dummy_argument_cannot_be_written_through_actual(
 ) -> None:
     path = write_source_file(
         tmp_path,
-        """! kernel
-subroutine helper(b,n)
-real(knd), intent(in) :: b(:)
-integer, intent(in) :: n
-b(1)=1.0_knd
-end subroutine
-"""
+        dedent("""\
+            ! kernel
+            subroutine helper(b,n)
+            real(knd), intent(in) :: b(:)
+            integer, intent(in) :: n
+            b(1)=1.0_knd
+            end subroutine
+            """)
         + write_one_routine(
             "real(knd), intent(inout) :: a(:)\ninteger, intent(in) :: n",
             "call helper(a,n)",
@@ -607,7 +612,10 @@ def test_unsupported_called_declaration_has_inlined_through_chain(
 def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
     path = write_source_file(
         tmp_path,
-        "subroutine helper\nend subroutine\n"
+        dedent("""\
+            subroutine helper
+            end subroutine
+            """)
         + write_one_routine(
             "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
             "call helper",

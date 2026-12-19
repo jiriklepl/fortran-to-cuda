@@ -205,23 +205,26 @@ def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_na
     from compiler.scopes.resident_parts import is_whole_part
 
     source = tmp_path / "planes.f90"
-    source.write_text("""module planes
-real(8), allocatable :: a(:, :, :)
-integer :: cells(2), one
-contains
-subroutine show(p)
-real(8), intent(in) :: p(:, :, :)
-print *, sum(p)
-end subroutine
-subroutine s()
-call show(a(:, :, one))
-call show(a(:, :, cells(one)))
-call show(a(:, :, cells))
-call show(a(:, :, [1, 2]))
-call show(a(:, :, abs(cells)))
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module planes
+            real(8), allocatable :: a(:, :, :)
+            integer :: cells(2), one
+            contains
+            subroutine show(p)
+            real(8), intent(in) :: p(:, :, :)
+            print *, sum(p)
+            end subroutine
+            subroutine s()
+            call show(a(:, :, one))
+            call show(a(:, :, cells(one)))
+            call show(a(:, :, cells))
+            call show(a(:, :, [1, 2]))
+            call show(a(:, :, abs(cells)))
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     routine = analysis.routines["planes::s"]
     binding = analysis._find_binding(routine.scope, "a")

@@ -34,18 +34,20 @@ class CompileRun(NamedTuple):
 
 def compile_report(tmp_path, body, *arguments, entry="advance"):
     source = tmp_path / "input.f90"
-    source.write_text(f"""\
-module ordinary
-contains
-subroutine {entry}(a,b,n,m)
-real(8),intent(inout)::a(:,:),b(:,:)
-integer,intent(in)::n,m
-integer::i,j
-real(8)::temporary
-{body}
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module ordinary
+            contains
+            subroutine {entry}(a,b,n,m)
+            real(8),intent(inout)::a(:,:),b(:,:)
+            integer,intent(in)::n,m
+            integer::i,j
+            real(8)::temporary
+            {body}
+            end subroutine
+            end module
+            """).format(entry=entry, body=body)
+    )
     output = tmp_path / "generated"
     result = subprocess.run(
         [
@@ -132,7 +134,7 @@ endif
     assert result.returncode == 0, result.stderr
     assert report["parallel_regions"] == 2
     assert "host conditional" in report["execution_plan"]
-    assert "retained sequential loops: 1" in report["execution_plan"]
+    assert "sequential loops: 1" in report["execution_plan"]
     assert len(report["scoped"]["region_execution"]) == 2
 
 

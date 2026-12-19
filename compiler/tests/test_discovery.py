@@ -30,24 +30,24 @@ end module
 def test_unmarked_helpers_are_inlined_and_unrelated_io_is_lazy(tmp_path):
     source = write_module(
         tmp_path,
-        """
-subroutine helper(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-a(i)=a(i)+1.0_8
-enddo
-end subroutine
-subroutine advance(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-call helper(a,n)
-end subroutine
-subroutine log_state
-print *, 'logging is native Fortran'
-end subroutine
-""",
+        dedent("""
+            subroutine helper(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            do i=1,n
+            a(i)=a(i)+1.0_8
+            enddo
+            end subroutine
+            subroutine advance(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            call helper(a,n)
+            end subroutine
+            subroutine log_state
+            print *, 'logging is native Fortran'
+            end subroutine
+            """),
     )
     function, plan = prepare_function(lower_file(source, "advance"))
     assert len(plan.regions) == 1
@@ -63,16 +63,16 @@ end subroutine
 def test_discovery_reports_module_subroutines_as_entry_candidates(tmp_path):
     source = write_module(
         tmp_path,
-        """
-subroutine Advance(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-a(i)=a(i)+1.0_8
-enddo
-end subroutine
-""",
+        dedent("""
+            subroutine Advance(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            do i=1,n
+            a(i)=a(i)+1.0_8
+            enddo
+            end subroutine
+            """),
     )
     (candidate,) = discover_file(source)
     assert isinstance(candidate, EntryCandidate)
@@ -203,13 +203,13 @@ def test_integer_and_logical_selectors_of_the_default_kind_are_accepted(
 ):
     source = write_module(
         tmp_path,
-        f"""
-subroutine entry(a,x)
-real(8),intent(out)::a(:)
-{declaration},intent(in)::x
-a(1)=0.25d0
-end subroutine
-""",
+        dedent("""
+            subroutine entry(a,x)
+            real(8),intent(out)::a(:)
+            {declaration},intent(in)::x
+            a(1)=0.25d0
+            end subroutine
+            """).format(declaration=declaration),
         specification,
     )
     assert lower_file(source, "entry").parameters[1].dtype is expected
@@ -237,13 +237,13 @@ def test_integer_and_logical_of_other_kinds_are_refused(
 ):
     source = write_module(
         tmp_path,
-        f"""
-subroutine entry(a,x)
-real(8),intent(out)::a(:)
-{declaration},intent(in)::x
-a(1)=0.25d0
-end subroutine
-""",
+        dedent("""
+            subroutine entry(a,x)
+            real(8),intent(out)::a(:)
+            {declaration},intent(in)::x
+            a(1)=0.25d0
+            end subroutine
+            """).format(declaration=declaration),
         specification,
     )
     with pytest.raises(CompilationError, match=message):
@@ -253,22 +253,22 @@ end subroutine
 def test_default_kind_selectors_type_results_locals_and_constructors(tmp_path):
     source = write_module(
         tmp_path,
-        """
-pure integer(4) function twice(k)
-integer(kind=4),intent(in)::k
-twice=2*k
-end function
-subroutine entry(a,n)
-real(8),intent(out)::a(:)
-integer,intent(in)::n
-integer(4)::i
-integer(kind=4)::w(2)
-w=[integer(4)::1,2]
-do i=1,n
-a(i)=twice(i)+w(2)
-end do
-end subroutine
-""",
+        dedent("""
+            pure integer(4) function twice(k)
+            integer(kind=4),intent(in)::k
+            twice=2*k
+            end function
+            subroutine entry(a,n)
+            real(8),intent(out)::a(:)
+            integer,intent(in)::n
+            integer(4)::i
+            integer(kind=4)::w(2)
+            w=[integer(4)::1,2]
+            do i=1,n
+            a(i)=twice(i)+w(2)
+            end do
+            end subroutine
+            """),
     )
     function = lower_file(source, "entry")
     assert {
@@ -285,20 +285,20 @@ end subroutine
 def test_kind_scope_is_restored_after_inlining(tmp_path):
     source = write_module(
         tmp_path,
-        """
-subroutine helper(a)
-integer,parameter::wp=4
-real(4),intent(out)::a(:)
-a(1)=0.25_wp
-end subroutine
-subroutine entry(a,b)
-integer,parameter::wp=8
-real(4),intent(out)::a(:)
-real(8),intent(out)::b(:)
-call helper(a)
-b(1)=0.25_wp
-end subroutine
-""",
+        dedent("""
+            subroutine helper(a)
+            integer,parameter::wp=4
+            real(4),intent(out)::a(:)
+            a(1)=0.25_wp
+            end subroutine
+            subroutine entry(a,b)
+            integer,parameter::wp=8
+            real(4),intent(out)::a(:)
+            real(8),intent(out)::b(:)
+            call helper(a)
+            b(1)=0.25_wp
+            end subroutine
+            """),
     )
     function = lower_file(source, "entry")
     assert [
@@ -331,24 +331,24 @@ def test_module_qualification_disambiguates_same_named_entries(tmp_path):
 def test_cli_discovery_checks_dependence_legality_without_publishing(tmp_path):
     source = write_module(
         tmp_path,
-        """
-subroutine independent(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-a(i)=a(i)+1.0_8
-enddo
-end subroutine
-subroutine recurrence(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=2,n
-a(i)=a(i-1)+1.0_8
-enddo
-end subroutine
-""",
+        dedent("""
+            subroutine independent(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            do i=1,n
+            a(i)=a(i)+1.0_8
+            enddo
+            end subroutine
+            subroutine recurrence(a,n)
+            real(8),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            do i=2,n
+            a(i)=a(i-1)+1.0_8
+            enddo
+            end subroutine
+            """),
     )
     output = tmp_path / "not-created"
     result = subprocess.run(

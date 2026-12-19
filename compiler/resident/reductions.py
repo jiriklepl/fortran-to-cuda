@@ -1,5 +1,5 @@
 """
-Rewrite loop nests that only accumulate scalars so that the device can run them.
+Rewrite nests that only accumulate scalars so that the device can run them.
 
 A nest such as
 
@@ -1386,7 +1386,7 @@ def _lower_nest(
             # The nest of one array among others is the host's, which needs all
             # values back.
             # Any other is host code like a nest that does not compile, and gets
-            # the access it needs.
+            # the **Host access** it needs.
             *([f"  !$fort publish if({tag}wide /= 0)"] if listed else []),
         ],
     )
@@ -3863,7 +3863,7 @@ def _find_decided_nests(
     None where ``construct`` is no such construct.
 
     The construct has one branch, a condition of kept values and constants
-    on one line, and nothing but loop nests in it. Its loops then run
+    on one line, and nothing but nests in it. Its loops then run
     whatever the value is: their bounds must be safe to ask for, nothing in
     them may change the value, and nothing after the construct may ask
     where a loop variable was left.
@@ -3971,7 +3971,7 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
     * an assignment to the variable from scalars, which becomes a loop of one
       iteration: ``mean = mean / count``;
     * an IF construct of one branch that the variable decides and that holds
-      nothing but loop nests: the condition goes into each nest.
+      nothing but nests: the condition goes into each nest.
 
     Any other statement that names the variable is host code that names an
     array, and gets its value where it stands.
@@ -4070,7 +4070,7 @@ def _find_runs(
     node: Base, in_loop: bool = False
 ) -> Iterator[tuple[list[Base], bool]]:
     """
-    Find the loop nests that directly follow each other, in every statement
+    Find the nests that directly follow each other, in every statement
     sequence of a routine.
 
     Each run comes with whether it stands in the body of a loop. A loop
@@ -4823,7 +4823,7 @@ def lower_reductions(
     sources: Sequence[str] = (),
 ) -> tuple[str, list[ReductionRecord]]:
     """
-    Rewrite the accumulating loop nests of the selected routines in one source.
+    Rewrite the accumulating nests of the selected routines in one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
     in those ``unordered`` names, a sum of reals needs no stated order.

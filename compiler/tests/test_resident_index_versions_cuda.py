@@ -4,13 +4,16 @@ the runtime accepts a write to an array that the check reads, by another
 entry, by host code or through the runtime's device access.
 """
 
-import os
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_index_reads_cuda import (
     Run,
     build_and_run,
@@ -22,26 +25,27 @@ pytestmark = pytest.mark.cuda
 
 # Each call of ``step`` adds 1 to the elements that ``idx`` names, and
 # ``change`` names the first element four times.
-STEPPING = """module m
-implicit none
-contains
-subroutine step(a, idx)
-  real(8), intent(inout) :: a(:)
-  integer, intent(inout) :: idx(:)
-  integer :: i
-  do i = 1, 4
-    a(idx(i)) = a(idx(i)) + 1
-  end do
-end subroutine
-subroutine change(idx)
-  integer, intent(inout) :: idx(:)
-  integer :: i
-  do i = 1, size(idx)
-    idx(i) = 1
-  end do
-end subroutine
-end module
-"""
+STEPPING = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine step(a, idx)
+      real(8), intent(inout) :: a(:)
+      integer, intent(inout) :: idx(:)
+      integer :: i
+      do i = 1, 4
+        a(idx(i)) = a(idx(i)) + 1
+      end do
+    end subroutine
+    subroutine change(idx)
+      integer, intent(inout) :: idx(:)
+      integer :: i
+      do i = 1, size(idx)
+        idx(i) = 1
+      end do
+    end subroutine
+    end module
+    """)
 
 # Two calls of ``step`` with what lies between them in one epoch.
 CALLING = """program {name}
@@ -71,7 +75,7 @@ BETWEEN = {
 }
 
 
-def build_calling(tmp_path, programs, *, native=True):
+def build_calling(tmp_path, build_cache, programs, *, native=True):
     """
     Build the programs of ``CALLING`` named in ``programs``, each with what
     stands between its calls, with ``m::step`` and ``m::change`` selected.
@@ -100,7 +104,8 @@ def build_calling(tmp_path, programs, *, native=True):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
         native=native,
     )
 
@@ -127,9 +132,9 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 
 
 @pytest.fixture(scope="module")
-def calling(tmp_path_factory):
+def calling(tmp_path_factory, build_cache):
     tmp_path = tmp_path_factory.mktemp("calling")
-    return build_calling(tmp_path, {**BETWEEN, "nothing": ""})
+    return build_calling(tmp_path, build_cache, {**BETWEEN, "nothing": ""})
 
 
 # The native values: the second call adds 4 to the first element.
@@ -172,36 +177,40 @@ def test_calls_without_write_between_observe_and_check_once(calling):
 # The block keeps the modules of the runtime out of the program's scope, whose
 # calls the preparation would take for host code that may change any array: it
 # would publish them all.
-THROUGH_DEVICE = """\
-block
-  use fort_scoped_memory
-  use fort_resident_application, only: resident, resident_require
-  interface
-    integer(c_int) function copy(destination, source, bytes, kind) &
-        bind(C, name='cudaMemcpy')
-      import :: c_int, c_ptr, c_size_t
-      type(c_ptr), value :: destination, source
-      integer(c_size_t), value :: bytes
-      integer(c_int), value :: kind
-    end function
-  end interface
-  integer(c_int), target :: ones(4)
-  integer(c_int64_t), allocatable :: handles(:)
-  type(fort_scope_access) :: access
-  type(c_ptr) :: device
-  ones = 1
-  handles = resident%held(idx)
-  access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
-  call resident_require(fort_scope_wait(resident%context))
-  call resident_require(fort_scope_device_begin(resident%context, &
-    handles(1), access, device))
-  if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
-  call resident_require(fort_scope_device_end(resident%context, handles(1)))
-end block"""
+THROUGH_DEVICE = dedent("""\
+    block
+      use fort_scoped_memory
+      use fort_resident_application, only: resident, resident_require
+      interface
+        integer(c_int) function copy(destination, source, bytes, kind) &
+            bind(C, name='cudaMemcpy')
+          import :: c_int, c_ptr, c_size_t
+          type(c_ptr), value :: destination, source
+          integer(c_size_t), value :: bytes
+          integer(c_int), value :: kind
+        end function
+      end interface
+      integer(c_int), target :: ones(4)
+      integer(c_int64_t), allocatable :: handles(:)
+      type(fort_scope_access) :: access
+      type(c_ptr) :: device
+      ones = 1
+      handles = resident%held(idx)
+      access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
+      call resident_require(fort_scope_wait(resident%context))
+      call resident_require(fort_scope_device_begin(resident%context, &
+        handles(1), access, device))
+      if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int) /= 0) error stop 'copy'
+      call resident_require(fort_scope_device_end(resident%context, handles(1)))
+    end block""")
 
 
-def test_write_through_device_access_between_calls_is_noticed(tmp_path):
-    built = build_calling(tmp_path, {"accessing": THROUGH_DEVICE}, native=False)
+def test_write_through_device_access_between_calls_is_noticed(
+    tmp_path, build_cache
+):
+    built = build_calling(
+        tmp_path, build_cache, {"accessing": THROUGH_DEVICE}, native=False
+    )
     device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
 
     # As if host code had named the first element four times: the second call
@@ -213,25 +222,26 @@ def test_write_through_device_access_between_calls_is_noticed(tmp_path):
 # Module arrays: each call of ``step`` sets the elements that ``idx`` names
 # from those that ``jdx`` names, and ``change`` points every read at the
 # first element, which the first iteration writes.
-READING = """module m
-implicit none
-real(8), allocatable :: a(:)
-integer, allocatable :: idx(:), jdx(:)
-contains
-subroutine step()
-  integer :: i
-  do i = 1, 4
-    a(idx(i)) = a(jdx(i)) + 1
-  end do
-end subroutine
-subroutine change()
-  integer :: i
-  do i = 1, size(jdx)
-    jdx(i) = 1
-  end do
-end subroutine
-end module
-"""
+READING = dedent("""\
+    module m
+    implicit none
+    real(8), allocatable :: a(:)
+    integer, allocatable :: idx(:), jdx(:)
+    contains
+    subroutine step()
+      integer :: i
+      do i = 1, 4
+        a(idx(i)) = a(jdx(i)) + 1
+      end do
+    end subroutine
+    subroutine change()
+      integer :: i
+      do i = 1, size(jdx)
+        jdx(i) = 1
+      end do
+    end subroutine
+    end module
+    """)
 
 READ_CALLING = """program reading
 use m
@@ -259,9 +269,12 @@ READ_BETWEEN = {
 
 
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
-def test_write_to_read_index_array_between_calls_is_noticed(tmp_path, between):
+def test_write_to_read_index_array_between_calls_is_noticed(
+    tmp_path, between, build_cache
+):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         READING,
         READ_CALLING.format(between=READ_BETWEEN[between]),
         "m::step",

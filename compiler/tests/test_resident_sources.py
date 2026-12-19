@@ -23,24 +23,25 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 
-STEP = """module stepping
-  implicit none
-contains
-  subroutine run_step(a, b, c)
-    integer :: a, b, c
-    call compute_flux( &
-      a, &
-      b, c)   ! fluxes first
-    if (a > 0) then
-      call finish(a)
-    end if
-  end subroutine run_step
-  subroutine finish(a)
-    integer :: a
-    a = 0
-  end subroutine finish
-end module stepping
-"""
+STEP = dedent("""\
+    module stepping
+      implicit none
+    contains
+      subroutine run_step(a, b, c)
+        integer :: a, b, c
+        call compute_flux( &
+          a, &
+          b, c)   ! fluxes first
+        if (a > 0) then
+          call finish(a)
+        end if
+      end subroutine run_step
+      subroutine finish(a)
+        integer :: a
+        a = 0
+      end subroutine finish
+    end module stepping
+    """)
 
 
 def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
@@ -119,18 +120,19 @@ def test_procedures_and_calls_are_located_through_the_parse():
 
 
 def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
-    source = """module exchange
-contains
-  subroutine halo(a)
-    real :: a(:)
-#ifdef DISTRIBUTED
-    call exchange_with_neighbours(a)
-#else
-    a(1) = a(size(a))
-#endif
-  end subroutine halo
-end module exchange
-"""
+    source = dedent("""\
+        module exchange
+        contains
+          subroutine halo(a)
+            real :: a(:)
+        #ifdef DISTRIBUTED
+            call exchange_with_neighbours(a)
+        #else
+            a(1) = a(size(a))
+        #endif
+          end subroutine halo
+        end module exchange
+        """)
 
     # The preprocessor's lines are blanked, and the statements of every branch
     # stay.
@@ -182,29 +184,30 @@ end program
     assert "flow::stress" in selected.extend_with(["flow::*"])
 
 
-CONFIGURED = """module numerics
-contains
-  subroutine selected(a)
-    real(KIND_OF_REAL) :: a(:)
-    integer :: i
-    !$omp parallel do
-    do i = 1, size(a)
-      a(i) = a(i) + SHIFT
-    end do
-    !$omp end parallel do
-  end subroutine selected
-  subroutine other(a)
-    real(KIND_OF_REAL) :: a(:)
-    integer :: i
-    !$omp parallel do
-    do i = 1, size(a)
-#include "body.inc"
-    end do
-    !$omp end parallel do
-    a(1) = 0; a(2) = 0   ! ends
-  end subroutine other
-end module numerics
-"""
+CONFIGURED = dedent("""\
+    module numerics
+    contains
+      subroutine selected(a)
+        real(KIND_OF_REAL) :: a(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, size(a)
+          a(i) = a(i) + SHIFT
+        end do
+        !$omp end parallel do
+      end subroutine selected
+      subroutine other(a)
+        real(KIND_OF_REAL) :: a(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, size(a)
+    #include "body.inc"
+        end do
+        !$omp end parallel do
+        a(1) = 0; a(2) = 0   ! ends
+      end subroutine other
+    end module numerics
+    """)
 
 
 def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_directives(
@@ -262,18 +265,19 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
         )
 
 
-HALO = """module halo
-integer :: nx
-contains
-subroutine wrap(a)
-real(8),intent(inout)::a(-1:)
-integer::i
-do i=1,2
-a(nx+i)=a(i)
-enddo
-end subroutine
-end module
-"""
+HALO = dedent("""\
+    module halo
+    integer :: nx
+    contains
+    subroutine wrap(a)
+    real(8),intent(inout)::a(-1:)
+    integer::i
+    do i=1,2
+    a(nx+i)=a(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
@@ -301,19 +305,20 @@ def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
     assert f"if (!{condition}) return FORT_SCOPE_DECLINED;" in text
 
 
-GUARDED_SECTION = """module columns
-contains
-subroutine clear(a, b, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(:, :)
-real(8), intent(in) :: b(:)
-integer :: j
-do j = 1, n
-  if (b(j) > 0) a(:, j) = 0
-end do
-end subroutine
-end module
-"""
+GUARDED_SECTION = dedent("""\
+    module columns
+    contains
+    subroutine clear(a, b, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: a(:, :)
+    real(8), intent(in) :: b(:)
+    integer :: j
+    do j = 1, n
+      if (b(j) > 0) a(:, j) = 0
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_if_construct(
@@ -340,25 +345,26 @@ def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_i
     )
 
 
-RENAMED = """module fields
-real(8) :: u(10)
-end module
-module other
-real(8) :: u(10)
-end module
-module step
-contains
-subroutine copy(n)
-use fields, only: u
-use other, only: v => u
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-  u(i) = v(i) + 1
-end do
-end subroutine
-end module
-"""
+RENAMED = dedent("""\
+    module fields
+    real(8) :: u(10)
+    end module
+    module other
+    real(8) :: u(10)
+    end module
+    module step
+    contains
+    subroutine copy(n)
+    use fields, only: u
+    use other, only: v => u
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, n
+      u(i) = v(i) + 1
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_names_of_their_own(
@@ -385,24 +391,25 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     )
 
 
-TIME_LOOP = """module march
-contains
-subroutine run(a, b, n, steps)
-integer, intent(in) :: n, steps
-real(8), intent(inout) :: a(:), b(:)
-integer :: i, step
-do step = 1, steps
-  print *, step
-  do i = 1, n
-    a(i) = a(i) + 1
-  end do
-  do i = 1, n
-    b(i) = a(i) * 2
-  end do
-end do
-end subroutine
-end module
-"""
+TIME_LOOP = dedent("""\
+    module march
+    contains
+    subroutine run(a, b, n, steps)
+    integer, intent(in) :: n, steps
+    real(8), intent(inout) :: a(:), b(:)
+    integer :: i, step
+    do step = 1, steps
+      print *, step
+      do i = 1, n
+        a(i) = a(i) + 1
+      end do
+      do i = 1, n
+        b(i) = a(i) * 2
+      end do
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_by_one_again(
@@ -434,20 +441,23 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     # Python takes a form feed for the end of a line and the parser does not:
     # the lines a pass edits must be the lines of the tree's statements.
     source = tmp_path / "paged.f90"
-    source.write_text("""module paged
-\x0c
-contains
-subroutine s(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(:)
-integer :: i
-\x0c
-do i = 1, n
-  a(i) = 2 * a(i)
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module paged
+            {page_break}
+            contains
+            subroutine s(a, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(:)
+            integer :: i
+            {page_break}
+            do i = 1, n
+              a(i) = 2 * a(i)
+            end do
+            end subroutine
+            end module
+            """).format(page_break="\f")
+    )
     prepared = prepare(
         ResidentProject((source,), Selection(("paged::s",))),
         tmp_path / "prepared",

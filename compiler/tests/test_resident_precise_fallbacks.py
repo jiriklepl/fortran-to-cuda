@@ -27,47 +27,48 @@ pytestmark = pytest.mark.skipif(
     reason="GNU Fortran is required for preprocessing",
 )
 
-OBJECTS = """module objects
-  implicit none
-  type point
-    real(8) :: x, w
-  end type
-  type(point), allocatable :: pts(:), saved(:)
-  integer, allocatable :: marks(:)
-  integer :: n
-contains
-  logical function bump(a)
-    real(8), intent(inout) :: a(:)
-    a(1) = a(1) + 1
-    bump = a(1) > 2
-  end function
-  subroutine step(a, v)
-    real(8), contiguous, intent(inout) :: a(:)
-    real(8), optional, allocatable, intent(inout) :: v(:)
-    integer :: i
-    do i = 1, size(pts)
-      pts(i)%x = pts(i)%x + pts(i)%w
-    end do
-    do i = 1, size(marks)
-      marks(i) = marks(i) + 1
-    end do
-    do i = 1, n
-      a(i) = a(i) * 2
-    end do
-    if (bump(a)) then
-      n = n + 1
-    end if
-    v(1) = 0
-    pts(2)%x = 0
-    pts = saved
-    deallocate(marks)
-    do i = 1, n
-      a(i) = a(i) + 1
-      if (a(i) > 9) stop 'too large'
-    end do
-  end subroutine
-end module
-"""
+OBJECTS = dedent("""\
+    module objects
+      implicit none
+      type point
+        real(8) :: x, w
+      end type
+      type(point), allocatable :: pts(:), saved(:)
+      integer, allocatable :: marks(:)
+      integer :: n
+    contains
+      logical function bump(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = a(1) + 1
+        bump = a(1) > 2
+      end function
+      subroutine step(a, v)
+        real(8), contiguous, intent(inout) :: a(:)
+        real(8), optional, allocatable, intent(inout) :: v(:)
+        integer :: i
+        do i = 1, size(pts)
+          pts(i)%x = pts(i)%x + pts(i)%w
+        end do
+        do i = 1, size(marks)
+          marks(i) = marks(i) + 1
+        end do
+        do i = 1, n
+          a(i) = a(i) * 2
+        end do
+        if (bump(a)) then
+          n = n + 1
+        end if
+        v(1) = 0
+        pts(2)%x = 0
+        pts = saved
+        deallocate(marks)
+        do i = 1, n
+          a(i) = a(i) + 1
+          if (a(i) > 9) stop 'too large'
+        end do
+      end subroutine
+    end module
+    """)
 
 
 @pytest.fixture(scope="module")
@@ -211,27 +212,28 @@ def test_a_write_in_a_loop_that_control_leaves_takes_its_array_before_the_loop(
     )
 
 
-RENAMED = """module points
-  implicit none
-  type point
-    integer :: at
-  end type
-  type(point), allocatable :: all_points(:)
-end module
-module mover
-  implicit none
-contains
-  subroutine move(a, w)
-    use points, only: p => all_points
-    real(8), contiguous, intent(inout) :: a(:)
-    real(8), contiguous, intent(in) :: w(:)
-    integer :: i
-    do i = 1, size(p)
-      a(p(i)%at) = w(i)
-    end do
-  end subroutine
-end module
-"""
+RENAMED = dedent("""\
+    module points
+      implicit none
+      type point
+        integer :: at
+      end type
+      type(point), allocatable :: all_points(:)
+    end module
+    module mover
+      implicit none
+    contains
+      subroutine move(a, w)
+        use points, only: p => all_points
+        real(8), contiguous, intent(inout) :: a(:)
+        real(8), contiguous, intent(in) :: w(:)
+        integer :: i
+        do i = 1, size(p)
+          a(p(i)%at) = w(i)
+        end do
+      end subroutine
+    end module
+    """)
 
 
 def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):

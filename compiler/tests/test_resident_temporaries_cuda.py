@@ -5,46 +5,52 @@ allocation per call.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_temporaries import SOURCE
 
 pytestmark = pytest.mark.cuda
 
-MAIN = """
-program smoother
-  use smooth
-  implicit none
-  real(8), allocatable :: a(:,:,:)
-  integer :: calls, call_number, i, j, k
-  character(32) :: argument
-  call get_command_argument(1, argument)
-  read(argument, *) calls
-  n = 24
-  allocate(a(n+2, n, n))
-  do k = 1, n
-    do j = 1, n
-      do i = 1, n+2
-        a(i,j,k) = sin(0.3d0*i) + 0.01d0*j*k
+MAIN = dedent("""
+    program smoother
+      use smooth
+      implicit none
+      real(8), allocatable :: a(:,:,:)
+      integer :: calls, call_number, i, j, k
+      character(32) :: argument
+      call get_command_argument(1, argument)
+      read(argument, *) calls
+      n = 24
+      allocate(a(n+2, n, n))
+      do k = 1, n
+        do j = 1, n
+          do i = 1, n+2
+            a(i,j,k) = sin(0.3d0*i) + 0.01d0*j*k
+          end do
+        end do
       end do
-    end do
-  end do
-  !$fort enter
-  do call_number = 1, calls
-    call twice(a)
-  end do
-  !$fort leave
-  print '(es24.16)', sum(a)
-  !$fort close
-end program
-"""
+      !$fort enter
+      do call_number = 1, calls
+        call twice(a)
+      end do
+      !$fort leave
+      print '(es24.16)', sum(a)
+      !$fort close
+    end program
+    """)
 
 
-def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
+def test_a_temporary_keeps_its_device_storage_from_call_to_call(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
     module.write_text(SOURCE.format(use="", more=""))
@@ -65,7 +71,8 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, calls, **variables):
@@ -110,7 +117,9 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
     )
 
 
-def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):
+def test_host_code_may_write_a_lent_temporary_before_any_entry_does(
+    tmp_path, build_cache
+):
     # Host code that may read and change the array anywhere reads nothing of
     # storage no value of which was defined yet: it runs, and the results are
     # the native build's.
@@ -142,7 +151,8 @@ def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value

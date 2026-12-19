@@ -5,7 +5,7 @@ version of the routine that takes the element's index.
 
 import json
 import subprocess
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -16,71 +16,74 @@ from compiler.tests.resident_application_support import require_fortran
 
 # A helper reads fields of a point.
 # The nest hands it each point in turn.
-WALLS = """module walls
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+WALLS = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    pure function weighted(p, f) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = p%dist * f(p%xi, p%yj, p%zk)
+    end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = weighted(points(i), u)
+      end do
+    end subroutine
+    end module
+    """)
 
 # The routines of the points in a module of their own, the first handing the
 # point on to the second.
-SHAPES = """module shapes
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * sampled(p, f)
-end function
+SHAPES = dedent("""\
+    module shapes
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    contains
+    pure function weighted(p, f) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = p%dist * sampled(p, f)
+    end function
 
-pure function sampled(q, f)
-  type(point), intent(in) :: q
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: sampled
-  sampled = f(q%xi, q%yj, q%zk)
-end function
-end module
-"""
+    pure function sampled(q, f)
+      type(point), intent(in) :: q
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: sampled
+      sampled = f(q%xi, q%yj, q%zk)
+    end function
+    end module
+    """)
 
 # The nest that calls them, in another source.
-USER = """module user
-use shapes, only: points, weighted
-implicit none
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+USER = dedent("""\
+    module user
+    use shapes, only: points, weighted
+    implicit none
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    subroutine sample()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = weighted(points(i), u)
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def _prepare(tmp_path, texts, *selected):
@@ -151,7 +154,7 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert {
         resource["name"]
-        for resource in package[0]["entries"][0]["region"]["resources"]
+        for resource in package[0]["entries"][0]["entry_nests"]["resources"]
     } >= {"points%dist", "points%xi", "points%yj", "points%zk"}
 
 
@@ -272,50 +275,50 @@ def test_default_integer_expression_keeps_version(tmp_path, index):
 
 
 # A routine that moves the index on while it reads the element it was handed.
-STEPPED = """\
-module walls
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: w(:)
-integer, allocatable :: idx(:)
-contains
-pure subroutine step(p, n, r)
-  type(point), intent(in) :: p
-  integer, intent(inout) :: n
-  real(8), intent(out) :: r
-  n = n + 1
-  r = p%dist
-end subroutine
+STEPPED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: w(:)
+    integer, allocatable :: idx(:)
+    contains
+    pure subroutine step(p, n, r)
+      type(point), intent(in) :: p
+      integer, intent(inout) :: n
+      real(8), intent(out) :: r
+      n = n + 1
+      r = p%dist
+    end subroutine
 
-subroutine sample()
-  integer :: i, k
-  do i = 1, size(w)
-    k = idx(i)
-    call step(points(k), k, w(i))
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      integer :: i, k
+      do i = 1, size(w)
+        k = idx(i)
+        call step(points(k), k, w(i))
+      end do
+    end subroutine
+    end module
+    """)
 
 # The distances of the points are 1, 10, 100 and 1000.
-STEPPED_MAIN = """\
-program check
-use walls
-implicit none
-integer :: n
-allocate(points(4), w(3), idx(3))
-do n = 1, 4
-  points(n) = point(n, n, n, 10.0d0 ** (n - 1))
-end do
-idx = [1, 2, 3]
-call sample()
-print '(3f8.1)', w
-end program
-"""
+STEPPED_MAIN = dedent("""\
+    program check
+    use walls
+    implicit none
+    integer :: n
+    allocate(points(4), w(3), idx(3))
+    do n = 1, 4
+      points(n) = point(n, n, n, 10.0d0 ** (n - 1))
+    end do
+    idx = [1, 2, 3]
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 def _run(directory, texts, flags=()):
@@ -422,45 +425,45 @@ def test_a_call_that_goes_on_over_lines_calls_the_version(
 
 
 # A routine that one statement calls inside another call of it.
-NESTED = """\
-module walls
-implicit none
-type point
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: w(:)
-contains
-pure function scaled(p, x) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: x
-  real(8) :: r
-  r = p%dist * x
-end function
+NESTED = dedent("""\
+    module walls
+    implicit none
+    type point
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: w(:)
+    contains
+    pure function scaled(p, x) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: x
+      real(8) :: r
+      r = p%dist * x
+    end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = scaled(points(i), scaled(points(i), 1d0))
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = scaled(points(i), scaled(points(i), 1d0))
+      end do
+    end subroutine
+    end module
+    """)
 
 # The distances of the points are 1, 2 and 3.
-NESTED_MAIN = """\
-program check
-use walls
-implicit none
-integer :: n
-allocate(points(3), w(3))
-do n = 1, 3
-  points(n) = point(real(n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+NESTED_MAIN = dedent("""\
+    program check
+    use walls
+    implicit none
+    integer :: n
+    allocate(points(3), w(3))
+    do n = 1, 3
+      points(n) = point(real(n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
@@ -521,20 +524,20 @@ def test_a_version_names_the_array_by_the_name_the_routine_sees_it_by(
     tmp_path,
 ):
     # The caller names the array, and the routine, by names of its own.
-    user = """\
-module user
-implicit none
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-subroutine sample()
-  use shapes, only: pts => points, interp => weighted
-  integer :: i
-  do i = 1, size(pts)
-    w(i) = interp(pts(i), u)
-  end do
-end subroutine
-end module
-"""
+    user = dedent("""\
+        module user
+        implicit none
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        subroutine sample()
+          use shapes, only: pts => points, interp => weighted
+          integer :: i
+          do i = 1, size(pts)
+            w(i) = interp(pts(i), u)
+          end do
+        end subroutine
+        end module
+        """)
     prepared, records = _prepare(
         tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
     )
@@ -592,15 +595,15 @@ end module
   r = p%dist * f(p%xi, p%yj, p%zk)
 end function
 """,
-            """\
-  r = half(p%dist) * f(p%xi, p%yj, p%zk)
-contains
-  pure real(8) function half(x)
-    real(8), intent(in) :: x
-    half = x / 2
-  end function
-end function
-""",
+            dedent("""\
+                  r = half(p%dist) * f(p%xi, p%yj, p%zk)
+                contains
+                  pure real(8) function half(x)
+                    real(8), intent(in) :: x
+                    half = x / 2
+                  end function
+                end function
+                """),
             "walls::weighted has routines written inside it",
         ),
         # The name of the dummy is also the keyword of another routine's.
@@ -609,14 +612,14 @@ end function
   r = p%dist * f(p%xi, p%yj, p%zk)
 end function
 """,
-            """\
-  r = twice(p=p) * f(p%xi, p%yj, p%zk)
-end function
-pure real(8) function twice(p)
-  type(point), intent(in) :: p
-  twice = 2 * p%dist
-end function
-""",
+            dedent("""\
+                  r = twice(p=p) * f(p%xi, p%yj, p%zk)
+                end function
+                pure real(8) function twice(p)
+                  type(point), intent(in) :: p
+                  twice = 2 * p%dist
+                end function
+                """),
             "walls::weighted names the dummy as a keyword",
         ),
         # The statement hands it an object that is no element as well.
@@ -722,32 +725,32 @@ def test_a_call_whose_element_no_version_can_take_stays(
 
 def test_a_routine_with_a_c_name_gets_no_version(tmp_path):
     # A version would have the same C name.
-    walls = """\
-module walls
-use iso_c_binding, only: c_double, c_int
-implicit none
-type, bind(c) :: point
-  integer(c_int) :: xi, yj, zk
-  real(c_double) :: dist
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-function weighted(p, f) result(r) bind(c, name='weighted_c')
-  type(point), intent(in) :: p
-  real(c_double), intent(in) :: f
-  real(c_double) :: r
-  r = p%dist * f
-end function
+    walls = dedent("""\
+        module walls
+        use iso_c_binding, only: c_double, c_int
+        implicit none
+        type, bind(c) :: point
+          integer(c_int) :: xi, yj, zk
+          real(c_double) :: dist
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        function weighted(p, f) result(r) bind(c, name='weighted_c')
+          type(point), intent(in) :: p
+          real(c_double), intent(in) :: f
+          real(c_double) :: r
+          r = p%dist * f
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u(1, 1, 1))
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u(1, 1, 1))
+          end do
+        end subroutine
+        end module
+        """)
     _prepared, records = _prepare(
         tmp_path, {"walls.f90": walls}, "walls::sample"
     )
@@ -762,36 +765,36 @@ end module
 
 
 # Points of another module.
-SPARE = """\
-module spare
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-end module
-"""
+SPARE = dedent("""\
+    module spare
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    end module
+    """)
 
 # The distances of the points are 1, 2 and 3, those of the spare points 1000,
 # 2000 and 3000.
-SPARE_MAIN = """\
-program check
-use spare, only: point, spare_points => points
-use walls, only: points, u, w, sample
-implicit none
-integer :: n
-allocate(points(3), u(1, 1, 1), w(3))
-allocate(spare_points(3))
-u = 1
-do n = 1, 3
-  points(n) = point(1, 1, 1, real(n, 8))
-  spare_points(n) = point(1, 1, 1, real(1000 * n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+SPARE_MAIN = dedent("""\
+    program check
+    use spare, only: point, spare_points => points
+    use walls, only: points, u, w, sample
+    implicit none
+    integer :: n
+    allocate(points(3), u(1, 1, 1), w(3))
+    allocate(spare_points(3))
+    u = 1
+    do n = 1, 3
+      points(n) = point(1, 1, 1, real(n, 8))
+      spare_points(n) = point(1, 1, 1, real(1000 * n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 @pytest.mark.parametrize(
@@ -807,31 +810,31 @@ end program
 def test_a_routine_whose_block_may_bring_another_array_of_the_name_gets_no_version(
     tmp_path, use, reason
 ):
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  block
-    {use}
-    r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
-  end block
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          block
+            {use}
+            r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
+          end block
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """).format(use=use)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -843,19 +846,19 @@ end module
 
 
 # A routine of another module with the name of the points' routine.
-NEGATED = """\
-module negated
-use spare, only: point
-implicit none
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = -p%dist * f(p%xi, p%yj, p%zk)
-end function
-end module
-"""
+NEGATED = dedent("""\
+    module negated
+    use spare, only: point
+    implicit none
+    contains
+    pure function weighted(p, f) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = -p%dist * f(p%xi, p%yj, p%zk)
+    end function
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -936,26 +939,26 @@ def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
 ):
     # The construct gives a name of the call another meaning: that of the
     # points, of their routine, or of the index.
-    walls = f"""\
-module walls
-use spare, only: point, spare_points => points
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point, spare_points => points
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-subroutine sample()
-  integer :: i
-{around}
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+        {around}
+        end subroutine
+        end module
+        """).format(around=around)
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == reasons
@@ -970,34 +973,34 @@ def test_a_routine_that_names_the_dummy_as_a_keyword_over_lines_gets_no_version(
     tmp_path,
 ):
     # A version would write the element in place of the keyword.
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = twice(p &
-            = p) * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = twice(p &
+                    = p) * f(p%xi, p%yj, p%zk)
+        end function
 
-pure real(8) function twice(p)
-  type(point), intent(in) :: p
-  twice = 2 * p%dist
-end function
+        pure real(8) function twice(p)
+          type(point), intent(in) :: p
+          twice = 2 * p%dist
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -1012,35 +1015,35 @@ end module
 
 # A function whose result goes by its own name, with a statement for what
 # else names it.
-SELF_NAMED = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-function linear(p, mode)
-  type(point), intent(in) :: p
-  character(*), intent(in) :: mode
-  real(8) :: linear
-  linear = -p%dist
-{statement}
-end function
+SELF_NAMED = dedent("""\
+    module walls
+    use spare, only: point
+    implicit none
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    function linear(p, mode)
+      type(point), intent(in) :: p
+      character(*), intent(in) :: mode
+      real(8) :: linear
+      linear = -p%dist
+    {statement}
+    end function
 
-pure function keep(linear) result(r)
-  real(8), intent(in) :: linear
-  real(8) :: r
-  r = linear
-end function
+    pure function keep(linear) result(r)
+      real(8), intent(in) :: linear
+      real(8) :: r
+      r = linear
+    end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = linear(points(i), 'linear')
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      integer :: i
+      do i = 1, 3
+        w(i) = linear(points(i), 'linear')
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_version_keeps_its_routine_s_name_in_a_character_constant(tmp_path):
@@ -1099,28 +1102,28 @@ def test_a_routine_whose_code_has_the_dummy_s_name_as_no_name_gets_no_version(
     tmp_path, dummy, statements, reason
 ):
     # A version would write the element there.
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted({dummy}, f) result(r)
-  type(point), intent(in) :: {dummy}
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-{statements}
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted({dummy}, f) result(r)
+          type(point), intent(in) :: {dummy}
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+        {statements}
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """).format(dummy=dummy, statements=statements)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -1167,32 +1170,32 @@ end module
 def test_a_routine_that_splits_a_token_over_lines_gets_no_version(
     tmp_path, body
 ):
-    walls = f"""\
-module walls
-use spare, only: point, spare_points => points
-implicit none
-type holder
-  real(8) :: p = 0
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-type(holder) :: kept
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-{body}
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point, spare_points => points
+        implicit none
+        type holder
+          real(8) :: p = 0
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        type(holder) :: kept
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+        {body}
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """).format(body=body)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -1208,29 +1211,29 @@ end module
 
 def test_a_call_whose_statement_splits_a_token_over_lines_stays(tmp_path):
     # The keyword of the element in two parts.
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function scaled(pt, x) result(r)
-  type(point), intent(in) :: pt
-  real(8), intent(in) :: x
-  real(8) :: r
-  r = pt%dist * x
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function scaled(pt, x) result(r)
+          type(point), intent(in) :: pt
+          real(8), intent(in) :: x
+          real(8) :: r
+          r = pt%dist * x
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = scaled(x=2d0, p&
-                  &t=points(i))
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, size(points)
+            w(i) = scaled(x=2d0, p&
+                          &t=points(i))
+          end do
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -1266,44 +1269,44 @@ end module
 def test_a_call_whose_statement_has_its_routine_s_name_otherwise_stays(
     tmp_path, routine, statement, reason, expected
 ):
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type tool
-  real(8) :: factor = -1
-contains
-  procedure :: weighted => weigh
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-type(tool) :: s
-contains
-pure function {routine} result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: a
-  real(8) :: r
-  r = a * p%dist
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type tool
+          real(8) :: factor = -1
+        contains
+          procedure :: weighted => weigh
+        end type
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        type(tool) :: s
+        contains
+        pure function {routine} result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: a
+          real(8) :: r
+          r = a * p%dist
+        end function
 
-pure function weigh(self, p, a) result(r)
-  class(tool), intent(in) :: self
-  type(point), intent(in) :: p
-  real(8), intent(in) :: a
-  real(8) :: r
-  r = self%factor * a * p%dist
-end function
+        pure function weigh(self, p, a) result(r)
+          class(tool), intent(in) :: self
+          type(point), intent(in) :: p
+          real(8), intent(in) :: a
+          real(8) :: r
+          r = self%factor * a * p%dist
+        end function
 
-subroutine sample()
-  integer :: i
-  real(8) :: x
-  x = 1
-  do i = 1, 3
-    {statement}
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          real(8) :: x
+          x = 1
+          do i = 1, 3
+            {statement}
+          end do
+        end subroutine
+        end module
+        """).format(routine=routine, statement=statement)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -1316,31 +1319,31 @@ end module
 
 def test_a_call_whose_statement_shares_a_line_with_another_stays(tmp_path):
     # The line holds a call that hands a spare point too, in the BLOCK.
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-subroutine sample()
-  integer :: i
-  real(8) :: t
-  do i = 1, 3
-    block
-      use spare, only: points
-      t = weighted(points(i), u); end block; w(i) = t + weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          real(8) :: t
+          do i = 1, 3
+            block
+              use spare, only: points
+              t = weighted(points(i), u); end block; w(i) = t + weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -1355,36 +1358,36 @@ end module
 
 
 # Points that a pointer points at: the first ones, or the second ones.
-POINTED = """\
-module walls
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), pointer :: points(:) => null()
-type(point), allocatable, target :: first(:), second(:)
-real(8), allocatable :: w(:)
-end module
-"""
+POINTED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), pointer :: points(:) => null()
+    type(point), allocatable, target :: first(:), second(:)
+    real(8), allocatable :: w(:)
+    end module
+    """)
 
 # The distances of the first points are 1, 2 and 3, those of the second ones
 # 1000, 2000 and 3000.
-POINTED_MAIN = """\
-program check
-use walls
-use geometry, only: sample
-implicit none
-integer :: n
-allocate(first(3), second(3), w(3))
-do n = 1, 3
-  first(n) = point(1, 1, 1, real(n, 8))
-  second(n) = point(1, 1, 1, real(1000 * n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+POINTED_MAIN = dedent("""\
+    program check
+    use walls
+    use geometry, only: sample
+    implicit none
+    integer :: n
+    allocate(first(3), second(3), w(3))
+    do n = 1, 3
+      first(n) = point(1, 1, 1, real(n, 8))
+      second(n) = point(1, 1, 1, real(1000 * n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1397,31 +1400,31 @@ end program
     ],
 )
 def test_a_call_that_hands_an_element_of_a_pointer_stays(tmp_path, statement):
-    geometry = f"""\
-module geometry
-use walls, only: point, points, pts => points, first, second, w
-implicit none
-contains
-subroutine swap()
-  points => second
-end subroutine
+    geometry = dedent("""\
+        module geometry
+        use walls, only: point, points, pts => points, first, second, w
+        implicit none
+        contains
+        subroutine swap()
+          points => second
+        end subroutine
 
-subroutine show(p, r)
-  type(point), intent(in) :: p
-  real(8), intent(out) :: r
-{statement}
-  r = p%dist
-end subroutine
+        subroutine show(p, r)
+          type(point), intent(in) :: p
+          real(8), intent(out) :: r
+        {statement}
+          r = p%dist
+        end subroutine
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    points => first
-    call show(points(i), w(i))
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, 3
+            points => first
+            call show(points(i), w(i))
+          end do
+        end subroutine
+        end module
+        """).format(statement=statement)
     texts = {"walls": POINTED, "geometry": geometry}
     rewritten, records = prepare_helpers_across(texts, ["geometry::sample"])
     assert _list_reasons(records) == [
@@ -1441,14 +1444,14 @@ end module
         # A USE statement of the caller brings another routine of the name,
         # whose version could not see the points either.
         (
-            """\
-subroutine sample()
-  use negated, only: weighted
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine""",
+            dedent("""\
+                subroutine sample()
+                  use negated, only: weighted
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = weighted(points(i), u)
+                  end do
+                end subroutine"""),
             [
                 "negated::weighted does not see walls::points",
                 "walls::sample gives weighted a meaning of its own",
@@ -1456,26 +1459,26 @@ end subroutine""",
         ),
         # A dummy argument of the caller has the name.
         (
-            """\
-subroutine sample()
-  use negated, only: negative => weighted
-  call apply(negative)
-end subroutine
+            dedent("""\
+                subroutine sample()
+                  use negated, only: negative => weighted
+                  call apply(negative)
+                end subroutine
 
-subroutine apply(weighted)
-  interface
-    pure function weighted(p, f) result(r)
-      import :: point
-      type(point), intent(in) :: p
-      real(8), intent(in) :: f(:,:,:)
-      real(8) :: r
-    end function
-  end interface
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine""",
+                subroutine apply(weighted)
+                  interface
+                    pure function weighted(p, f) result(r)
+                      import :: point
+                      type(point), intent(in) :: p
+                      real(8), intent(in) :: f(:,:,:)
+                      real(8) :: r
+                    end function
+                  end interface
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = weighted(points(i), u)
+                  end do
+                end subroutine"""),
             ["walls::apply gives weighted a meaning of its own"],
         ),
     ],
@@ -1483,23 +1486,23 @@ end subroutine""",
 def test_a_call_whose_caller_names_another_routine_so_stays(
     tmp_path, routines, reasons
 ):
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-{routines}
-end module
-"""
+        {routines}
+        end module
+        """).format(routines=routines)
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert (
@@ -1515,29 +1518,29 @@ end module
 
 
 # The points in a module of their own, which the modules of their routines use.
-FIELDS = """\
-module fields
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-end module
-"""
+FIELDS = dedent("""\
+    module fields
+    use spare, only: point
+    implicit none
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: u(:,:,:), w(:)
+    end module
+    """)
 
 # Two routines of the points, one of which takes the point alone.
-BOTH = """\
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+BOTH = dedent("""\
+    pure function weighted(p, f) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = p%dist * f(p%xi, p%yj, p%zk)
+    end function
 
-pure function weighted_alone(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = -p%dist
-end function"""
+    pure function weighted_alone(p) result(r)
+      type(point), intent(in) :: p
+      real(8) :: r
+      r = -p%dist
+    end function""")
 
 
 @pytest.mark.parametrize(
@@ -1546,25 +1549,25 @@ end function"""
         # A generic name of the caller's module, which is one routine's too.
         (
             {
-                "walls": f"""\
-module walls
-use spare, only: point
-use fields, only: points, u, w
-implicit none
-interface weighted
-  module procedure weighted, weighted_alone
-end interface
-contains
-{BOTH}
+                "walls": dedent("""\
+                    module walls
+                    use spare, only: point
+                    use fields, only: points, u, w
+                    implicit none
+                    interface weighted
+                      module procedure weighted, weighted_alone
+                    end interface
+                    contains
+                    {BOTH}
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i))
-  end do
-end subroutine
-end module
-"""
+                    subroutine sample()
+                      integer :: i
+                      do i = 1, 3
+                        w(i) = weighted(points(i))
+                      end do
+                    end subroutine
+                    end module
+                    """).format(BOTH=BOTH)
             },
             [
                 "weighted is a generic name of walls, which may mean another "
@@ -1586,20 +1589,20 @@ contains
 {BOTH}
 end module
 """,
-                "walls": """\
-module walls
-use fields, only: points, u, w
-use shapes, only: taken => weighted
-implicit none
-contains
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = taken(points(i))
-  end do
-end subroutine
-end module
-""",
+                "walls": dedent("""\
+                    module walls
+                    use fields, only: points, u, w
+                    use shapes, only: taken => weighted
+                    implicit none
+                    contains
+                    subroutine sample()
+                      integer :: i
+                      do i = 1, 3
+                        w(i) = taken(points(i))
+                      end do
+                    end subroutine
+                    end module
+                    """),
             },
             [
                 "weighted is a generic name of shapes, which may mean another "
@@ -1625,21 +1628,21 @@ module relay
 use negated
 end module
 """,
-                "walls": """\
-module walls
-use fields, only: points, u, w
-use shapes, only: weighted
-implicit none
-contains
-subroutine sample()
-  use relay
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-""",
+                "walls": dedent("""\
+                    module walls
+                    use fields, only: points, u, w
+                    use shapes, only: weighted
+                    implicit none
+                    contains
+                    subroutine sample()
+                      use relay
+                      integer :: i
+                      do i = 1, 3
+                        w(i) = weighted(points(i), u)
+                      end do
+                    end subroutine
+                    end module
+                    """),
             },
             # The routine's USE statement brings the routine of the third
             # module, which does not see the points.
@@ -1658,39 +1661,39 @@ contains
 {BOTH}
 end module
 """,
-                "third": """\
-module third
-use spare, only: point
-use shapes, only: weighted
-implicit none
-interface weighted
-  procedure weighted
-  module procedure scaled
-end interface
-contains
-pure function scaled(p, x) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: x
-  real(8) :: r
-  r = -p%dist * x
-end function
-end module
-""",
-                "walls": """\
-module walls
-use fields, only: points, u, w
-implicit none
-contains
-subroutine sample()
-  use shapes, only: weighted
-  use third
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), 1d0)
-  end do
-end subroutine
-end module
-""",
+                "third": dedent("""\
+                    module third
+                    use spare, only: point
+                    use shapes, only: weighted
+                    implicit none
+                    interface weighted
+                      procedure weighted
+                      module procedure scaled
+                    end interface
+                    contains
+                    pure function scaled(p, x) result(r)
+                      type(point), intent(in) :: p
+                      real(8), intent(in) :: x
+                      real(8) :: r
+                      r = -p%dist * x
+                    end function
+                    end module
+                    """),
+                "walls": dedent("""\
+                    module walls
+                    use fields, only: points, u, w
+                    implicit none
+                    contains
+                    subroutine sample()
+                      use shapes, only: weighted
+                      use third
+                      integer :: i
+                      do i = 1, 3
+                        w(i) = weighted(points(i), 1d0)
+                      end do
+                    end subroutine
+                    end module
+                    """),
             },
             # The name means two routines: none is looked for.
             [],
@@ -1699,38 +1702,38 @@ end module
         # that no module holds, whose type is implicit.
         (
             {
-                "shapes": f"""\
-module shapes
-use spare, only: point
-use fields, only: points
-implicit none
-private
-public :: weighted_alone
-contains
-{BOTH}
-end module
-""",
-                "outside": """\
-function weighted(p, f)
-  use spare, only: point
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(1, 1, 1)
-  weighted = -real(p%dist * f(1, 1, 1))
-end function
-""",
-                "walls": """\
-module walls
-use fields, only: points, u, w
-use shapes
-contains
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-""",
+                "shapes": dedent("""\
+                    module shapes
+                    use spare, only: point
+                    use fields, only: points
+                    implicit none
+                    private
+                    public :: weighted_alone
+                    contains
+                    {BOTH}
+                    end module
+                    """).format(BOTH=BOTH),
+                "outside": dedent("""\
+                    function weighted(p, f)
+                      use spare, only: point
+                      type(point), intent(in) :: p
+                      real(8), intent(in) :: f(1, 1, 1)
+                      weighted = -real(p%dist * f(1, 1, 1))
+                    end function
+                    """),
+                "walls": dedent("""\
+                    module walls
+                    use fields, only: points, u, w
+                    use shapes
+                    contains
+                    subroutine sample()
+                      integer :: i
+                      do i = 1, 3
+                        w(i) = weighted(points(i), u)
+                      end do
+                    end subroutine
+                    end module
+                    """),
             },
             # The routine that the module keeps to itself is not looked for.
             [],
@@ -1738,30 +1741,30 @@ end module
         # A statement function of the caller, whose type is implicit.
         (
             {
-                "walls": """\
-module walls
-use spare, only: point
-use fields, only: points, u, w
-implicit real(8) (s)
-contains
-pure function scaled(p, x) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: x
-  real(8) :: r
-  r = p%dist * x
-end function
+                "walls": dedent("""\
+                    module walls
+                    use spare, only: point
+                    use fields, only: points, u, w
+                    implicit real(8) (s)
+                    contains
+                    pure function scaled(p, x) result(r)
+                      type(point), intent(in) :: p
+                      real(8), intent(in) :: x
+                      real(8) :: r
+                      r = p%dist * x
+                    end function
 
-subroutine sample()
-  integer :: i
-  type(point) :: q
-  real(8) :: x
-  scaled(q, x) = -q%dist * x
-  do i = 1, 3
-    w(i) = scaled(points(i), 1d0)
-  end do
-end subroutine
-end module
-"""
+                    subroutine sample()
+                      integer :: i
+                      type(point) :: q
+                      real(8) :: x
+                      scaled(q, x) = -q%dist * x
+                      do i = 1, 3
+                        w(i) = scaled(points(i), 1d0)
+                      end do
+                    end subroutine
+                    end module
+                    """)
             },
             ["walls::sample gives scaled a meaning of its own"],
         ),
@@ -1785,13 +1788,16 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
 
 # A routine of the name that takes the point without INTENT, written inside
 # another routine: it gets no version.
-INSIDE = """\
-  function weighted(p, f) result(r)
-    type(point) :: p
-    real(8) :: f(:,:,:)
-    real(8) :: r
-    r = -p%dist * f(p%xi, p%yj, p%zk)
-  end function"""
+INSIDE = indent(
+    dedent("""\
+        function weighted(p, f) result(r)
+          type(point) :: p
+          real(8) :: f(:,:,:)
+          real(8) :: r
+          r = -p%dist * f(p%xi, p%yj, p%zk)
+        end function"""),
+    "  ",
+)
 
 
 @pytest.mark.parametrize(
@@ -1799,32 +1805,32 @@ INSIDE = """\
     [
         # The routine is written inside the caller.
         (
-            f"""\
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-contains
-{INSIDE}
-end subroutine""",
+            dedent("""\
+                subroutine sample()
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = weighted(points(i), u)
+                  end do
+                contains
+                {INSIDE}
+                end subroutine""").format(INSIDE=INSIDE),
             "walls::sample",
         ),
         # It is written inside the routine that holds the caller.
         (
-            f"""\
-subroutine sample()
-  call fill()
-contains
-  subroutine fill()
-    integer :: i
-    do i = 1, 3
-      w(i) = weighted(points(i), u)
-    end do
-  end subroutine
+            dedent("""\
+                subroutine sample()
+                  call fill()
+                contains
+                  subroutine fill()
+                    integer :: i
+                    do i = 1, 3
+                      w(i) = weighted(points(i), u)
+                    end do
+                  end subroutine
 
-{INSIDE}
-end subroutine""",
+                {INSIDE}
+                end subroutine""").format(INSIDE=INSIDE),
             "walls::sample::fill",
         ),
     ],
@@ -1945,25 +1951,27 @@ def test_a_call_in_a_forall_or_where_that_assigns_to_its_array_stays(
 ):
     # The compiler computes every value before it assigns one where it sees
     # that the values read the points; a version's call would not show it.
-    walls = f"""\
-module walls
-use spare, only: point
-{declarations}
-contains
-{prefix} function half(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = p%dist / 2
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        {declarations}
+        contains
+        {prefix} function half(p) result(r)
+          type(point), intent(in) :: p
+          real(8) :: r
+          r = p%dist / 2
+        end function
 
-subroutine sample()
-  integer :: i
-  type(point), pointer :: q(:)
-{statements}
-  w = points%dist
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          type(point), pointer :: q(:)
+        {statements}
+          w = points%dist
+        end subroutine
+        end module
+        """).format(
+        declarations=declarations, prefix=prefix, statements=statements
+    )
     texts = {"spare": SPARE, "fields": FIELDS, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -1975,28 +1983,28 @@ end module
 
 
 def test_a_call_in_a_forall_that_assigns_to_an_associate_name_stays(tmp_path):
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function half(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = p%dist / 2
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function half(p) result(r)
+          type(point), intent(in) :: p
+          real(8) :: r
+          r = p%dist / 2
+        end function
 
-subroutine sample()
-  integer :: i
-  associate (mine => points)
-    forall (i = 1:3) mine(i)%dist = half(points(4 - i))
-  end associate
-  w = points%dist
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          associate (mine => points)
+            forall (i = 1:3) mine(i)%dist = half(points(4 - i))
+          end associate
+          w = points%dist
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -2016,28 +2024,28 @@ end module
 
 
 # Points that are assigned by a routine of their module.
-COPIED = """\
-module spare
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-interface assignment(=)
-  module procedure copy
-end interface
-contains
-elemental subroutine copy(new, old)
-  type(point), intent(out) :: new
-  type(point), intent(in) :: old
-  new%xi = old%xi
-  new%yj = old%yj
-  new%zk = old%zk
-  new%dist = old%dist
-end subroutine
-end module
-"""
+COPIED = dedent("""\
+    module spare
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    interface assignment(=)
+      module procedure copy
+    end interface
+    contains
+    elemental subroutine copy(new, old)
+      type(point), intent(out) :: new
+      type(point), intent(in) :: old
+      new%xi = old%xi
+      new%yj = old%yj
+      new%zk = old%zk
+      new%dist = old%dist
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -2046,27 +2054,27 @@ end module
         # An elemental function, whose values the points' own assignment
         # assigns one by one.
         (
-            """\
-elemental function moved(p) result(r)
-  type(point), intent(in) :: p
-  type(point) :: r
-  r = point(p%xi, p%yj, p%zk, p%dist / 2)
-end function""",
+            dedent("""\
+                elemental function moved(p) result(r)
+                  type(point), intent(in) :: p
+                  type(point) :: r
+                  r = point(p%xi, p%yj, p%zk, p%dist / 2)
+                end function"""),
             "points = moved(points([3, 1, 2]))",
             ["1.5", "0.5", "1.0"],
         ),
         # A function that gives an array, which the compiler may let it
         # write into the points.
         (
-            """\
-pure function moved(p) result(r)
-  type(point), intent(in) :: p
-  type(point) :: r(3)
-  integer :: k
-  do k = 1, 3
-    r(k) = point(p%xi, p%yj, p%zk, p%dist + k)
-  end do
-end function""",
+            dedent("""\
+                pure function moved(p) result(r)
+                  type(point), intent(in) :: p
+                  type(point) :: r(3)
+                  integer :: k
+                  do k = 1, 3
+                    r(k) = point(p%xi, p%yj, p%zk, p%dist + k)
+                  end do
+                end function"""),
             "points = moved(points(1))",
             ["2.0", "3.0", "4.0"],
         ),
@@ -2075,21 +2083,21 @@ end function""",
 def test_a_call_that_may_give_many_values_to_its_array_stays(
     tmp_path, function, statement, expected
 ):
-    walls = f"""\
-module walls
-use spare, only: point, assignment(=)
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-{function}
+    walls = dedent("""\
+        module walls
+        use spare, only: point, assignment(=)
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        {function}
 
-subroutine sample()
-  {statement}
-  w = points%dist
-end subroutine
-end module
-"""
+        subroutine sample()
+          {statement}
+          w = points%dist
+        end subroutine
+        end module
+        """).format(function=function, statement=statement)
     texts = {"spare": COPIED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -2106,35 +2114,35 @@ end module
 def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_version(
     tmp_path,
 ):
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-elemental function half(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = p%dist / 2
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        elemental function half(p) result(r)
+          type(point), intent(in) :: p
+          real(8) :: r
+          r = p%dist / 2
+        end function
 
-pure function twice(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = 2 * p%dist
-end function
+        pure function twice(p) result(r)
+          type(point), intent(in) :: p
+          real(8) :: r
+          r = 2 * p%dist
+        end function
 
-subroutine sample()
-  integer :: i
-  forall (i = 1:3) w(i) = half(points(4 - i))
-  where (w > 1) w = w + half(points([1, 1, 1]))
-  i = 2
-  points(i)%dist = twice(points(i))
-  w(3) = points(i)%dist
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          forall (i = 1:3) w(i) = half(points(4 - i))
+          where (w > 1) w = w + half(points([1, 1, 1]))
+          i = 2
+          points(i)%dist = twice(points(i))
+          w(3) = points(i)%dist
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [None, None]
@@ -2155,39 +2163,39 @@ def test_a_call_whose_caller_gives_the_array_s_name_another_meaning_stays(
 ):
     # The name is a dummy argument of the caller, a function whose type is
     # implicit.
-    walls = """\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-function negated(k) result(r)
-  integer, intent(in) :: k
-  type(point) :: r
-  r = point(1, 1, 1, -real(k, 8))
-end function
+        function negated(k) result(r)
+          integer, intent(in) :: k
+          type(point) :: r
+          r = point(1, 1, 1, -real(k, 8))
+        end function
 
-subroutine sample()
-  call apply(negated)
-end subroutine
+        subroutine sample()
+          call apply(negated)
+        end subroutine
 
-subroutine apply(points)
-  implicit type(point) (p)
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-end subroutine
-end module
-"""
+        subroutine apply(points)
+          implicit type(point) (p)
+          integer :: i
+          do i = 1, 3
+            w(i) = weighted(points(i), u)
+          end do
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
 
@@ -2202,82 +2210,82 @@ end module
 
 
 # A function with a second way in, which another module may call by ``int``.
-FLIPPED = """\
-module flipped
-implicit none
-contains
-integer function flip(k)
-  integer, intent(in) :: k
-  integer :: int
-  flip = 4 - k
-  return
-entry int(k)
-  int = 4 - k
-end function
-end module
-"""
+FLIPPED = dedent("""\
+    module flipped
+    implicit none
+    contains
+    integer function flip(k)
+      integer, intent(in) :: k
+      integer :: int
+      flip = 4 - k
+      return
+    entry int(k)
+      int = 4 - k
+    end function
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
     "routines",
     [
         # A function of the caller's module.
-        """\
-pure integer function int(k)
-  integer, intent(in) :: k
-  int = 4 - k
-end function
+        dedent("""\
+            pure integer function int(k)
+              integer, intent(in) :: k
+              int = 4 - k
+            end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(4 - i), u)
-  end do
-end subroutine""",
+            subroutine sample()
+              integer :: i
+              do i = 1, 3
+                w(i) = weighted(points(4 - i), u)
+              end do
+            end subroutine"""),
         # An array of a BLOCK around the call.
-        """\
-subroutine sample()
-  integer :: i
-  block
-    integer :: int(3)
-    int = [3, 2, 1]
-    do i = 1, 3
-      w(i) = weighted(points(4 - i), u)
-    end do
-  end block
-end subroutine""",
+        dedent("""\
+            subroutine sample()
+              integer :: i
+              block
+                integer :: int(3)
+                int = [3, 2, 1]
+                do i = 1, 3
+                  w(i) = weighted(points(4 - i), u)
+                end do
+              end block
+            end subroutine"""),
         # A function that a USE statement without ONLY brings.
-        """\
-subroutine sample()
-  use flipped
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(4 - i), u)
-  end do
-end subroutine""",
+        dedent("""\
+            subroutine sample()
+              use flipped
+              integer :: i
+              do i = 1, 3
+                w(i) = weighted(points(4 - i), u)
+              end do
+            end subroutine"""),
     ],
 )
 def test_a_call_whose_index_would_go_through_another_int_stays(
     tmp_path, routines
 ):
     # A version's call would hand ``int(4 - i)``, which is ``i`` there.
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-{routines}
-end module
-"""
+        {routines}
+        end module
+        """).format(routines=routines)
     texts = {"spare": SPARE, "flipped": FLIPPED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -2319,31 +2327,31 @@ def test_a_call_whose_array_a_directive_may_copy_stays(
 ):
     # Each thread doubles the distances of a copy of the points of its own,
     # whose elements the calls hand on: a version would read the points.
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-subroutine sample()
-  integer :: i
-{directive}
-  do i = 1, 3
-    points(i)%dist = 2 * points(i)%dist
-    w(i) = weighted(points(i), u)
-  end do
-  !$omp end parallel do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+        {directive}
+          do i = 1, 3
+            points(i)%dist = 2 * points(i)%dist
+            w(i) = weighted(points(i), u)
+          end do
+          !$omp end parallel do
+        end subroutine
+        end module
+        """).format(directive=directive)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -2360,30 +2368,30 @@ end module
 
 def test_a_call_whose_array_a_directive_names_otherwise_stays(tmp_path):
     # The routine sees the points by two names, and each thread's copy too.
-    walls = """\
-module walls
-use spare, only: point
-use fields, only: points, pts => points, u, w
-implicit none
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        use fields, only: points, pts => points, u, w
+        implicit none
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-subroutine sample()
-  integer :: i
-  !$omp parallel do firstprivate(points)
-  do i = 1, 3
-    points(i)%dist = 2 * points(i)%dist
-    w(i) = weighted(pts(i), u)
-  end do
-  !$omp end parallel do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          !$omp parallel do firstprivate(points)
+          do i = 1, 3
+            points(i)%dist = 2 * points(i)%dist
+            w(i) = weighted(pts(i), u)
+          end do
+          !$omp end parallel do
+        end subroutine
+        end module
+        """)
     texts = {"spare": SPARE, "fields": FIELDS, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -2421,30 +2429,30 @@ def test_a_call_in_a_routine_with_a_line_that_no_check_reads_stays(
     tmp_path, opening, closing, flag, reason
 ):
     # With the compiler's flag, the points of the call are the spare ones.
-    walls = f"""\
-module walls
-use spare, only: point, spare_points => points
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point, spare_points => points
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        pure function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk)
+        end function
 
-subroutine sample()
-  integer :: i
-{opening}
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-  end do
-{closing}
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+        {opening}
+          do i = 1, 3
+            w(i) = weighted(points(i), u)
+          end do
+        {closing}
+        end subroutine
+        end module
+        """).format(opening=opening, closing=closing)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -2587,31 +2595,31 @@ def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
 ):
     # The routine is called with an element, and with an object that is no
     # element.
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-{body}
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        function weighted(p, f) result(r)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+        {body}
+        end function
 
-subroutine sample()
-  integer :: i
-  type(point) :: q
-  q = points(1)
-  do i = 1, 3
-    w(i) = weighted(points(i), u)
-    w(i) = w(i) + weighted(q, u)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          type(point) :: q
+          q = points(1)
+          do i = 1, 3
+            w(i) = weighted(points(i), u)
+            w(i) = w(i) + weighted(q, u)
+          end do
+        end subroutine
+        end module
+        """).format(body=body)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -2641,28 +2649,28 @@ def test_a_routine_whose_declarations_name_the_dummy_otherwise_gets_no_version(
     tmp_path, declarations
 ):
     # A version declares the dummy as an index.
-    walls = f"""\
-module walls
-use spare, only: point
-implicit none
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-function weighted(p, f, others) result(r)
-{declarations}
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * f(p%xi, p%yj, p%zk) * size(others)
-end function
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        implicit none
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        function weighted(p, f, others) result(r)
+        {declarations}
+          real(8), intent(in) :: f(:,:,:)
+          real(8) :: r
+          r = p%dist * f(p%xi, p%yj, p%zk) * size(others)
+        end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = weighted(points(i), u, points)
-  end do
-end subroutine
-end module
-"""
+        subroutine sample()
+          integer :: i
+          do i = 1, 3
+            w(i) = weighted(points(i), u, points)
+          end do
+        end subroutine
+        end module
+        """).format(declarations=declarations)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [
@@ -2678,35 +2686,35 @@ end module
 def test_a_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
     # Its caller does not see how it takes its arguments: a version takes the
     # index by value, which the caller would have to see.
-    outside = """\
-function weighted(p)
-  use spare, only: point
-  use fields, only: points
-  type(point), intent(in) :: p
-  weighted = real(p%dist)
-end function
+    outside = dedent("""\
+        function weighted(p)
+          use spare, only: point
+          use fields, only: points
+          type(point), intent(in) :: p
+          weighted = real(p%dist)
+        end function
 
-subroutine sample()
-  use fields, only: points, w
-  do i = 1, 3
-    w(i) = weighted(points(i))
-  end do
-end subroutine
-"""
-    main = """\
-program check
-use spare, only: point
-use fields, only: points, w
-implicit none
-integer :: n
-allocate(points(3), w(3))
-do n = 1, 3
-  points(n) = point(1, 1, 1, real(n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+        subroutine sample()
+          use fields, only: points, w
+          do i = 1, 3
+            w(i) = weighted(points(i))
+          end do
+        end subroutine
+        """)
+    main = dedent("""\
+        program check
+        use spare, only: point
+        use fields, only: points, w
+        implicit none
+        integer :: n
+        allocate(points(3), w(3))
+        do n = 1, 3
+          points(n) = point(1, 1, 1, real(n, 8))
+        end do
+        call sample()
+        print '(3f8.1)', w
+        end program
+        """)
     texts = {"spare": SPARE, "fields": FIELDS, "outside": outside}
     rewritten, records = prepare_helpers_across(texts, ["$external::sample"])
     assert _list_reasons(records) == [
@@ -2726,61 +2734,61 @@ end program
         # A namelist group of the routine.
         (
             "implicit none",
-            """\
-function shifted(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  real(8) :: shift
-  namelist /points/ shift
-  shift = 5
-  r = p%dist + shift
-end function
+            dedent("""\
+                function shifted(p) result(r)
+                  type(point), intent(in) :: p
+                  real(8) :: r
+                  real(8) :: shift
+                  namelist /points/ shift
+                  shift = 5
+                  r = p%dist + shift
+                end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = shifted(points(i))
-  end do
-end subroutine""",
+                subroutine sample()
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = shifted(points(i))
+                  end do
+                end subroutine"""),
             "walls::shifted does not see walls::points",
             ["6.0", "7.0", "8.0"],
         ),
         # A dummy argument that no declaration names.
         (
             "implicit real(8) (p)",
-            """\
-function shifted(p, points) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  r = p%dist + points
-end function
+            dedent("""\
+                function shifted(p, points) result(r)
+                  type(point), intent(in) :: p
+                  real(8) :: r
+                  r = p%dist + points
+                end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = shifted(points(i), 5d0)
-  end do
-end subroutine""",
+                subroutine sample()
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = shifted(points(i), 5d0)
+                  end do
+                end subroutine"""),
             "walls::shifted does not see walls::points",
             ["6.0", "7.0", "8.0"],
         ),
         # A constant that only a PARAMETER statement names.
         (
             "implicit real(8) (p)",
-            """\
-function shifted(p) result(r)
-  type(point), intent(in) :: p
-  real(8) :: r
-  parameter (points = 5)
-  r = p%dist + points
-end function
+            dedent("""\
+                function shifted(p) result(r)
+                  type(point), intent(in) :: p
+                  real(8) :: r
+                  parameter (points = 5)
+                  r = p%dist + points
+                end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, 3
-    w(i) = shifted(points(i))
-  end do
-end subroutine""",
+                subroutine sample()
+                  integer :: i
+                  do i = 1, 3
+                    w(i) = shifted(points(i))
+                  end do
+                end subroutine"""),
             "walls::shifted does not see walls::points",
             ["6.0", "7.0", "8.0"],
         ),
@@ -2790,16 +2798,16 @@ def test_a_routine_to_which_the_array_s_name_means_another_gets_no_version(
     tmp_path, implicit, routines, reason, expected
 ):
     # A version would name the points where the routine names the dummy.
-    walls = f"""\
-module walls
-use spare, only: point
-{implicit}
-type(point), allocatable :: points(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-{routines}
-end module
-"""
+    walls = dedent("""\
+        module walls
+        use spare, only: point
+        {implicit}
+        type(point), allocatable :: points(:)
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        {routines}
+        end module
+        """).format(implicit=implicit, routines=routines)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
@@ -2811,168 +2819,168 @@ end module
 
 
 # A caller of the points' routine that has a routine of the same name.
-OWN_WEIGHTED = """\
-module user
-use shapes, only: points, sw => weighted
-implicit none
-type item
-  real(8) :: v
-end type
-type(item), allocatable :: items(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(q, f) result(r)
-  type(item), intent(in) :: q
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = q%v + 0 * f(1, 1, 1)
-end function
+OWN_WEIGHTED = dedent("""\
+    module user
+    use shapes, only: points, sw => weighted
+    implicit none
+    type item
+      real(8) :: v
+    end type
+    type(item), allocatable :: items(:)
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    pure function weighted(q, f) result(r)
+      type(item), intent(in) :: q
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = q%v + 0 * f(1, 1, 1)
+    end function
 
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = sw(points(i), u) + weighted(items(i), u)
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = sw(points(i), u) + weighted(items(i), u)
+      end do
+    end subroutine
+    end module
+    """)
 
 # A caller that sees all of the points' module from inside its routine, where a
 # version of that module would hide one of the caller's module.
-SEEING_ALL = """\
-module user
-implicit none
-type item
-  real(8) :: v
-end type
-type(item), allocatable :: items(:)
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-pure function weighted(q, f) result(r)
-  type(item), intent(in) :: q
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = q%v + 0 * f(1, 1, 1)
-end function
+SEEING_ALL = dedent("""\
+    module user
+    implicit none
+    type item
+      real(8) :: v
+    end type
+    type(item), allocatable :: items(:)
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    pure function weighted(q, f) result(r)
+      type(item), intent(in) :: q
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = q%v + 0 * f(1, 1, 1)
+    end function
 
-subroutine sample()
-  use shapes, sw => weighted
-  integer :: i
-  do i = 1, size(points)
-    w(i) = sw(points(i), u) + weighted(items(i), u)
-  end do
-end subroutine
-end module
-"""
+    subroutine sample()
+      use shapes, sw => weighted
+      integer :: i
+      do i = 1, size(points)
+        w(i) = sw(points(i), u) + weighted(items(i), u)
+      end do
+    end subroutine
+    end module
+    """)
 
 # Another module with a routine of the same name.
-OTHERS = """\
-module others
-implicit none
-type item
-  real(8) :: v
-end type
-type(item), allocatable :: items(:)
-contains
-pure function weighted(q) result(r)
-  type(item), intent(in) :: q
-  real(8) :: r
-  r = q%v
-end function
-end module
-"""
+OTHERS = dedent("""\
+    module others
+    implicit none
+    type item
+      real(8) :: v
+    end type
+    type(item), allocatable :: items(:)
+    contains
+    pure function weighted(q) result(r)
+      type(item), intent(in) :: q
+      real(8) :: r
+      r = q%v
+    end function
+    end module
+    """)
 
 # A caller of the routines of both modules.
-OTHER_WEIGHTED = """\
-module user
-use shapes, only: points, sw => weighted
-use others, only: item, items, ow => weighted
-implicit none
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-subroutine sample()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = sw(points(i), u) + ow(items(i))
-  end do
-end subroutine
-end module
-"""
+OTHER_WEIGHTED = dedent("""\
+    module user
+    use shapes, only: points, sw => weighted
+    use others, only: item, items, ow => weighted
+    implicit none
+    real(8), allocatable :: u(:,:,:), w(:)
+    contains
+    subroutine sample()
+      integer :: i
+      do i = 1, size(points)
+        w(i) = sw(points(i), u) + ow(items(i))
+      end do
+    end subroutine
+    end module
+    """)
 
 # The distances of the points are 1, 2 and 3, the values of the items 100,
 # 200 and 300.
-WEIGHTED_MAIN = """\
-program check
-use shapes, only: point, points
-use user, only: item, items, u, w, sample
-implicit none
-integer :: n
-allocate(points(3), items(3), u(1, 1, 1), w(3))
-u = 1
-do n = 1, 3
-  points(n) = point(1, 1, 1, real(n, 8))
-  items(n) = item(real(100 * n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+WEIGHTED_MAIN = dedent("""\
+    program check
+    use shapes, only: point, points
+    use user, only: item, items, u, w, sample
+    implicit none
+    integer :: n
+    allocate(points(3), items(3), u(1, 1, 1), w(3))
+    u = 1
+    do n = 1, 3
+      points(n) = point(1, 1, 1, real(n, 8))
+      items(n) = item(real(100 * n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 # The routines of the points, and a selected routine that hands one point to the
 # first: it makes a version of it before any caller in another source does.
-REPORTING = """\
-module shapes
-implicit none
-type point
-  integer :: xi, yj, zk
-  real(8) :: dist
-end type
-type(point), allocatable :: points(:)
-contains
-pure function weighted(p, f) result(r)
-  type(point), intent(in) :: p
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: r
-  r = p%dist * sampled(p, f)
-end function
+REPORTING = dedent("""\
+    module shapes
+    implicit none
+    type point
+      integer :: xi, yj, zk
+      real(8) :: dist
+    end type
+    type(point), allocatable :: points(:)
+    contains
+    pure function weighted(p, f) result(r)
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+      r = p%dist * sampled(p, f)
+    end function
 
-pure function sampled(q, f)
-  type(point), intent(in) :: q
-  real(8), intent(in) :: f(:,:,:)
-  real(8) :: sampled
-  sampled = f(q%xi, q%yj, q%zk)
-end function
+    pure function sampled(q, f)
+      type(point), intent(in) :: q
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: sampled
+      sampled = f(q%xi, q%yj, q%zk)
+    end function
 
-subroutine report(f, first)
-  real(8), intent(in) :: f(:,:,:)
-  real(8), intent(out) :: first
-  first = weighted(points(1), f)
-end subroutine
-end module
-"""
+    subroutine report(f, first)
+      real(8), intent(in) :: f(:,:,:)
+      real(8), intent(out) :: first
+      first = weighted(points(1), f)
+    end subroutine
+    end module
+    """)
 
 # The items' routine, and a selected routine that hands it one item.
-TALLYING = """\
-module others
-implicit none
-type item
-  real(8) :: v
-end type
-type(item), allocatable :: items(:)
-contains
-pure function weighted(q) result(r)
-  type(item), intent(in) :: q
-  real(8) :: r
-  r = q%v
-end function
+TALLYING = dedent("""\
+    module others
+    implicit none
+    type item
+      real(8) :: v
+    end type
+    type(item), allocatable :: items(:)
+    contains
+    pure function weighted(q) result(r)
+      type(item), intent(in) :: q
+      real(8) :: r
+      r = q%v
+    end function
 
-subroutine tally(total)
-  real(8), intent(out) :: total
-  total = weighted(items(1))
-end subroutine
-end module
-"""
+    subroutine tally(total)
+      real(8), intent(out) :: total
+      total = weighted(items(1))
+    end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -3016,21 +3024,21 @@ def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
 
 
 # The distances of the points are 1, 2 and 3.
-USER_MAIN = """\
-program check
-use shapes, only: point, points
-use user, only: u, w, sample
-implicit none
-integer :: n
-allocate(points(3), u(1, 1, 1), w(3))
-u = 1
-do n = 1, 3
-  points(n) = point(1, 1, 1, real(n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
+USER_MAIN = dedent("""\
+    program check
+    use shapes, only: point, points
+    use user, only: u, w, sample
+    implicit none
+    integer :: n
+    allocate(points(3), u(1, 1, 1), w(3))
+    u = 1
+    do n = 1, 3
+      points(n) = point(1, 1, 1, real(n, 8))
+    end do
+    call sample()
+    print '(3f8.1)', w
+    end program
+    """)
 
 
 def test_a_version_made_before_is_public_for_a_caller_in_another_source(
@@ -3106,22 +3114,22 @@ def test_a_call_stays_where_its_routine_could_not_use_the_version_s_module(
 def test_a_call_that_stays_leaves_no_version_in_another_source(
     tmp_path, statement, reason
 ):
-    user = f"""\
-module user
-use shapes, only: point, points, weighted
-implicit none
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-subroutine sample()
-  integer :: i
-  type(point) :: q
-  q = points(1)
-  do i = 1, size(points)
-{statement}
-  end do
-end subroutine
-end module
-"""
+    user = dedent("""\
+        module user
+        use shapes, only: point, points, weighted
+        implicit none
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        subroutine sample()
+          integer :: i
+          type(point) :: q
+          q = points(1)
+          do i = 1, size(points)
+        {statement}
+          end do
+        end subroutine
+        end module
+        """).format(statement=statement)
     _prepared, records = _prepare(
         tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
     )
@@ -3159,40 +3167,39 @@ def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
 def test_optional_arguments_get_versions_where_an_element_stays(tmp_path):
     shapes = SHAPES.replace(
         "end module\n",
-        """\
-
-subroutine scale(x, y, factor)
-  real(8), intent(inout) :: x
-  real(8), intent(in) :: y
-  real(8), intent(in), optional :: factor
-  if (present(factor)) then
-    x = x * y * factor
-  else
-    x = x * y
-  end if
-end subroutine
-end module
-""",
+        dedent("""
+            subroutine scale(x, y, factor)
+              real(8), intent(inout) :: x
+              real(8), intent(in) :: y
+              real(8), intent(in), optional :: factor
+              if (present(factor)) then
+                x = x * y * factor
+              else
+                x = x * y
+              end if
+            end subroutine
+            end module
+            """),
     )
 
     # The element stays: the statement hands an object that is no element as
     # well.
-    user = """\
-module user
-use shapes, only: point, points, scale, weighted
-implicit none
-real(8), allocatable :: u(:,:,:), w(:)
-contains
-subroutine sample()
-  integer :: i
-  type(point) :: q
-  q = points(1)
-  do i = 1, size(points)
-    call scale(w(i), weighted(points(i), u) + weighted(q, u))
-  end do
-end subroutine
-end module
-"""
+    user = dedent("""\
+        module user
+        use shapes, only: point, points, scale, weighted
+        implicit none
+        real(8), allocatable :: u(:,:,:), w(:)
+        contains
+        subroutine sample()
+          integer :: i
+          type(point) :: q
+          q = points(1)
+          do i = 1, size(points)
+            call scale(w(i), weighted(points(i), u) + weighted(q, u))
+          end do
+        end subroutine
+        end module
+        """)
     _prepare(tmp_path, {"shapes.f90": shapes, "user.f90": user}, "user::sample")
     assert (
         "    call scale_fort_1(w(i), weighted(points(i), u) + weighted(q, u))\n"
@@ -3201,58 +3208,58 @@ end module
 
 
 # A gas of its own module, whose fraction a function reads of one gas.
-GASES = """\
-module gases
-implicit none
-type gas
-  real(8) :: eps
-end type
-type(gas), allocatable :: species(:)
-logical :: enabled = .false.
-contains
-elemental function fraction(sc, rho)
-  type(gas), intent(in) :: sc
-  real(8), intent(in) :: rho
-  real(8) :: fraction
-  fraction = rho * sc%eps
-end function
-end module
-"""
+GASES = dedent("""\
+    module gases
+    implicit none
+    type gas
+      real(8) :: eps
+    end type
+    type(gas), allocatable :: species(:)
+    logical :: enabled = .false.
+    contains
+    elemental function fraction(sc, rho)
+      type(gas), intent(in) :: sc
+      real(8), intent(in) :: rho
+      real(8) :: fraction
+      fraction = rho * sc%eps
+    end function
+    end module
+    """)
 
 # The routines of the loop see the gases, through a USE statement of their
 # own, where the routine that holds them does not.
-FORCES = """\
-module forces
-implicit none
-real(8), allocatable :: w(:), scalar(:)
-contains
-subroutine buoyancy()
-  use gases, only: enabled
-  if (enabled) then
-    call apply(1)
-    call apply(2)
-  end if
-contains
-  subroutine apply(start)
-    integer, intent(in) :: start
-    integer :: i
-    do i = start, size(w), 2
-      w(i) = w(i) + theta(i)
-    end do
-  end subroutine
+FORCES = dedent("""\
+    module forces
+    implicit none
+    real(8), allocatable :: w(:), scalar(:)
+    contains
+    subroutine buoyancy()
+      use gases, only: enabled
+      if (enabled) then
+        call apply(1)
+        call apply(2)
+      end if
+    contains
+      subroutine apply(start)
+        integer, intent(in) :: start
+        integer :: i
+        do i = start, size(w), 2
+          w(i) = w(i) + theta(i)
+        end do
+      end subroutine
 
-  real(8) function theta(i)
-    use gases
-    integer, intent(in) :: i
-    integer :: n
-    theta = 0
-    do n = 1, size(species)
-      theta = theta + species(n)%eps * fraction(species(n), scalar(i))
-    end do
-  end function
-end subroutine
-end module
-"""
+      real(8) function theta(i)
+        use gases
+        integer, intent(in) :: i
+        integer :: n
+        theta = 0
+        do n = 1, size(species)
+          theta = theta + species(n)%eps * fraction(species(n), scalar(i))
+        end do
+      end function
+    end subroutine
+    end module
+    """)
 
 
 def test_a_function_of_a_nest_calls_a_version_of_a_routine_of_another_source(

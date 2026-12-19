@@ -144,7 +144,7 @@ def is_around_nests(
     Tell whether a loop may be one that the host runs around nests, and not the
     outer loop of a nest.
 
-    Either its body is more than one nest (a loop nest beside other statements
+    Either its body is more than one nest (a nest beside other statements
     or nests), or its body is one nest and its iterations may depend on each
     other (see ``_carries``). With ``conditional``, a nest also counts where
     it stands under the conditions of the body.

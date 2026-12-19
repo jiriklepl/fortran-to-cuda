@@ -16,38 +16,39 @@ from compiler.tests.resident_application_support import (
     run_before_and_after,
 )
 
-SOURCE = """module halos
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-  integer :: unx, vnx
-contains
-  subroutine edge(a, component)
-    real(knd), intent(inout) :: a(-1:)
-    integer, intent(in) :: component
-    integer :: i, n
+SOURCE = dedent("""\
+    module halos
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+      integer :: unx, vnx
+    contains
+      subroutine edge(a, component)
+        real(knd), intent(inout) :: a(-1:)
+        integer, intent(in) :: component
+        integer :: i, n
 
-    if (component==1) then
-      n = unx
-    else
-      n = vnx
-    end if
-    ! what the field's own cells hold, doubled
-    do i = 1, n
-      a(i) = 2 * a(i)
-    end do
-  end subroutine edge
+        if (component==1) then
+          n = unx
+        else
+          n = vnx
+        end if
+        ! what the field's own cells hold, doubled
+        do i = 1, n
+          a(i) = 2 * a(i)
+        end do
+      end subroutine edge
 
-  subroutine both(u, v, w)
-    real(knd), intent(inout) :: u(-1:), v(-1:), w(0:)
-    integer :: i
-    call edge(u, 1)
-    call edge(v, 2)   ! the other component
-    do i = 1, vnx
-      w(i) = u(i) + v(i)
-    end do
-  end subroutine both
-end module halos
-"""
+      subroutine both(u, v, w)
+        real(knd), intent(inout) :: u(-1:), v(-1:), w(0:)
+        integer :: i
+        call edge(u, 1)
+        call edge(v, 2)   ! the other component
+        do i = 1, vnx
+          w(i) = u(i) + v(i)
+        end do
+      end subroutine both
+    end module halos
+    """)
 
 
 def inline_edge_calls(source=SOURCE, callers=("halos::both",)):
@@ -176,25 +177,26 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(
     assert "call edge(u" in text
 
 
-CAPTURED = """module m
-implicit none
-integer :: n = 3
-contains
-subroutine callee(a, lo)
-integer, intent(in) :: lo
-real :: a(lo:)
-integer :: i
-do i = lo, n
-  a(i) = 0
-end do
-end subroutine
-subroutine caller(y, lo)
-integer :: lo
-real :: y(lo:10)
-call callee(y, 1)
-end subroutine
-end module
-"""
+CAPTURED = dedent("""\
+    module m
+    implicit none
+    integer :: n = 3
+    contains
+    subroutine callee(a, lo)
+    integer, intent(in) :: lo
+    real :: a(lo:)
+    integer :: i
+    do i = lo, n
+      a(i) = 0
+    end do
+    end subroutine
+    subroutine caller(y, lo)
+    integer :: lo
+    real :: y(lo:10)
+    call callee(y, 1)
+    end subroutine
+    end module
+    """)
 
 
 def test_the_bounds_of_an_array_dummy_are_read_in_the_callers_names():
@@ -269,218 +271,230 @@ def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_ca
     assert "call callee(y, 1)" in text
 
 
-CALLER_USE = """module unrelated
-  integer, parameter :: flag = 1
-end module
-module config
-  integer, parameter :: flag = 2
-contains
-  subroutine step(mode, v)
-    integer, intent(in) :: mode
-    integer, intent(inout) :: v(:)
-    if (mode == flag) then
-      v(1) = flag
-    else
-      v(1) = 20
-    end if
-  end subroutine
-  subroutine run(v)
-    use unrelated, only: flag
-    integer, intent(inout) :: v(:)
-    call step(2, v)
-  end subroutine
-end module
-"""
+CALLER_USE = dedent("""\
+    module unrelated
+      integer, parameter :: flag = 1
+    end module
+    module config
+      integer, parameter :: flag = 2
+    contains
+      subroutine step(mode, v)
+        integer, intent(in) :: mode
+        integer, intent(inout) :: v(:)
+        if (mode == flag) then
+          v(1) = flag
+        else
+          v(1) = 20
+        end if
+      end subroutine
+      subroutine run(v)
+        use unrelated, only: flag
+        integer, intent(inout) :: v(:)
+        call step(2, v)
+      end subroutine
+    end module
+    """)
 
-RUN_V_MAIN = """program main
-  use config, only: run
-  integer :: v(1)
-  v = 0
-  call run(v)
-  print '(i0)', v(1)
-end program
-"""
+RUN_V_MAIN = dedent("""\
+    program main
+      use config, only: run
+      integer :: v(1)
+      v = 0
+      call run(v)
+      print '(i0)', v(1)
+    end program
+    """)
 
 
 # Inlined into `run`, `error_unit` would be the intrinsic module's.
-INTRINSIC_USE = """module config
-  integer, parameter :: error_unit = 99
-contains
-  subroutine step(mode, v)
-    integer, intent(in) :: mode
-    integer, intent(inout) :: v(:)
-    if (mode == error_unit) then
-      v(1) = 1
-    else
-      v(1) = 2
-    end if
-  end subroutine
-  subroutine run(m, v)
-    use iso_fortran_env
-    integer, intent(in) :: m
-    integer, intent(inout) :: v(:)
-    call step(m, v)
-  end subroutine
-end module
-"""
+INTRINSIC_USE = dedent("""\
+    module config
+      integer, parameter :: error_unit = 99
+    contains
+      subroutine step(mode, v)
+        integer, intent(in) :: mode
+        integer, intent(inout) :: v(:)
+        if (mode == error_unit) then
+          v(1) = 1
+        else
+          v(1) = 2
+        end if
+      end subroutine
+      subroutine run(m, v)
+        use iso_fortran_env
+        integer, intent(in) :: m
+        integer, intent(inout) :: v(:)
+        call step(m, v)
+      end subroutine
+    end module
+    """)
 
-INTRINSIC_USE_MAIN = """program main
-  use config, only: run
-  integer :: v(1), u(1)
-  v = 0
-  u = 0
-  call run(0, v)
-  call run(99, u)
-  print '(i0, 1x, i0)', v(1), u(1)
-end program
-"""
+INTRINSIC_USE_MAIN = dedent("""\
+    program main
+      use config, only: run
+      integer :: v(1), u(1)
+      v = 0
+      u = 0
+      call run(0, v)
+      call run(99, u)
+      print '(i0, 1x, i0)', v(1), u(1)
+    end program
+    """)
 
 
 # The lower bound of `a` stands in `run` where `a(1)` is written as an element
 # of `u`.
-BOUND_USE = """module unrelated
-  integer, parameter :: lo = 0
-end module
-module config
-  integer, parameter :: lo = 1
-contains
-  subroutine step(a)
-    real, intent(inout) :: a(lo:)
-    a(1) = 5
-  end subroutine
-  subroutine run(u)
-    use unrelated, only: lo
-    real, intent(inout) :: u(:, :)
-    integer :: j
-    do j = 1, 2
-      call step(u(:, j))
-    end do
-  end subroutine
-end module
-"""
+BOUND_USE = dedent("""\
+    module unrelated
+      integer, parameter :: lo = 0
+    end module
+    module config
+      integer, parameter :: lo = 1
+    contains
+      subroutine step(a)
+        real, intent(inout) :: a(lo:)
+        a(1) = 5
+      end subroutine
+      subroutine run(u)
+        use unrelated, only: lo
+        real, intent(inout) :: u(:, :)
+        integer :: j
+        do j = 1, 2
+          call step(u(:, j))
+        end do
+      end subroutine
+    end module
+    """)
 
-BOUND_USE_MAIN = """program main
-  use config, only: run
-  real :: u(2, 2)
-  u = 0
-  call run(u)
-  print '(4f4.1)', u
-end program
-"""
+BOUND_USE_MAIN = dedent("""\
+    program main
+      use config, only: run
+      real :: u(2, 2)
+      u = 0
+      call run(u)
+      print '(4f4.1)', u
+    end program
+    """)
 
 
 # `size` in `run` is the function of `unrelated`, not the intrinsic one.
-FUNCTION_USE = """module unrelated
-contains
-  integer function size(x)
-    integer, intent(in) :: x(:)
-    size = 100
-  end function
-end module
-module config
-contains
-  subroutine step(v)
-    integer, intent(inout) :: v(:)
-    v(1) = size(v)
-  end subroutine
-  subroutine run(v)
-    use unrelated, only: size
-    integer, intent(inout) :: v(:)
-    call step(v)
-  end subroutine
-end module
-"""
+FUNCTION_USE = dedent("""\
+    module unrelated
+    contains
+      integer function size(x)
+        integer, intent(in) :: x(:)
+        size = 100
+      end function
+    end module
+    module config
+    contains
+      subroutine step(v)
+        integer, intent(inout) :: v(:)
+        v(1) = size(v)
+      end subroutine
+      subroutine run(v)
+        use unrelated, only: size
+        integer, intent(inout) :: v(:)
+        call step(v)
+      end subroutine
+    end module
+    """)
 
 # `f()` in `run` calls the function of `unrelated`.
-CALL_USE = """module unrelated
-contains
-  integer function f()
-    f = 1
-  end function
-end module
-module config
-contains
-  integer function f()
-    f = 2
-  end function
-  subroutine step(v)
-    integer, intent(inout) :: v(:)
-    v(1) = f()
-  end subroutine
-  subroutine run(v)
-    use unrelated, only: f
-    integer, intent(inout) :: v(:)
-    call step(v)
-  end subroutine
-end module
-"""
+CALL_USE = dedent("""\
+    module unrelated
+    contains
+      integer function f()
+        f = 1
+      end function
+    end module
+    module config
+    contains
+      integer function f()
+        f = 2
+      end function
+      subroutine step(v)
+        integer, intent(inout) :: v(:)
+        v(1) = f()
+      end subroutine
+      subroutine run(v)
+        use unrelated, only: f
+        integer, intent(inout) :: v(:)
+        call step(v)
+      end subroutine
+    end module
+    """)
 
 # `1.0_rk` in `run` is of the kind of `unrelated`.
-LITERAL_USE = """module unrelated
-  integer, parameter :: rk = 4
-end module
-module config
-  integer, parameter :: rk = 8
-contains
-  subroutine step(v)
-    integer, intent(inout) :: v(:)
-    v(1) = exponent(huge(1.0_rk))
-  end subroutine
-  subroutine run(v)
-    use unrelated, only: rk
-    integer, intent(inout) :: v(:)
-    call step(v)
-  end subroutine
-end module
-"""
+LITERAL_USE = dedent("""\
+    module unrelated
+      integer, parameter :: rk = 4
+    end module
+    module config
+      integer, parameter :: rk = 8
+    contains
+      subroutine step(v)
+        integer, intent(inout) :: v(:)
+        v(1) = exponent(huge(1.0_rk))
+      end subroutine
+      subroutine run(v)
+        use unrelated, only: rk
+        integer, intent(inout) :: v(:)
+        call step(v)
+      end subroutine
+    end module
+    """)
 
 # Without IMPLICIT NONE, `x` is a local of `step`, typed implicitly; in `run`
 # it would be the local `x` of `run`.
-IMPLICIT_LOCAL = """module config
-contains
-  subroutine step(v)
-    real, intent(inout) :: v(:)
-    x = 5
-    v(1) = x
-  end subroutine
-  subroutine run(v)
-    real, intent(inout) :: v(:)
-    x = 1.5
-    call step(v)
-    v(2) = x
-  end subroutine
-end module
-"""
+IMPLICIT_LOCAL = dedent("""\
+    module config
+    contains
+      subroutine step(v)
+        real, intent(inout) :: v(:)
+        x = 5
+        v(1) = x
+      end subroutine
+      subroutine run(v)
+        real, intent(inout) :: v(:)
+        x = 1.5
+        call step(v)
+        v(2) = x
+      end subroutine
+    end module
+    """)
 
-IMPLICIT_LOCAL_MAIN = """program main
-  use config, only: run
-  real :: v(2)
-  v = 0
-  call run(v)
-  print '(2f4.1)', v
-end program
-"""
+IMPLICIT_LOCAL_MAIN = dedent("""\
+    program main
+      use config, only: run
+      real :: v(2)
+      v = 0
+      call run(v)
+      print '(2f4.1)', v
+    end program
+    """)
 
 # The declaration of `t` stands in `run` for the local that `t` becomes.
-KIND_USE = """module unrelated
-  integer, parameter :: rk = 4
-end module
-module config
-  integer, parameter :: rk = 8
-contains
-  subroutine step(v)
-    integer, intent(inout) :: v(:)
-    real(rk) :: t
-    t = huge(t)
-    v(1) = exponent(t)
-  end subroutine
-  subroutine run(v)
-    use unrelated, only: rk
-    integer, intent(inout) :: v(:)
-    call step(v)
-  end subroutine
-end module
-"""
+KIND_USE = dedent("""\
+    module unrelated
+      integer, parameter :: rk = 4
+    end module
+    module config
+      integer, parameter :: rk = 8
+    contains
+      subroutine step(v)
+        integer, intent(inout) :: v(:)
+        real(rk) :: t
+        t = huge(t)
+        v(1) = exponent(t)
+      end subroutine
+      subroutine run(v)
+        use unrelated, only: rk
+        integer, intent(inout) :: v(:)
+        call step(v)
+      end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -656,28 +670,30 @@ def test_keywords_of_helper_type_specs_keep_call_inlined(
     assert records[0].get("inlined")
 
 
-CONSTS_MODULE = """module consts
-  integer, parameter :: flag = 2
-end module
-"""
+CONSTS_MODULE = dedent("""\
+    module consts
+      integer, parameter :: flag = 2
+    end module
+    """)
 
 # `run` brings the `flag` that `step` means.
-SHARED_USE = """module config
-  use consts
-contains
-  subroutine step(mode, v)
-    integer, intent(in) :: mode
-    integer, intent(inout) :: v(:)
-    if (mode == flag) v(1) = flag
-  end subroutine
-  subroutine run(m, v)
-    use consts, only: flag
-    integer, intent(in) :: m
-    integer, intent(inout) :: v(:)
-    call step(m, v)
-  end subroutine
-end module
-"""
+SHARED_USE = dedent("""\
+    module config
+      use consts
+    contains
+      subroutine step(mode, v)
+        integer, intent(in) :: mode
+        integer, intent(inout) :: v(:)
+        if (mode == flag) v(1) = flag
+      end subroutine
+      subroutine run(m, v)
+        use consts, only: flag
+        integer, intent(in) :: m
+        integer, intent(inout) :: v(:)
+        call step(m, v)
+      end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize("use", ["use consts, only: flag", "use consts"])
@@ -703,41 +719,44 @@ def test_helper_name_caller_brings_from_same_module_is_inlined(use):
 
 # Two modules give `k` two types: the INTEGER of `ints` is not the `k` that
 # `config` uses.
-KINDS = """module ints
-  integer :: k = 7
-end module
-module reals
-  real, parameter :: k = 2.5
-end module
-"""
+KINDS = dedent("""\
+    module ints
+      integer :: k = 7
+    end module
+    module reals
+      real, parameter :: k = 2.5
+    end module
+    """)
 
 # `last = k` converts 2.5 to 2.
-CONVERTING = """module config
-  use reals
-contains
-  subroutine step(a)
-    real, intent(inout) :: a(:)
-    integer :: i, last
-    last = k
-    do i = 1, 2
-      a(i) = last * 2
-    end do
-  end subroutine
-  subroutine run(a)
-    real, intent(inout) :: a(:)
-    call step(a)
-  end subroutine
-end module
-"""
+CONVERTING = dedent("""\
+    module config
+      use reals
+    contains
+      subroutine step(a)
+        real, intent(inout) :: a(:)
+        integer :: i, last
+        last = k
+        do i = 1, 2
+          a(i) = last * 2
+        end do
+      end subroutine
+      subroutine run(a)
+        real, intent(inout) :: a(:)
+        call step(a)
+      end subroutine
+    end module
+    """)
 
-CONVERTING_MAIN = """program main
-  use config, only: run
-  real :: a(2)
-  a = 0
-  call run(a)
-  print '(2f4.1)', a
-end program
-"""
+CONVERTING_MAIN = dedent("""\
+    program main
+      use config, only: run
+      real :: a(2)
+      a = 0
+      call run(a)
+      print '(2f4.1)', a
+    end program
+    """)
 
 
 def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
@@ -779,27 +798,28 @@ def test_a_call_that_an_if_statement_guards_stays_a_call():
 
 def test_a_constant_argument_decides_no_branch_on_a_constant_of_another_module():
     # The callee's module gives `flag` a value that is no literal.
-    source = """module unrelated
-  integer, parameter :: flag = 1
-end module
-module config
-  integer, parameter :: flag = 1 + 1
-contains
-  subroutine step(mode, v)
-    integer, intent(in) :: mode
-    integer, intent(inout) :: v(:)
-    if (mode == flag) then
-      v(1) = 1
-    else
-      v(1) = 2
-    end if
-  end subroutine
-  subroutine run(v)
-    integer, intent(inout) :: v(:)
-    call step(1, v)
-  end subroutine
-end module
-"""
+    source = dedent("""\
+        module unrelated
+          integer, parameter :: flag = 1
+        end module
+        module config
+          integer, parameter :: flag = 1 + 1
+        contains
+          subroutine step(mode, v)
+            integer, intent(in) :: mode
+            integer, intent(inout) :: v(:)
+            if (mode == flag) then
+              v(1) = 1
+            else
+              v(1) = 2
+            end if
+          end subroutine
+          subroutine run(v)
+            integer, intent(inout) :: v(:)
+            call step(1, v)
+          end subroutine
+        end module
+        """)
     text, records = inline_calls(
         source,
         ["config::run"],
@@ -807,42 +827,45 @@ end module
         collect_integer_constants([source]),
     )
     assert records[0].get("inlined")
-    assert text.endswith("""\
-  subroutine run(v)
-    integer, intent(inout) :: v(:)
-    if (1 == flag) then
-      v(1) = 1
-    else
-      v(1) = 2
-    end if
-  end subroutine
-end module
-""")
+    assert text.endswith(
+        dedent("""\
+              subroutine run(v)
+                integer, intent(inout) :: v(:)
+                if (1 == flag) then
+                  v(1) = 1
+                else
+                  v(1) = 2
+                end if
+              end subroutine
+            end module
+            """)
+    )
 
 
 def test_a_constant_argument_decides_no_branch_on_a_name_its_host_may_bring():
     # The host of `step` uses a module that no source holds, which may bring
     # another `flag`.
-    source = """module config
-  integer, parameter :: flag = 2
-contains
-  subroutine run(v)
-    use outside
-    integer, intent(inout) :: v(:)
-    call step(1, v)
-  contains
-    subroutine step(mode, w)
-      integer, intent(in) :: mode
-      integer, intent(inout) :: w(:)
-      if (mode == flag) then
-        w(1) = 1
-      else
-        w(1) = 2
-      end if
-    end subroutine
-  end subroutine
-end module
-"""
+    source = dedent("""\
+        module config
+          integer, parameter :: flag = 2
+        contains
+          subroutine run(v)
+            use outside
+            integer, intent(inout) :: v(:)
+            call step(1, v)
+          contains
+            subroutine step(mode, w)
+              integer, intent(in) :: mode
+              integer, intent(inout) :: w(:)
+              if (mode == flag) then
+                w(1) = 1
+              else
+                w(1) = 2
+              end if
+            end subroutine
+          end subroutine
+        end module
+        """)
     text, records = inline_calls(
         source,
         ["config::run"],
@@ -853,34 +876,35 @@ end module
     assert "    if (1 == flag) then\n" in text
 
 
-LINES = """module halos
-  implicit none
-  integer :: n
-contains
-  subroutine sweep(u, total)
-    real, intent(inout) :: u(0:, -2:, :)
-    real, intent(inout) :: total(:)
-    integer :: j, k
-    do k = 1, n
-      do j = 1, n
-        call line(u(:, j, k), total, k)
-      end do
-    end do
-  contains
-    subroutine line(a, sums, k)
-      real, intent(inout) :: a(-1:)
-      real, intent(inout) :: sums(0:)
-      integer, intent(in) :: k
-      integer :: i
-      do i = 1, n
-        if (a(i) < 0) cycle
-        a(i) = a(i - 1) + sum(a(i:)) + sum(a)
-        sums(k - 1) = sums(k - 1) + size(a) + maxval(sums(:k))
-      end do
-    end subroutine line
-  end subroutine sweep
-end module halos
-"""
+LINES = dedent("""\
+    module halos
+      implicit none
+      integer :: n
+    contains
+      subroutine sweep(u, total)
+        real, intent(inout) :: u(0:, -2:, :)
+        real, intent(inout) :: total(:)
+        integer :: j, k
+        do k = 1, n
+          do j = 1, n
+            call line(u(:, j, k), total, k)
+          end do
+        end do
+      contains
+        subroutine line(a, sums, k)
+          real, intent(inout) :: a(-1:)
+          real, intent(inout) :: sums(0:)
+          integer, intent(in) :: k
+          integer :: i
+          do i = 1, n
+            if (a(i) < 0) cycle
+            a(i) = a(i - 1) + sum(a(i:)) + sum(a)
+            sums(k - 1) = sums(k - 1) + size(a) + maxval(sums(:k))
+          end do
+        end subroutine line
+      end subroutine sweep
+    end module halos
+    """)
 
 
 def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_it_stands_for():
@@ -1007,37 +1031,38 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
     assert "call edge" not in both
 
 
-ROWS = """module rows
-  implicit none
-  integer, parameter :: width = 8
-contains
-  subroutine twice(a)
-    real, intent(inout) :: a(:)
-    integer :: i
-    do i = 1, size(a)
-      a(i) = 2 * a(i)
-    end do
-  end subroutine twice
+ROWS = dedent("""\
+    module rows
+      implicit none
+      integer, parameter :: width = 8
+    contains
+      subroutine twice(a)
+        real, intent(inout) :: a(:)
+        integer :: i
+        do i = 1, size(a)
+          a(i) = 2 * a(i)
+        end do
+      end subroutine twice
 
-  subroutine sweep(u, m)
-    real, intent(inout) :: u(:, :)
-    integer, intent(in) :: m
-    integer :: j
-    real :: line(m), fixed(width)
-    do j = 1, size(u, 2)  !$fort private(j, line, fixed)
-      call half(u(:, j))
-    end do
-  contains
-    subroutine half(a)
-      real, intent(inout) :: a(:)
-      integer :: i
-      do i = 1, size(a)
-        a(i) = a(i) / 2
-      end do
-    end subroutine half
-  end subroutine sweep
-end module rows
-"""
+      subroutine sweep(u, m)
+        real, intent(inout) :: u(:, :)
+        integer, intent(in) :: m
+        integer :: j
+        real :: line(m), fixed(width)
+        do j = 1, size(u, 2)  !$fort private(j, line, fixed)
+          call half(u(:, j))
+        end do
+      contains
+        subroutine half(a)
+          real, intent(inout) :: a(:)
+          integer :: i
+          do i = 1, size(a)
+            a(i) = a(i) / 2
+          end do
+        end subroutine half
+      end subroutine sweep
+    end module rows
+    """)
 
 
 def inline_unasked_calls(source):
@@ -1161,68 +1186,69 @@ def test_a_call_that_keeps_its_nest_on_the_host_and_does_not_fit_stays_with_its_
     )
 
 
-FILTERS = """module filters
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-contains
-  subroutine filter5(u, dir)
-    real(knd), dimension(-2:,-2:,-2:), intent(inout) :: u
-    integer, intent(in) :: dir
-    integer :: i, j, k, n(3)
-    real(knd) :: tmp(-4:ubound(u,dir)+2)
-    logical :: act(-4:ubound(u,dir)+2)
-    n = ubound(u) - 3
-    !$omp parallel do private(i, j, k, tmp, act)
-    do k = 1, n(3)
-      do j = 1, n(2)
-        tmp(1:n(1)) = u(1:n(1),j,k)
-        act(1:n(1)) = u(1:n(1),j,k) > 0
-        call line(u(:,j,k), tmp, act)
-      end do
-    end do
-    !$omp end parallel do
-  contains
-    subroutine line(l, tmp, act)
-      real(knd), intent(inout) :: l(-2:)
-      real(knd), intent(inout) :: tmp(-4:)
-      logical, intent(inout) :: act(-4:)
-      integer :: m, nd
-      nd = n(dir)
-      act(-4:0) = .false.
-      act(nd+1:nd+5) = .false.
-      do m = 1, nd
-        if (.not. act(m)) cycle
-        l(m) = tmp(m) + 0.5_knd * (tmp(m-1) - tmp(m))
-      end do
-    end subroutine line
-  end subroutine filter5
-
-  subroutine gradient(u, s)
-    real(knd), intent(in) :: u(:,:,:)
-    real(knd), intent(inout) :: s(:,:,:)
-    real(knd) :: g(3)
-    integer :: i, j, k
-    !$omp parallel do private(i, j, k, g)
-    do k = 2, size(u,3) - 1
-      do j = 2, size(u,2) - 1
-        do i = 2, size(u,1) - 1
-          call differences(g, i, j, k)
-          s(i,j,k) = g(1) + g(2) + g(3)
+FILTERS = dedent("""\
+    module filters
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+    contains
+      subroutine filter5(u, dir)
+        real(knd), dimension(-2:,-2:,-2:), intent(inout) :: u
+        integer, intent(in) :: dir
+        integer :: i, j, k, n(3)
+        real(knd) :: tmp(-4:ubound(u,dir)+2)
+        logical :: act(-4:ubound(u,dir)+2)
+        n = ubound(u) - 3
+        !$omp parallel do private(i, j, k, tmp, act)
+        do k = 1, n(3)
+          do j = 1, n(2)
+            tmp(1:n(1)) = u(1:n(1),j,k)
+            act(1:n(1)) = u(1:n(1),j,k) > 0
+            call line(u(:,j,k), tmp, act)
+          end do
         end do
-      end do
-    end do
-    !$omp end parallel do
-  contains
-    pure subroutine differences(g, i, j, k)
-      real(knd), intent(out) :: g(3)
-      integer, intent(in) :: i, j, k
-      g(1) = u(i+1,j,k) - u(i-1,j,k)
-      g(2) = u(i,j+1,k) - u(i,j-1,k)
-      g(3) = u(i,j,k+1) - u(i,j,k-1)
-    end subroutine differences
-  end subroutine gradient
-end module filters
-"""
+        !$omp end parallel do
+      contains
+        subroutine line(l, tmp, act)
+          real(knd), intent(inout) :: l(-2:)
+          real(knd), intent(inout) :: tmp(-4:)
+          logical, intent(inout) :: act(-4:)
+          integer :: m, nd
+          nd = n(dir)
+          act(-4:0) = .false.
+          act(nd+1:nd+5) = .false.
+          do m = 1, nd
+            if (.not. act(m)) cycle
+            l(m) = tmp(m) + 0.5_knd * (tmp(m-1) - tmp(m))
+          end do
+        end subroutine line
+      end subroutine filter5
+
+      subroutine gradient(u, s)
+        real(knd), intent(in) :: u(:,:,:)
+        real(knd), intent(inout) :: s(:,:,:)
+        real(knd) :: g(3)
+        integer :: i, j, k
+        !$omp parallel do private(i, j, k, g)
+        do k = 2, size(u,3) - 1
+          do j = 2, size(u,2) - 1
+            do i = 2, size(u,1) - 1
+              call differences(g, i, j, k)
+              s(i,j,k) = g(1) + g(2) + g(3)
+            end do
+          end do
+        end do
+        !$omp end parallel do
+      contains
+        pure subroutine differences(g, i, j, k)
+          real(knd), intent(out) :: g(3)
+          integer, intent(in) :: i, j, k
+          g(1) = u(i+1,j,k) - u(i-1,j,k)
+          g(2) = u(i,j+1,k) - u(i,j-1,k)
+          g(3) = u(i,j,k+1) - u(i,j,k-1)
+        end subroutine differences
+      end subroutine gradient
+    end module filters
+    """)
 
 
 def test_a_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_compiles_unasked(

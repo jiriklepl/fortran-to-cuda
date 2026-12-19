@@ -1,5 +1,5 @@
 """
-A sum that only loop nests use stays on the device, as the one element of an
+A sum that only nests use stays on the device, as the one element of an
 array the procedure keeps.
 """
 

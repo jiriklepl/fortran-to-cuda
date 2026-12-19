@@ -16,6 +16,7 @@ from compiler.resident.reductions import (
     lower_reductions,
 )
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
@@ -23,35 +24,36 @@ from compiler.tests.resident_application_support import (
 
 # The flow through two faces of a box, each summed into its element of a small
 # array.
-FACES = """module faces
-implicit none
-integer, parameter :: we = 1, ea = 2
-real(8), allocatable :: u(:,:,:)
-integer, allocatable :: kinds(:,:,:)
-contains
-subroutine through(flows)
-real(8), intent(out) :: flows(2)
-real(8) :: flux(6)
-integer :: j, k, nx
-flux = 0
-nx = size(u, 1) - 1
-if (nx > 1) then
-  do k = 1, size(u, 3)
-    do j = 1, size(u, 2)
-      if (kinds(0,j,k) <= 0) flux(We) = flux(We) + u(0,j,k)
+FACES = dedent("""\
+    module faces
+    implicit none
+    integer, parameter :: we = 1, ea = 2
+    real(8), allocatable :: u(:,:,:)
+    integer, allocatable :: kinds(:,:,:)
+    contains
+    subroutine through(flows)
+    real(8), intent(out) :: flows(2)
+    real(8) :: flux(6)
+    integer :: j, k, nx
+    flux = 0
+    nx = size(u, 1) - 1
+    if (nx > 1) then
+      do k = 1, size(u, 3)
+        do j = 1, size(u, 2)
+          if (kinds(0,j,k) <= 0) flux(We) = flux(We) + u(0,j,k)
+        end do
+      end do
+    end if
+    !$fort reduction(+: flux)
+    do k = 1, size(u, 3)
+      do j = 1, size(u, 2)
+        flux(ea) = flux(ea) - u(nx,j,k)
+      end do
     end do
-  end do
-end if
-!$fort reduction(+: flux)
-do k = 1, size(u, 3)
-  do j = 1, size(u, 2)
-    flux(ea) = flux(ea) - u(nx,j,k)
-  end do
-end do
-flows = flux(1:2)
-end subroutine
-end module
-"""
+    flows = flux(1:2)
+    end subroutine
+    end module
+    """)
 
 
 def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
@@ -176,27 +178,28 @@ def test_a_nest_in_a_loop_takes_a_directive_and_an_array_of_the_module_stays():
     assert lower_element_accumulators(held, ["faces::through"]) == (held, [])
 
 
-MAIN = """program main
-use faces
-implicit none
-real(8) :: flows(2)
-integer :: i, j, k
-allocate(u(0:8, 7, 5), kinds(0:8, 7, 5))
-do k = 1, 5
-  do j = 1, 7
-    do i = 0, 8
-      u(i, j, k) = 0.25d0 * mod(3 * i + 5 * j + 7 * k, 11)
-      kinds(i, j, k) = mod(i + j * k, 3) - 1
+MAIN = dedent("""\
+    program main
+    use faces
+    implicit none
+    real(8) :: flows(2)
+    integer :: i, j, k
+    allocate(u(0:8, 7, 5), kinds(0:8, 7, 5))
+    do k = 1, 5
+      do j = 1, 7
+        do i = 0, 8
+          u(i, j, k) = 0.25d0 * mod(3 * i + 5 * j + 7 * k, 11)
+          kinds(i, j, k) = mod(i + j * k, 3) - 1
+        end do
+      end do
     end do
-  end do
-end do
-!$fort enter
-call through(flows)
-!$fort leave
-print '(2es25.17)', flows
-!$fort close
-end program
-"""
+    !$fort enter
+    call through(flows)
+    !$fort leave
+    print '(2es25.17)', flows
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.skipif(
@@ -221,7 +224,7 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
+def test_the_device_sums_the_faces_as_the_host_does(tmp_path, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
@@ -239,7 +242,8 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value
@@ -275,44 +279,45 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
 
 # The mean of a field over the cells a mask marks, summed as an OpenMP reduction
 # over a small array.
-MEAN = """module grid
-implicit none
-integer, parameter :: knd = 8
-integer :: nx = 6, ny = 5, nz = 4
-real(knd), allocatable :: dz(:)
-logical, allocatable :: active(:,:,:)
-end module
+MEAN = dedent("""\
+    module grid
+    implicit none
+    integer, parameter :: knd = 8
+    integer :: nx = 6, ny = 5, nz = 4
+    real(knd), allocatable :: dz(:)
+    logical, allocatable :: active(:,:,:)
+    end module
 
-module masked
-use grid
-implicit none
-contains
-subroutine remove_mean(a)
-real(knd), contiguous, intent(inout) :: a(-1:,-1:,-1:)
-integer :: i, j, k
-real(knd) :: s(2)
-s = 0
-!$omp parallel do private(i,j,k) reduction(+:s)
-do k = 1, nz
-  do j = 1, ny
-    do i = 1, nx
-      if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]
+    module masked
+    use grid
+    implicit none
+    contains
+    subroutine remove_mean(a)
+    real(knd), contiguous, intent(inout) :: a(-1:,-1:,-1:)
+    integer :: i, j, k
+    real(knd) :: s(2)
+    s = 0
+    !$omp parallel do private(i,j,k) reduction(+:s)
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]
+        end do
+      end do
     end do
-  end do
-end do
-!$omp end parallel do
-!$omp parallel do private(i,j,k)
-do k = 1, nz
-  do j = 1, ny
-    do i = 1, nx
-      if (active(i,j,k)) a(i,j,k) = a(i,j,k) - s(1) / s(2)
+    !$omp end parallel do
+    !$omp parallel do private(i,j,k)
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          if (active(i,j,k)) a(i,j,k) = a(i,j,k) - s(1) / s(2)
+        end do
+      end do
     end do
-  end do
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
 
 DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
 

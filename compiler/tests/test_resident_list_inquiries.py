@@ -5,56 +5,60 @@ UBOUND along its one axis.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     require_cuda_toolchain,
     require_fortran,
 )
 
-SCATTER = """module points
-implicit none
-type pt
-  integer :: xi
-  real(8) :: d
-end type
-type(pt), allocatable, save :: pts(:)
-end module
-module work
-implicit none
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine scatter()
-use points, only: up => pts
-integer :: i
-do i = lbound(up, 1), ubound(up, 1)
-  u(up(i)%xi) = w(i) + up(i)%d * size(up, 1)
-end do
-end subroutine
-end module
-"""
+SCATTER = dedent("""\
+    module points
+    implicit none
+    type pt
+      integer :: xi
+      real(8) :: d
+    end type
+    type(pt), allocatable, save :: pts(:)
+    end module
+    module work
+    implicit none
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine scatter()
+    use points, only: up => pts
+    integer :: i
+    do i = lbound(up, 1), ubound(up, 1)
+      u(up(i)%xi) = w(i) + up(i)%d * size(up, 1)
+    end do
+    end subroutine
+    end module
+    """)
 
-MAIN = """program main
-use points
-use work
-implicit none
-integer :: i
-allocate(pts(0:29), u(40), w(0:29))
-do i = 0, 29
-  pts(i) = pt(mod(7 * i, 40) + 1, 0.5d0 * i)
-  w(i) = sin(0.4d0 * i)
-end do
-u = 0
-!$fort enter
-call scatter()
-!$fort leave
-print '(es25.17)', sum(u * [(i, i = 1, 40)])
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use points
+    use work
+    implicit none
+    integer :: i
+    allocate(pts(0:29), u(40), w(0:29))
+    do i = 0, 29
+      pts(i) = pt(mod(7 * i, 40) + 1, 0.5d0 * i)
+      w(i) = sin(0.4d0 * i)
+    end do
+    u = 0
+    !$fort enter
+    call scatter()
+    !$fort leave
+    print '(es25.17)', sum(u * [(i, i = 1, 40)])
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.parametrize(
@@ -77,7 +81,9 @@ def test_a_nest_over_a_list_that_asks_for_its_bounds_is_an_entry(
 
 
 @pytest.mark.cuda
-def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(tmp_path):
+def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "scatter.f90", tmp_path / "main.f90"
     module.write_text(SCATTER)
@@ -95,7 +101,8 @@ def test_the_bounds_of_a_list_that_starts_at_zero_reach_the_device(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value

@@ -47,22 +47,23 @@ from compiler.resident.procedures import (
     read_declarations,
 )
 
-SOURCE = """module m
-contains
-  subroutine s(a, n)
-    integer :: n, i, j
-    real :: a(n, n)
-    do j = 1, n
-      do i = n, 1, -1
-        if (a(i, j) > 0) a(i, j) = 0
-      end do
-    end do
-    do while (n > 0)
-      n = n - 1
-    end do
-  end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module m
+    contains
+      subroutine s(a, n)
+        integer :: n, i, j
+        real :: a(n, n)
+        do j = 1, n
+          do i = n, 1, -1
+            if (a(i, j) > 0) a(i, j) = 0
+          end do
+        end do
+        do while (n > 0)
+          n = n - 1
+        end do
+      end subroutine
+    end module
+    """)
 
 
 def test_edits_of_one_place_are_applied_in_the_order_they_were_made():

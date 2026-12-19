@@ -13,6 +13,7 @@ from compiler.resident.build import build
 from compiler.resident.project import prepare
 from compiler.tests.resident_application_support import (
     RELAX,
+    count_build_jobs,
     make_relax_project,
     require_cuda_toolchain,
 )
@@ -35,7 +36,9 @@ class RunResult(NamedTuple):
     field: bytes
 
 
-def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(tmp_path):
+def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     prepared = prepare(
         make_relax_project(), tmp_path / "prepared", fortran=fortran
@@ -49,7 +52,8 @@ def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

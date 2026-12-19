@@ -3,7 +3,7 @@ What a preparation yields, so that two preparations can be compared.
 
 An application's sources change under its description, and so does the compiler.
 A change may leave every edit in place and every selected routine selected, and
-still cost what the description was written for: a loop nest that no longer
+still cost what the description was written for: a nest that no longer
 compiles stays on the host, one that compiles may run fewer of its loops at
 once, and a host statement that newly reaches entries ends the stay on the
 device wherever it runs. None of these stops a build, and the results stay
@@ -31,14 +31,13 @@ from typing import Any, NamedTuple, TypedDict
 class Yield(TypedDict):
     """What a preparation made of the selected routines."""
 
-    # Source loop nests that entries cover, by routine.
+    # Source nests that entries cover, by routine.
     compiled: dict[str, int]
 
-    # Loop nests that stay on the host, by routine.
+    # Nests that stay on the host, by routine.
     host: dict[str, int]
 
-    # Loops that entries run one iteration after another, inside the loops they
-    # run at once, by routine.
+    # Sequential loops of entries, by routine.
     sequential: dict[str, int]
 
     # Host statements that take arrays from the device where they run, by
@@ -53,7 +52,7 @@ class Yield(TypedDict):
     publishes: list[str]
 
 
-# What stands for a loop nest that stays on the host, which has no one statement
+# What stands for a nest that stays on the host, which has no one statement
 # to show.
 _NEST = "(a loop nest)"
 
@@ -86,20 +85,20 @@ def compute_yield(
     found: dict[str, list[str]] = {"leave": [], "publish": []}
     for package in packages:
         for item in package["entries"]:
-            compiled[_drop_module(item["region"]["procedure"])] += len(
-                item["region"]["source_loop_spans"]
+            compiled[_drop_module(item["entry_nests"]["procedure"])] += len(
+                item["entry_nests"]["source_loop_spans"]
             )
-            sequential[_drop_module(item["region"]["procedure"])] += sum(
+            sequential[_drop_module(item["entry_nests"]["procedure"])] += sum(
                 region["sequential_loops"]
                 for region in item["entry"]["region_execution"]
             )
 
-    for region in summary["rejected"]:
-        host[_drop_module(region["procedure"])] += 1
+    for rejected in summary["rejected"]:
+        host[_drop_module(rejected["procedure"])] += 1
         for access in found:
-            if region.get(access):
+            if rejected.get(access):
                 found[access].append(
-                    f"{_drop_module(region['procedure'])}: {_NEST}"
+                    f"{_drop_module(rejected['procedure'])}: {_NEST}"
                 )
 
     accesses: Counter[str] = Counter()
@@ -127,19 +126,19 @@ def compute_yield(
 
 def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     """
-    Collect the reasons why loop nests stay on the host, by routine, without the
+    Collect the reasons why nests stay on the host, by routine, without the
     files the reasons name.
     """
     reasons: dict[str, list[str]] = {}
-    for region in summary["rejected"]:
+    for rejected in summary["rejected"]:
         # A reason of the entry's compilation begins with the file and line it
         # was compiled from.
         reason = re.sub(
             r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ",
             "",
-            str(region["reason"]),
+            str(rejected["reason"]),
         )
-        known = reasons.setdefault(_drop_module(region["procedure"]), [])
+        known = reasons.setdefault(_drop_module(rejected["procedure"]), [])
         if reason not in known:
             known.append(reason)
 
@@ -176,8 +175,8 @@ def compare(
     Compare a yield with the one ``before`` it.
 
     Returns what it has worse and what it has better, each as sentences.
-    Worse is a routine with more loop nests on the host, more loops that entries
-    run one iteration after another or more host statements that take arrays
+    Worse is a routine with more nests on the host, more sequential loops
+    or more host statements that take arrays
     from the device, end the stay on it or bring every value back, each counted
     by routine. How many nests entries cover is not compared: a nest that moves
     to another routine is lost only if it ends up on the host or behind a host
@@ -316,17 +315,22 @@ def count_entry_keys(
     Paths and generated names are not part of a key, so the preparations of
     one application in two directories have the same keys.
     """
-    return Counter(
-        EntryKey(
-            item["region"]["procedure"],
-            tuple(
-                (first, last)
-                for first, last in item["region"]["source_loop_spans"]
-            ),
-        )
-        for package in packages
-        for item in package["entries"]
-    )
+    counts: Counter[EntryKey] = Counter()
+    for package in packages:
+        for item in package["entries"]:
+            # The base revision may have written the old package key.
+            if "region" in item and "entry_nests" not in item:
+                nests = item["region"]
+            else:
+                nests = item["entry_nests"]
+
+            procedure = nests["procedure"]
+            spans = tuple(
+                (first, last) for first, last in nests["source_loop_spans"]
+            )
+            counts[EntryKey(procedure, spans)] += 1
+
+    return counts
 
 
 def compare_entries(

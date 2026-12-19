@@ -10,47 +10,48 @@ from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
-MASKS = """module masks
-implicit none
-contains
-subroutine smooth(u, t, n, m, open)
-integer, intent(in) :: n, m
-logical, intent(in) :: open
-real(8), intent(inout) :: u(0:m, n)
-real(8), intent(in) :: t(0:m, n)
-integer :: i, j
-integer, allocatable :: use(:, :), act(:, :)
-logical, allocatable :: on(:)
-allocate(use(0:m, 1:n))
-allocate(act(0:m, 1:n))
-allocate(on(n))
-do j = 1, n
-  on(j) = .true.
-  do i = 0, m
-    use(i, j) = merge(1, 0, .TRUE.)
-  end do
-end do
-do j = 1, n
-  do i = 0, m
-    act(i, j) = merge(1, 0, t(i, j) > 0)
-  end do
-end do
-if (.not. open) then
-  do j = 1, n
-    act(0, j) = 0
-  end do
-end if
-do j = 1, n
-  do i = 1, m
-    if (use(i - 1, j) /= 0 .and. act(i - 1, j) /= 0 .and. on(j)) u(i, j) = u(i, j) + t(i - 1, j)
-  end do
-end do
-deallocate(use)
-deallocate(act)
-deallocate(on)
-end subroutine
-end module
-"""
+MASKS = dedent("""\
+    module masks
+    implicit none
+    contains
+    subroutine smooth(u, t, n, m, open)
+    integer, intent(in) :: n, m
+    logical, intent(in) :: open
+    real(8), intent(inout) :: u(0:m, n)
+    real(8), intent(in) :: t(0:m, n)
+    integer :: i, j
+    integer, allocatable :: use(:, :), act(:, :)
+    logical, allocatable :: on(:)
+    allocate(use(0:m, 1:n))
+    allocate(act(0:m, 1:n))
+    allocate(on(n))
+    do j = 1, n
+      on(j) = .true.
+      do i = 0, m
+        use(i, j) = merge(1, 0, .TRUE.)
+      end do
+    end do
+    do j = 1, n
+      do i = 0, m
+        act(i, j) = merge(1, 0, t(i, j) > 0)
+      end do
+    end do
+    if (.not. open) then
+      do j = 1, n
+        act(0, j) = 0
+      end do
+    end if
+    do j = 1, n
+      do i = 1, m
+        if (use(i - 1, j) /= 0 .and. act(i - 1, j) /= 0 .and. on(j)) u(i, j) = u(i, j) + t(i - 1, j)
+      end do
+    end do
+    deallocate(use)
+    deallocate(act)
+    deallocate(on)
+    end subroutine
+    end module
+    """)
 
 
 def fold(text, procedure="masks::smooth"):
@@ -89,25 +90,28 @@ def test_the_folded_procedure_computes_what_the_original_did(tmp_path):
     (tmp_path / "folded.f90").write_text(
         text.replace("module masks", "module folded")
     )
-    (tmp_path / "check.f90").write_text("""program check
-use masks, only: smooth
-use folded, only: smooth_folded => smooth
-implicit none
-integer, parameter :: n = 7, m = 9
-real(8) :: u(0:m, n), v(0:m, n), t(0:m, n)
-integer :: pass
-call random_number(t)
-t = t - 0.3d0
-do pass = 1, 2
-  call random_number(u)
-  v = u
-  call smooth(u, t, n, m, pass == 1)
-  call smooth_folded(v, t, n, m, pass == 1)
-  if (any(u /= v)) error stop 'differs'
-end do
-print *, 'same'
-end program
-""")
+    (tmp_path / "check.f90").write_text(
+        dedent("""\
+            program check
+            use masks, only: smooth
+            use folded, only: smooth_folded => smooth
+            implicit none
+            integer, parameter :: n = 7, m = 9
+            real(8) :: u(0:m, n), v(0:m, n), t(0:m, n)
+            integer :: pass
+            call random_number(t)
+            t = t - 0.3d0
+            do pass = 1, 2
+              call random_number(u)
+              v = u
+              call smooth(u, t, n, m, pass == 1)
+              call smooth_folded(v, t, n, m, pass == 1)
+              if (any(u /= v)) error stop 'differs'
+            end do
+            print *, 'same'
+            end program
+            """)
+    )
     subprocess.run(
         [
             fortran,
@@ -228,50 +232,52 @@ def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
         "integer(8), allocatable :: use(:, :), act(:, :)",
     )
     assert [record["array"] for record in fold(kept)[1]] == ["on"]
-    text = """module m
-contains
-subroutine fill(a, n)
-integer, intent(in) :: n
-integer, allocatable, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-  a(i) = 1
-end do
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        contains
+        subroutine fill(a, n)
+        integer, intent(in) :: n
+        integer, allocatable, intent(inout) :: a(:)
+        integer :: i
+        do i = 1, n
+          a(i) = 1
+        end do
+        end subroutine
+        end module
+        """)
     assert fold(text, "m::fill") == (text, [])
 
 
-LINES = """module lines
-implicit none
-contains
-subroutine smooth(u, n, m, keep)
-integer, intent(in) :: n, m
-real(8), intent(inout) :: u(0:m+1, n)
-real(8), intent(in), optional :: keep(0:m+1, n)
-real(8) :: tmp(0:ubound(u,1))
-logical :: el(0:ubound(u,1))
-integer :: i, j
-!$omp parallel do private(i, j, tmp, el)
-do j = 1, n
-  tmp = u(:, j)
-  el = .true.
-  if (present(keep)) el = keep(:, j) > 0
-  do i = 1, m
-    if (el(i-1) .and. el(i+1)) u(i, j) = 0.5d0 * (tmp(i-1) + tmp(i+1))
-  end do
-end do
-end subroutine
-subroutine twice(u, n, m, keep)
-integer, intent(in) :: n, m
-real(8), intent(inout) :: u(0:m+1, n)
-real(8), intent(in) :: keep(0:m+1, n)
-call smooth(u, n, m)
-call smooth(u, n, m, keep)
-end subroutine
-end module
-"""
+LINES = dedent("""\
+    module lines
+    implicit none
+    contains
+    subroutine smooth(u, n, m, keep)
+    integer, intent(in) :: n, m
+    real(8), intent(inout) :: u(0:m+1, n)
+    real(8), intent(in), optional :: keep(0:m+1, n)
+    real(8) :: tmp(0:ubound(u,1))
+    logical :: el(0:ubound(u,1))
+    integer :: i, j
+    !$omp parallel do private(i, j, tmp, el)
+    do j = 1, n
+      tmp = u(:, j)
+      el = .true.
+      if (present(keep)) el = keep(:, j) > 0
+      do i = 1, m
+        if (el(i-1) .and. el(i+1)) u(i, j) = 0.5d0 * (tmp(i-1) + tmp(i+1))
+      end do
+    end do
+    end subroutine
+    subroutine twice(u, n, m, keep)
+    integer, intent(in) :: n, m
+    real(8), intent(inout) :: u(0:m+1, n)
+    real(8), intent(in) :: keep(0:m+1, n)
+    call smooth(u, n, m)
+    call smooth(u, n, m, keep)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_would_have_set(

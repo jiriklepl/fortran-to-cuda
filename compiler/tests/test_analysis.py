@@ -513,18 +513,22 @@ def test_nonaffine_host_integer_is_a_frozen_invariant_parameter():
 
 def plan_entry(tmp_path, declarations, body, arguments="a,n"):
     source = tmp_path / "generalized.f90"
-    source.write_text(f"""\
-! kernels
-module generalized
-integer,parameter :: knd=kind(1.d0)
-contains
-! kernel
-subroutine entry({arguments})
-{declarations}
-{body}
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module generalized
+            integer,parameter :: knd=kind(1.d0)
+            contains
+            ! kernel
+            subroutine entry({arguments})
+            {declarations}
+            {body}
+            end subroutine
+            end module
+            """).format(
+            arguments=arguments, declarations=declarations, body=body
+        )
+    )
     return build_execution_plan(lower_file(source, "entry"))
 
 
@@ -670,17 +674,21 @@ def lower_step(tmp_path, declarations, body, arguments="a"):
     declares `integer, intent(inout) :: a(:)` and the declarations.
     """
     source = tmp_path / "step.f90"
-    source.write_text(f"""\
-module m
-implicit none
-contains
-subroutine step({arguments})
-integer, intent(inout) :: a(:)
-{declarations}
-{body}
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            implicit none
+            contains
+            subroutine step({arguments})
+            integer, intent(inout) :: a(:)
+            {declarations}
+            {body}
+            end subroutine
+            end module
+            """).format(
+            arguments=arguments, declarations=declarations, body=body
+        )
+    )
     return lower_file(source, "step")
 
 

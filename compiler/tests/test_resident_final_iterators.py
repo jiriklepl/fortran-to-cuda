@@ -1,5 +1,5 @@
 """
-A loop nest whose DO variables are read after it is still an entry; the host
+A nest whose DO variables are read after it is still an entry; the host
 recomputes the variables.
 """
 
@@ -98,18 +98,19 @@ def test_a_variable_that_names_the_element_a_call_defines_is_read(tmp_path):
     # The call defines a(1, j, k) and reads j and k to find it.
     _source, result = export(
         tmp_path,
-        """do k = 1, m
-  do j = 1, n
-    a(0,j,k) = a(n,j,k)
-  end do
-end do
-call bottom(a(1,j,k))
-contains
-subroutine bottom(x)
-real(8), intent(out) :: x
-x = 0
-end subroutine
-""",
+        dedent("""\
+            do k = 1, m
+              do j = 1, n
+                a(0,j,k) = a(n,j,k)
+              end do
+            end do
+            call bottom(a(1,j,k))
+            contains
+            subroutine bottom(x)
+            real(8), intent(out) :: x
+            x = 0
+            end subroutine
+            """),
     )
     (entry,) = result["entries"]
     assert entry["final_iterators"] == [
@@ -192,7 +193,7 @@ def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
         (rejected,) = result["rejected"]
         assert (
             rejected["reason"]
-            == "inline loop-written scalar is live after the region"
+            == "inline loop-written scalar is live after the entry nests"
         )
 
 
@@ -207,19 +208,19 @@ end do
 last = j + k
 """,
     )
-    (region,) = result["entries"]
+    (entry_nests,) = result["entries"]
     package = {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
         "rejected": [],
         "entries": [
             {
-                "region": region,
+                "entry_nests": entry_nests,
                 "entry": {
                     "fortran_module": "fort_halo",
                     "argument_order": [
                         "context",
                         "mode",
-                        *(item["name"] for item in region["parameters"]),
+                        *(item["name"] for item in entry_nests["parameters"]),
                     ],
                 },
             }
@@ -251,22 +252,25 @@ def test_a_bound_that_reads_an_array_component_is_not_asked_before_the_entry(
     # Asked on the host before the call, state%n(1) may not be the newest; the
     # entry runs whatever it is.
     source = tmp_path / "m.f90"
-    source.write_text("""module m
-implicit none
-type t
-  integer :: n(2)
-end type
-type(t) :: state
-contains
-subroutine s(a)
-integer :: i
-real :: a(10)
-do i = 1, state%n(1)
-  a(i) = a(i) + 1
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module m
+            implicit none
+            type t
+              integer :: n(2)
+            end type
+            type(t) :: state
+            contains
+            subroutine s(a)
+            integer :: i
+            real :: a(10)
+            do i = 1, state%n(1)
+              a(i) = a(i) + 1
+            end do
+            end subroutine
+            end module
+            """)
+    )
     (entry,) = export_resident_entries(
         [source], ["m::s"], tmp_path / "entries"
     )["entries"]

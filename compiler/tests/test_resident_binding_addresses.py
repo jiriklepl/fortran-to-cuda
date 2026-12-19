@@ -6,6 +6,7 @@ about its contiguity.
 import shutil
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -13,28 +14,29 @@ RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
 # Two levels of assumed-shape dummies without CONTIGUOUS, as a procedure that
 # forwards its arrays has them.
-CALLER = """module caller
-  use iso_c_binding
-  use fort_resident_domain
-  implicit none
-  type(resident_domain) :: domain
-contains
-  subroutine inner(u, kinds)
-    real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
-    integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
-    integer(c_int64_t) :: handles(2)
-    handles(1) = domain%bind_real64(u, lbound(u), .true., origin='caller::u')
-    handles(2) = domain%bind_integer32(kinds, lbound(kinds), .true., origin='caller::kinds')
-    call domain%observe([domain%held(u), domain%held(kinds)])
-    call domain%release(u)
-  end subroutine
-  subroutine outer(u, kinds)
-    real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
-    integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
-    call inner(u, kinds)
-  end subroutine
-end module
-"""
+CALLER = dedent("""\
+    module caller
+      use iso_c_binding
+      use fort_resident_domain
+      implicit none
+      type(resident_domain) :: domain
+    contains
+      subroutine inner(u, kinds)
+        real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
+        integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
+        integer(c_int64_t) :: handles(2)
+        handles(1) = domain%bind_real64(u, lbound(u), .true., origin='caller::u')
+        handles(2) = domain%bind_integer32(kinds, lbound(kinds), .true., origin='caller::kinds')
+        call domain%observe([domain%held(u), domain%held(kinds)])
+        call domain%release(u)
+      end subroutine
+      subroutine outer(u, kinds)
+        real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
+        integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
+        call inner(u, kinds)
+      end subroutine
+    end module
+    """)
 
 
 @pytest.mark.parametrize(
@@ -105,41 +107,42 @@ def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
 # The same forwarding with stand-ins for the binding procedures, declared as the
 # domain declares them, so that it links without the runtime and says at run
 # time whose address arrived.
-FORWARDING = """module forwarding
-  use iso_c_binding
-  implicit none
-  type(c_ptr) :: real_address, integer_address
-contains
-  subroutine inner(u, kinds)
-    real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
-    integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
-    call bind_real(u)
-    call bind_integer(kinds)
-  end subroutine
-  subroutine outer(u, kinds)
-    real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
-    integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
-    call inner(u, kinds)
-  end subroutine
-  subroutine bind_real(values)
-    {real}
-    if (.not. c_associated(c_loc(values), real_address)) error stop 'a copy of the real array'
-  end subroutine
-  subroutine bind_integer(values)
-    {integer}
-    if (.not. c_associated(c_loc(values), integer_address)) error stop 'a copy of the integer array'
-  end subroutine
-end module
-program test
-  use forwarding
-  real(c_double), allocatable, target :: u(:,:,:)
-  integer(c_int), allocatable, target :: kinds(:,:,:)
-  allocate(u(16,7,7), kinds(16,7,7))
-  real_address = c_loc(u)
-  integer_address = c_loc(kinds)
-  call outer(u, kinds)
-end program
-"""
+FORWARDING = dedent("""\
+    module forwarding
+      use iso_c_binding
+      implicit none
+      type(c_ptr) :: real_address, integer_address
+    contains
+      subroutine inner(u, kinds)
+        real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
+        integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
+        call bind_real(u)
+        call bind_integer(kinds)
+      end subroutine
+      subroutine outer(u, kinds)
+        real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u
+        integer(c_int), dimension(-2:,-2:,-2:), intent(in), target :: kinds
+        call inner(u, kinds)
+      end subroutine
+      subroutine bind_real(values)
+        {real}
+        if (.not. c_associated(c_loc(values), real_address)) error stop 'a copy of the real array'
+      end subroutine
+      subroutine bind_integer(values)
+        {integer}
+        if (.not. c_associated(c_loc(values), integer_address)) error stop 'a copy of the integer array'
+      end subroutine
+    end module
+    program test
+      use forwarding
+      real(c_double), allocatable, target :: u(:,:,:)
+      integer(c_int), allocatable, target :: kinds(:,:,:)
+      allocate(u(16,7,7), kinds(16,7,7))
+      real_address = c_loc(u)
+      integer_address = c_loc(kinds)
+      call outer(u, kinds)
+    end program
+    """)
 
 
 @pytest.mark.parametrize(

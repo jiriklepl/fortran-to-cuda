@@ -31,7 +31,7 @@ from compiler.ir import CompilationError
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.procedures import collect_escaping_names
 from compiler.resident.reductions import lower_reductions
-from compiler.scopes.regions import extract_region
+from compiler.scopes.regions import extract_entry_nests
 
 
 class FunctionSuffix(NamedTuple):
@@ -309,7 +309,8 @@ def test_header_declares_result(tmp_path: Path, suffix: FunctionSuffix) -> None:
 def test_loop_setting_result_cannot_become_entry(
     tmp_path: Path, suffix: FunctionSuffix
 ) -> None:
-    # `extract_region` makes an entry from a selected routine's loops, here `f`.
+    # `extract_entry_nests` makes an entry from a selected routine's loops,
+    # here `f`.
     # The entry does not pass back scalars, such as `f`'s result.
     # So the loop must be rejected, or `f`'s caller would get a wrong value.
     analysis = analyze_loop_setting_result(tmp_path, suffix)
@@ -318,9 +319,10 @@ def test_loop_setting_result_cannot_become_entry(
     loop = require_part(function.execution, "Block_Nonlabel_Do_Construct")
 
     with pytest.raises(
-        CompilationError, match="loop-written scalar is live after the region"
+        CompilationError,
+        match="loop-written scalar is live after the entry nests",
     ):
-        extract_region(analysis, function, (loop,))
+        extract_entry_nests(analysis, function, (loop,))
 
 
 @each_suffix
@@ -329,7 +331,8 @@ def test_embedded_helper_assigns_to_own_result(
 ) -> None:
     path = tmp_path / "example.f90"
 
-    # `extract_region` makes an entry from the loop in selected routine `fill`.
+    # `extract_entry_nests` makes an entry from the loop in selected routine
+    # `fill`.
     # The entry gets `fort_helper_0`, an embedded helper copied from `f`.
     # Without a RESULT clause, `f = i` must become `fort_helper_0 = i`.
     path.write_text(
@@ -355,7 +358,7 @@ def test_embedded_helper_assigns_to_own_result(
     routine = analysis.routines["example::fill"]
     assert routine.execution is not None
     loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
-    source = extract_region(analysis, routine, (loop,)).source
+    source = extract_entry_nests(analysis, routine, (loop,)).source
 
     result_name = suffix.get_result_name_in("fort_helper_0")
     copy = source[source.index("FUNCTION fort_helper_0") :]

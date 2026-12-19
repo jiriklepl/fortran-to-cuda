@@ -1,9 +1,9 @@
 """
-Prepare the sources of an application whose selected loop nests stay on the
+Prepare the sources of an application whose selected nests stay on the
 device.
 
 A ``ResidentProject`` names the application's Fortran sources and the
-routines whose loop nests become compiled entries. ``prepare`` preprocesses the
+routines whose nests become compiled entries. ``prepare`` preprocesses the
 sources, exports and compiles the entries, puts their calls back in place and
 expands the residency directives. What it returns says which file the resident
 build compiles for each original source and which entry directories to add;
@@ -82,8 +82,8 @@ from compiler.scopes.resident_splice import (
 EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 
 # What a preparation writes into its directory: the preprocessed sources, those
-# a pass changed, the exported regions, the compiled entries, the sources with
-# the entry calls, and the resident sources.
+# a pass changed, the exported entry nests, the compiled entries, the sources
+# with the entry calls, and the resident sources.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = (
     "configured",
     "rewritten",
@@ -201,7 +201,7 @@ class Assumption:
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
     ``procedures`` (exact names) gets a specialization, a second body with the
-    branches they decide folded away, used while they hold, so that loop nests
+    branches they decide folded away, used while they hold, so that nests
     the branches kept apart can share an entry and a launch (see
     ``compiler.resident.specialize``). The routines are selected with the
     selection's own.
@@ -214,7 +214,7 @@ class Assumption:
 @dataclass(frozen=True)
 class Selection:
     """
-    The routines whose loop nests become entries, and how their entries are
+    The routines whose nests become entries, and how their entries are
     compiled.
 
     - ``procedures`` are ``module::name`` values or globs over them; an internal
@@ -229,7 +229,7 @@ class Selection:
       ``compiler.resident.inlining``); a call that cannot be replaced exactly
       stays a call.
     - ``assumptions`` are selected too, with their conditions.
-    - ``minimum_nests`` is the number of source loop nests that must end up
+    - ``minimum_nests`` is the number of source nests that must end up
       compiled; fewer is an error, so lost coverage is not silent.
     - With ``native_rejections`` off, a nest the compiler rejects is left
       exactly as it is, for code the activation condition makes unreachable.
@@ -282,7 +282,7 @@ class ResidentProject:
       the texts it changed, and may add new sources under a plain file name. It
       is how directives and residency code reach sources the application does
       not own.
-    - ``native(region, original)`` may return the replacement for a rejected
+    - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
@@ -290,7 +290,7 @@ class ResidentProject:
       arrays get it in every source (see ``storage.make_arrays_addressable``).
     - With ``follow``, the routines that the selected ones call are looked at as
       well, and those they call in turn: their statements get access to arrays
-      where they stand, and their loop nests stay on the host (see
+      where they stand, and their nests stay on the host (see
       ``resident_entries.find_followed_procedures``). Without it, a call into
       such a routine is judged where it stands, by all that the routine may do.
     """
@@ -321,7 +321,7 @@ def _collect_launching(
     return set(
         compute_closure(
             {
-                item["region"]["procedure"]
+                item["entry_nests"]["procedure"]
                 for package in packages
                 for item in package["entries"]
             },
@@ -828,10 +828,10 @@ def _settle_reductions(
         own = [
             item
             for item in package["entries"]
-            if _find_reduction(item["region"], lowered) is record
+            if _find_reduction(item["entry_nests"], lowered) is record
         ]
         record["compiled"] = sum(
-            len(item["region"]["source_loop_spans"]) for item in own
+            len(item["entry_nests"]["source_loop_spans"]) for item in own
         ) == record.get("nests", LOWERED_NESTS)
         original = _list_original_spans(sources, record, package["rejected"])
         if record["compiled"]:
@@ -1014,7 +1014,7 @@ def _settle_gathers(
             if _stands_in(item, routine, branches.rewritten)
         ]
         record["compiled"] = not failed and any(
-            _stands_in(item["region"], routine, branches.rewritten)
+            _stands_in(item["entry_nests"], routine, branches.rewritten)
             for item in package["entries"]
         )
         if not record["compiled"]:
@@ -1033,7 +1033,9 @@ def _settle_gathers(
                 key: [
                     item
                     for item in package[key]
-                    if not _stands_in(item.get("region", item), routine, idle)
+                    if not _stands_in(
+                        item.get("entry_nests", item), routine, idle
+                    )
                 ]
                 for key in (
                     "entries",
@@ -1088,13 +1090,15 @@ def _compile(
         ],
     }
 
-    def expand(region: Mapping[str, Any]) -> Mapping[str, Any]:
+    def expand(entry_nests: Mapping[str, Any]) -> Mapping[str, Any]:
         """
         Export the nests of an entry that did not compile, each as an entry of
         its own.
         """
         return extracted["retry"](
-            region["procedure"], region["first_line"], region["last_line"]
+            entry_nests["procedure"],
+            entry_nests["first_line"],
+            entry_nests["last_line"],
         )
 
     return compile_resident_entries(
@@ -1107,9 +1111,10 @@ def _compile(
 
 
 def _count_nests(package: Mapping[str, Any]) -> int:
-    """Count the source loop nests that the entries of a package cover."""
+    """Count the source nests that the entries of a package cover."""
     return sum(
-        len(item["region"]["source_loop_spans"]) for item in package["entries"]
+        len(item["entry_nests"]["source_loop_spans"])
+        for item in package["entries"]
     )
 
 
@@ -1156,7 +1161,7 @@ def rewrite_sources(
     sources: _Sources, selection: Selection
 ) -> tuple[PassRecords, Selection]:
     """
-    Run the passes that write the selected routines in a form whose loop nests
+    Run the passes that write the selected routines in a form whose nests
     can be exported.
 
     Returns their records, and the selection with the routines the passes added
@@ -1228,7 +1233,7 @@ def rewrite_sources(
         )
     )
 
-    # What the selected routines call is written in a form their loop nests can
+    # What the selected routines call is written in a form their nests can
     # take in.
     prepared, found = prepare_helpers_across(sources.texts, selected)
     for original, text in prepared.items():
@@ -1281,7 +1286,7 @@ def rewrite_sources(
         )
     )
 
-    # Array assignments outside loops become the loop nests they stand for.
+    # Array assignments outside loops become the nests they stand for.
     # One of the kept automatic arrays has the shape its declaration gives it.
     shaped = {(record["procedure"], record["array"]) for record in automatic}
     array_statements = sources.rewrite_each(
@@ -1416,9 +1421,9 @@ def prepare(
       run-time extent became loops, or the ``reason`` they stay (see
       ``lower_section_operations``);
     - ``array_statements``: the array assignments outside loops in the selected
-      routines, each ``lowered`` to its loop nest or with the ``reason`` it
+      routines, each ``lowered`` to its nest or with the ``reason`` it
       stays host code (see ``compiler.resident.array_statements``);
-    - ``reductions``: the loop nests that only accumulate scalars, each with
+    - ``reductions``: the nests that only accumulate scalars, each with
       ``compiled`` or the ``reason`` it stays on the host (see
       ``compiler.resident.reductions``), with ``element_accumulators``,
       ``iteration_sums``, ``element_sums`` and ``scattered_sums``, the nests
@@ -1872,19 +1877,19 @@ def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def _judge_nest(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
+def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     """
     Judge a nest that stays on the host.
 
     Returns it with the arrays it needs and whether the values leave the device
-    for it. A region that lists no arrays is returned as it is.
+    for it. A nest that lists no arrays is returned as it is.
     """
-    if "arrays" not in region:
-        return region
+    if "arrays" not in nest:
+        return nest
 
-    need = judge.find_need(region)
+    need = judge.find_need(nest)
     return {
-        **region,
+        **nest,
         "arrays": need.records if need else [],
         "leave": bool(need and need.access == LEAVE),
         "publish": bool(need and need.access == PUBLISH),
@@ -1915,7 +1920,7 @@ def _find_host_access(
         resource["resource"]
         for package in packages
         for item in package["entries"]
-        for resource in item["region"]["resources"]
+        for resource in item["entry_nests"]["resources"]
         if resource["rank"]
     }
     temporaries = [
@@ -1962,23 +1967,24 @@ def _find_host_access(
             "entries": [
                 {
                     **item,
-                    "region": {
-                        **item["region"],
+                    "entry_nests": {
+                        **item["entry_nests"],
                         "fallback": _judge_nest(
-                            dict(item["region"].get("host_code", {})), judge
+                            dict(item["entry_nests"].get("host_code", {})),
+                            judge,
                         ),
                     },
                 }
                 for item in package["entries"]
             ],
             "rejected": [
-                _judge_nest(region, judge) for region in package["rejected"]
+                _judge_nest(nest, judge) for nest in package["rejected"]
             ],
         }
         for package in packages
     ]
 
-    # Each of them gets the access it needs generated around it.
+    # Each of them gets the **Host access** it needs generated around it.
     accessed = [
         {
             **statement,

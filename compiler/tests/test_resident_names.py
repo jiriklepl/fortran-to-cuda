@@ -4,6 +4,7 @@ writes a routine of that name or brings it by a USE statement says.
 """
 
 from collections.abc import Sequence
+from textwrap import dedent
 
 import pytest
 
@@ -24,33 +25,35 @@ def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
 
 
 # A module of a function and of an array that another name may reach.
-COUNTERS = """module counters
-implicit none
-real(8), target :: weights(10)
-contains
-real(8) function tick(i)
-integer, intent(in) :: i
-tick = i
-end function
-end module
-"""
+COUNTERS = dedent("""\
+    module counters
+    implicit none
+    real(8), target :: weights(10)
+    contains
+    real(8) function tick(i)
+    integer, intent(in) :: i
+    tick = i
+    end function
+    end module
+    """)
 
-HOST = """module host
-implicit none
-real(8) :: tick(10), weights(10), level, scale
-contains
-subroutine s()
-use counters, only: tick
-use counters
-real(8) :: x
-x = level() + scale
-contains
-real(8) function level()
-level = 1
-end function
-end subroutine
-end module
-"""
+HOST = dedent("""\
+    module host
+    implicit none
+    real(8) :: tick(10), weights(10), level, scale
+    contains
+    subroutine s()
+    use counters, only: tick
+    use counters
+    real(8) :: x
+    x = level() + scale
+    contains
+    real(8) function level()
+    level = 1
+    end function
+    end subroutine
+    end module
+    """)
 
 
 def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
@@ -77,76 +80,78 @@ def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
 # Modules that offer a function, a generic one, an array they keep to
 # themselves, one but a single name of all theirs, and one that passes a name
 # of another module on but keeps the rest.
-OFFERS = """module counters
-implicit none
-integer :: calls = 0
-contains
-real(8) function tick(i)
-integer, intent(in) :: i
-calls = calls + 1
-tick = i
-end function
-end module
-module generics
-implicit none
-interface step
-module procedure step_once
-end interface
-interface
-! A function of no module.
-real(8) function outside(x)
-real(8), intent(in) :: x
-end function
-end interface
-contains
-real(8) function step_once(x)
-real(8), intent(in) :: x
-step_once = x
-end function
-end module
-module hidden
-implicit none
-real(8), private :: level(10)
-real(8) :: shown
-end module
-module closed
-implicit none
-private
-real(8) :: scale(10)
-real(8), public :: opened
-end module
-module source
-implicit none
-real(8) :: relayed(10), passed(10)
-end module
-module relay
-use source
-implicit none
-private
-public :: passed
-end module
-"""
+OFFERS = dedent("""\
+    module counters
+    implicit none
+    integer :: calls = 0
+    contains
+    real(8) function tick(i)
+    integer, intent(in) :: i
+    calls = calls + 1
+    tick = i
+    end function
+    end module
+    module generics
+    implicit none
+    interface step
+    module procedure step_once
+    end interface
+    interface
+    ! A function of no module.
+    real(8) function outside(x)
+    real(8), intent(in) :: x
+    end function
+    end interface
+    contains
+    real(8) function step_once(x)
+    real(8), intent(in) :: x
+    step_once = x
+    end function
+    end module
+    module hidden
+    implicit none
+    real(8), private :: level(10)
+    real(8) :: shown
+    end module
+    module closed
+    implicit none
+    private
+    real(8) :: scale(10)
+    real(8), public :: opened
+    end module
+    module source
+    implicit none
+    real(8) :: relayed(10), passed(10)
+    end module
+    module relay
+    use source
+    implicit none
+    private
+    public :: passed
+    end module
+    """)
 
-USES = """module host
-implicit none
-real(8) :: tick(10), step(10), outside(10), cell(10)
-real(8), target :: level(10), scale(10), relayed(10)
-contains
-subroutine s()
-use counters
-use generics
-use hidden
-use closed
-use relay
-type cell
-real(8) :: v
-end type
-real(8) :: x
-x = tick(1) + step(1) + outside(1) + level(1) + scale(1) + relayed(1)
-x = x + shown + opened + passed(1)
-end subroutine
-end module
-"""
+USES = dedent("""\
+    module host
+    implicit none
+    real(8) :: tick(10), step(10), outside(10), cell(10)
+    real(8), target :: level(10), scale(10), relayed(10)
+    contains
+    subroutine s()
+    use counters
+    use generics
+    use hidden
+    use closed
+    use relay
+    type cell
+    real(8) :: v
+    end type
+    real(8) :: x
+    x = tick(1) + step(1) + outside(1) + level(1) + scale(1) + relayed(1)
+    x = x + shown + opened + passed(1)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
@@ -174,46 +179,48 @@ def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
 
 # A module that declares a namelist group, an enumerator and a function with
 # an ENTRY statement.
-LISTS = """module lists
-implicit none
-real(8) :: x
-namelist /settings/ x
-enum, bind(c)
-enumerator :: red = 1, green
-end enum
-contains
-real(8) function first(i)
-integer, intent(in) :: i
-real(8) :: second
-first = i
-return
-entry second(i)
-second = 2 * i
-end function
-end module
-"""
+LISTS = dedent("""\
+    module lists
+    implicit none
+    real(8) :: x
+    namelist /settings/ x
+    enum, bind(c)
+    enumerator :: red = 1, green
+    end enum
+    contains
+    real(8) function first(i)
+    integer, intent(in) :: i
+    real(8) :: second
+    first = i
+    return
+    entry second(i)
+    second = 2 * i
+    end function
+    end module
+    """)
 
-LISTED = """module host
-implicit none
-real(8) :: settings(10), red(10), green(10), second(10)
-real(8) :: options(10), blue(10)
-contains
-subroutine uses()
-use lists
-real(8) :: y
-y = second(1) + red + green
-end subroutine
+LISTED = dedent("""\
+    module host
+    implicit none
+    real(8) :: settings(10), red(10), green(10), second(10)
+    real(8) :: options(10), blue(10)
+    contains
+    subroutine uses()
+    use lists
+    real(8) :: y
+    y = second(1) + red + green
+    end subroutine
 
-subroutine declares()
-real(8) :: y
-namelist /options/ y
-enum, bind(c)
-enumerator :: blue
-end enum
-y = blue + settings(1)
-end subroutine
-end module
-"""
+    subroutine declares()
+    real(8) :: y
+    namelist /options/ y
+    enum, bind(c)
+    enumerator :: blue
+    end enum
+    y = blue + settings(1)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_group_an_enumerator_and_an_entry_hide_the_hosts_variables():
@@ -231,38 +238,40 @@ def test_a_group_an_enumerator_and_an_entry_hide_the_hosts_variables():
 
 # A module whose object is of a type that it keeps private, and one whose
 # object is of a type that it brings and does not pass on.
-TYPED = """module objects
-implicit none
-type, private :: inner
-real(8) :: v(4)
-end type
-type(inner), public :: thing
-end module
-module shapes
-implicit none
-type box
-real(8) :: w(3)
-end type
-end module
-module stores
-use shapes, only: box
-implicit none
-private
-type(box), public :: crate
-end module
-"""
+TYPED = dedent("""\
+    module objects
+    implicit none
+    type, private :: inner
+    real(8) :: v(4)
+    end type
+    type(inner), public :: thing
+    end module
+    module shapes
+    implicit none
+    type box
+    real(8) :: w(3)
+    end type
+    end module
+    module stores
+    use shapes, only: box
+    implicit none
+    private
+    type(box), public :: crate
+    end module
+    """)
 
-USER = """module user
-implicit none
-contains
-subroutine s()
-use objects
-use stores
-real(8) :: x
-x = thing%v(1) + crate%w(1)
-end subroutine
-end module
-"""
+USER = dedent("""\
+    module user
+    implicit none
+    contains
+    subroutine s()
+    use objects
+    use stores
+    real(8) :: x
+    x = thing%v(1) + crate%w(1)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
@@ -278,22 +287,23 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert (w.module, w.declaration.bounds) == ("shapes", "3")
 
 
-RENAMED = """module sizes
-implicit none
-real(8) :: dx(10)
-end module
-module host
-implicit none
-real(8), target :: dx(10)
-contains
-subroutine s()
-use sizes, only: h => dx
-use sizes
-real(8) :: x
-x = h(1) + dx(1)
-end subroutine
-end module
-"""
+RENAMED = dedent("""\
+    module sizes
+    implicit none
+    real(8) :: dx(10)
+    end module
+    module host
+    implicit none
+    real(8), target :: dx(10)
+    contains
+    subroutine s()
+    use sizes, only: h => dx
+    use sizes
+    real(8) :: x
+    x = h(1) + dx(1)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
@@ -306,18 +316,19 @@ def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
     assert "target" in dx.declaration.attributes
 
 
-SHARED = """module host
-implicit none
-real(8) :: nx(10)
-contains
-subroutine s()
-real(8) :: t, u, x
-common /nx/ t
-common /work/ u
-x = t + u + nx(1)
-end subroutine
-end module
-"""
+SHARED = dedent("""\
+    module host
+    implicit none
+    real(8) :: nx(10)
+    contains
+    subroutine s()
+    real(8) :: t, u, x
+    common /nx/ t
+    common /work/ u
+    x = t + u + nx(1)
+    end subroutine
+    end module
+    """)
 
 
 def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
@@ -334,20 +345,21 @@ def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
     assert nx.declaration.bounds == "10"
 
 
-SHAPED = """module host
-implicit none
-contains
-subroutine s()
-real(8) :: w, u
-integer :: k
-dimension w(8)
-save :: k
-w = 0
-u = 0
-k = 1
-end subroutine
-end module
-"""
+SHAPED = dedent("""\
+    module host
+    implicit none
+    contains
+    subroutine s()
+    real(8) :: w, u
+    integer :: k
+    dimension w(8)
+    save :: k
+    w = 0
+    u = 0
+    k = 1
+    end subroutine
+    end module
+    """)
 
 
 def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
@@ -364,19 +376,20 @@ def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
     assert not names.is_own_scalar("k")
 
 
-ALLOCATED = """module host
-implicit none
-contains
-subroutine s(n)
-integer, intent(in) :: n
-real(8), allocatable :: a(:)
-real(8) :: b(n)
-allocate(a(n))
-a = 0
-b = 0
-end subroutine
-end module
-"""
+ALLOCATED = dedent("""\
+    module host
+    implicit none
+    contains
+    subroutine s(n)
+    integer, intent(in) :: n
+    real(8), allocatable :: a(:)
+    real(8) :: b(n)
+    allocate(a(n))
+    a = 0
+    b = 0
+    end subroutine
+    end module
+    """)
 
 
 def test_array_is_allocatable_as_declaration_says():
@@ -389,27 +402,28 @@ def test_array_is_allocatable_as_declaration_says():
         names.is_allocatable("c")
 
 
-STORED = """module host
-implicit none
-contains
-subroutine s(n)
-integer, intent(in) :: n
-real(8) :: t, c, e, u, w, v
-target :: t(n)
-common /work/ c(4)
-allocatable :: e(:)
-dimension w(0:n), v(2)
-target :: v
-allocate(e(n))
-t = 0
-c = 0
-e = 0
-u = 0
-w = 0
-v = 0
-end subroutine
-end module
-"""
+STORED = dedent("""\
+    module host
+    implicit none
+    contains
+    subroutine s(n)
+    integer, intent(in) :: n
+    real(8) :: t, c, e, u, w, v
+    target :: t(n)
+    common /work/ c(4)
+    allocatable :: e(:)
+    dimension w(0:n), v(2)
+    target :: v
+    allocate(e(n))
+    t = 0
+    c = 0
+    e = 0
+    u = 0
+    w = 0
+    v = 0
+    end subroutine
+    end module
+    """)
 
 
 def test_a_variable_that_a_statement_stores_is_none_of_one_call():

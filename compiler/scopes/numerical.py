@@ -41,8 +41,8 @@ LOGICAL_TYPES = frozenset({("logical", 1), ("logical", 4)})
 DEFAULT_INTEGER = ("integer", 4)
 DEFAULT_LOGICAL = ("logical", 4)
 
-# The next three are attributes of a variable that decide whether a region may
-# take it for its own, or be given it.
+# The next three are attributes of a variable that decide whether entry nests
+# may take it for their own, or be given it.
 
 # Storage that something else may reach or that an allocation decides.
 REACHABLE = frozenset({"allocatable", "pointer", "target"})
@@ -50,7 +50,8 @@ REACHABLE = frozenset({"allocatable", "pointer", "target"})
 # That, or storage a routine keeps from call to call.
 LASTING = REACHABLE | {"save"}
 
-# An association that may not be there, or may change, while the region runs.
+# An association that may not be there, or may change, while the entry nests
+# run.
 UNCERTAIN = frozenset({"optional", "volatile", "asynchronous"})
 
 # The inquiries about an array that an entry answers from the bounds and extents

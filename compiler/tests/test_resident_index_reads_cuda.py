@@ -7,13 +7,17 @@ no read meets the write of another iteration and on the host where one does.
 import os
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.build import FORTRAN_OPTIONS, build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
     CHANGED_BEFORE,
@@ -43,200 +47,208 @@ pytestmark = pytest.mark.cuda
 
 # Each point writes an even cell from itself and the odd cell on its right.
 # Then one point reads the cell that another writes.
-MAIN = """program filling
-use walls
-implicit none
-integer :: i
-allocate(points(8), v(20))
-v = [(0.5d0 * i, i = 1, 20)]
-do i = 1, 8
-  points(i) = point(2 * i, 2 * i, 2 * i + 1)
-end do
-!$fort enter
-call fill()
-!$fort leave
-print '(20f8.3)', v
-points(3)%left = points(2)%xi
-!$fort enter
-call fill()
-!$fort leave
-print '(20f8.3)', v
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program filling
+    use walls
+    implicit none
+    integer :: i
+    allocate(points(8), v(20))
+    v = [(0.5d0 * i, i = 1, 20)]
+    do i = 1, 8
+      points(i) = point(2 * i, 2 * i, 2 * i + 1)
+    end do
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    points(3)%left = points(2)%xi
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    !$fort close
+    end program
+    """)
 
 
 # The first nest writes each cell, the second reads the next one: joined, the
 # read of one iteration would race the write of another.
-PASSING = """program passing
-use passes
-implicit none
-integer :: i, n
-n = 4000000
-allocate(cell(n), a(n + 1), b(n), v(n))
-do i = 1, n
-  cell(i) = i
-  v(i) = i
-end do
-a = 0
-b = 0
-!$fort enter
-call twopass()
-!$fort leave
-print '(a, f24.1)', 'sum of b: ', sum(b)
-!$fort close
-end program
-"""
+PASSING = dedent("""\
+    program passing
+    use passes
+    implicit none
+    integer :: i, n
+    n = 4000000
+    allocate(cell(n), a(n + 1), b(n), v(n))
+    do i = 1, n
+      cell(i) = i
+      v(i) = i
+    end do
+    a = 0
+    b = 0
+    !$fort enter
+    call twopass()
+    !$fort leave
+    print '(a, f24.1)', 'sum of b: ', sum(b)
+    !$fort close
+    end program
+    """)
 
 
 # Odd points have no neighbour on the left, 0; no left names the cell of
 # another point.
-GUARDING = """program guarding
-use walls
-implicit none
-integer :: i
-allocate(points(8), v(20))
-v = [(0.5d0 * i, i = 1, 20)]
-do i = 1, 8
-  if (mod(i, 2) == 1) then
-    points(i) = point(2 * i, 0)
-  else
-    points(i) = point(2 * i, 2 * i - 1)
-  end if
-end do
-!$fort enter
-call fill()
-!$fort leave
-print '(20f8.3)', v
-!$fort close
-end program
-"""
+GUARDING = dedent("""\
+    program guarding
+    use walls
+    implicit none
+    integer :: i
+    allocate(points(8), v(20))
+    v = [(0.5d0 * i, i = 1, 20)]
+    do i = 1, 8
+      if (mod(i, 2) == 1) then
+        points(i) = point(2 * i, 0)
+      else
+        points(i) = point(2 * i, 2 * i - 1)
+      end if
+    end do
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 2i + 2.
 # When the call checks, no point reads a cell that another writes; in the nest,
 # every point reads cell 4, which point 1 writes.
-SHIFTING = """program shifting
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(2 * n + 8), w(n))
-do i = 1, n
-  points(i) = point(2 * i + 2, 1, 0)
-end do
-v = [(dble(i), i = 1, 2 * n + 8)]
-w = 0
-!$fort enter
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-print '(a, f24.1)', 'sum of w: ', sum(w)
-!$fort close
-end program
-"""
+SHIFTING = dedent("""\
+    program shifting
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(2 * n + 8), w(n))
+    do i = 1, n
+      points(i) = point(2 * i + 2, 1, 0)
+    end do
+    v = [(dble(i), i = 1, 2 * n + 8)]
+    w = 0
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    print '(a, f24.1)', 'sum of w: ', sum(w)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 10i + 100.
 # Each call first moves every read 3 cells on: in the first call to 10i + 87,
 # which no point writes, and in the second to 10i + 90, the cell of point i - 1.
-TWICE = """program twice
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(10 * n + 200), w(n))
-do i = 1, n
-  points(i) = point(10 * i + 100, 10 * i + 84, 0)
-end do
-v = [(dble(i), i = 1, 10 * n + 200)]
-w = 0
-!$fort enter
-call fill()
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+TWICE = dedent("""\
+    program twice
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(10 * n + 200), w(n))
+    do i = 1, n
+      points(i) = point(10 * i + 100, 10 * i + 84, 0)
+    end do
+    v = [(dble(i), i = 1, 10 * n + 200)]
+    w = 0
+    !$fort enter
+    call fill()
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 10i + 100, and its left starts at 10i + 84.
 # Each round of calls moves every left 3 cells on before it reads: in the first
 # round to 10i + 87, which no point writes, and in the second to 10i + 90, the
 # cell of point i - 1.
-MOVING = """program moving
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), xis(n), lefts(n), v(10 * n + 200))
-do i = 1, n
-  points(i) = point(10 * i + 100, 10 * i + 84, 0)
-end do
-xis = points%xi
-lefts = points%left
-v = [(dble(i), i = 1, 10 * n + 200)]
-!$fort enter
-{calls}
-{calls}
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+MOVING = dedent("""\
+    program moving
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), xis(n), lefts(n), v(10 * n + 200))
+    do i = 1, n
+      points(i) = point(10 * i + 100, 10 * i + 84, 0)
+    end do
+    xis = points%xi
+    lefts = points%left
+    v = [(dble(i), i = 1, 10 * n + 200)]
+    !$fort enter
+    {calls}
+    {calls}
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 2i + 2 and reads cell 2i + 3 + the offset.
 # In the first call no point reads a cell that another writes; in the second,
 # point i reads the cell of point i + 1.
-OFFSETTING = """program offsetting
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(2 * n + 8), w(n), offs(n))
-do i = 1, n
-  points(i) = point(2 * i + 2, 2 * i + 3, 0)
-end do
-v = [(dble(i), i = 1, 2 * n + 8)]
-w = 0
-{before}
-!$fort enter
-call fill()
-{between}
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+OFFSETTING = dedent("""\
+    program offsetting
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(2 * n + 8), w(n), offs(n))
+    do i = 1, n
+      points(i) = point(2 * i + 2, 2 * i + 3, 0)
+    end do
+    v = [(dble(i), i = 1, 2 * n + 8)]
+    w = 0
+    {before}
+    !$fort enter
+    call fill()
+    {between}
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes the cells from 10i + 1 and reads those from 10i - 7, as many
 # as the bound says.
 # In the first call no point reads a cell that another writes; in the second,
 # point i reads cells 10i - 7 and 10i - 6, which point i - 1 writes.
-REACHING = """program reaching
-use walls
-implicit none
-integer :: i, n
-n = 200000
-allocate(points(n), v(10 * n + 20), reaches(n))
-do i = 1, n
-  points(i) = point(10 * i, 10 * i - 8, 0)
-end do
-v = [(dble(i), i = 1, 10 * n + 20)]
-{before}
-!$fort enter
-call fill()
-{between}
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+REACHING = dedent("""\
+    program reaching
+    use walls
+    implicit none
+    integer :: i, n
+    n = 200000
+    allocate(points(n), v(10 * n + 20), reaches(n))
+    do i = 1, n
+      points(i) = point(10 * i, 10 * i - 8, 0)
+    end do
+    v = [(dble(i), i = 1, 10 * n + 20)]
+    {before}
+    !$fort enter
+    call fill()
+    {between}
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 2i + 2 and reads cell 2i + 4, the cell of point i + 1,
@@ -244,49 +256,51 @@ end program
 # The first flag is set for the even points only, so no point that reads is
 # beside one that writes; the second for all, so each reads the cell of the
 # next.
-FLAGGING = """program flagging
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(2 * n + 8))
-do i = 1, n
-  points(i)%xi = 2 * i + 2
-  points(i)%left = 2 * i + 4
-  points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
-end do
-v = [(dble(i), i = 1, 2 * n + 8)]
-{before}
-!$fort enter
-call fill()
-{between}
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+FLAGGING = dedent("""\
+    program flagging
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(2 * n + 8))
+    do i = 1, n
+      points(i)%xi = 2 * i + 2
+      points(i)%left = 2 * i + 4
+      points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
+    end do
+    v = [(dble(i), i = 1, 2 * n + 8)]
+    {before}
+    !$fort enter
+    call fill()
+    {between}
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 2i + 2. Half of its left, 2i + 1, is i without the
 # fraction, so it reads cell 2i, the cell of point i - 1.
-HALVING = """program halving
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(2 * n + 8))
-do i = 1, n
-  points(i) = point(2 * i + 2, 2 * i + 1)
-end do
-v = [(dble(i), i = 1, 2 * n + 8)]
-!$fort enter
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-!$fort close
-end program
-"""
+HALVING = dedent("""\
+    program halving
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(2 * n + 8))
+    do i = 1, n
+      points(i) = point(2 * i + 2, 2 * i + 1)
+    end do
+    v = [(dble(i), i = 1, 2 * n + 8)]
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    !$fort close
+    end program
+    """)
 
 
 # Point i writes cell 2i + 2 of v and reads cell 2i + 3, which no point
@@ -294,31 +308,32 @@ end program
 # Points 2m - 1 and 2m add to cell m + 2 of w where the chosen flag is set.
 # The first flag is set for the even points only, so each point that adds has
 # a cell of its own; the second for all, so two points add to each cell.
-ADDING = """program adding
-use walls
-implicit none
-integer :: i, n
-n = 1000000
-allocate(points(n), v(2 * n + 8), w(n + 8))
-do i = 1, n
-  points(i)%xi = 2 * i + 2
-  points(i)%left = 2 * i + 3
-  points(i)%wi = (i + 1) / 2 + 2
-  points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
-end do
-v = [(dble(i), i = 1, 2 * n + 8)]
-w = 0
-{before}
-!$fort enter
-call fill()
-{between}
-call fill()
-!$fort leave
-print '(a, f24.1)', 'sum of v: ', sum(v)
-print '(a, f24.1)', 'sum of w: ', sum(w)
-!$fort close
-end program
-"""
+ADDING = dedent("""\
+    program adding
+    use walls
+    implicit none
+    integer :: i, n
+    n = 1000000
+    allocate(points(n), v(2 * n + 8), w(n + 8))
+    do i = 1, n
+      points(i)%xi = 2 * i + 2
+      points(i)%left = 2 * i + 3
+      points(i)%wi = (i + 1) / 2 + 2
+      points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
+    end do
+    v = [(dble(i), i = 1, 2 * n + 8)]
+    w = 0
+    {before}
+    !$fort enter
+    call fill()
+    {between}
+    call fill()
+    !$fort leave
+    print '(a, f24.1)', 'sum of v: ', sum(v)
+    print '(a, f24.1)', 'sum of w: ', sum(w)
+    !$fort close
+    end program
+    """)
 
 
 class Run(NamedTuple):
@@ -360,6 +375,7 @@ def run_program(binary: Path, **variables) -> Run:
 
 def build_and_run(
     tmp_path,
+    build_cache,
     module_text,
     program_text,
     *routines,
@@ -389,7 +405,8 @@ def build_and_run(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
         fortran_options=fortran_options,
     )
     return Runs(
@@ -407,8 +424,10 @@ def list_launches(trace: list[str]) -> list[str]:
     ]
 
 
-def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
-    device, native = build_and_run(tmp_path, FILL, MAIN, "walls::fill")
+def test_reads_beside_index_writes_are_the_native_ones(tmp_path, build_cache):
+    device, native = build_and_run(
+        tmp_path, build_cache, FILL, MAIN, "walls::fill"
+    )
     assert device.output == native.output
     assert len(device.output.splitlines()) == 2
 
@@ -420,9 +439,11 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
 
 def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
     tmp_path,
+    build_cache,
 ):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         PASSES.format(nests=WRITE_PASS + READ_PASS),
         PASSING,
         "passes::twopass",
@@ -436,8 +457,11 @@ def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
 
 def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     tmp_path,
+    build_cache,
 ):
-    device, native = build_and_run(tmp_path, GUARDED, GUARDING, "walls::fill")
+    device, native = build_and_run(
+        tmp_path, build_cache, GUARDED, GUARDING, "walls::fill"
+    )
     assert device.output == native.output
 
     # A point whose left is 0 does not check it: the nest runs on the device.
@@ -451,9 +475,11 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     ids=[*CHANGES, "a private array"],
 )
 def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
-    tmp_path, source
+    tmp_path, source, build_cache
 ):
-    device, native = build_and_run(tmp_path, source, SHIFTING, "walls::fill")
+    device, native = build_and_run(
+        tmp_path, build_cache, source, SHIFTING, "walls::fill"
+    )
     assert device.output == native.output
 
     # A check before the nest would pass, and the reads of cell 4 race the
@@ -478,9 +504,11 @@ def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     ids=["in the routine", *MOVED_BY_DUMMY],
 )
 def test_reads_that_an_entry_moves_keep_the_native_values(
-    tmp_path, module, program, routines
+    tmp_path, module, program, routines, build_cache
 ):
-    device, native = build_and_run(tmp_path, module, program, *routines)
+    device, native = build_and_run(
+        tmp_path, build_cache, module, program, *routines
+    )
     assert device.output == native.output
 
     # The nest that moves the reads runs on the device in both rounds.
@@ -505,10 +533,11 @@ CHANGING_PROGRAMS = {OFFSET: OFFSETTING, REACH: REACHING, FLAGGED: FLAGGING}
     ids=[name for table in UNKEYED.values() for name in table],
 )
 def test_a_read_through_what_the_check_does_not_key_keeps_the_native_values(
-    tmp_path, module, unkeyed
+    tmp_path, module, unkeyed, build_cache
 ):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         unkeyed.write_into(module),
         CHANGING_PROGRAMS[module].format(
             before=unkeyed.before, between=unkeyed.between
@@ -525,10 +554,11 @@ def test_a_read_through_what_the_check_does_not_key_keeps_the_native_values(
 
 @pytest.mark.parametrize("keyed", KEYED_FLAGS.values(), ids=list(KEYED_FLAGS))
 def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
-    tmp_path, keyed
+    tmp_path, keyed, build_cache
 ):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         keyed.write_into(FLAGGED),
         FLAGGING.format(before=keyed.before, between=keyed.between),
         "walls::fill",
@@ -545,10 +575,12 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
 
 def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
     tmp_path,
+    build_cache,
 ):
     keyed = KEYED_FLAGS["an integer scalar in a condition"]
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         keyed.write_into(BESIDE),
         ADDING.format(before=keyed.before, between=keyed.between),
         "walls::fill",
@@ -565,8 +597,11 @@ def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
 
 def test_a_forwarded_scalar_that_drops_a_fraction_keeps_the_native_values(
     tmp_path,
+    build_cache,
 ):
-    device, native = build_and_run(tmp_path, HALVED, HALVING, "walls::fill")
+    device, native = build_and_run(
+        tmp_path, build_cache, HALVED, HALVING, "walls::fill"
+    )
     assert device.output == native.output
 
     # A check that reads the value with its fraction would look at cell
@@ -577,9 +612,11 @@ def test_a_forwarded_scalar_that_drops_a_fraction_keeps_the_native_values(
 
 def test_a_name_that_a_construct_declares_keeps_the_native_values(
     tmp_path,
+    build_cache,
 ):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         SHADOWS["an integer of the routine"],
         OFFSETTING.format(before="moved = 0.2d0", between="moved = 0.8d0"),
         "walls::fill",
@@ -605,9 +642,12 @@ POINTED_AT_RUN_TIME = {
 @pytest.mark.parametrize(
     "pointed", POINTED_AT_RUN_TIME.values(), ids=list(POINTED_AT_RUN_TIME)
 )
-def test_reads_that_a_pointer_moves_keep_the_native_values(tmp_path, pointed):
+def test_reads_that_a_pointer_moves_keep_the_native_values(
+    tmp_path, pointed, build_cache
+):
     device, native = build_and_run(
         tmp_path,
+        build_cache,
         POINTED.format(routines=pointed.routines),
         MOVING.format(calls=pointed.calls),
         "walls::fill",

@@ -14,6 +14,7 @@ hands it over as it stands.
 import shutil
 import subprocess
 from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
@@ -32,40 +33,42 @@ pytestmark = pytest.mark.skipif(
 
 # scale doubles an array with an entry; middle hands its dummy on whole, as
 # PostPoisson hands Phi to the masked velocity correction in ELMM.
-WORK = """module work
-  implicit none
-  real(8), pointer :: shared(:, :) => null()
-contains
-  subroutine scale(x)
-    real(8), contiguous, intent(inout) :: x(-1:, -1:)
-    integer :: i, j
-    do j = lbound(x, 2), ubound(x, 2)
-      do i = lbound(x, 1), ubound(x, 1)
-        x(i, j) = 2 * x(i, j)
-      end do
-    end do
-  end subroutine
-  subroutine middle(y)
-    real(8), intent(inout) :: y(-1:, -1:)
-    call scale(y)
-  end subroutine
-{more}
-end module
-"""
+WORK = dedent("""\
+    module work
+      implicit none
+      real(8), pointer :: shared(:, :) => null()
+    contains
+      subroutine scale(x)
+        real(8), contiguous, intent(inout) :: x(-1:, -1:)
+        integer :: i, j
+        do j = lbound(x, 2), ubound(x, 2)
+          do i = lbound(x, 1), ubound(x, 1)
+            x(i, j) = 2 * x(i, j)
+          end do
+        end do
+      end subroutine
+      subroutine middle(y)
+        real(8), intent(inout) :: y(-1:, -1:)
+        call scale(y)
+      end subroutine
+    {more}
+    end module
+    """)
 
-MAIN = """program main
-  use work
-  implicit none
-  real(8), allocatable, target :: a(:, :)
-  allocate(a(-1:10, -1:10))
-  a = 1
-  !$fort enter
-  {calls}
-  !$fort leave
-  print *, sum(a)
-  !$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+      use work
+      implicit none
+      real(8), allocatable, target :: a(:, :)
+      allocate(a(-1:10, -1:10))
+      a = 1
+      !$fort enter
+      {calls}
+      !$fort leave
+      print *, sum(a)
+      !$fort close
+    end program
+    """)
 
 # The call as it is written anew: through a CONTIGUOUS pointer where the array
 # is contiguous when it runs, and through a temporary of its own, which the
@@ -264,14 +267,18 @@ def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguo
 
 
 def test_arrays_handed_whole_are_tested_together(tmp_path):
-    more = """  subroutine both(x, z)
-    real(8), contiguous, intent(inout) :: x(:, :), z(:, :)
-    x = x + z
-  end subroutine
-  subroutine pair(y, w)
-    real(8), intent(inout) :: y(:, :), w(:, :)
-    call both(y, w)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            subroutine both(x, z)
+              real(8), contiguous, intent(inout) :: x(:, :), z(:, :)
+              x = x + z
+            end subroutine
+            subroutine pair(y, w)
+              real(8), intent(inout) :: y(:, :), w(:, :)
+              call both(y, w)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "call pair(a, a)",
@@ -308,10 +315,14 @@ def test_an_array_that_is_neither_a_pointer_nor_a_target_keeps_its_temporary_alo
 def test_a_dummy_that_hands_on_to_such_a_dummy_is_left_as_it_is(tmp_path):
     # top hands middle an array of assumed shape, which middle takes as it
     # stands: only middle's call is tested.
-    more = """  subroutine top(z)
-    real(8), intent(inout) :: z(-1:, -1:)
-    call middle(z)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            subroutine top(z)
+              real(8), intent(inout) :: z(-1:, -1:)
+              call middle(z)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "call top(a)",
@@ -348,32 +359,36 @@ def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
     # temporary holds on to the pointer's target, which the callee may point the
     # pointer away from.
     # The call of a one-line IF becomes an IF construct.
-    more = """  subroutine reader(x, total)
-    real(8), intent(in) :: x(12, *)
-    real(8), intent(out) :: total
-    integer :: i, j
-    total = 0
-    do j = 1, 6
-      do i = 1, 12
-        total = total + x(i, j)
-      end do
-    end do
-  end subroutine
-  subroutine filler(x)
-    real(8), contiguous, intent(out) :: x(:, :)
-    integer :: i, j
-    do j = 1, size(x, 2)
-      do i = 1, size(x, 1)
-        x(i, j) = i + j
-      end do
-    end do
-  end subroutine
-  subroutine pointed(flag)
-    logical, intent(in) :: flag
-    real(8) :: total
-    call reader(shared, total)
-    if (flag) call filler(shared)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            subroutine reader(x, total)
+              real(8), intent(in) :: x(12, *)
+              real(8), intent(out) :: total
+              integer :: i, j
+              total = 0
+              do j = 1, 6
+                do i = 1, 12
+                  total = total + x(i, j)
+                end do
+              end do
+            end subroutine
+            subroutine filler(x)
+              real(8), contiguous, intent(out) :: x(:, :)
+              integer :: i, j
+              do j = 1, size(x, 2)
+                do i = 1, size(x, 1)
+                  x(i, j) = i + j
+                end do
+              end do
+            end subroutine
+            subroutine pointed(flag)
+              logical, intent(in) :: flag
+              real(8) :: total
+              call reader(shared, total)
+              if (flag) call filler(shared)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "shared => a(:, 1:10:2)\n  call pointed(.true.)",
@@ -428,29 +443,33 @@ def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_releas
     # handed to a procedure without entries is not bound at all, and a section
     # that is simply contiguous is handed over as it stands.
     # A section asks nothing when the call runs.
-    more = """  subroutine reader(x, total)
-    real(8), intent(in) :: x(6, *)
-    real(8), intent(out) :: total
-    integer :: i, j
-    total = 0
-    do j = 1, 6
-      do i = 1, 6
-        total = total + x(i, j)
-      end do
-    end do
-  end subroutine
-  subroutine quiet(x)
-    real(8), intent(in) :: x(6, *)
-    print *, x(1, 1)
-  end subroutine
-  subroutine sections(w)
-    real(8), contiguous, intent(inout) :: w(-1:, -1:)
-    real(8) :: total
-    call reader(w(1:11:2, :), total)
-    call quiet(w(1:11:2, :))
-    call scale(w(1:11:2, :))
-    call reader(w(:, 2:5), total)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            subroutine reader(x, total)
+              real(8), intent(in) :: x(6, *)
+              real(8), intent(out) :: total
+              integer :: i, j
+              total = 0
+              do j = 1, 6
+                do i = 1, 6
+                  total = total + x(i, j)
+                end do
+              end do
+            end subroutine
+            subroutine quiet(x)
+              real(8), intent(in) :: x(6, *)
+              print *, x(1, 1)
+            end subroutine
+            subroutine sections(w)
+              real(8), contiguous, intent(inout) :: w(-1:, -1:)
+              real(8) :: total
+              call reader(w(1:11:2, :), total)
+              call quiet(w(1:11:2, :))
+              call scale(w(1:11:2, :))
+              call reader(w(:, 2:5), total)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "call sections(a)",
@@ -507,23 +526,27 @@ def test_where_no_temporary_can_stand_in_the_stay_ends_where_the_test_fails(
     # A function reference is written once with a pointer and once after the end
     # of the stay; an optional dummy may be absent, which no test may ask, and
     # the stay ends before its call as it stands.
-    more = """  real(8) function total_of(x)
-    real(8), contiguous, intent(in) :: x(:, :)
-    integer :: i, j
-    total_of = 0
-    do j = 1, size(x, 2)
-      do i = 1, size(x, 1)
-        total_of = total_of + x(i, j)
-      end do
-    end do
-  end function
-  subroutine either(v, o)
-    real(8), intent(inout) :: v(-1:, -1:)
-    real(8), optional, intent(inout) :: o(-1:, -1:)
-    real(8) :: s
-    s = total_of(v)
-    if (present(o)) call scale(o)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            real(8) function total_of(x)
+              real(8), contiguous, intent(in) :: x(:, :)
+              integer :: i, j
+              total_of = 0
+              do j = 1, size(x, 2)
+                do i = 1, size(x, 1)
+                  total_of = total_of + x(i, j)
+                end do
+              end do
+            end function
+            subroutine either(v, o)
+              real(8), intent(inout) :: v(-1:, -1:)
+              real(8), optional, intent(inout) :: o(-1:, -1:)
+              real(8) :: s
+              s = total_of(v)
+              if (present(o)) call scale(o)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "call either(a(1:10:2, :), a(1:10:2, :))",
@@ -575,15 +598,19 @@ def test_a_statement_with_two_references_that_hand_copies_is_not_tested(
 ):
     # Each reference would be written anew in a branch of its own: the statement
     # stays, and the stay ends before it once.
-    more = """  real(8) function total_of(x)
-    real(8), contiguous, intent(in) :: x(:, :)
-    total_of = sum(x)
-  end function
-  subroutine two(v, w)
-    real(8), intent(inout) :: v(-1:, -1:), w(-1:, -1:)
-    real(8) :: s
-    s = total_of(v) + total_of(w)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            real(8) function total_of(x)
+              real(8), contiguous, intent(in) :: x(:, :)
+              total_of = sum(x)
+            end function
+            subroutine two(v, w)
+              real(8), intent(inout) :: v(-1:, -1:), w(-1:, -1:)
+              real(8) :: s
+              s = total_of(v) + total_of(w)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         "call two(a, a)",
@@ -604,18 +631,22 @@ def test_calls_that_hand_contiguous_arrays_or_procedures_on_the_host_are_left_as
     # An allocatable array is handed over as it is, a CONTIGUOUS dummy too, and
     # a procedure that is not selected runs on the host: the audit gives the
     # array to the host around its call.
-    more = """  subroutine report(r)
-    real(8), contiguous, intent(in) :: r(:, :)
-    print *, sum(r)
-  end subroutine
-  subroutine plain(y)
-    real(8), contiguous, intent(inout) :: y(-1:, -1:)
-    call scale(y)
-  end subroutine
-  subroutine host(y)
-    real(8), intent(inout) :: y(-1:, -1:)
-    call report(y)
-  end subroutine"""
+    more = indent(
+        dedent("""\
+            subroutine report(r)
+              real(8), contiguous, intent(in) :: r(:, :)
+              print *, sum(r)
+            end subroutine
+            subroutine plain(y)
+              real(8), contiguous, intent(inout) :: y(-1:, -1:)
+              call scale(y)
+            end subroutine
+            subroutine host(y)
+              real(8), intent(inout) :: y(-1:, -1:)
+              call report(y)
+            end subroutine"""),
+        "  ",
+    )
     result, text = prepare_work(
         tmp_path,
         """call scale(a)

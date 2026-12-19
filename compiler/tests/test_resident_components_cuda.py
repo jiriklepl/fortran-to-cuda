@@ -10,7 +10,10 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 from compiler.tests.resident_components_support import (
     MAIN,
     PROCEDURES,
@@ -20,7 +23,9 @@ from compiler.tests.resident_components_support import (
 pytestmark = pytest.mark.cuda
 
 
-def test_profiles_kept_in_the_arrays_of_an_object_are_the_native_ones(tmp_path):
+def test_profiles_kept_in_the_arrays_of_an_object_are_the_native_ones(
+    tmp_path, build_cache
+):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "profiling.f90", tmp_path / "profiled.f90"
     module.write_text(PROFILING)
@@ -40,7 +45,8 @@ def test_profiles_kept_in_the_arrays_of_an_object_are_the_native_ones(tmp_path):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):

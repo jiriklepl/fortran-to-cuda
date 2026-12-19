@@ -1,5 +1,5 @@
 """
-Replace calls to a small routine by its statements, so that its loop nests join
+Replace calls to a small routine by its statements, so that its nests join
 the caller's.
 
 A routine that is called several times in a row with different arrays, such as a

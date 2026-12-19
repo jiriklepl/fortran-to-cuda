@@ -14,6 +14,7 @@ from compiler.resident.build import build
 from compiler.resident.project import prepare
 from compiler.tests.resident_application_support import (
     BOX,
+    count_build_jobs,
     make_box_project,
     require_cuda_toolchain,
 )
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.cuda
 
 
 @pytest.fixture(scope="module")
-def binaries(tmp_path_factory):
+def binaries(tmp_path_factory, build_cache):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     root = tmp_path_factory.mktemp("box")
     prepared = prepare(make_box_project(), root / "prepared", fortran=fortran)
@@ -35,7 +36,8 @@ def binaries(tmp_path_factory):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
 

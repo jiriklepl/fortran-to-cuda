@@ -13,6 +13,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -349,30 +350,33 @@ def _write_driver(case: Case, destination: Path) -> Path:
 
     # Inout cases print all cells, making untouched halo corruption observable.
     destination.write_text(
-        f"""program native_test
-  use {case.module}
-  implicit none
-  integer, parameter :: nx = {nx}, ny = {ny}, nz = {nz}, halo = {case.halo}
-  real(knd) :: arr(nx + 2*halo, ny + 2*halo, nz + 2*halo)
-  integer :: i, j, k
-  do k = 1, size(arr, 3)
-    do j = 1, size(arr, 2)
-      do i = 1, size(arr, 1)
-        arr(i,j,k) = 0.25_knd*i + 1.5_knd*j - 0.125_knd*k
-      end do
-    end do
-  end do
-  call {case.entry}( &
-      {call_arguments})
-  do k = 1, size(arr, 3)
-    do j = 1, size(arr, 2)
-      do i = 1, size(arr, 1)
-        write(*,'(g0.17)') arr(i,j,k)
-      end do
-    end do
-  end do
-end program native_test
-"""
+        dedent("""\
+            program native_test
+              use {case.module}
+              implicit none
+              integer, parameter :: nx = {nx}, ny = {ny}, nz = {nz}, halo = {case.halo}
+              real(knd) :: arr(nx + 2*halo, ny + 2*halo, nz + 2*halo)
+              integer :: i, j, k
+              do k = 1, size(arr, 3)
+                do j = 1, size(arr, 2)
+                  do i = 1, size(arr, 1)
+                    arr(i,j,k) = 0.25_knd*i + 1.5_knd*j - 0.125_knd*k
+                  end do
+                end do
+              end do
+              call {case.entry}( &
+                  {call_arguments})
+              do k = 1, size(arr, 3)
+                do j = 1, size(arr, 2)
+                  do i = 1, size(arr, 1)
+                    write(*,'(g0.17)') arr(i,j,k)
+                  end do
+                end do
+              end do
+            end program native_test
+            """).format(
+            case=case, nx=nx, ny=ny, nz=nz, call_arguments=call_arguments
+        )
     )
     return destination
 

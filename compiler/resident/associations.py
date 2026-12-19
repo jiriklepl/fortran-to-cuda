@@ -16,7 +16,7 @@ means what
         flux(points(j)%i) = flux(points(j)%i) + points(j)%weight
     end do
 
-means, and a loop nest of that form can become an entry. A construct in the
+means, and a nest of that form can become an entry. A construct in the
 body of a loop is written so when each of its selectors is a variable whose
 subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector

@@ -20,6 +20,7 @@ import pytest
 
 from compiler.resident.application import build, load, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
@@ -40,7 +41,7 @@ class Coverage(NamedTuple):
 
     entries: int
 
-    # The loop nests of the source that the entries cover.
+    # The nests of the source that the entries cover.
     nests: int
 
     # The loops that the compiler leaves to the host.
@@ -172,7 +173,7 @@ def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", sorted(COVERAGE))
 def test_every_benchmark_prints_its_native_checksums_from_the_device(
-    name, archive, descriptions, tmp_path
+    name, archive, descriptions, tmp_path, build_cache
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     application = load(descriptions[name])
@@ -189,7 +190,8 @@ def test_every_benchmark_prints_its_native_checksums_from_the_device(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=2,
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(executable, **variables):

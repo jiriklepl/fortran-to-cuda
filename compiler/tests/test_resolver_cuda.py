@@ -13,50 +13,54 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_cuda_toolchain
+from compiler.tests.resident_application_support import (
+    count_build_jobs,
+    require_cuda_toolchain,
+)
 
 pytestmark = pytest.mark.cuda
 
 # Two modules with an array of one name: that of ``walls`` holds pointer
 # lists, that of ``tables`` allocatable ones.
-WALLS = """module tables
-implicit none
-type stencil_point
-  integer :: xi
-  real(8) :: coef
-end type
-type point
-  integer :: n
-  type(stencil_point), allocatable :: ip(:)
-end type
-type(point), allocatable :: points(:)
-end module
+WALLS = dedent("""\
+    module tables
+    implicit none
+    type stencil_point
+      integer :: xi
+      real(8) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    type(point), allocatable :: points(:)
+    end module
 
-module walls
-use tables, only: stencil_point
-implicit none
-type held
-  integer :: n
-  type(stencil_point), pointer :: ip(:)
-end type
-type(held), allocatable :: points(:)
-real(8), allocatable :: u(:), w(:)
-contains
-subroutine interpolate()
-  use tables, only: far => points
-  use tables
-  integer :: i, j
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    do j = 1, points(i)%n
-      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-    end do
-    w(i) = s
-  end do
-end subroutine
-end module
-"""
+    module walls
+    use tables, only: stencil_point
+    implicit none
+    type held
+      integer :: n
+      type(stencil_point), pointer :: ip(:)
+    end type
+    type(held), allocatable :: points(:)
+    real(8), allocatable :: u(:), w(:)
+    contains
+    subroutine interpolate()
+      use tables, only: far => points
+      use tables
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, points(i)%n
+          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+        end do
+        w(i) = s
+      end do
+    end subroutine
+    end module
+    """)
 
 # The lists of ``tables`` hold coefficients that the sums would show.
 INTERPOLATING = dedent("""\
@@ -92,7 +96,7 @@ class _Printed(NamedTuple):
     native_values: str
 
 
-def _run(tmp_path, walls):
+def _run(tmp_path, build_cache, walls):
     """
     Prepare, build and run the program with the module ``walls``, beside its
     native build.
@@ -115,7 +119,8 @@ def _run(tmp_path, walls):
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
     environment = {
         key: value
@@ -144,8 +149,10 @@ def _run(tmp_path, walls):
     ["use tables, only: far => points", "use tables, far => points"],
     ids=["only", "plain"],
 )
-def test_renamed_array_leaves_host_array_to_its_name(tmp_path, renaming):
+def test_renamed_array_leaves_host_array_to_its_name(
+    tmp_path, renaming, build_cache
+):
     walls = WALLS.replace("use tables, only: far => points", renaming)
-    printed = _run(tmp_path, walls)
+    printed = _run(tmp_path, build_cache, walls)
     assert printed.values == printed.native_values
     assert printed.values.split() == ["1.2500", "5.0000", "12.5000"]

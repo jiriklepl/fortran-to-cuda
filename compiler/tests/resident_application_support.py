@@ -4,6 +4,7 @@ that builds one needs.
 """
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -176,6 +177,16 @@ class CudaToolchain(NamedTuple):
     # The compute capability of the first device without its point, such as
     # `89` for 8.9.
     architecture: str
+
+
+def count_build_jobs() -> int:
+    """
+    Count the compiler processes one build runs at a time.
+
+    The test workers of a run share the CPUs: with 12 CPUs and 4 workers, 3.
+    """
+    workers = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
+    return max(1, (os.cpu_count() or 1) // workers)
 
 
 def require_cuda_toolchain():

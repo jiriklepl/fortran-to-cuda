@@ -12,33 +12,34 @@ from compiler.tests.resident_application_support import (
 
 # The profile of a field: its sum over each plane, and with it the number of
 # points that count.
-PROFILE = """module prof
-implicit none
-real(8), allocatable :: profile(:), counted(:)
-integer, allocatable :: kind_of(:,:,:)
-integer :: nx, ny, nz
-contains
-subroutine planes(u)
-real(8), contiguous, intent(in) :: u(:,:,:)
-real(8) :: s
-integer :: i, j, k, m
-do k = 1, nz
-  s = 0
-  m = 0
-  do j = 1, ny
-    do i = 1, nx
-      if (kind_of(i,j,k) <= 0) then
-        s = s + u(i,j,k)
-        m = m + 1
-      end if
+PROFILE = dedent("""\
+    module prof
+    implicit none
+    real(8), allocatable :: profile(:), counted(:)
+    integer, allocatable :: kind_of(:,:,:)
+    integer :: nx, ny, nz
+    contains
+    subroutine planes(u)
+    real(8), contiguous, intent(in) :: u(:,:,:)
+    real(8) :: s
+    integer :: i, j, k, m
+    do k = 1, nz
+      s = 0
+      m = 0
+      do j = 1, ny
+        do i = 1, nx
+          if (kind_of(i,j,k) <= 0) then
+            s = s + u(i,j,k)
+            m = m + 1
+          end if
+        end do
+      end do
+      profile(k) = s / max(m, 1)
+      counted(k) = m
     end do
-  end do
-  profile(k) = s / max(m, 1)
-  counted(k) = m
-end do
-end subroutine
-end module
-"""
+    end subroutine
+    end module
+    """)
 
 
 def test_the_sums_of_all_iterations_go_into_arrays_that_a_nest_adds_to():
@@ -197,7 +198,7 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
     # The terms are added by a thread for each line of each plane, where it was
     # one for each plane.
     assert any(
-        "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "2 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
         for plan in plans
     )

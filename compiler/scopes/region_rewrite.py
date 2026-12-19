@@ -1,5 +1,6 @@
 """
-Write the loops of a region, and the helpers they call, as an entry holds them.
+Write the loops of entry nests, and the helpers they call, as an entry holds
+them.
 
 An entry is a routine of its own. What the loops name comes to it as arguments
 under names of its own, arrays with their lower bounds beside them, and the
@@ -130,7 +131,7 @@ def write_type_spec(binding: Binding) -> str:
     ``integer``.
     """
     # The numerical ABI uses default INTEGER and its C-bool LOGICAL model.
-    # Their original kinds are checked where the region's interface is made.
+    # Their original kinds are checked where the entry's interface is made.
     # Real temporaries must retain their precision as well as the array/scalar
     # captures.
     if has_logical_words(binding):
@@ -297,8 +298,8 @@ class _Flag(NamedTuple):
 
 class Rewriter:
     """
-    Writes the loops of a region and the helpers they call as an entry holds
-    them.
+    Writes the loops of entry nests and the helpers they call as an entry
+    holds them.
 
     Captures go by their names in the entry, arrays are subscripted from one,
     helpers are called by the names of their copies, and constants are the
@@ -678,7 +679,7 @@ class Rewriter:
     def _rewrite_assignment(self, value: Base, owner: Routine) -> object | None:
         """
         Rewrite an assignment to a stored LOGICAL word, and one of whole
-        sections in the region's routine.
+        sections in the entry's routine.
 
         The first becomes the IF construct that stores the word. The second,
         such as ``a(:, i) = b(i)``, becomes loops over the sections.
@@ -833,8 +834,8 @@ class Rewriter:
 
     def _make_flag_name(self) -> str:
         """
-        Make a name for the next flag that no name of the region or its helpers
-        is, such as ``fort_region_flag_0``.
+        Make a name for the next flag that no name of the entry nests or their
+        helpers is, such as ``fort_region_flag_0``.
         """
         number = len(self.flag_variables)
         while (
@@ -1027,7 +1028,7 @@ class Rewriter:
             )
             if not fields:
                 raise CompilationError(
-                    "SIZE of an array of derived type needs one of its fields in the region"
+                    "SIZE of an array of derived type needs one of its fields in the entry nests"
                 )
 
             name, rank = fields[0]
@@ -1121,7 +1122,7 @@ class Rewriter:
         binding = self.analysis._find_binding(owner.scope, value.items[0])
 
         # A dummy argument or another variable of a helper's own is the
-        # helper's, whatever array of the region goes by the same name.
+        # helper's, whatever array of the entry nests goes by the same name.
         captured_array = (
             binding is not None
             and binding.root in interface.captures
@@ -1204,7 +1205,7 @@ class Rewriter:
         result, becomes the name of its embedded helper, such as
         ``fort_helper_0``.
         """
-        # In the region's own function, its name is the result variable, a
+        # In the entry's own function, its name is the result variable, a
         # scalar like any other.
         statement = (
             find_part(owner.scope.node, "Function_Stmt")
@@ -1222,7 +1223,7 @@ class Rewriter:
         if binding is None and owner.scope.kinds.has_constant(
             str(value).lower()
         ):
-            # A kind of an intrinsic module (``real32``): the region's own
+            # A kind of an intrinsic module (``real32``): the entry's own
             # module has no USE that names it.
             return F.Int_Literal_Constant(
                 str(owner.scope.evaluate_constant(value))

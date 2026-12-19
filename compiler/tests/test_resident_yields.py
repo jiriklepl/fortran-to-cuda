@@ -32,12 +32,11 @@ def make_package(*entries):
     Each of `entries` is a procedure and the number of nests of its entry,
     such as `("m::step", 2)`.
     """
-    # An entry of the walls runs one loop inside its parallel ones, in each of
-    # two regions.
+    # An entry of the walls runs one sequential loop, in each of two regions.
     return {
         "entries": [
             {
-                "region": {
+                "entry_nests": {
                     "procedure": procedure,
                     "source_loop_spans": [[1, 2]] * nests,
                 },
@@ -166,7 +165,7 @@ def make_entry(procedure, *spans, directory="/out"):
     Its paths and generated names lie in `directory`.
     """
     return {
-        "region": {
+        "entry_nests": {
             "procedure": procedure,
             "source": f"{directory}/configured/a1_step.f90",
             "input_path": f"{directory}/extracted/fort_inline_a1.f90",
@@ -219,6 +218,20 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
         EntryKey("m::walls", ((5, 8), (9, 12))).format()
         == "m::walls, lines 5-8, 9-12"
     )
+
+
+def test_entry_keys_match_across_the_package_key_rename():
+    earlier = {
+        "region": {
+            "procedure": "m::walls",
+            "source_loop_spans": [[5, 8], [9, 12]],
+        }
+    }
+    current = make_entry("m::walls", (5, 8), (9, 12))
+
+    assert count_entry_keys([{"entries": [earlier, current]}]) == {
+        EntryKey("m::walls", ((5, 8), (9, 12))): 2
+    }
 
 
 def test_entry_that_appears_more_often_is_added():

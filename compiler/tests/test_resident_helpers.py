@@ -1,5 +1,5 @@
 """
-Procedures that a loop nest calls are written in a form the nest can take in,
+Procedures that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
@@ -31,87 +31,88 @@ pytestmark = pytest.mark.skipif(
 # A wall law in the style of an application's: a point loop over a list, and
 # procedures that are not declared PURE, leave out optional results, return
 # early and iterate to convergence with a cap.
-WALLS = """module walls
-implicit none
-integer, parameter :: knd = 8
-real(knd) :: viscosity = 1e-5_knd
-integer :: calls = 0
-type point
-  integer :: xi
-  real(knd) :: distx, disty, distz, ustar
-end type
-type(point), allocatable :: points(:)
-real(knd), allocatable :: visc(:)
-contains
-subroutine viscs(u)
-real(knd), intent(in) :: u(:)
-integer :: i, xi
-real(knd) :: dist(3), vel(3), wall
-do i = 1, size(points)
-  xi = points(i)%xi
-  dist = [points(i)%distx, points(i)%disty, points(i)%distz]
-  vel = [u(xi), 0.5_knd * u(xi), 0._knd]
-  call flat_visc(wall, points(i)%ustar, dist, vel)
-  visc(i) = wall
-end do
-end subroutine
+WALLS = dedent("""\
+    module walls
+    implicit none
+    integer, parameter :: knd = 8
+    real(knd) :: viscosity = 1e-5_knd
+    integer :: calls = 0
+    type point
+      integer :: xi
+      real(knd) :: distx, disty, distz, ustar
+    end type
+    type(point), allocatable :: points(:)
+    real(knd), allocatable :: visc(:)
+    contains
+    subroutine viscs(u)
+    real(knd), intent(in) :: u(:)
+    integer :: i, xi
+    real(knd) :: dist(3), vel(3), wall
+    do i = 1, size(points)
+      xi = points(i)%xi
+      dist = [points(i)%distx, points(i)%disty, points(i)%distz]
+      vel = [u(xi), 0.5_knd * u(xi), 0._knd]
+      call flat_visc(wall, points(i)%ustar, dist, vel)
+      visc(i) = wall
+    end do
+    end subroutine
 
-subroutine flat_visc(wall, ustar, distvect, uvect)
-real(knd), intent(out) :: wall
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: distvect(3), uvect(3)
-real(knd) :: vel, dist
-if (viscosity <= 0) then
-  ustar = 0
-  wall = 0
-  return
-end if
-call flat_stress(ustar, distvect, uvect, vel, dist)
-if (vel > 0) then
-  wall = ustar**2 * dist / vel
-else
-  wall = viscosity
-end if
-end subroutine
+    subroutine flat_visc(wall, ustar, distvect, uvect)
+    real(knd), intent(out) :: wall
+    real(knd), intent(inout) :: ustar
+    real(knd), intent(in) :: distvect(3), uvect(3)
+    real(knd) :: vel, dist
+    if (viscosity <= 0) then
+      ustar = 0
+      wall = 0
+      return
+    end if
+    call flat_stress(ustar, distvect, uvect, vel, dist)
+    if (vel > 0) then
+      wall = ustar**2 * dist / vel
+    else
+      wall = viscosity
+    end if
+    end subroutine
 
-subroutine flat_stress(ustar, distvect, uvect, tan_vel, distance, tan_vect)
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: distvect(3), uvect(3)
-real(knd), optional, intent(out) :: tan_vel, distance, tan_vect(3)
-real(knd) :: vel, dist
-dist = norm2(distvect)
-vel = norm2(uvect)
-if (vel /= 0) call flat_ustar(ustar, vel, dist)
-if (present(tan_vel)) tan_vel = vel
-if (present(distance)) distance = dist
-if (present(tan_vect)) tan_vect = uvect
-end subroutine
+    subroutine flat_stress(ustar, distvect, uvect, tan_vel, distance, tan_vect)
+    real(knd), intent(inout) :: ustar
+    real(knd), intent(in) :: distvect(3), uvect(3)
+    real(knd), optional, intent(out) :: tan_vel, distance, tan_vect(3)
+    real(knd) :: vel, dist
+    dist = norm2(distvect)
+    vel = norm2(uvect)
+    if (vel /= 0) call flat_ustar(ustar, vel, dist)
+    if (present(tan_vel)) tan_vel = vel
+    if (present(distance)) distance = dist
+    if (present(tan_vect)) tan_vect = uvect
+    end subroutine
 
-subroutine flat_ustar(ustar, vel, dist)
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: vel, dist
-real(knd) :: previous
-integer :: i
-i = 0
-do
-  i = i + 1
-  previous = ustar
-  ustar = vel / (log(dist * previous / viscosity) / 0.4_knd + 5.5_knd)
-  if (abs(ustar - previous) / abs(ustar) < 1e-4_knd) exit
-  if (i >= 50) then
-    ustar = 0
-    exit
-  end if
-end do
-end subroutine
+    subroutine flat_ustar(ustar, vel, dist)
+    real(knd), intent(inout) :: ustar
+    real(knd), intent(in) :: vel, dist
+    real(knd) :: previous
+    integer :: i
+    i = 0
+    do
+      i = i + 1
+      previous = ustar
+      ustar = vel / (log(dist * previous / viscosity) / 0.4_knd + 5.5_knd)
+      if (abs(ustar - previous) / abs(ustar) < 1e-4_knd) exit
+      if (i >= 50) then
+        ustar = 0
+        exit
+      end if
+    end do
+    end subroutine
 
-subroutine counted(wall)
-real(knd), intent(out) :: wall
-calls = calls + 1
-wall = 0
-end subroutine
-end module
-"""
+    subroutine counted(wall)
+    real(knd), intent(out) :: wall
+    calls = calls + 1
+    wall = 0
+    end subroutine
+    end module
+    """)
 
 
 def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent():
@@ -133,24 +134,25 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
 
 
 def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cannot_fold_a_decided_one():
-    source = """module m
-contains
-subroutine helper(a, s)
-real :: a
-real, optional :: s
-if (a > 0) then; a = 2
-end if
-if (present(s)) a = a * s
-end subroutine
-subroutine caller(a)
-real :: a(3)
-integer :: i
-do i = 1, 3
-  call helper(a(i))
-end do
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module m
+        contains
+        subroutine helper(a, s)
+        real :: a
+        real, optional :: s
+        if (a > 0) then; a = 2
+        end if
+        if (present(s)) a = a * s
+        end subroutine
+        subroutine caller(a)
+        real :: a(3)
+        integer :: i
+        do i = 1, 3
+          call helper(a(i))
+        end do
+        end subroutine
+        end module
+        """)
     text, records = prepare_helpers(source, ["m::caller"])
     assert (
         next(item for item in records if item.get("callee") == "m::helper").get(
@@ -332,48 +334,49 @@ assert (
     2,
 )
 
-LEFT = """module m
-contains
-subroutine top(a, act)
-real(8), intent(inout) :: a(:)
-logical, intent(in) :: act(:)
-integer :: i
-do i = 1, size(a)
-  call newton(a(i))
-end do
-do i = 2, size(a) - 1
-  ! inactive points keep their values
-  if (.not. act(i)) cycle
-  a(i) = 2 * a(i)
-end do
-end subroutine
-subroutine newton(x)
-real(8), intent(inout) :: x
-real(8) :: z, z_new
-integer :: i
-z = x
-do i = 1, 100
-  z_new = z - (z*z - 2) / (2*z)
-  if (z_new < 0) exit
-  if (abs(z_new - z) <= 1d-12 * z) then
-    z = z_new
-    exit
-  end if
-  z = z_new
-end do
-x = z
-end subroutine
-subroutine search(x, found)
-real(8), intent(in) :: x(:)
-integer, intent(out) :: found
-integer :: i
-do i = 1, size(x)
-  if (x(i) > 0) exit
-end do
-found = i
-end subroutine
-end module
-"""
+LEFT = dedent("""\
+    module m
+    contains
+    subroutine top(a, act)
+    real(8), intent(inout) :: a(:)
+    logical, intent(in) :: act(:)
+    integer :: i
+    do i = 1, size(a)
+      call newton(a(i))
+    end do
+    do i = 2, size(a) - 1
+      ! inactive points keep their values
+      if (.not. act(i)) cycle
+      a(i) = 2 * a(i)
+    end do
+    end subroutine
+    subroutine newton(x)
+    real(8), intent(inout) :: x
+    real(8) :: z, z_new
+    integer :: i
+    z = x
+    do i = 1, 100
+      z_new = z - (z*z - 2) / (2*z)
+      if (z_new < 0) exit
+      if (abs(z_new - z) <= 1d-12 * z) then
+        z = z_new
+        exit
+      end if
+      z = z_new
+    end do
+    x = z
+    end subroutine
+    subroutine search(x, found)
+    real(8), intent(in) :: x(:)
+    integer, intent(out) :: found
+    integer :: i
+    do i = 1, size(x)
+      if (x(i) > 0) exit
+    end do
+    found = i
+    end subroutine
+    end module
+    """)
 
 
 def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
@@ -443,24 +446,25 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
 
 # Lines that hold more than one thing: a comment after a statement, and two
 # statements.
-SHARED = """module m
-contains
-subroutine count(a, n, c)
-real(8), intent(inout) :: a(:,:)
-integer, intent(in) :: n
-integer, intent(inout) :: c
-integer :: i, k
-do k = 1, n  ! the planes
-  c = c + 1  ! all of them
-  c = c + 1; a(1,k) = 0  ! twice
-  if (k > 3) cycle  ! the first three only
-  do i = 2, n
-    a(i,k) = 1  ! set
-  end do  ! i
-end do  ! k
-end subroutine
-end module
-"""
+SHARED = dedent("""\
+    module m
+    contains
+    subroutine count(a, n, c)
+    real(8), intent(inout) :: a(:,:)
+    integer, intent(in) :: n
+    integer, intent(inout) :: c
+    integer :: i, k
+    do k = 1, n  ! the planes
+      c = c + 1  ! all of them
+      c = c + 1; a(1,k) = 0  ! twice
+      if (k > 3) cycle  ! the first three only
+      do i = 2, n
+        a(i,k) = 1  ! set
+      end do  ! i
+    end do  ! k
+    end subroutine
+    end module
+    """)
 
 
 def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
@@ -553,20 +557,21 @@ VECTORS = (
     .replace("  visc(i) = wall\n", "  visc(i) = wall + points(i)%mean(2)\n")
     .replace(
         "subroutine counted(wall)\n",
-        """subroutine relax(mean, seen, vel)
-real(knd), intent(inout) :: mean(3)
-logical, intent(inout) :: seen
-real(knd), intent(in) :: vel(3)
-if (seen) then
-  mean = mean + 0.25_knd * (vel - mean)
-else
-  mean = vel
-  seen = .true.
-end if
-end subroutine
+        dedent("""\
+            subroutine relax(mean, seen, vel)
+            real(knd), intent(inout) :: mean(3)
+            logical, intent(inout) :: seen
+            real(knd), intent(in) :: vel(3)
+            if (seen) then
+              mean = mean + 0.25_knd * (vel - mean)
+            else
+              mean = vel
+              seen = .true.
+            end if
+            end subroutine
 
-subroutine counted(wall)
-""",
+            subroutine counted(wall)
+            """),
     )
 )
 assert (
@@ -655,36 +660,37 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
     ).replace("\n", "")
 
 
-MATRICES = """module sgs
-implicit none
-integer, parameter :: knd = 8
-contains
-subroutine model(a, b)
-real(knd), intent(in) :: a(:)
-real(knd), intent(out) :: b(:)
-real(knd) :: g(2,2), h(2,2)
-integer :: i
-do i = 1, size(a)
-  g = a(i)
-  h = 2 * g + 1
-  call sigmas(b(i), h)
-end do
-h = 0
-end subroutine
-pure subroutine sigmas(s, grads)
-real(knd), intent(out) :: s
-real(knd), intent(in) :: grads(2,2)
-integer, parameter :: wide = 8
-real(wide) :: gr(2,2), v(2), scale
-scale = 2
-gr = real(grads, wide) * scale
-v = gr(:,1)
-gr = gr * gr(1,1)
-gr = matmul(gr, gr)
-s = real(gr(1,1) + v(2), knd)
-end subroutine
-end module
-"""
+MATRICES = dedent("""\
+    module sgs
+    implicit none
+    integer, parameter :: knd = 8
+    contains
+    subroutine model(a, b)
+    real(knd), intent(in) :: a(:)
+    real(knd), intent(out) :: b(:)
+    real(knd) :: g(2,2), h(2,2)
+    integer :: i
+    do i = 1, size(a)
+      g = a(i)
+      h = 2 * g + 1
+      call sigmas(b(i), h)
+    end do
+    h = 0
+    end subroutine
+    pure subroutine sigmas(s, grads)
+    real(knd), intent(out) :: s
+    real(knd), intent(in) :: grads(2,2)
+    integer, parameter :: wide = 8
+    real(wide) :: gr(2,2), v(2), scale
+    scale = 2
+    gr = real(grads, wide) * scale
+    v = gr(:,1)
+    gr = gr * gr(1,1)
+    gr = matmul(gr, gr)
+    s = real(gr(1,1) + v(2), knd)
+    end subroutine
+    end module
+    """)
 
 
 def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements(
@@ -716,8 +722,8 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
         in model
     )
 
-    # Outside loops, an array assignment of a selected procedure becomes a loop
-    # nest elsewhere.
+    # Outside loops, an array assignment of a selected procedure becomes a nest
+    # elsewhere.
     assert (
         dedent("""\
             end do
@@ -789,28 +795,29 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
 
 
 def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-call inner(a(i))
-end do
-end subroutine
-subroutine inner(x)
-real(8), intent(inout) :: x
-if (x > 1) then
-x = 0
-return
-end if
-!$omp parallel
-x = 2 * x
-!$omp end parallel
-! Done.
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: i
+        do i = 1, size(a)
+        call inner(a(i))
+        end do
+        end subroutine
+        subroutine inner(x)
+        real(8), intent(inout) :: x
+        if (x > 1) then
+        x = 0
+        return
+        end if
+        !$omp parallel
+        x = 2 * x
+        !$omp end parallel
+        ! Done.
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::inner", "returns": 1}]
     inner = rewritten[rewritten.index("subroutine inner(") :]
@@ -828,29 +835,30 @@ end module
 
 
 def test_a_return_or_an_exit_that_cannot_be_taken_out_stays():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-call inner(a(i))
-end do
-end subroutine
-subroutine inner(x)
-real(8), intent(inout) :: x
-integer :: k
-do k = 1, 3
-if (x > 1) return
-x = 2 * x
-end do
-do
-x = x - 1
-if (x < 0) exit
-end do
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: i
+        do i = 1, size(a)
+        call inner(a(i))
+        end do
+        end subroutine
+        subroutine inner(x)
+        real(8), intent(inout) :: x
+        integer :: k
+        do k = 1, 3
+        if (x > 1) return
+        x = 2 * x
+        end do
+        do
+        x = x - 1
+        if (x < 0) exit
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert rewritten == text
     assert records == [
@@ -862,31 +870,32 @@ end module
 
 
 def test_the_exit_of_a_loop_inside_a_loop_without_control_leaves_the_inner_loop_only():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: j
-do j = 1, size(a)
-call capped(a(j))
-end do
-end subroutine
-subroutine capped(x)
-real(8), intent(inout) :: x
-integer :: i, k
-i = 0
-do
-  i = i + 1
-  do k = 1, 4
-    if (x > k) exit
-    x = x + 1
-  end do
-  x = x / k
-  if (i >= 3) exit
-end do
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: j
+        do j = 1, size(a)
+        call capped(a(j))
+        end do
+        end subroutine
+        subroutine capped(x)
+        real(8), intent(inout) :: x
+        integer :: i, k
+        i = 0
+        do
+          i = i + 1
+          do k = 1, 4
+            if (x > k) exit
+            x = x + 1
+          end do
+          x = x / k
+          if (i >= 3) exit
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::capped", "loop": 14}]
     capped = rewritten[rewritten.index("subroutine capped(") :]
@@ -899,80 +908,82 @@ end module
 
 
 def test_a_do_while_loop_beside_a_pointer_at_the_elements_of_a_list_is_no_loop_over_them():
-    text = """module m
-type point
-  real(8) :: v
-end type
-type(point), allocatable, target :: points(:)
-contains
-subroutine top(n)
-integer, intent(in) :: n
-integer :: i
-type(point), pointer :: p
-i = 0
-do while (i < n)
-  i = i + 1
-end do
-do i = 1, size(points)
-  p => points(i)
-  p%v = 2 * p%v
-end do
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        type point
+          real(8) :: v
+        end type
+        type(point), allocatable, target :: points(:)
+        contains
+        subroutine top(n)
+        integer, intent(in) :: n
+        integer :: i
+        type(point), pointer :: p
+        i = 0
+        do while (i < n)
+          i = i + 1
+        end do
+        do i = 1, size(points)
+          p => points(i)
+          p%v = 2 * p%v
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::top", "pointer": 16}]
     assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
     assert "=>" not in rewritten
 
 
-ROUGH = """module rough
-implicit none
-real(8) :: nu = 1d-5
-type point
-  integer :: xi
-  real(8) :: ustar
-  logical :: fixed
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: visc(:)
-contains
-subroutine step(u)
-real(8), intent(in) :: u(:)
-integer :: i, xi
-do i = 1, size(points)
-  xi = points(i)%xi
-  call rough_ustar(points(i)%ustar, u(xi))
-  if (u(xi) > 1) then
-    continue
-  else
-    visc(xi) = nu * points(i)%ustar
-  end if
-end do
-end subroutine
-subroutine rough_ustar(ustar, vel)
-real(8), intent(inout) :: ustar
-real(8), intent(in) :: vel
-real(8) :: previous, zl
-integer :: i
-if (nu > 0) then
-  ustar = sqrt(nu * vel)
-  if (ustar > 1) return
-end if
-i = 0
-zl = 0
-do
-  i = i + 1
-  previous = ustar
-  zl = zl + (vel - zl) / 2
-  ustar = ustar + (vel * 0.4d0 / log(2 + zl) - ustar) / 2
-  if (abs(ustar - previous) < 1d-6) exit
-  if (i >= 30 .or. zl > 1d4) exit
-end do
-if (i >= 30) ustar = 0
-end subroutine
-end module
-"""
+ROUGH = dedent("""\
+    module rough
+    implicit none
+    real(8) :: nu = 1d-5
+    type point
+      integer :: xi
+      real(8) :: ustar
+      logical :: fixed
+    end type
+    type(point), allocatable :: points(:)
+    real(8), allocatable :: visc(:)
+    contains
+    subroutine step(u)
+    real(8), intent(in) :: u(:)
+    integer :: i, xi
+    do i = 1, size(points)
+      xi = points(i)%xi
+      call rough_ustar(points(i)%ustar, u(xi))
+      if (u(xi) > 1) then
+        continue
+      else
+        visc(xi) = nu * points(i)%ustar
+      end if
+    end do
+    end subroutine
+    subroutine rough_ustar(ustar, vel)
+    real(8), intent(inout) :: ustar
+    real(8), intent(in) :: vel
+    real(8) :: previous, zl
+    integer :: i
+    if (nu > 0) then
+      ustar = sqrt(nu * vel)
+      if (ustar > 1) return
+    end if
+    i = 0
+    zl = 0
+    do
+      i = i + 1
+      previous = ustar
+      zl = zl + (vel - zl) / 2
+      ustar = ustar + (vel * 0.4d0 / log(2 + zl) - ustar) / 2
+      if (abs(ustar - previous) < 1d-6) exit
+      if (i >= 30 .or. zl > 1d4) exit
+    end do
+    if (i >= 30) ustar = 0
+    end subroutine
+    end module
+    """)
 
 
 def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or(
@@ -1019,33 +1030,34 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
     assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
-FUNCTIONS = """module slopes
-implicit none
-contains
-subroutine limit(s, a)
-real(8), intent(out) :: s(:)
-real(8), intent(in) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep(a(i)) * limited(a(i), a(i+1), 1.5d0)
-end do
-end subroutine
-pure real(8) function limited(sl, sr, delta) result(res)
-real(8), intent(in) :: sl, sr
-real(8), intent(in), optional :: delta
-real(8) :: d
-d = 2
-if (present(delta)) d = delta
-res = min(d * abs(sl), abs(sr))
-end function
-pure real(8) function steep(x, factor)
-real(8), intent(in) :: x
-real(8), intent(in), optional :: factor
-steep = x
-if (present(factor)) steep = factor * x
-end function
-end module
-"""
+FUNCTIONS = dedent("""\
+    module slopes
+    implicit none
+    contains
+    subroutine limit(s, a)
+    real(8), intent(out) :: s(:)
+    real(8), intent(in) :: a(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep(a(i)) * limited(a(i), a(i+1), 1.5d0)
+    end do
+    end subroutine
+    pure real(8) function limited(sl, sr, delta) result(res)
+    real(8), intent(in) :: sl, sr
+    real(8), intent(in), optional :: delta
+    real(8) :: d
+    d = 2
+    if (present(delta)) d = delta
+    res = min(d * abs(sl), abs(sr))
+    end function
+    pure real(8) function steep(x, factor)
+    real(8), intent(in) :: x
+    real(8), intent(in), optional :: factor
+    steep = x
+    if (present(factor)) steep = factor * x
+    end function
+    end module
+    """)
 
 
 def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_without_them():
@@ -1089,39 +1101,40 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
     assert "d = delta" not in alone[alone.index("function limited_fort_1") :]
 
 
-ASSOCIATED = """module sources
-implicit none
-type volume
-integer :: xi, zk
-real(8) :: flux
-end type
-type(volume), allocatable :: volumes(:)
-contains
-subroutine add(temperature, k)
-real(8), dimension(-2:,-2:), intent(inout) :: temperature
-integer, intent(inout) :: k
-integer :: i
-associate (x => temperature, src => volumes)
-do i = 1, size(src)
-associate (xi => src(i)%xi, zk => src(i)%zk)
-x(xi, zk) = x(xi, zk) + src(i) % flux
-end associate
-end do
-end associate
-associate (first => temperature(k, 1))
-k = k + 1
-first = 0
-end associate
-associate (part => temperature(1:2, 1))
-part = 1
-end associate
-associate (n => k, cell => temperature(k, 2))
-n = n + 1
-cell = 0
-end associate
-end subroutine
-end module
-"""
+ASSOCIATED = dedent("""\
+    module sources
+    implicit none
+    type volume
+    integer :: xi, zk
+    real(8) :: flux
+    end type
+    type(volume), allocatable :: volumes(:)
+    contains
+    subroutine add(temperature, k)
+    real(8), dimension(-2:,-2:), intent(inout) :: temperature
+    integer, intent(inout) :: k
+    integer :: i
+    associate (x => temperature, src => volumes)
+    do i = 1, size(src)
+    associate (xi => src(i)%xi, zk => src(i)%zk)
+    x(xi, zk) = x(xi, zk) + src(i) % flux
+    end associate
+    end do
+    end associate
+    associate (first => temperature(k, 1))
+    k = k + 1
+    first = 0
+    end associate
+    associate (part => temperature(1:2, 1))
+    part = 1
+    end associate
+    associate (n => k, cell => temperature(k, 2))
+    n = n + 1
+    cell = 0
+    end associate
+    end subroutine
+    end module
+    """)
 
 
 def test_an_associate_construct_that_only_names_variables_is_written_out():
@@ -1153,27 +1166,28 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
 
 
 def test_an_associate_name_that_a_statement_assigns_is_written_out_and_a_keyword_stays():
-    source = """module m
-type t
-  real :: total
-  real :: a(3)
-end type
-contains
-subroutine s(obj, i, out)
-type(t) :: obj
-integer :: i
-real :: out
-associate (x => obj%total, y => obj%a(i))
-  x = x + y
-  out = f(v=x)
-end associate
-end subroutine
-real function f(v)
-real :: v
-f = v
-end function
-end module
-"""
+    source = dedent("""\
+        module m
+        type t
+          real :: total
+          real :: a(3)
+        end type
+        contains
+        subroutine s(obj, i, out)
+        type(t) :: obj
+        integer :: i
+        real :: out
+        associate (x => obj%total, y => obj%a(i))
+          x = x + y
+          out = f(v=x)
+        end associate
+        end subroutine
+        real function f(v)
+        real :: v
+        f = v
+        end function
+        end module
+        """)
     text, records = prepare_helpers(source, ["m::s"])
     assert {"procedure": "m::s", "associate": 11} in records
     assert (
@@ -1187,42 +1201,45 @@ end module
 
 def test_an_associate_construct_whose_selector_calls_a_function_stays():
     # Each use of the name would call the function again.
-    source = """module m
-integer :: hits = 0
-contains
-integer function get(i)
-integer, intent(in) :: i
-hits = hits + 1
-get = hits
-end function
-subroutine s(a, b)
-integer, intent(inout) :: a(2), b(2)
-associate (p => get(1))
-a(1) = p
-b(1) = p
-end associate
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module m
+        integer :: hits = 0
+        contains
+        integer function get(i)
+        integer, intent(in) :: i
+        hits = hits + 1
+        get = hits
+        end function
+        subroutine s(a, b)
+        integer, intent(inout) :: a(2), b(2)
+        associate (p => get(1))
+        a(1) = p
+        b(1) = p
+        end associate
+        end subroutine
+        end module
+        """)
     assert prepare_helpers(source, ["m::s"]) == (source, [])
 
 
 def test_an_element_of_an_array_of_another_source_is_written_out():
-    tables = """module tables
-real(8) :: weights(8)
-end module
-"""
-    scaled = """module scaled
-use tables
-contains
-subroutine s(a)
-real(8), intent(inout) :: a(8)
-associate (w => weights(1))
-a(1) = w * a(1)
-end associate
-end subroutine
-end module
-"""
+    tables = dedent("""\
+        module tables
+        real(8) :: weights(8)
+        end module
+        """)
+    scaled = dedent("""\
+        module scaled
+        use tables
+        contains
+        subroutine s(a)
+        real(8), intent(inout) :: a(8)
+        associate (w => weights(1))
+        a(1) = w * a(1)
+        end associate
+        end subroutine
+        end module
+        """)
     texts, records = prepare_helpers_across(
         {"tables": tables, "scaled": scaled}, ["scaled::s"]
     )
@@ -1230,39 +1247,40 @@ end module
     assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
 
 
-CHANGES_THROUGH_A_CALL = """module tally
-real(8) :: total(4)
-contains
-subroutine add(t, x)
-  real(8), intent(inout) :: t
-  real(8), intent(in) :: x
-  t = t + x
-end subroutine
-subroutine note(x)
-  real(8), intent(in) :: x
-  call add(total(1), x)
-end subroutine
-subroutine own(x, y)
-  real(8), intent(in) :: x
-  real(8), intent(inout) :: y
-  real(8) :: t
-  t = 0
-  call add(t, x)
-  call add(y, t)
-end subroutine
-subroutine s(a, b, n)
-  integer, intent(in) :: n
-  real(8), intent(inout) :: a(:), b(:)
-  integer :: i
-  do i = 1, n
-    call note(a(i))
-  end do
-  do i = 1, n
-    call own(a(i), b(i))
-  end do
-end subroutine
-end module
-"""
+CHANGES_THROUGH_A_CALL = dedent("""\
+    module tally
+    real(8) :: total(4)
+    contains
+    subroutine add(t, x)
+      real(8), intent(inout) :: t
+      real(8), intent(in) :: x
+      t = t + x
+    end subroutine
+    subroutine note(x)
+      real(8), intent(in) :: x
+      call add(total(1), x)
+    end subroutine
+    subroutine own(x, y)
+      real(8), intent(in) :: x
+      real(8), intent(inout) :: y
+      real(8) :: t
+      t = 0
+      call add(t, x)
+      call add(y, t)
+    end subroutine
+    subroutine s(a, b, n)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(:), b(:)
+      integer :: i
+      do i = 1, n
+        call note(a(i))
+      end do
+      do i = 1, n
+        call own(a(i), b(i))
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_its_own(
@@ -1286,24 +1304,25 @@ def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_i
     )
 
 
-DAMPING = """module damping
-implicit none
-real(8), allocatable :: z(:), factor(:)
-contains
-elemental real(8) function damped(x)
-real(8), intent(in) :: x
-damped = 1 - x * x * (3 - 2 * x)
-end function
-subroutine profile()
-integer :: k
-real(8) :: zb
-do k = 1, size(z)
-  zb = z(k) / z(size(z))
-  factor(k) = damped(zb)
-end do
-end subroutine
-end module
-"""
+DAMPING = dedent("""\
+    module damping
+    implicit none
+    real(8), allocatable :: z(:), factor(:)
+    contains
+    elemental real(8) function damped(x)
+    real(8), intent(in) :: x
+    damped = 1 - x * x * (3 - 2 * x)
+    end function
+    subroutine profile()
+    integer :: k
+    real(8) :: zb
+    do k = 1, size(z)
+      zb = z(k) / z(size(z))
+      factor(k) = damped(zb)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
@@ -1326,20 +1345,22 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
 
 # A function named like the intrinsic SCALE, which takes two arguments where
 # this one takes one.
-SCALE = """pure real(8) function scale(x)
-real(8), intent(in) :: x
-scale = 2 * x
-end function
-"""
+SCALE = dedent("""\
+    pure real(8) function scale(x)
+    real(8), intent(in) :: x
+    scale = 2 * x
+    end function
+    """)
 
 # A routine that returns early, so that the helpers pass writes it anew and
 # parses it without its module, and calls a function in `{reference}`.
-TWICE = """subroutine twice(y)
-real(8), intent(inout) :: y
-if (y < 0) return
-y = {reference}
-end subroutine
-"""
+TWICE = dedent("""\
+    subroutine twice(y)
+    real(8), intent(inout) :: y
+    if (y < 0) return
+    y = {reference}
+    end subroutine
+    """)
 
 
 def _write_scaling_module(
@@ -1431,12 +1452,13 @@ def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
 
 
 # A function named like the intrinsic SCALE that takes its two arguments.
-SCALE_TWO = """pure real(8) function scale(x, n)
-real(8), intent(in) :: x
-integer, intent(in) :: n
-scale = n * x
-end function
-"""
+SCALE_TWO = dedent("""\
+    pure real(8) function scale(x, n)
+    real(8), intent(in) :: x
+    integer, intent(in) :: n
+    scale = n * x
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1462,11 +1484,12 @@ def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
 
 
 # The function of issue #18's example.
-DOUBLED = """pure real(8) function twice(y)
-real(8), intent(in) :: y
-twice = 2 * y
-end function
-"""
+DOUBLED = dedent("""\
+    pure real(8) function twice(y)
+    real(8), intent(in) :: y
+    twice = 2 * y
+    end function
+    """)
 
 
 def test_function_referenced_with_keyword_is_inlined(tmp_path):
@@ -1477,11 +1500,12 @@ def test_function_referenced_with_keyword_is_inlined(tmp_path):
 
 
 # A function of two arguments, whose order matters.
-SUBTRACT = """pure real(8) function subtract(x, y)
-real(8), intent(in) :: x, y
-subtract = x - y
-end function
-"""
+SUBTRACT = dedent("""\
+    pure real(8) function subtract(x, y)
+    real(8), intent(in) :: x, y
+    subtract = x - y
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1545,16 +1569,17 @@ def test_keyword_named_like_variable_is_no_use_of_it(declaration, tmp_path):
 
 # A function that changes its argument, and `h`, which hands it a module
 # variable as `{argument}`.
-BUMP = """real(8) function bump(x)
-real(8), intent(inout) :: x
-x = x + 1
-bump = x
-end function
-real(8) function h(y)
-real(8), intent(in) :: y
-h = y + bump({argument})
-end function
-"""
+BUMP = dedent("""\
+    real(8) function bump(x)
+    real(8), intent(inout) :: x
+    x = x + 1
+    bump = x
+    end function
+    real(8) function h(y)
+    real(8), intent(in) :: y
+    h = y + bump({argument})
+    end function
+    """)
 
 
 @pytest.mark.parametrize("argument", ["g", "x=g"])
@@ -1581,12 +1606,13 @@ real(8) :: g = 0d0
 
 # A function that asks the size of its array dummy argument, which `step`
 # hands an array of another name.
-TOTAL = """pure real(8) function total(arr, k)
-real(8), intent(in) :: arr(:)
-integer, intent(in) :: k
-total = arr(k) * size(arr)
-end function
-"""
+TOTAL = dedent("""\
+    pure real(8) function total(arr, k)
+    real(8), intent(in) :: arr(:)
+    integer, intent(in) :: k
+    total = arr(k) * size(arr)
+    end function
+    """)
 
 
 @pytest.mark.parametrize("argument", ["i", "k=i"])
@@ -1609,17 +1635,18 @@ def test_size_of_dummy_handed_other_array_is_rejected(argument, tmp_path):
 
 # A function whose array dummy argument starts at zero, which it hands whole to
 # another function in `{reference}`.
-SHIFTED = """pure real(8) function first(v, k)
-real(8), intent(in) :: v(:)
-integer, intent(in) :: k
-first = v(k)
-end function
-pure real(8) function shifted(arr, k)
-real(8), intent(in) :: arr(0:)
-integer, intent(in) :: k
-shifted = {reference}
-end function
-"""
+SHIFTED = dedent("""\
+    pure real(8) function first(v, k)
+    real(8), intent(in) :: v(:)
+    integer, intent(in) :: k
+    first = v(k)
+    end function
+    pure real(8) function shifted(arr, k)
+    real(8), intent(in) :: arr(0:)
+    integer, intent(in) :: k
+    shifted = {reference}
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1639,19 +1666,20 @@ def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
 
 # A subroutine whose array dummy argument starts at zero, which it hands whole
 # to another subroutine in `call {call}`.
-SHIFTING = """pure subroutine take(v, k, r)
-real(8), intent(in) :: v(:)
-integer, intent(in) :: k
-real(8), intent(out) :: r
-r = v(k)
-end subroutine
-pure subroutine shift(arr, k, r)
-real(8), intent(in) :: arr(0:)
-integer, intent(in) :: k
-real(8), intent(out) :: r
-call {call}
-end subroutine
-"""
+SHIFTING = dedent("""\
+    pure subroutine take(v, k, r)
+    real(8), intent(in) :: v(:)
+    integer, intent(in) :: k
+    real(8), intent(out) :: r
+    r = v(k)
+    end subroutine
+    pure subroutine shift(arr, k, r)
+    real(8), intent(in) :: arr(0:)
+    integer, intent(in) :: k
+    real(8), intent(out) :: r
+    call {call}
+    end subroutine
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1729,68 +1757,71 @@ end type point
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
-LAW = """module law
-implicit none
-private
-public :: stress, speed
-contains
-subroutine stress(u, s, distance, tangent)
-real(8), intent(in) :: u(3)
-real(8), intent(inout) :: s
-real(8), optional, intent(out) :: distance, tangent(3)
-integer :: i
-s = 0
-do i = 1, 3
-  if (u(i) < 0) cycle
-  s = s + u(i)
-end do
-if (s > 100) return
-if (present(distance)) distance = 2 * s
-if (present(tangent)) tangent = u / 2
-s = s + 1
-end subroutine
-function speed(u) result(v)
-real(8), intent(in) :: u(3)
-real(8) :: v
-integer :: i
-v = 0
-do i = 1, 3
-  if (u(i) < 0) exit
-  v = v + u(i)
-end do
-end function
-end module
-"""
-FORCES = """module forces
-use law, only: wall_stress => stress, speed
-implicit none
-contains
-subroutine force(f, u)
-real(8), intent(inout) :: f(:)
-real(8), intent(in) :: u(:,:)
-real(8) :: s, t(3)
-integer :: m
-!$omp parallel do private(m, s, t)
-do m = 1, size(f)
-  s = 0
-  t = 0
-  call wall_stress(u(1:3,m), s, tangent = t)
-  f(m) = s + t(1) + speed(u(1:3,m))
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
-FORCES_MAIN = """program main
-use forces
-implicit none
-real(8) :: f(4), u(3,4)
-u = reshape([1d0, 2d0, 3d0, -1d0, 2d0, 3d0, 4d0, -5d0, 6d0, 70d0, 80d0, 9d0], [3, 4])
-f = 0
-call force(f, u)
-print '(4f12.4)', f
-end program
-"""
+LAW = dedent("""\
+    module law
+    implicit none
+    private
+    public :: stress, speed
+    contains
+    subroutine stress(u, s, distance, tangent)
+    real(8), intent(in) :: u(3)
+    real(8), intent(inout) :: s
+    real(8), optional, intent(out) :: distance, tangent(3)
+    integer :: i
+    s = 0
+    do i = 1, 3
+      if (u(i) < 0) cycle
+      s = s + u(i)
+    end do
+    if (s > 100) return
+    if (present(distance)) distance = 2 * s
+    if (present(tangent)) tangent = u / 2
+    s = s + 1
+    end subroutine
+    function speed(u) result(v)
+    real(8), intent(in) :: u(3)
+    real(8) :: v
+    integer :: i
+    v = 0
+    do i = 1, 3
+      if (u(i) < 0) exit
+      v = v + u(i)
+    end do
+    end function
+    end module
+    """)
+FORCES = dedent("""\
+    module forces
+    use law, only: wall_stress => stress, speed
+    implicit none
+    contains
+    subroutine force(f, u)
+    real(8), intent(inout) :: f(:)
+    real(8), intent(in) :: u(:,:)
+    real(8) :: s, t(3)
+    integer :: m
+    !$omp parallel do private(m, s, t)
+    do m = 1, size(f)
+      s = 0
+      t = 0
+      call wall_stress(u(1:3,m), s, tangent = t)
+      f(m) = s + t(1) + speed(u(1:3,m))
+    end do
+    !$omp end parallel do
+    end subroutine
+    end module
+    """)
+FORCES_MAIN = dedent("""\
+    program main
+    use forces
+    implicit none
+    real(8) :: f(4), u(3,4)
+    u = reshape([1d0, 2d0, 3d0, -1d0, 2d0, 3d0, 4d0, -5d0, 6d0, 70d0, 80d0, 9d0], [3, 4])
+    f = 0
+    call force(f, u)
+    print '(4f12.4)', f
+    end program
+    """)
 
 
 def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_absent_arguments(
@@ -1908,60 +1939,60 @@ def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_
 
 # A flat law, and two sources that call it without its optional argument.
 # The first has a flat law of its own, which it calls so too.
-FLAT = """\
-module shapes
-implicit none
-contains
-subroutine flat(a, b)
-  real(8), intent(inout) :: a(:)
-  real(8), intent(in), optional :: b
-  integer :: i
-  do i = 1, size(a)
-    if (present(b)) then
-      a(i) = a(i) + b
-    else
-      a(i) = a(i) + 1
-    end if
-  end do
-end subroutine
-end module
-"""
-OWN_FLAT = """\
-module user1
-use shapes, only: sflat => flat
-implicit none
-real(8), allocatable :: v(:)
-contains
-subroutine flat(x, y)
-  real(8), intent(inout) :: x(:)
-  real(8), intent(in), optional :: y
-  integer :: i
-  do i = 1, size(x)
-    if (present(y)) then
-      x(i) = x(i) * y
-    else
-      x(i) = x(i) * 2
-    end if
-  end do
-end subroutine
+FLAT = dedent("""\
+    module shapes
+    implicit none
+    contains
+    subroutine flat(a, b)
+      real(8), intent(inout) :: a(:)
+      real(8), intent(in), optional :: b
+      integer :: i
+      do i = 1, size(a)
+        if (present(b)) then
+          a(i) = a(i) + b
+        else
+          a(i) = a(i) + 1
+        end if
+      end do
+    end subroutine
+    end module
+    """)
+OWN_FLAT = dedent("""\
+    module user1
+    use shapes, only: sflat => flat
+    implicit none
+    real(8), allocatable :: v(:)
+    contains
+    subroutine flat(x, y)
+      real(8), intent(inout) :: x(:)
+      real(8), intent(in), optional :: y
+      integer :: i
+      do i = 1, size(x)
+        if (present(y)) then
+          x(i) = x(i) * y
+        else
+          x(i) = x(i) * 2
+        end if
+      end do
+    end subroutine
 
-subroutine run1()
-  call flat(v)
-  call sflat(v)
-end subroutine
-end module
-"""
-FLAT_USER = """\
-module user2
-use shapes, only: flat
-implicit none
-real(8), allocatable :: q(:)
-contains
-subroutine run2()
-  call flat(q)
-end subroutine
-end module
-"""
+    subroutine run1()
+      call flat(v)
+      call sflat(v)
+    end subroutine
+    end module
+    """)
+FLAT_USER = dedent("""\
+    module user2
+    use shapes, only: flat
+    implicit none
+    real(8), allocatable :: q(:)
+    contains
+    subroutine run2()
+      call flat(q)
+    end subroutine
+    end module
+    """)
 FLAT_MAIN = """\
 program main
 use user1, only: v, run1
@@ -2022,34 +2053,35 @@ def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
 
 
 # A SELECT CASE on a field of the point that a loop is at.
-COMPONENTS = """module m
-implicit none
-type point
-  integer :: component, i
-end type
-type(point), allocatable :: points(:)
-contains
-subroutine add(u, v, w, f)
-real(8), intent(inout) :: u(:), v(:), w(:)
-real(8), intent(in) :: f(:)
-integer :: m
-do m = 1, size(points)
-  select case (points(m)%component)
-    case (1)
-      u(points(m)%i) = u(points(m)%i) + f(m)
-    case (2)
-      v(points(m)%i) = v(points(m)%i) + f(m)
-    case default
-      w(points(m)%i) = w(points(m)%i) + f(m)
-  end select
-end do
-end subroutine
-integer function first(m)
-integer, intent(in) :: m
-first = m
-end function
-end module
-"""
+COMPONENTS = dedent("""\
+    module m
+    implicit none
+    type point
+      integer :: component, i
+    end type
+    type(point), allocatable :: points(:)
+    contains
+    subroutine add(u, v, w, f)
+    real(8), intent(inout) :: u(:), v(:), w(:)
+    real(8), intent(in) :: f(:)
+    integer :: m
+    do m = 1, size(points)
+      select case (points(m)%component)
+        case (1)
+          u(points(m)%i) = u(points(m)%i) + f(m)
+        case (2)
+          v(points(m)%i) = v(points(m)%i) + f(m)
+        case default
+          w(points(m)%i) = w(points(m)%i) + f(m)
+      end select
+    end do
+    end subroutine
+    integer function first(m)
+    integer, intent(in) :: m
+    first = m
+    end function
+    end module
+    """)
 
 
 def test_a_select_case_on_a_field_of_an_element_becomes_an_if_construct():
@@ -2124,35 +2156,35 @@ def _write_scaled_module(statements: str, routines: str, uses: str = "") -> str:
     statements `uses` and runs `statements` for each element of `a`, followed
     by `routines`.
     """
-    return f"""\
-module example
-implicit none
-contains
-subroutine step(a, n)
-{uses}
-  real(8), intent(inout) :: a(:)
-  integer, intent(in) :: n
-  integer :: i
-  do i = 1, n
-{statements}
-  end do
-end subroutine
-{routines}
-end module
-"""
+    return dedent("""\
+        module example
+        implicit none
+        contains
+        subroutine step(a, n)
+        {uses}
+          real(8), intent(inout) :: a(:)
+          integer, intent(in) :: n
+          integer :: i
+          do i = 1, n
+        {statements}
+          end do
+        end subroutine
+        {routines}
+        end module
+        """).format(uses=uses, statements=statements, routines=routines)
 
 
 # The program that sets `a` to three ones, calls `step` and prints `a`.
-SCALED_MAIN = """\
-program main
-use example, only: step
-implicit none
-real(8) :: a(3)
-a = 1
-call step(a, 3)
-print '(3f6.1)', a
-end program
-"""
+SCALED_MAIN = dedent("""\
+    program main
+    use example, only: step
+    implicit none
+    real(8) :: a(3)
+    a = 1
+    call step(a, 3)
+    print '(3f6.1)', a
+    end program
+    """)
 
 
 def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
@@ -2176,16 +2208,16 @@ def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
 
 
 # A function that counts its calls in a local that keeps its value.
-SAVED_COUNTER = """\
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  integer, save :: calls = 0
-  calls = calls + 1
-  scaled = x * calls
-  if (present(factor)) scaled = scaled * factor
-end function
-"""
+SAVED_COUNTER = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      integer, save :: calls = 0
+      calls = calls + 1
+      scaled = x * calls
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -2227,19 +2259,19 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
 
 # A function with an ENTRY statement, `doubled`, which its body reaches without
 # `factor`.
-ENTRY_SCALED = """\
-function scaled(x, factor) result(r)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  real(8) :: r
-  if (present(factor)) then
-    r = x * factor
-    return
-  end if
-entry doubled(x) result(r)
-  r = 2 * x
-end function
-"""
+ENTRY_SCALED = dedent("""\
+    function scaled(x, factor) result(r)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      real(8) :: r
+      if (present(factor)) then
+        r = x * factor
+        return
+      end if
+    entry doubled(x) result(r)
+      r = 2 * x
+    end function
+    """)
 
 
 def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
@@ -2261,67 +2293,67 @@ def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
 
 
 # A module whose `scaled` negates, beside the plain `scaled` of `example`.
-OTHER_SCALED = """\
-module other
-implicit none
-contains
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = -x
-  if (present(factor)) scaled = scaled * factor
-end function
-end module
-"""
-
-PLAIN_SCALED = """\
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = x
-  if (present(factor)) scaled = scaled * factor
-end function
-"""
-
-# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
-# program that hands it the `scaled` of `other`.
-HANDED_SCALED = """\
-module example
-implicit none
-contains
-subroutine step(a, n, scaled)
-  real(8), intent(inout) :: a(:)
-  integer, intent(in) :: n
-  interface
+OTHER_SCALED = dedent("""\
+    module other
+    implicit none
+    contains
     real(8) function scaled(x, factor)
       real(8), intent(in) :: x
       real(8), intent(in), optional :: factor
+      scaled = -x
+      if (present(factor)) scaled = scaled * factor
     end function
-  end interface
-  integer :: i
-  do i = 1, n
-    a(i) = scaled(a(i))
-  end do
-end subroutine
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = x
-  if (present(factor)) scaled = scaled * factor
-end function
-end module
-"""
-HANDED_MAIN = """\
-program main
-use example, only: step
-use other, only: negated => scaled
-implicit none
-real(8) :: a(3)
-a = 1
-call step(a, 3, negated)
-print '(3f6.1)', a
-end program
-"""
+    end module
+    """)
+
+PLAIN_SCALED = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
+
+# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
+# program that hands it the `scaled` of `other`.
+HANDED_SCALED = dedent("""\
+    module example
+    implicit none
+    contains
+    subroutine step(a, n, scaled)
+      real(8), intent(inout) :: a(:)
+      integer, intent(in) :: n
+      interface
+        real(8) function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+        end function
+      end interface
+      integer :: i
+      do i = 1, n
+        a(i) = scaled(a(i))
+      end do
+    end subroutine
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    end module
+    """)
+HANDED_MAIN = dedent("""\
+    program main
+    use example, only: step
+    use other, only: negated => scaled
+    implicit none
+    real(8) :: a(3)
+    a = 1
+    call step(a, 3, negated)
+    print '(3f6.1)', a
+    end program
+    """)
 
 
 @pytest.mark.parametrize(
@@ -2382,33 +2414,33 @@ def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
 
 
 # A function that hands its result to a function whose dummy has its name.
-KEYWORD_SCALED = """\
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = x
-  scaled = keep(scaled=scaled)
-  if (present(factor)) scaled = scaled * factor
-end function
-real(8) function keep(scaled)
-  real(8), intent(in) :: scaled
-  keep = 3 * scaled
-end function
-"""
+KEYWORD_SCALED = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      scaled = keep(scaled=scaled)
+      if (present(factor)) scaled = scaled * factor
+    end function
+    real(8) function keep(scaled)
+      real(8), intent(in) :: scaled
+      keep = 3 * scaled
+    end function
+    """)
 
 # A function that tests a variable against a character constant that holds
 # its name.
-NAMED_IN_CONSTANT = """\
-real(8) function scaled(x, factor)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  character(len=6) :: mode
-  mode = 'scaled'
-  scaled = x
-  if (mode == 'scaled') scaled = 2 * x
-  if (present(factor)) scaled = scaled * factor
-end function
-"""
+NAMED_IN_CONSTANT = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      character(len=6) :: mode
+      mode = 'scaled'
+      scaled = x
+      if (mode == 'scaled') scaled = 2 * x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
 
 
 def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
@@ -2446,100 +2478,100 @@ def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
     [
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure real(8) function scaled(x, factor) bind(c, name='x')
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = 2 * x
-  if (present(factor)) scaled = scaled * factor
-end function
-""",
+            dedent("""\
+                pure real(8) function scaled(x, factor) bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="function",
         ),
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure function scaled(x, factor) result(r) bind(c, name='x')
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  real(8) :: r
-  r = 2 * x
-  if (present(factor)) r = r * factor
-end function
-""",
+            dedent("""\
+                pure function scaled(x, factor) result(r) bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="result",
         ),
         pytest.param(
             "    call scaled(a(i))\n",
-            """\
-pure subroutine scaled(r, factor) bind(c, name='x')
-  real(8), intent(inout) :: r
-  real(8), intent(in), optional :: factor
-  r = r + 2
-  if (present(factor)) r = r * factor
-end subroutine
-""",
+            dedent("""\
+                pure subroutine scaled(r, factor) bind(c, name='x')
+                  real(8), intent(inout) :: r
+                  real(8), intent(in), optional :: factor
+                  r = r + 2
+                  if (present(factor)) r = r * factor
+                end subroutine
+                """),
             ["3.0", "3.0", "3.0"],
             id="subroutine",
         ),
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure real(8) function scaled(x, factor) bind(c)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = 2 * x
-  if (present(factor)) scaled = scaled * factor
-end function
-""",
+            dedent("""\
+                pure real(8) function scaled(x, factor) bind(c)
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="lone_bind",
         ),
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure real(8) function scaled(x, factor) &
-    bind(c, name='x')
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  scaled = 2 * x
-  if (present(factor)) scaled = scaled * factor
-end function
-""",
+            dedent("""\
+                pure real(8) function scaled(x, factor) &
+                    bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="continued",
         ),
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure function scaled(x, factor) &
-    & bind(c, name='x') &
-    & result(r)
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  real(8) :: r
-  r = 2 * x
-  if (present(factor)) r = r * factor
-end function
-""",
+            dedent("""\
+                pure function scaled(x, factor) &
+                    & bind(c, name='x') &
+                    & result(r)
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="continued_before_result",
         ),
         pytest.param(
             "    a(i) = scaled(a(i))\n",
-            """\
-pure function scaled(x, factor) result(r) & ! the C name (x) isn't Fortran's
-    ! as bind(c) alone would give
-    bind(c, name='x')
-  real(8), intent(in) :: x
-  real(8), intent(in), optional :: factor
-  real(8) :: r
-  r = 2 * x
-  if (present(factor)) r = r * factor
-end function
-""",
+            dedent("""\
+                pure function scaled(x, factor) result(r) & ! the C name (x) isn't Fortran's
+                    ! as bind(c) alone would give
+                    bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
             ["2.0", "2.0", "2.0"],
             id="commented",
         ),
@@ -2565,47 +2597,47 @@ def test_pruned_copy_leaves_c_name_to_original(
 
 
 # A generic name of a module, which one of its routines has too.
-STRETCHING = """\
-module stretching
-implicit none
-interface stretch
-  module procedure stretch, stretch_whole
-end interface
-contains
-subroutine stretch(x, factor)
-  real(8), intent(inout) :: x
-  real(8), intent(in), optional :: factor
-  x = 2 * x
-  if (present(factor)) x = x * factor
-end subroutine
-subroutine stretch_whole(k, factor)
-  integer, intent(inout) :: k
-  real(8), intent(in), optional :: factor
-  k = -k
-  if (present(factor)) k = int(k * factor)
-end subroutine
-end module
-"""
+STRETCHING = dedent("""\
+    module stretching
+    implicit none
+    interface stretch
+      module procedure stretch, stretch_whole
+    end interface
+    contains
+    subroutine stretch(x, factor)
+      real(8), intent(inout) :: x
+      real(8), intent(in), optional :: factor
+      x = 2 * x
+      if (present(factor)) x = x * factor
+    end subroutine
+    subroutine stretch_whole(k, factor)
+      integer, intent(inout) :: k
+      real(8), intent(in), optional :: factor
+      k = -k
+      if (present(factor)) k = int(k * factor)
+    end subroutine
+    end module
+    """)
 
 # `step` in another source, whose call of the generic name chooses the routine
 # for an INTEGER.
-STRETCHING_CALLER = """\
-module example
-use stretching, only: stretch
-implicit none
-contains
-subroutine step(a, n)
-  real(8), intent(inout) :: a(:)
-  integer, intent(in) :: n
-  integer :: i, k
-  do i = 1, n
-    k = i
-    call stretch(k)
-    a(i) = k
-  end do
-end subroutine
-end module
-"""
+STRETCHING_CALLER = dedent("""\
+    module example
+    use stretching, only: stretch
+    implicit none
+    contains
+    subroutine step(a, n)
+      real(8), intent(inout) :: a(:)
+      integer, intent(in) :: n
+      integer :: i, k
+      do i = 1, n
+        k = i
+        call stretch(k)
+        a(i) = k
+      end do
+    end subroutine
+    end module
+    """)
 
 
 def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
@@ -2623,19 +2655,19 @@ def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
 
 
 # A module whose generic name `scaled` takes an INTEGER.
-GENERIC_SCALED = """\
-module third
-implicit none
-interface scaled
-  module procedure scaled_whole
-end interface
-contains
-real(8) function scaled_whole(k)
-  integer, intent(in) :: k
-  scaled_whole = -k
-end function
-end module
-"""
+GENERIC_SCALED = dedent("""\
+    module third
+    implicit none
+    interface scaled
+      module procedure scaled_whole
+    end interface
+    contains
+    real(8) function scaled_whole(k)
+      integer, intent(in) :: k
+      scaled_whole = -k
+    end function
+    end module
+    """)
 
 
 def test_record_names_generic_that_caller_brings():

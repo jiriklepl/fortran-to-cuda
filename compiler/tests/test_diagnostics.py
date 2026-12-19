@@ -81,21 +81,23 @@ OUTPUTS = (
 )
 def test_rejection_keeps_existing_output_files(tmp_path, body, reason):
     source = tmp_path / "unsafe.f90"
-    source.write_text(f"""\
-! kernels
-module unsafe_module
-integer, parameter :: knd=kind(1.0d0)
-contains
-! kernel
-subroutine entry(a,n)
-real(knd), intent(inout) :: a(:)
-integer, intent(in) :: n
-integer :: i,j
-real(knd) :: s,t
-{body}
-end subroutine entry
-end module unsafe_module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module unsafe_module
+            integer, parameter :: knd=kind(1.0d0)
+            contains
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: i,j
+            real(knd) :: s,t
+            {body}
+            end subroutine entry
+            end module unsafe_module
+            """).format(body=body)
+    )
     output = tmp_path / "outputs"
     output.mkdir()
     before = {filename: f"keep existing {filename}\n" for filename in OUTPUTS}

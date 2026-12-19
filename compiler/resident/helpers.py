@@ -1,8 +1,8 @@
 """
-The routines that selected routines call, written in a form a loop nest can take
+The routines that selected routines call, written in a form a nest can take
 in.
 
-A loop nest that calls a routine can only be an entry when the routine's
+A nest that calls a routine can only be an entry when the routine's
 statements can be inlined into it: the same statements, in a form the device
 code is made from. These things in such a routine are rewritten, in the prepared
 source and only there:
@@ -51,7 +51,7 @@ source and only there:
   the statement, the arrays with the same constant bounds, and the right side is
   made of operators and elemental intrinsic functions: each element then depends
   on the elements at its own place only. In a selected routine it is done inside
-  loops; an array assignment outside them becomes a loop nest (see
+  loops; an array assignment outside them becomes a nest (see
   ``array_statements``).
 * A loop without control that counts its iterations up to a cap, such as an
   iteration to convergence that gives up after fifty tries, becomes its body,
@@ -78,7 +78,7 @@ A reference to such a function is followed, and keeps the arguments it has.
 A name that a module passes on from another, and a generic name, are not
 followed.
 A routine that is selected itself gets no version for a caller of another
-source: its loop nests are entries under its own name, which is the one name
+source: its nests are entries under its own name, which is the one name
 that the edits of a description know it by.
 """
 
@@ -145,6 +145,7 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     collect_escaping_names,
     declare,
+    find_entity_bounds,
     find_line_span,
     find_local_candidate,
     has_entry_statement,
@@ -1948,7 +1949,7 @@ def _replace_element_pointer(
             pointers |= {
                 name
                 for entity in declaration.entities
-                if entity.items[1] is None
+                if find_entity_bounds(entity) is None
                 and (name := read_entity_name(entity)) not in dummies
             }
 

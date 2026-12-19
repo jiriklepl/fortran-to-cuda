@@ -9,14 +9,19 @@ import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import islpy as isl
 
+from compiler.driver.options import (
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
+    IndependentLoop,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.resident_records import (
     CompiledEntry,
-    EntryRegion,
+    EntryNests,
     HostCode,
     HostStatement,
     Rejection,
@@ -27,8 +32,6 @@ from compiler.scopes.resident_syntax import ID_LENGTH
 
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
-
-    from compiler.driver.options import IndependentLoop
 
 # The threads of the host that an entry is compiled for unless the caller says
 # how many.
@@ -53,8 +56,7 @@ def compile_resident_entry(
     directory: Path,
     *,
     host_threads: int = HOST_THREADS,
-    injective: tuple[str, ...] = (),
-    checked_reads: tuple[str, ...] = (),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     independent: tuple[IndependentLoop, ...] = (),
 ) -> dict[str, Any]:
     """
@@ -64,10 +66,10 @@ def compile_resident_entry(
     include and ``compiler-report.json``; the scoped runtime they include as
     well is the one the application builds once (``compiler.runtime``).
     Returns the report; its ``scoped`` member is what a caller needs to bind
-    arguments and call the entry. ``injective`` and ``checked_reads`` are the
-    arrays whose subscript tuples the caller checks, as ``CompilerOptions``
-    says. ``independent`` are the loops whose OpenMP directive promised their
-    iterations independent.
+    arguments and call the entry. ``checked_tuples`` names the arrays whose
+    **Checked tuples** the caller's **Index check** covers, as
+    ``CompilerOptions`` says. ``independent`` are the loops whose OpenMP
+    directive promised their iterations independent.
 
     Raises ``CompilationError`` where the entry does not compile.
     """
@@ -82,8 +84,7 @@ def compile_resident_entry(
 
     options = CompilerOptions(
         opt_level=_OPT_LEVEL,
-        injective_arrays=injective,
-        checked_reads=checked_reads,
+        checked_tuples=checked_tuples,
         independent_loops=independent,
     )
 
@@ -108,13 +109,9 @@ class _Job(NamedTuple):
     directory: Path
     host_threads: int
 
-    # The entry's dummy arguments for the arrays that the caller checks to be
-    # written at distinct elements, by name.
-    injective: tuple[str, ...]
-
-    # Those of them whose reads the caller checks too, as ``CompilerOptions``
-    # says.
-    checked_reads: tuple[str, ...]
+    # The entry's dummy arguments whose **Checked tuples** the caller's
+    # **Index check** covers.
+    checked_tuples: CheckedTuples
 
     # The loops whose OpenMP directive promised their iterations independent.
     independent: tuple[IndependentLoop, ...] = ()
@@ -137,8 +134,7 @@ def _attempt(job: _Job) -> _Outcome:
             job.entry,
             job.directory,
             host_threads=job.host_threads,
-            injective=job.injective,
-            checked_reads=job.checked_reads,
+            checked_tuples=job.checked_tuples,
             independent=job.independent,
         ), None
     except (CompilationError, isl.Error) as error:
@@ -263,38 +259,33 @@ def _counts(item: Mapping[str, Any], opened: Collection[_Span]) -> bool:
 
 
 def _make_job(
-    region: Mapping[str, Any], directory: Path, host_threads: int
+    entry_nests: Mapping[str, Any], directory: Path, host_threads: int
 ) -> _Job:
     """
-    Make the job that compiles a region's entry.
+    Make the job that compiles the entry of ``entry_nests``.
 
     The sources of the entry go to a directory of their own in ``directory``.
     """
-    from compiler.driver.options import IndependentLoop
-
-    requirements = region.get("injective", ())
-    injective = {requirement["resource"] for requirement in requirements}
-    checked_reads = {
-        requirement["resource"]
-        for requirement in requirements
-        if requirement.get("read_only")
+    checked_tuples = entry_nests.get("checked_tuples", ())
+    arrays = {item["resource"] for item in checked_tuples}
+    reads = {
+        item["resource"] for item in checked_tuples if item.get("read_only")
     }
 
     def name_dummies(resources: Collection[str]) -> tuple[str, ...]:
         """Name the entry's dummy arguments for the arrays of ``resources``."""
         return tuple(
             dummy["name"]
-            for dummy in region["parameters"]
+            for dummy in entry_nests["parameters"]
             if dummy["rank"] and dummy["resource"] in resources
         )
 
     return _Job(
-        region["input_path"],
-        region["entry"],
-        directory / region["source_identity"][:ID_LENGTH],
+        entry_nests["input_path"],
+        entry_nests["entry"],
+        directory / entry_nests["source_identity"][:ID_LENGTH],
         host_threads,
-        injective=name_dummies(injective),
-        checked_reads=name_dummies(checked_reads),
+        checked_tuples=CheckedTuples(name_dummies(arrays), name_dummies(reads)),
         independent=tuple(
             IndependentLoop(
                 item["first_line"],
@@ -302,7 +293,7 @@ def _make_job(
                 item["loops"],
                 tuple(item["private"]),
             )
-            for item in region.get("independent", ())
+            for item in entry_nests.get("independent", ())
         ),
     )
 
@@ -338,7 +329,7 @@ def _compile_pending(
     extracted: Mapping[str, Any],
     directory: Path,
     host_threads: int,
-    expand: Callable[[EntryRegion], Mapping[str, Any]] | None,
+    expand: Callable[[EntryNests], Mapping[str, Any]] | None,
     attempts: _Attempts,
 ) -> _Compiled:
     """
@@ -350,25 +341,27 @@ def _compile_pending(
     nests that share an entry; any other entry that fails is rejected.
     """
     compiled = _Compiled()
-    pending: list[EntryRegion] = list(extracted["entries"])
-    for region in pending:
-        attempts.start(_make_job(region, directory, host_threads))
+    pending: list[EntryNests] = list(extracted["entries"])
+    for entry_nests in pending:
+        attempts.start(_make_job(entry_nests, directory, host_threads))
 
     while pending:
-        region = pending.pop(0)
-        if not _counts(region, compiled.tried):
+        entry_nests = pending.pop(0)
+        if not _counts(entry_nests, compiled.tried):
             continue
 
-        job = _make_job(region, directory, host_threads)
+        job = _make_job(entry_nests, directory, host_threads)
         span: Rejection = {
-            "procedure": region["procedure"],
-            "source": region["source"],
-            "first_line": region["first_line"],
-            "last_line": region["last_line"],
+            "procedure": entry_nests["procedure"],
+            "source": entry_nests["source"],
+            "first_line": entry_nests["first_line"],
+            "last_line": entry_nests["last_line"],
         }
-        mark_as_alternative(span, region.get("alternative_of", ()))
+        mark_as_alternative(span, entry_nests.get("alternative_of", ()))
         key = _Span(
-            region["procedure"], region["first_line"], region["last_line"]
+            entry_nests["procedure"],
+            entry_nests["first_line"],
+            entry_nests["last_line"],
         )
 
         report, reason = attempts.wait_for_result(job)
@@ -378,23 +371,23 @@ def _compile_pending(
             assert report is not None
             compiled.entries.append(
                 {
-                    "region": region,
+                    "entry_nests": cast(EntryNests, entry_nests),
                     "directory": str(job.directory),
                     "entry": report["scoped"],
                 }
             )
-        elif region.get("descends"):
+        elif entry_nests.get("descends"):
             # The host may run this loop; what its body holds was exported for
             # this case.
             compiled.tried[key] = _Tried(
-                {**span, **failure}, region.get("host_code", {})
+                {**span, **failure}, entry_nests.get("host_code", {})
             )
-        elif expand is not None and len(region["source_loop_spans"]) > 1:
+        elif expand is not None and len(entry_nests["source_loop_spans"]) > 1:
             # One nest may be all that stands in the way of the others: each is
             # exported on its own.
-            more = expand(region)
+            more = expand(entry_nests)
             compiled.tried[key] = _Tried(
-                {**span, **failure}, region.get("host_code", {})
+                {**span, **failure}, entry_nests.get("host_code", {})
             )
             pending[:0] = more["entries"]
             for item in more["entries"]:
@@ -405,7 +398,7 @@ def _compile_pending(
         else:
             compiled.rejected.append(
                 make_rejection(
-                    {**span, **failure}, (), region.get("host_code", {})
+                    {**span, **failure}, (), entry_nests.get("host_code", {})
                 )
             )
     return compiled
@@ -448,9 +441,9 @@ def _settle(
     """
     tried = compiled.tried
     fruitful = {
-        _Span(item["region"]["procedure"], *span)
+        _Span(item["entry_nests"]["procedure"], *span)
         for item in compiled.entries
-        for span in item["region"].get("alternative_of", ())
+        for span in item["entry_nests"].get("alternative_of", ())
     }
     opened = {key for key in tried if key in fruitful}
 
@@ -507,7 +500,7 @@ def compile_resident_entries(
     directory: Path,
     *,
     host_threads: int = HOST_THREADS,
-    expand: Callable[[EntryRegion], Mapping[str, Any]] | None = None,
+    expand: Callable[[EntryNests], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
     """
@@ -528,8 +521,8 @@ def compile_resident_entries(
     it holds did not compile either.
 
     Nests that share an entry which does not compile are tried one by one in
-    the same way: ``expand(region)`` exports them when that happens (see the
-    ``retry`` of an export), and returns their entries, rejections and host
+    the same way: ``expand(entry_nests)`` exports them when that happens (see
+    the ``retry`` of an export), and returns their entries, rejections and host
     statements.
 
     Writes and returns ``device-entries.json``. With a ``pool`` (see

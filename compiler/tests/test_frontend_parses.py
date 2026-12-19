@@ -42,41 +42,44 @@ from compiler.scopes.resident_entries import export_resident_entries
 ROOT = Path(__file__).resolve().parents[2]
 
 # A module that declares an array named as an intrinsic function.
-SHADOWING = """module m
-implicit none
-real :: abs(10)
-contains
-subroutine s(x)
-real :: x
-x = abs(1)
-end subroutine
-end module
-"""
+SHADOWING = dedent("""\
+    module m
+    implicit none
+    real :: abs(10)
+    contains
+    subroutine s(x)
+    real :: x
+    x = abs(1)
+    end subroutine
+    end module
+    """)
 
 # Another text of a module of that name, which calls the intrinsic.
-CALLING = """module m
-implicit none
-contains
-subroutine s(x)
-real :: x
-x = abs(x)
-end subroutine
-end module
-"""
+CALLING = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine s(x)
+    real :: x
+    x = abs(x)
+    end subroutine
+    end module
+    """)
 
 # A text of a module of that name that lowers, which calls the intrinsic.
-LOWERED = """module m
-implicit none
-contains
-subroutine s(x)
-real, intent(inout) :: x(:)
-integer :: i
-do i = 1, 10
-x(i) = abs(x(i))
-end do
-end subroutine
-end module
-"""
+LOWERED = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine s(x)
+    real, intent(inout) :: x(:)
+    integer :: i
+    do i = 1, 10
+    x(i) = abs(x(i))
+    end do
+    end subroutine
+    end module
+    """)
 
 # Parses and lowers a file in a process of its own, and writes the tree's text
 # and the IR of routine `s` to its output.
@@ -496,15 +499,16 @@ def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
 ):
     # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
     # type.
-    text = f"""module declaring
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-{declaration}
-a(1) = scale(min(a(1), 1d0))
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module declaring
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {declaration}
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        end module
+        """).format(declaration=declaration)
     assert _list_intrinsics(parse_fortran(text)) == ["min"]
 
 
@@ -529,33 +533,35 @@ end module
     ],
 )
 def test_declaration_inside_block_leaves_intrinsic_outside(block: str):
-    text = f"""module blocks
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-{block}
-a(1) = scale(a(1), 2)
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module blocks
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {block}
+        a(1) = scale(a(1), 2)
+        end subroutine
+        end module
+        """).format(block=block)
     assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
 def test_generic_interface_takes_what_intrinsic_cannot():
     # The generic interface extends the intrinsic: `scale(a(1), 2)` is the
     # intrinsic, and `scale(a(1))` the module's function.
-    text = f"""module generic
-implicit none
-interface scale
-module procedure scale_one
-end interface
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-a(1) = scale(a(1)) + scale(a(1), 2)
-end subroutine
-{SCALE.replace("scale", "scale_one")}end module
-"""
+    text = dedent("""\
+        module generic
+        implicit none
+        interface scale
+        module procedure scale_one
+        end interface
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(a(1)) + scale(a(1), 2)
+        end subroutine
+        {scale_one}end module
+        """).format(scale_one=SCALE.replace("scale", "scale_one"))
     assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
@@ -603,23 +609,24 @@ def test_strict_form_beside_library_reads_as_fresh_process(
 # A module whose nests the export rewrites through parses of pieces of
 # Fortran: a MIN of three operands is taken one operand after another, and a
 # whole section in a loop becomes a loop over its elements.
-EXPORTED = """module exported
-implicit none
-contains
-subroutine s(a, b, c, n)
-real(8), intent(inout) :: a(:), b(:, :)
-real(8), intent(in) :: c(:, :)
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-a(i) = min(a(i), 1d0, 2d0) + ubound(a, 1)
-end do
-do i = 1, n
-b(:, i) = min(c(:, i), 1d0)
-end do
-end subroutine
-end module
-"""
+EXPORTED = dedent("""\
+    module exported
+    implicit none
+    contains
+    subroutine s(a, b, c, n)
+    real(8), intent(inout) :: a(:), b(:, :)
+    real(8), intent(in) :: c(:, :)
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, n
+    a(i) = min(a(i), 1d0, 2d0) + ubound(a, 1)
+    end do
+    do i = 1, n
+    b(:, i) = min(c(:, i), 1d0)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def _export_entries(source: Path, directory: Path) -> dict[str, str]:

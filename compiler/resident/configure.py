@@ -139,7 +139,7 @@ def configure_sources(
     OpenMP directives are blanked only inside the routines named in
     ``procedures`` (``module::name``, ``module::host::name`` for an internal
     routine, ``$external::name`` for an external routine, ``$program::name`` for
-    a main program, or globs): their loop nests become entries that one serial
+    a main program, or globs): their nests become entries that one serial
     caller dispatches. A directive with a ``reduction`` clause leaves a
     ``!$fort reduction`` line, which keeps what the clause says about the
     accumulation order, and a PARALLEL DO that promises independent iterations
@@ -493,7 +493,7 @@ def serialize_openmp(
     """
     Blank the OpenMP directives in ``lines[first:last]``.
 
-    The loop nests of a selected routine become entries that one serial caller
+    The nests of a selected routine become entries that one serial caller
     dispatches. The lines of the directives are left empty, and what a directive
     says of its loop stays as a ``!$fort`` line or comment:
 

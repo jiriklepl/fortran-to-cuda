@@ -6,6 +6,7 @@ variables they name.
 import os
 import subprocess
 from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
@@ -13,6 +14,7 @@ from compiler.resident.associations import expand_associations
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    count_build_jobs,
     find_fortran_compiler,
     require_cuda_toolchain,
     require_fortran,
@@ -387,11 +389,12 @@ def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
     assert [record.get("reason") for record in records] == [reason]
 
 
-COUNTERS = """module counters
-  implicit none
-  integer :: m = 2
-end module
-"""
+COUNTERS = dedent("""\
+    module counters
+      implicit none
+      integer :: m = 2
+    end module
+    """)
 
 
 # A USE statement without a list brings every public name of its module, and
@@ -618,21 +621,25 @@ def test_a_construct_whose_specifier_or_allocation_changes_a_subscript_stays(
 def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
     selector, change, changed
 ):
-    body = f"""    character(8) :: text
-    text = 'ab'
-    do j = 1, n
-      associate(p => {selector})
-        {change}
-        flux(j) = p
-      end associate
-    end do
-  contains
-    integer function take(k)
-      integer, intent(inout) :: k
-      k = k - 1
-      take = 0
-    end function
-"""
+    body = indent(
+        dedent("""\
+              character(8) :: text
+              text = 'ab'
+              do j = 1, n
+                associate(p => {selector})
+                  {change}
+                  flux(j) = p
+                end associate
+              end do
+            contains
+              integer function take(k)
+                integer, intent(inout) :: k
+                k = k - 1
+                take = 0
+              end function
+            """),
+        "  ",
+    ).format(selector=selector, change=change)
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert [record.get("reason") for record in records] == [
@@ -672,17 +679,23 @@ def test_read_changes_variables_it_reads_into(read, reason):
 
 
 def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript():
-    text, records = write_out_associations("""    do j = 1, n
-      associate(p => a(j))
-        flux(j) = take(j) + p
-      end associate
-    end do
-  contains
-    integer function take(k)
-      integer, intent(in) :: k
-      take = k
-    end function
-""")
+    text, records = write_out_associations(
+        indent(
+            dedent("""\
+                  do j = 1, n
+                    associate(p => a(j))
+                      flux(j) = take(j) + p
+                    end associate
+                  end do
+                contains
+                  integer function take(k)
+                    integer, intent(in) :: k
+                    take = k
+                  end function
+                """),
+            "  ",
+        )
+    )
     assert "        flux(j) = take(j) + a(j)\n" in text
     assert [record.get("names") for record in records] == [["p"]]
 
@@ -690,21 +703,25 @@ def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript
 def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
     # The inner construct's selector calls the function ``take``, which its
     # associate name hides only in its body.
-    body = """    do j = 1, n
-      associate(p => a(m))
-        associate(take => take(m))
-          flux(j) = take
-        end associate
-        flux(j) = flux(j) + p
-      end associate
-    end do
-  contains
-    integer function take(k)
-      integer, intent(inout) :: k
-      k = k - 1
-      take = 0
-    end function
-"""
+    body = indent(
+        dedent("""\
+              do j = 1, n
+                associate(p => a(m))
+                  associate(take => take(m))
+                    flux(j) = take
+                  end associate
+                  flux(j) = flux(j) + p
+                end associate
+              end do
+            contains
+              integer function take(k)
+                integer, intent(inout) :: k
+                k = k - 1
+                take = 0
+              end function
+            """),
+        "  ",
+    )
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert [record.get("reason") for record in records] == [
@@ -716,22 +733,26 @@ def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
 def test_a_construct_stays_where_an_inner_selector_changes_the_name_it_hides():
     # The inner selector hands ``bump`` the outer ``m``: the inner construct's
     # own ``m`` hides it only in the inner body.
-    body = """    m = 1
-    do j = 1, n
-      associate(p => a(m))
-        associate(m => bump(m))
-          flux(j) = m
-        end associate
-        p = 9
-      end associate
-    end do
-  contains
-    integer function bump(k)
-      integer, intent(inout) :: k
-      k = k + 1
-      bump = k
-    end function
-"""
+    body = indent(
+        dedent("""\
+              m = 1
+              do j = 1, n
+                associate(p => a(m))
+                  associate(m => bump(m))
+                    flux(j) = m
+                  end associate
+                  p = 9
+                end associate
+              end do
+            contains
+              integer function bump(k)
+                integer, intent(inout) :: k
+                k = k + 1
+                bump = k
+              end function
+            """),
+        "  ",
+    )
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert [record.get("reason") for record in records] == [
@@ -740,23 +761,24 @@ def test_a_construct_stays_where_an_inner_selector_changes_the_name_it_hides():
     ]
 
 
-SHARED = """module shared
-  implicit none
-  integer :: k = 2
-  integer, target :: kept = 2
-  integer, pointer :: kept_alias => null()
-  integer, parameter :: two = 2
-  integer :: v(0:3) = [0, 10, 20, 30]
-contains
-  subroutine bump()
-    k = k - 1
-  end subroutine
-  integer function lower()
-    k = k - 1
-    lower = 0
-  end function
-end module
-"""
+SHARED = dedent("""\
+    module shared
+      implicit none
+      integer :: k = 2
+      integer, target :: kept = 2
+      integer, pointer :: kept_alias => null()
+      integer, parameter :: two = 2
+      integer :: v(0:3) = [0, 10, 20, 30]
+    contains
+      subroutine bump()
+        k = k - 1
+      end subroutine
+      integer function lower()
+        k = k - 1
+        lower = 0
+      end function
+    end module
+    """)
 
 SHARED_HEAD = """module m
   use shared
@@ -812,19 +834,23 @@ end module
             "kept",
         ),
         (
-            """    m = 2
-    do i = 1, 2
-      associate (p => v(m))
-        a(i) = p
-        call lower_m()
-        b(i) = p
-      end associate
-    end do
-  contains
-    subroutine lower_m()
-      m = m - 1
-    end subroutine
-""",
+            indent(
+                dedent("""\
+                      m = 2
+                      do i = 1, 2
+                        associate (p => v(m))
+                          a(i) = p
+                          call lower_m()
+                          b(i) = p
+                        end associate
+                      end do
+                    contains
+                      subroutine lower_m()
+                        m = m - 1
+                      end subroutine
+                    """),
+                "  ",
+            ),
             "m",
         ),
     ],
@@ -864,22 +890,23 @@ def test_an_element_that_no_call_may_move_is_written_out(subscript):
 def test_a_subscript_that_a_dimension_statement_shapes_is_the_routine_s_own():
     # ``idx`` is an array of the routine, which no call and no other name
     # changes.
-    text = """module m
-  implicit none
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(4)
-    integer :: idx, i
-    dimension idx(2)
-    idx = [3, 4]
-    do i = 1, 2
-      associate (p => a(idx(i)))
-        p = p + 10
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a)
+            integer, intent(inout) :: a(4)
+            integer :: idx, i
+            dimension idx(2)
+            idx = [3, 4]
+            do i = 1, 2
+              associate (p => a(idx(i)))
+                p = p + 10
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(text, ["m::step"])
     assert "        a(idx(i)) = a(idx(i)) + 10\n" in written
     assert [record.get("names") for record in records] == [["p"]]
@@ -900,25 +927,26 @@ def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
     assert [record.get("names") for record in records] == [["p"]]
 
 
-POINTERS = """module pointers
-  implicit none
-  type holder
-    integer, pointer :: q(:) => null()
-  end type
-  integer, target :: t1(2) = [1, 2], t2(2) = [10, 20]
-  integer, pointer :: q(:) => null()
-  type(holder) :: h
-contains
-  subroutine repoint()
-    q => t2
-    h%q => t2
-  end subroutine
-  integer function repointed()
-    q => t2
-    repointed = 0
-  end function
-end module
-"""
+POINTERS = dedent("""\
+    module pointers
+      implicit none
+      type holder
+        integer, pointer :: q(:) => null()
+      end type
+      integer, target :: t1(2) = [1, 2], t2(2) = [10, 20]
+      integer, pointer :: q(:) => null()
+      type(holder) :: h
+    contains
+      subroutine repoint()
+        q => t2
+        h%q => t2
+      end subroutine
+      integer function repointed()
+        q => t2
+        repointed = 0
+      end function
+    end module
+    """)
 
 POINTERS_HEAD = """module m
   use pointers
@@ -972,28 +1000,29 @@ def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
 def test_a_construct_that_may_point_its_selector_s_pointer_elsewhere_stays(
     change,
 ):
-    text = f"""module m
-  use pointers, only: holder, t1, t2
-  implicit none
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    type(holder), target :: h
-    type(holder), pointer :: hp
-    type(holder) :: g
-    integer :: i
-    hp => h
-    g%q => t2
-    do i = 1, 2
-      h%q => t1
-      associate (p => h%q(i))
-        {change}
-        a(i) = p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          use pointers, only: holder, t1, t2
+          implicit none
+        contains
+          subroutine step(a)
+            integer, intent(inout) :: a(2)
+            type(holder), target :: h
+            type(holder), pointer :: hp
+            type(holder) :: g
+            integer :: i
+            hp => h
+            g%q => t2
+            do i = 1, 2
+              h%q => t1
+              associate (p => h%q(i))
+                {change}
+                a(i) = p
+              end associate
+            end do
+          end subroutine
+        end module
+        """).format(change=change)
     written, records = expand_associations(text, ["m::step"], [POINTERS])
     assert written == text
     assert [record.get("reason") for record in records] == [
@@ -1028,32 +1057,34 @@ def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
 def test_the_parent_component_of_an_object_is_no_pointer():
     # ``e%holder`` is the part of ``e`` that ``holder`` declares, which no call
     # points elsewhere.
-    text = """module m
-  use pointers
-  use extended
-  implicit none
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => e%holder)
-        call repoint()
-        a(i) = size(p%q)
-      end associate
-    end do
-  end subroutine
-end module
-"""
-    extended = """module extended
-  use pointers
-  implicit none
-  type, extends(holder) :: counted
-    integer :: n = 0
-  end type
-  type(counted) :: e
-end module
-"""
+    text = dedent("""\
+        module m
+          use pointers
+          use extended
+          implicit none
+        contains
+          subroutine step(a)
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => e%holder)
+                call repoint()
+                a(i) = size(p%q)
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
+    extended = dedent("""\
+        module extended
+          use pointers
+          implicit none
+          type, extends(holder) :: counted
+            integer :: n = 0
+          end type
+          type(counted) :: e
+        end module
+        """)
     written, records = expand_associations(
         text, ["m::step"], [POINTERS, extended]
     )
@@ -1061,24 +1092,25 @@ end module
     assert [record.get("names") for record in records] == [["p"]]
 
 
-ASSIGNED = """module assigned
-  use shared
-  implicit none
-  type counted
-    integer :: n = 0
-  contains
-    procedure :: assign_counted
-    generic :: assignment(=) => assign_counted
-  end type
-contains
-  subroutine assign_counted(left, right)
-    class(counted), intent(out) :: left
-    class(counted), intent(in) :: right
-    left%n = right%n
-    k = k - 1
-  end subroutine
-end module
-"""
+ASSIGNED = dedent("""\
+    module assigned
+      use shared
+      implicit none
+      type counted
+        integer :: n = 0
+      contains
+        procedure :: assign_counted
+        generic :: assignment(=) => assign_counted
+      end type
+    contains
+      subroutine assign_counted(left, right)
+        class(counted), intent(out) :: left
+        class(counted), intent(in) :: right
+        left%n = right%n
+        k = k - 1
+      end subroutine
+    end module
+    """)
 
 
 def test_a_construct_whose_assignment_may_call_a_routine_stays():
@@ -1104,23 +1136,24 @@ def test_a_construct_whose_assignment_may_call_a_routine_stays():
     ]
 
 
-COUNTER = """module counter
-  implicit none
-  integer :: hits = 0, factor = 1
-contains
-  integer function get(i)
-    integer, intent(in) :: i
-    hits = hits + 1
-    get = hits
-  end function
-  pure integer function times_factor(i)
-    integer, intent(in) :: i
-    times_factor = factor * i
-  end function
-  subroutine step(a, b)
-    integer, intent(inout) :: a(2), b(2)
-    integer :: i
-"""
+COUNTER = dedent("""\
+    module counter
+      implicit none
+      integer :: hits = 0, factor = 1
+    contains
+      integer function get(i)
+        integer, intent(in) :: i
+        hits = hits + 1
+        get = hits
+      end function
+      pure integer function times_factor(i)
+        integer, intent(in) :: i
+        times_factor = factor * i
+      end function
+      subroutine step(a, b)
+        integer, intent(inout) :: a(2), b(2)
+        integer :: i
+    """)
 COUNTER_TAIL = """  end subroutine
 end module
 """
@@ -1217,44 +1250,52 @@ def test_an_element_of_an_outer_associate_name_is_written_out():
 
 def test_a_construct_of_an_internal_routine_reads_the_names_of_that_routine():
     # The array is a dummy argument of the internal routine alone.
-    text, records = write_out_associations("""    call scale(a)
-  contains
-  subroutine scale(list)
-    real(8), intent(inout) :: list(:)
-    integer :: i
-    do i = 1, size(list)
-      associate (w => list(i))
-        w = 2 * w
-      end associate
-    end do
-  end subroutine
-""")
+    text, records = write_out_associations(
+        indent(
+            dedent("""\
+                  call scale(a)
+                contains
+                subroutine scale(list)
+                  real(8), intent(inout) :: list(:)
+                  integer :: i
+                  do i = 1, size(list)
+                    associate (w => list(i))
+                      w = 2 * w
+                    end associate
+                  end do
+                end subroutine
+                """),
+            "  ",
+        )
+    )
     assert "        list(i) = 2 * list(i)\n" in text
     assert records == [{"procedure": "lists::step", "line": 20, "names": ["w"]}]
 
 
-TABLES = """module tables
-  implicit none
-  real(8) :: weights(8)
-end module
-"""
+TABLES = dedent("""\
+    module tables
+      implicit none
+      real(8) :: weights(8)
+    end module
+    """)
 
-SCALED = """module scaled
-  use tables
-  implicit none
-contains
-  subroutine step(a, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: a(n)
-    integer :: i
-    do i = 1, n
-      associate (w => weights(i))
-        a(i) = w * a(i)
-      end associate
-    end do
-  end subroutine
-end module
-"""
+SCALED = dedent("""\
+    module scaled
+      use tables
+      implicit none
+    contains
+      subroutine step(a, n)
+        integer, intent(in) :: n
+        real(8), intent(inout) :: a(n)
+        integer :: i
+        do i = 1, n
+          associate (w => weights(i))
+            a(i) = w * a(i)
+          end associate
+        end do
+      end subroutine
+    end module
+    """)
 
 
 def test_an_element_of_an_array_of_another_source_is_written_out():
@@ -1345,40 +1386,44 @@ def test_an_element_of_an_array_that_a_statement_shapes_is_written_out(body):
 
 
 def test_an_element_of_a_target_array_of_another_source_is_written_out():
-    targets = """module tables
-  implicit none
-  real(8) :: weights(8)
-  target :: weights
-end module
-"""
+    targets = dedent("""\
+        module tables
+          implicit none
+          real(8) :: weights(8)
+          target :: weights
+        end module
+        """)
     text, _records = expand_associations(SCALED, ["scaled::step"], [targets])
     assert "        a(i) = weights(i) * a(i)\n" in text
 
 
-ARRAY_V = """module arrays
-  implicit none
-  integer :: v(2) = [10, 20]
-end module
-"""
+ARRAY_V = dedent("""\
+    module arrays
+      implicit none
+      integer :: v(2) = [10, 20]
+    end module
+    """)
 
-FUNCTION_V = """module functions
-  implicit none
-  integer :: hits = 0
-contains
-  integer function v(i)
-    integer, intent(in) :: i
-    hits = hits + 1
-    v = hits
-  end function
-end module
-"""
+FUNCTION_V = dedent("""\
+    module functions
+      implicit none
+      integer :: hits = 0
+    contains
+      integer function v(i)
+        integer, intent(in) :: i
+        hits = hits + 1
+        v = hits
+      end function
+    end module
+    """)
 
-PRIVATE_V = """module hidden
-  implicit none
-  private
-  integer :: v(2) = [10, 20]
-end module
-"""
+PRIVATE_V = dedent("""\
+    module hidden
+      implicit none
+      private
+      integer :: v(2) = [10, 20]
+    end module
+    """)
 
 
 # In each, a scope nearer to the construct than the array ``v`` makes ``v`` a
@@ -1387,164 +1432,172 @@ end module
     "text",
     [
         # An internal function of the routine.
-        """module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  contains
-    integer function v(i)
-      use functions, only: hits
-      integer, intent(in) :: i
-      hits = hits + 1
-      v = hits
-    end function
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+            contains
+              subroutine step(a)
+                integer, intent(inout) :: a(2)
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              contains
+                integer function v(i)
+                  use functions, only: hits
+                  integer, intent(in) :: i
+                  hits = hits + 1
+                  v = hits
+                end function
+              end subroutine
+            end module
+            """),
         # The routine's USE statement, against the module's own array.
-        """module m
-  implicit none
-  integer :: v(2)
-contains
-  subroutine step(a)
-    use functions, only: v
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              implicit none
+              integer :: v(2)
+            contains
+              subroutine step(a)
+                use functions, only: v
+                integer, intent(inout) :: a(2)
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         # The routine's USE statement, against an array that the module uses.
-        """module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a)
-    use functions, only: v
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+            contains
+              subroutine step(a)
+                use functions, only: v
+                integer, intent(inout) :: a(2)
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         # A dummy argument that a PROCEDURE statement declares.
-        """module m
-  use arrays
-  implicit none
-  abstract interface
-    integer function counted(i)
-      integer, intent(in) :: i
-    end function
-  end interface
-contains
-  subroutine step(a, v)
-    integer, intent(inout) :: a(2)
-    procedure(counted) :: v
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+              abstract interface
+                integer function counted(i)
+                  integer, intent(in) :: i
+                end function
+              end interface
+            contains
+              subroutine step(a, v)
+                integer, intent(inout) :: a(2)
+                procedure(counted) :: v
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         # A dummy argument that an interface body declares.
-        """module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a, v)
-    integer, intent(inout) :: a(2)
-    interface
-      integer function v(i)
-        integer, intent(in) :: i
-      end function
-    end interface
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+            contains
+              subroutine step(a, v)
+                integer, intent(inout) :: a(2)
+                interface
+                  integer function v(i)
+                    integer, intent(in) :: i
+                  end function
+                end interface
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         # An EXTERNAL statement.
-        """module m
-  use arrays
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    integer :: i
-    external v
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+            contains
+              subroutine step(a)
+                integer, intent(inout) :: a(2)
+                integer :: i
+                external v
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         # A BLOCK construct around the construct.
-        """module m
-  use arrays
-  implicit none
-  abstract interface
-    integer function counted(i)
-      integer, intent(in) :: i
-    end function
-  end interface
-contains
-  subroutine step(a, f)
-    integer, intent(inout) :: a(2)
-    procedure(counted) :: f
-    integer :: i
-    do i = 1, 2
-      block
-        procedure(counted), pointer :: v
-        v => f
-        associate (p => v(i))
-          a(i) = p + p
-        end associate
-      end block
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+              abstract interface
+                integer function counted(i)
+                  integer, intent(in) :: i
+                end function
+              end interface
+            contains
+              subroutine step(a, f)
+                integer, intent(inout) :: a(2)
+                procedure(counted) :: f
+                integer :: i
+                do i = 1, 2
+                  block
+                    procedure(counted), pointer :: v
+                    v => f
+                    associate (p => v(i))
+                      a(i) = p + p
+                    end associate
+                  end block
+                end do
+              end subroutine
+            end module
+            """),
         # A module whose array is private beside one whose function is not.
-        """module m
-  implicit none
-contains
-  subroutine step(a)
-    use hidden
-    use functions
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              implicit none
+            contains
+              subroutine step(a)
+                use hidden
+                use functions
+                integer, intent(inout) :: a(2)
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(i))
+                    a(i) = p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
     ],
 )
 def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
@@ -1560,23 +1613,24 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
 def test_an_array_that_a_use_statement_renames_hides_no_function():
     # The routine's USE statements bring the array of ``arrays`` as ``w``
     # alone, the one without a list too: ``v`` is the function of the module.
-    text = """module m
-  use functions
-  implicit none
-contains
-  subroutine step(a)
-    use arrays, only: w => v
-    use arrays
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          use functions
+          implicit none
+        contains
+          subroutine step(a)
+            use arrays, only: w => v
+            use arrays
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => v(i))
+                a(i) = p + p
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, FUNCTION_V]
     )
@@ -1609,22 +1663,23 @@ end module
     ["include 'functions.inc'", "use including", "use including_routines"],
 )
 def test_a_selector_stays_where_an_included_file_may_name_its_names(statement):
-    text = f"""module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a)
-    {statement}
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          use arrays
+          implicit none
+        contains
+          subroutine step(a)
+            {statement}
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => v(i))
+                a(i) = p + p
+              end associate
+            end do
+          end subroutine
+        end module
+        """).format(statement=statement)
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, INCLUDING, INCLUDING_ROUTINES]
     )
@@ -1636,23 +1691,24 @@ end module
 
 def test_a_selector_stays_where_a_file_included_after_contains_may_write_it():
     # The included file may write an internal function ``v``.
-    text = """module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  contains
-    include 'functions.inc'
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          use arrays
+          implicit none
+        contains
+          subroutine step(a)
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => v(i))
+                a(i) = p + p
+              end associate
+            end do
+          contains
+            include 'functions.inc'
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(text, ["m::step"], [ARRAY_V])
     assert written == text
     assert [record.get("reason") for record in records] == [
@@ -1675,34 +1731,36 @@ def test_a_construct_whose_body_includes_a_file_stays():
     ]
 
 
-HOLDERS = """module holders
-  implicit none
-  type holder
-    integer :: x(2) = [10, 20]
-  end type
-end module
-"""
+HOLDERS = dedent("""\
+    module holders
+      implicit none
+      type holder
+        integer :: x(2) = [10, 20]
+      end type
+    end module
+    """)
 
 
 def write_step_using(module, selector):
-    return f"""module m
-  use arrays
-  use holders
-  implicit none
-  type(holder) :: one
-contains
-  subroutine step(a)
-    use {module}
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => {selector})
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    return dedent(f"""\
+        module m
+          use arrays
+          use holders
+          implicit none
+          type(holder) :: one
+        contains
+          subroutine step(a)
+            use {module}
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => {selector})
+                a(i) = p + p
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
 
 
 # ``extlib`` is no source of the project: it may bring a function of any name,
@@ -1759,27 +1817,29 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
 def test_a_use_statement_means_the_module_of_its_nature(
     module_line, routine_line
 ):
-    environment = """module iso_fortran_env
-  implicit none
-  integer :: v(2) = [10, 20]
-end module
-"""
-    text = f"""module m
-  {module_line}
-  implicit none
-contains
-  subroutine step(a)
-    {routine_line}
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(i))
-        a(i) = p + p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    environment = dedent("""\
+        module iso_fortran_env
+          implicit none
+          integer :: v(2) = [10, 20]
+        end module
+        """)
+    text = dedent("""\
+        module m
+          {module_line}
+          implicit none
+        contains
+          subroutine step(a)
+            {routine_line}
+            integer, intent(inout) :: a(2)
+            integer :: i
+            do i = 1, 2
+              associate (p => v(i))
+                a(i) = p + p
+              end associate
+            end do
+          end subroutine
+        end module
+        """).format(module_line=module_line, routine_line=routine_line)
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, FUNCTION_V, environment]
     )
@@ -1789,22 +1849,23 @@ end module
     ]
 
 
-BOUND_X = """module bound
-  implicit none
-  type counted
-    integer :: k = 0
-  contains
-    procedure :: x => count_x
-  end type
-  type(counted) :: one
-contains
-  integer function count_x(self, i)
-    class(counted), intent(in) :: self
-    integer, intent(in) :: i
-    count_x = i
-  end function
-end module
-"""
+BOUND_X = dedent("""\
+    module bound
+      implicit none
+      type counted
+        integer :: k = 0
+      contains
+        procedure :: x => count_x
+      end type
+      type(counted) :: one
+    contains
+      integer function count_x(self, i)
+        class(counted), intent(in) :: self
+        integer, intent(in) :: i
+        count_x = i
+      end function
+    end module
+    """)
 
 
 # The routine's USE statement brings a ``one`` whose ``x`` is a function bound
@@ -1837,18 +1898,19 @@ end module
 def test_a_component_is_looked_up_in_the_type_of_the_innermost_declaration(
     loop, selector
 ):
-    text = f"""module m
-  use holders
-  implicit none
-  type(holder) :: one
-contains
-  subroutine step(a)
-    use bound, only: one
-    integer, intent(inout) :: a(2)
-    integer :: i
-{loop}  end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+          use holders
+          implicit none
+          type(holder) :: one
+        contains
+          subroutine step(a)
+            use bound, only: one
+            integer, intent(inout) :: a(2)
+            integer :: i
+        {loop}  end subroutine
+        end module
+        """).format(loop=loop)
     written, records = expand_associations(
         text, ["m::step"], [HOLDERS, BOUND_X]
     )
@@ -1863,30 +1925,31 @@ def test_a_selector_that_calls_a_function_named_like_an_intrinsic_one_stays():
     # The parser writes the name of an intrinsic function in upper case, and
     # that of the module's function `count` as the source has it.
     text, records = expand_associations(
-        """module m
-  use arrays
-  implicit none
-contains
-  integer function count(i)
-    use functions, only: hits
-    integer, intent(in) :: i
-    hits = hits + 1
-    count = hits
-  end function
-  subroutine step(a)
-    integer, intent(inout) :: a(2)
-    integer :: i
-    do i = 1, 2
-      associate (p => v(max(i, 1)))
-        a(i) = p + p
-      end associate
-      associate (p => v(count(i)))
-        a(i) = a(i) + p + p
-      end associate
-    end do
-  end subroutine
-end module
-""",
+        dedent("""\
+            module m
+              use arrays
+              implicit none
+            contains
+              integer function count(i)
+                use functions, only: hits
+                integer, intent(in) :: i
+                hits = hits + 1
+                count = hits
+              end function
+              subroutine step(a)
+                integer, intent(inout) :: a(2)
+                integer :: i
+                do i = 1, 2
+                  associate (p => v(max(i, 1)))
+                    a(i) = p + p
+                  end associate
+                  associate (p => v(count(i)))
+                    a(i) = a(i) + p + p
+                  end associate
+                end do
+              end subroutine
+            end module
+            """),
         ["m::step"],
         [ARRAY_V, FUNCTION_V],
     )
@@ -1902,34 +1965,36 @@ end module
 
 
 # Prints what ``m::step`` makes of ``a = [10, 20, 30]``.
-STEPPING = """program main
-  use m
-  integer :: a(3) = [10, 20, 30], b(2)
-  call step(a, b)
-  print '(2i4)', b
-end program
-"""
+STEPPING = dedent("""\
+    program main
+      use m
+      integer :: a(3) = [10, 20, 30], b(2)
+      call step(a, b)
+      print '(2i4)', b
+    end program
+    """)
 
-NAMELIST_STEP = """module m
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i, k, x
-    character(len=20) :: buf
-    namelist /grp/ k
-    namelist /other/ x
-    k = 1
-    buf = '{record}'
-    do i = 1, 2
-      associate (p => a(k))
-        {read}
-        b(i) = p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+NAMELIST_STEP = dedent("""\
+    module m
+      implicit none
+    contains
+      subroutine step(a, b)
+        integer, intent(inout) :: a(3), b(2)
+        integer :: i, k, x
+        character(len=20) :: buf
+        namelist /grp/ k
+        namelist /other/ x
+        k = 1
+        buf = '{record}'
+        do i = 1, 2
+          associate (p => a(k))
+            {read}
+            b(i) = p
+          end associate
+        end do
+      end subroutine
+    end module
+    """)
 
 
 # The objects of a namelist group are what a READ statement of the group
@@ -1981,29 +2046,30 @@ def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
 def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays(
     tmp_path: Path,
 ):
-    module = """module m
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i, k
-    character(len=20) :: buf
-    namelist /grp/ k
-    k = 1
-    buf = '&grp k=3 /'
-    do i = 1, 2
-      associate (p => a(k))
-        call rd()
-        b(i) = p
-      end associate
-    end do
-  contains
-    subroutine rd()
-      read (buf, nml=grp)
-    end subroutine
-  end subroutine
-end module
-"""
+    module = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a, b)
+            integer, intent(inout) :: a(3), b(2)
+            integer :: i, k
+            character(len=20) :: buf
+            namelist /grp/ k
+            k = 1
+            buf = '&grp k=3 /'
+            do i = 1, 2
+              associate (p => a(k))
+                call rd()
+                b(i) = p
+              end associate
+            end do
+          contains
+            subroutine rd()
+              read (buf, nml=grp)
+            end subroutine
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(module, ["m::step"])
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
@@ -2027,31 +2093,32 @@ end module
 def test_construct_whose_internal_routine_reads_own_namelist_is_written_out(
     tmp_path: Path,
 ):
-    module = """module m
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i, k
-    namelist /grp/ k
-    k = 1
-    do i = 1, 2
-      associate (p => a(k))
-        call rd()
-        b(i) = p
-      end associate
-    end do
-  contains
-    subroutine rd()
-      integer :: k
-      character(len=20) :: buf
-      namelist /grp/ k
-      buf = '&grp k=3 /'
-      read (buf, nml=grp)
-    end subroutine
-  end subroutine
-end module
-"""
+    module = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a, b)
+            integer, intent(inout) :: a(3), b(2)
+            integer :: i, k
+            namelist /grp/ k
+            k = 1
+            do i = 1, 2
+              associate (p => a(k))
+                call rd()
+                b(i) = p
+              end associate
+            end do
+          contains
+            subroutine rd()
+              integer :: k
+              character(len=20) :: buf
+              namelist /grp/ k
+              buf = '&grp k=3 /'
+              read (buf, nml=grp)
+            end subroutine
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
     assert records == [{"procedure": "m::step", "line": 10, "names": ["p"]}]
@@ -2069,30 +2136,31 @@ end module
 def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
     tmp_path: Path,
 ):
-    module = """module m
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: k
-    character(len=20) :: buf
-    namelist /grp/ k
-    k = 1
-    buf = '&grp k=3 /'
-    call inner()
-  contains
-    subroutine inner()
-      integer :: i
-      do i = 1, 2
-        associate (p => a(k))
-          read (buf, nml=grp)
-          b(i) = p
-        end associate
-      end do
-    end subroutine
-  end subroutine
-end module
-"""
+    module = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a, b)
+            integer, intent(inout) :: a(3), b(2)
+            integer :: k
+            character(len=20) :: buf
+            namelist /grp/ k
+            k = 1
+            buf = '&grp k=3 /'
+            call inner()
+          contains
+            subroutine inner()
+              integer :: i
+              do i = 1, 2
+                associate (p => a(k))
+                  read (buf, nml=grp)
+                  b(i) = p
+                end associate
+              end do
+            end subroutine
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(module, ["m::step"])
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
@@ -2111,31 +2179,33 @@ end module
     ]
 
 
-SETTINGS = """module settings
-  implicit none
-  integer :: k = 1
-  namelist /grp/ k
-end module
-"""
+SETTINGS = dedent("""\
+    module settings
+      implicit none
+      integer :: k = 1
+      namelist /grp/ k
+    end module
+    """)
 
-USING_STEP = """module m
-  use {use}
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i{declared}
-    character(len=20) :: buf
-    buf = '&grp k=3 /'
-    do i = 1, 2
-      associate (p => a({subscript}))
-        read (buf, nml=grp)
-        b(i) = p
-      end associate
-    end do
-  end subroutine
-end module
-"""
+USING_STEP = dedent("""\
+    module m
+      use {use}
+      implicit none
+    contains
+      subroutine step(a, b)
+        integer, intent(inout) :: a(3), b(2)
+        integer :: i{declared}
+        character(len=20) :: buf
+        buf = '&grp k=3 /'
+        do i = 1, 2
+          associate (p => a({subscript}))
+            read (buf, nml=grp)
+            b(i) = p
+          end associate
+        end do
+      end subroutine
+    end module
+    """)
 
 
 # The objects of a module's group are the module's variables, by whatever name
@@ -2168,21 +2238,22 @@ def test_construct_whose_namelist_read_of_module_may_change_subscript_stays(
     )
 
 
-SUBSCRIPTED_STEP = """module m
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i, idx(2)
-    idx = [3, 1]
-    do i = 1, 2
-      associate (p => a({subscript}))
-        b(i) = {use}
-      end associate
-    end do
-  end subroutine
-end module
-"""
+SUBSCRIPTED_STEP = dedent("""\
+    module m
+      implicit none
+    contains
+      subroutine step(a, b)
+        integer, intent(inout) :: a(3), b(2)
+        integer :: i, idx(2)
+        idx = [3, 1]
+        do i = 1, 2
+          associate (p => a({subscript}))
+            b(i) = {use}
+          end associate
+        end do
+      end subroutine
+    end module
+    """)
 
 
 # An array as a subscript makes the selector a section: ``p(i)`` written out
@@ -2251,26 +2322,27 @@ def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
 def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
     tmp_path: Path,
 ):
-    module = """module arrays
-  implicit none
-  integer :: size(3) = [1, 2, 3]
-end module
-module m
-  use arrays
-  implicit none
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    integer :: i, idx(2)
-    idx = [3, 1]
-    do i = 1, 2
-      associate (p => a(size(idx)))
-        b(i) = p(i)
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    module = dedent("""\
+        module arrays
+          implicit none
+          integer :: size(3) = [1, 2, 3]
+        end module
+        module m
+          use arrays
+          implicit none
+        contains
+          subroutine step(a, b)
+            integer, intent(inout) :: a(3), b(2)
+            integer :: i, idx(2)
+            idx = [3, 1]
+            do i = 1, 2
+              associate (p => a(size(idx)))
+                b(i) = p(i)
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(module, ["m::step"])
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
@@ -2290,25 +2362,26 @@ end module
 def test_construct_whose_selector_goes_through_whole_array_stays(
     tmp_path: Path,
 ):
-    module = """module m
-  implicit none
-  type point
-    integer :: i
-  end type
-contains
-  subroutine step(a, b)
-    integer, intent(inout) :: a(3), b(2)
-    type(point) :: pts(2)
-    integer :: i
-    pts%i = [3, 1]
-    do i = 1, 2
-      associate (p => pts%i)
-        b(i) = a(p(i))
-      end associate
-    end do
-  end subroutine
-end module
-"""
+    module = dedent("""\
+        module m
+          implicit none
+          type point
+            integer :: i
+          end type
+        contains
+          subroutine step(a, b)
+            integer, intent(inout) :: a(3), b(2)
+            type(point) :: pts(2)
+            integer :: i
+            pts%i = [3, 1]
+            do i = 1, 2
+              associate (p => pts%i)
+                b(i) = a(p(i))
+              end associate
+            end do
+          end subroutine
+        end module
+        """)
     written, records = expand_associations(module, ["m::step"])
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
@@ -2373,27 +2446,29 @@ def test_a_loop_over_points_that_associates_each_is_an_entry(tmp_path: Path):
     ] == [("lists::step", ["p"])]
 
 
-MAIN = """program main
-use lists
-implicit none
-integer :: j
-allocate(points(40), a(60), flux(60), b(2, 2))
-do j = 1, 40
-  points(j) = point(mod(7 * j, 60) + 1, mod(j, 3), 0.1d0 * j, [1d0, 2d0, 3d0])
-end do
-a = 0
-!$fort enter
-call step(40)
-!$fort leave
-print '(es25.17)', sum(a)
-!$fort close
-end program
-"""
+MAIN = dedent("""\
+    program main
+    use lists
+    implicit none
+    integer :: j
+    allocate(points(40), a(60), flux(60), b(2, 2))
+    do j = 1, 40
+      points(j) = point(mod(7 * j, 60) + 1, mod(j, 3), 0.1d0 * j, [1d0, 2d0, 3d0])
+    end do
+    a = 0
+    !$fort enter
+    call step(40)
+    !$fort leave
+    print '(es25.17)', sum(a)
+    !$fort close
+    end program
+    """)
 
 
 @pytest.mark.cuda
 def test_a_loop_over_points_that_associates_each_runs_on_the_device(
     tmp_path: Path,
+    build_cache,
 ):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
@@ -2421,7 +2496,8 @@ def test_a_loop_over_points_that_associates_each_runs_on_the_device(
         cxx=host,
         nvcc=nvcc,
         architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+        jobs=count_build_jobs(),
+        cache=build_cache,
     )
 
     def run(name, **variables):
