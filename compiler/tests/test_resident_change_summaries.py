@@ -2024,3 +2024,28 @@ def test_name_of_outside_module_in_internal_routine_is_outside_code():
     summary = summarize_changes([source])["exchange::send::post"]
 
     assert summary.is_known()
+
+
+def test_name_of_outside_module_beside_host_reference_is_outside_code():
+    source = dedent("""\
+        module exchange
+          implicit none
+          integer :: field(8) = 0
+        contains
+          subroutine send()
+            use mpi
+            integer :: ierr
+            call mpi_barrier(mpi_comm_world, ierr)
+            call post()
+          contains
+            subroutine post()
+              integer :: ierr
+              call mpi_send(field, 8, mpi_integer, 0, mpi_comm_world, ierr)
+            end subroutine
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["exchange::send::post"]
+
+    assert summary.is_known()
