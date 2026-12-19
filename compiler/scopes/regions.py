@@ -99,7 +99,12 @@ from compiler.scopes.segments import (
     wrap_fortran_lines,
 )
 
-__all__ = ["EntryNestsExtraction", "extract_entry_nests", "is_host_only"]
+__all__ = [
+    "EntryNestsExtraction",
+    "ListChosenByHelper",
+    "extract_entry_nests",
+    "is_host_only",
+]
 
 # The most elements of a short array that comes to an entry as values.
 _VALUED_ELEMENTS = 16
@@ -1078,6 +1083,10 @@ def _read_list(binding: Binding) -> Binding:
     return getattr(binding, "component_object", binding)
 
 
+class ListChosenByHelper(CompilationError):
+    """A helper chooses a list that the entry cannot bind once for all calls."""
+
+
 def _chooses_list(binding: Binding, reference: Base) -> bool:
     """
     Tell whether a reference names a **List** by subscripts other than integer
@@ -1128,7 +1137,7 @@ def _collect_used(
                 continue
 
             if owner is not routine and _chooses_list(binding, reference):
-                raise CompilationError(
+                raise ListChosenByHelper(
                     "a helper chooses the list it uses: "
                     + _read_list(binding).name
                 )

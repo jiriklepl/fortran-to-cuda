@@ -77,6 +77,7 @@ from compiler.scopes.resident_entries import (
     make_compiling_pool,
     make_host_statement_id,
 )
+from compiler.scopes.resident_records import report_rejections
 from compiler.scopes.resident_splice import (
     collect_bound_fields,
     collect_bound_resources,
@@ -1171,8 +1172,6 @@ def _settle_gathers(
         routine = switch.record["procedure"]
         idle = switch.find_idle_span()
 
-        # A rejected original nest stays with the host because its gathered
-        # copies do not compile, not for the list it chooses.
         if not switch.record["compiled"]:
             package = {
                 **package,
@@ -1216,8 +1215,8 @@ def _give_original_reason(
 
     The branch ends with the nest (see ``write_switch_construct``), and the
     loops inside it end before it.
-    A nest that was tried piece by piece is not rejected, and its pieces keep
-    their own reasons.
+    Where only pieces were rejected, each piece that chooses a list keeps
+    its own reason and adds why the gather failed for the whole nest.
     """
     nest = min(
         (
@@ -1229,10 +1228,18 @@ def _give_original_reason(
         key=lambda item: item["first_line"],
         default=None,
     )
-    return [
-        {**item, "reason": record["reason"]} if item is nest else item
-        for item in package["rejected"]
-    ]
+    rejected = []
+    for item in package["rejected"]:
+        if item is nest:
+            item = {**item, "reason": record["reason"]}
+        elif (
+            nest is None
+            and item.get("chooses_list")
+            and _stands_in(item, routine, original)
+        ):
+            item = {**item, "reason": f"{item['reason']} ({record['reason']})"}
+        rejected.append(item)
+    return rejected
 
 
 def _is_same_field(gathered: str, written: str) -> bool:
@@ -1328,7 +1335,7 @@ def _summarize(package: Mapping[str, Any]) -> SelectionSummary:
     summary = {
         "entries": len(package["entries"]),
         "nests": _count_nests(package),
-        "rejected": package["rejected"],
+        "rejected": report_rejections(package["rejected"]),
     }
     if package.get("descended"):
         # Loops the host runs around entries: each did not compile as a nest of

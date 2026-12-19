@@ -32,7 +32,11 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.region_context import collect_entry_nests_context
-from compiler.scopes.regions import extract_entry_nests, list_do_line_comments
+from compiler.scopes.regions import (
+    ListChosenByHelper,
+    extract_entry_nests,
+    list_do_line_comments,
+)
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
@@ -1112,19 +1116,20 @@ class _SelectedProcedure(_ProcedureScan):
             # stands in its body is looked at in its own right.
             return
 
-        self.found.rejected.append(
-            make_rejection(
-                {
-                    "procedure": self.procedure,
-                    "source": str(self.routine.scope.path),
-                    "first_line": group.first,
-                    "last_line": group.last,
-                    "reason": str(error),
-                },
-                outer,
-                self.describe_host_code(nodes),
-            )
+        rejection = make_rejection(
+            {
+                "procedure": self.procedure,
+                "source": str(self.routine.scope.path),
+                "first_line": group.first,
+                "last_line": group.last,
+                "reason": str(error),
+            },
+            outer,
+            self.describe_host_code(nodes),
         )
+        if isinstance(error, (ListChosenInside, ListChosenByHelper)):
+            rejection["chooses_list"] = True
+        self.found.rejected.append(rejection)
 
     def _list_structures(
         self, nodes: Sequence[Base], spelled: Mapping[str, str]

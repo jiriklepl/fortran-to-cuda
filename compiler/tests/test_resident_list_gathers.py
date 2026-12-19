@@ -4,7 +4,7 @@ element reads gathered copies of them.
 """
 
 import subprocess
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -1142,19 +1142,19 @@ def test_gathers_rank_two_table_read_inside_helper():
     ) in changed
 
 
+UPDATE_COEFS = dedent("""\
+    subroutine update_coefs(n)
+      integer, intent(in) :: n
+      integer :: j
+      do j = 1, n
+        points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
+      end do
+    end subroutine
+    """)
+
+
 def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
-    source = WALLS.replace(
-        "end module",
-        dedent("""\
-            subroutine update_coefs(n)
-              integer, intent(in) :: n
-              integer :: j
-              do j = 1, n
-                points(1)%ip(j)%coef = 2.0d0 * points(1)%ip(j)%coef
-              end do
-            end subroutine
-            end module"""),
-    )
+    source = WALLS.replace("end module", UPDATE_COEFS + "end module")
     path = tmp_path / "walls.f90"
     path.write_text(source)
     prepared = prepare(
@@ -2196,50 +2196,73 @@ def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
     assert "a helper chooses the list it uses" not in rejected["reason"]
 
 
-def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
-    tmp_path,
-):
-    # The outer loop is tried piece by piece; the last piece carries a
-    # dependence of its own, so neither branch compiles.
-    stepped = WALLS.replace("u(:), w(:)\n", "u(:), w(:), v(:)\n").replace(
-        WALLS[
-            WALLS.index("subroutine interpolate()") : WALLS.index("end module")
-        ],
-        dedent("""\
-            subroutine interpolate()
-              integer :: i, j, t
-              real(8) :: s
-              do t = 1, 3
-                do i = 1, size(points)
-                  s = 0
-                  do j = 1, points(i)%n
-                    s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-                  end do
-                  w(i) = s
-                end do
+def _with_sibling_loop(walls, assignment):
+    """Repeat the interpolation loop and a second loop over v together."""
+    start = walls.index("  do i = 1, size(points)")
+    end = walls.index("end subroutine", start)
+    return (
+        walls[:start].replace("u(:), w(:)", "u(:), w(:), v(:)")
+        + "  integer :: t\n"
+        + "  do t = 1, 3\n"
+        + indent(walls[start:end], "  ")
+        + indent(
+            dedent(f"""\
                 do i = 2, size(v)
-                  v(i) = v(i-1) + 1
+                  {assignment}
                 end do
-              end do
-            end subroutine
-            """),
+                """),
+            "    ",
+        )
+        + "  end do\n"
+        + walls[end:]
     )
-    source = tmp_path / "walls.f90"
-    source.write_text(stepped)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+
+
+@pytest.mark.parametrize(
+    ("walls", "choice"),
+    [
+        (WALLS, "the statements change which list they use: points(i)%ip"),
+        (WALLS_HELPER, "a helper chooses the list it uses: points(p)%ip"),
+    ],
+    ids=["direct", "helper"],
+)
+def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
+    tmp_path, walls, choice
+):
+    stepped = _with_sibling_loop(walls, "v(i) = v(i-1) + 1")
+    prepared = _prepare_sources(
+        tmp_path, {"walls": stepped}, ("walls::interpolate",)
     )
     (record,) = prepared["gathered_lists"]
     assert record["compiled"] is False
 
-    # The original nest is no rejected nest, so each piece keeps its reason.
-    reasons = sorted(
-        item["reason"] for item in prepared["selection"]["rejected"]
+    assert "RAW loop-carried conflict involving v;" in record["reason"]
+    selection = prepared["selection"]
+    assert "descended" not in selection
+    choosing, dependent = selection["rejected"]
+    assert choosing["reason"] == f"{choice} ({record['reason']})"
+    assert "RAW loop-carried conflict involving v;" in dependent["reason"]
+    assert record["reason"] not in dependent["reason"]
+
+
+def test_piece_that_chooses_list_reports_device_writer(tmp_path):
+    stepped = _with_sibling_loop(WALLS, "v(i) = u(i) + 1")
+    prepared = _prepare_sources(
+        tmp_path,
+        {"walls": stepped.replace("end module", UPDATE_COEFS + "end module")},
+        ("walls::interpolate", "walls::update_coefs"),
     )
-    assert len(reasons) == 2
-    assert "RAW loop-carried conflict involving v;" in reasons[0]
-    assert (
-        reasons[1] == "the statements change which list they use: points(i)%ip"
+    (record,) = prepared["gathered_lists"]
+    assert record["compiled"] is False
+    assert record["reason"] == (
+        "an entry writes a gathered field on the device: stencil_point%coef"
+    )
+
+    selection = prepared["selection"]
+    assert "descended" not in selection
+    assert selection["entries"] == 2  # The sibling loop and update_coefs.
+    (choosing,) = selection["rejected"]
+    assert choosing["reason"] == (
+        "the statements change which list they use: points(i)%ip "
+        f"({record['reason']})"
     )

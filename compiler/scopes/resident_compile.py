@@ -27,6 +27,7 @@ from compiler.scopes.resident_records import (
     Rejection,
     make_rejection,
     mark_as_alternative,
+    report_rejections,
 )
 from compiler.scopes.resident_syntax import ID_LENGTH
 
@@ -540,7 +541,8 @@ def compile_resident_entries(
         attempts.close()
 
     record = _settle(extracted, compiled)
+    report = {**record, "rejected": report_rejections(record["rejected"])}
     (directory / DEVICE_ENTRIES_FILE).write_text(
-        json.dumps(record, indent=2) + "\n"
+        json.dumps(report, indent=2) + "\n"
     )
     return record

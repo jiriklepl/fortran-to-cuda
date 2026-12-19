@@ -8,7 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
@@ -245,6 +245,7 @@ class Rejection(TypedDict, total=False):
     first_line: int
     last_line: int
     reason: str
+    chooses_list: bool
     alternative_of: LineSpans
     regions: list[dict[str, Any]]
     inside: list[str]
@@ -259,6 +260,16 @@ class Rejection(TypedDict, total=False):
     action: str
     condition_names: list[str]
     runs: str
+
+
+def report_rejections(
+    rejected: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Leave the List choice used to settle gathers out of reports."""
+    return [
+        {key: value for key, value in item.items() if key != "chooses_list"}
+        for item in rejected
+    ]
 
 
 def mark_as_alternative(
