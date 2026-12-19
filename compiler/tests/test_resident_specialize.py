@@ -904,12 +904,22 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts):
-    """Build and run the program with gfortran and return its output words."""
+def run_program(directory, *texts, openmp=False):
+    """
+    Build and run the program with gfortran and return its output words.
+
+    With `openmp`, gfortran builds it with OpenMP.
+    """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
+        [
+            require_fortran(),
+            "all.f90",
+            *(("-fopenmp",) if openmp else ()),
+            "-o",
+            "run",
+        ],
         cwd=directory,
         check=False,
         capture_output=True,
@@ -934,7 +944,8 @@ class Program:
 
     Where `must_specialize` is set, `specialize` must keep the routine: the
     program leaves what the conditions test unchanged, and a check that
-    refused it would refuse too much.
+    refused it would refuse too much. With `openmp`, gfortran builds both
+    programs with OpenMP.
     """
 
     sources: tuple[str, ...]
@@ -944,6 +955,7 @@ class Program:
     conditions: tuple[str, ...] = ("mode == 1",)
     outside: tuple[str, ...] = ()
     must_specialize: bool = False
+    openmp: bool = False
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -2930,7 +2942,11 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
     original = run_program(
-        tmp_path / "original", *program.outside, *program.sources, program.main
+        tmp_path / "original",
+        *program.outside,
+        *program.sources,
+        program.main,
+        openmp=program.openmp,
     )
     if original != program.prints.split():
         pytest.fail(f"The original prints {original}, not {program.prints}")
@@ -2955,6 +2971,7 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         *program.sources[:-1],
         text,
         program.main,
+        openmp=program.openmp,
     )
     assert specialized == original
 
