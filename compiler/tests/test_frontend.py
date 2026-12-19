@@ -9,6 +9,7 @@ import pytest
 
 from compiler.analysis import build_execution_plan
 from compiler.frontend import discover_file, lower_file
+from compiler.frontend.lowering import _Lowerer, _parse_file
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -607,6 +608,59 @@ def test_unsupported_called_declaration_has_inlined_through_chain(
     assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
     assert "entry at" in str(failure.value)
+
+
+def test_helper_initializer_error_names_declaration_and_call(
+    tmp_path: Path,
+) -> None:
+    path = write_source_file(
+        tmp_path,
+        dedent("""\
+            subroutine entry()
+              call helper()
+            end subroutine
+            subroutine helper()
+              real(8), parameter :: h = missing
+            end subroutine"""),
+    )
+    with pytest.raises(CompilationError) as failure:
+        lower_file(path, "entry")
+    assert str(failure.value) == (
+        f"{path}:10 (inlined through entry at {path}:7 -> helper): "
+        "unknown or undeclared variable missing"
+    )
+
+
+def test_internal_helper_without_host_names_header_and_call(
+    tmp_path: Path,
+) -> None:
+    path = write_source_file(
+        tmp_path,
+        dedent("""\
+            subroutine entry()
+              call helper()
+            contains
+              subroutine helper()
+              end subroutine
+            end subroutine"""),
+    )
+    # Lower the helper directly because lowering entry keeps its host active.
+    lowerer = _Lowerer(path)
+    lowerer.discover(_parse_file(path))
+    helper = lowerer.get_routine(("example", "entry::helper"))
+    call = InlinedThroughCall("entry", FileLine(str(path), 7), "helper")
+    with pytest.raises(CompilationError) as failure:
+        lowerer.lower_routine_body(
+            helper,
+            dummy_argument_bindings={},
+            ancestors=("example::entry",),
+            inlined_through_chain=(call,),
+            active_iterators=frozenset(),
+        )
+    assert str(failure.value) == (
+        f"{path}:9 (inlined through entry at {path}:7 -> helper): "
+        "internal helper requires its lexical host activation"
+    )
 
 
 def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
