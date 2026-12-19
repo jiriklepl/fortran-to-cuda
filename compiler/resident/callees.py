@@ -41,7 +41,6 @@ from compiler.frontend.syntax import (
     get_initial_target,
     get_keyword_argument,
     get_literal_kind,
-    get_module_name,
     get_operator,
     get_procedure_interface,
     get_result_name,
@@ -662,7 +661,7 @@ def read_source_routines(
         known,
         [
             *(
-                _Lookup((), chain, read_unit_name(unit), modules)
+                _Lookup.look_in_unit(chain, modules)
                 for unit in units.values()
                 if (chain := list_unit_chain(unit, units)) is not None
             ),
@@ -943,9 +942,12 @@ class _Lookup(NamedTuple):
         return cls((), tuple(names.chain), names.qualified, names.modules)
 
     @classmethod
-    def look_in_module(cls, module: Base, modules: Modules) -> _Lookup:
-        """Look names up in a module."""
-        return cls((), (module,), get_module_name(module), modules)
+    def look_in_unit(cls, chain: Sequence[Base], modules: Modules) -> _Lookup:
+        """
+        Look names up in a module, or in a submodule whose ancestors ``chain``
+        lists after it (see ``procedures.list_unit_chain``).
+        """
+        return cls((), tuple(chain), read_unit_name(chain[0]), modules)
 
     @classmethod
     def look_at(cls, at: Base, scopes: Scopes) -> _Lookup:
@@ -987,7 +989,7 @@ class _Lookup(NamedTuple):
                 read_chain_scope_name(self.chain, self.qualified, place),
                 self.modules,
             )
-        return _Lookup.look_in_module(node, self.modules)
+        return _Lookup.look_in_unit((node,), self.modules)
 
     def read_scope(self) -> Base:
         """Read the innermost scope of these."""
