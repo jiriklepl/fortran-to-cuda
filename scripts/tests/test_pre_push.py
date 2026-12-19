@@ -1146,12 +1146,13 @@ def test_non_narrowable_test_paths_run_full_suite(repository, path):
     assert run.arguments[-1] == "-rfE"
 
 
-def test_scripts_and_compiler_test_run_both_with_importers(repository):
+@pytest.mark.parametrize("script", ["scripts/pre-push", "scripts/a b.py"])
+def test_scripts_and_compiler_test_run_both_with_importers(repository, script):
     repository.commit("compiler/tests/test_a.py", "def helper(): pass\n")
     remote = repository.commit(
         "compiler/tests/test_b.py", "from compiler.tests import test_a\n"
     )
-    repository.commit("scripts/pre-push", "changed\n")
+    repository.commit(script, "changed\n")
     pushed = repository.commit(
         "compiler/tests/test_a.py", "def helper(): return 1\n"
     )
@@ -1177,6 +1178,7 @@ def test_scripts_and_compiler_test_run_both_with_importers(repository):
     ("path", "content"),
     [
         ("compiler/tests/ir_support.py", "changed\n"),
+        ("compiler/tests/test_a b.py", "def test_b(): pass\n"),
         ("compiler/tests/test_b.py", "from compiler.tests import *\n"),
         ("compiler/other.py", "changed\n"),
         ("containers/tests/test_runs.py", "changed\n"),

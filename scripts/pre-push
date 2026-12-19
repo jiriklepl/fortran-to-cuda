@@ -167,32 +167,33 @@ while read -r local_ref local_object _remote_ref remote_object; do
     elif git diff --quiet "$base" "$commit" -- $full_run_paths; then
         : >"$exports/$commit.scripts"
     else
-        narrowable=1
+        only_compiler_tests=1
         changed_tests=
         while IFS= read -r path; do
             [ -n "$path" ] || continue
             case $path in
             compiler/tests/*/* | *[!A-Za-z0-9_./-]*)
-                narrowable=0
+                only_compiler_tests=0
                 break
-                ;;
-            scripts/*)
-                : >"$exports/$commit.scripts"
                 ;;
             compiler/tests/test_*.py)
                 changed_tests="$changed_tests$path
 "
                 ;;
             *)
-                narrowable=0
+                only_compiler_tests=0
                 break
                 ;;
             esac
         done <<EOF
-$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$commit" -- $tested_paths)
+$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$commit" -- $full_run_paths)
 EOF
-        if [ "$narrowable" -eq 1 ] && [ -n "$changed_tests" ]; then
+        if [ "$only_compiler_tests" -eq 1 ] && [ -n "$changed_tests" ]; then
             printf '%s' "$changed_tests" >>"$exports/$commit.tests"
+            # Only compiler module paths become individual pytest arguments.
+            if ! git diff --quiet "$base" "$commit" -- scripts; then
+                : >"$exports/$commit.scripts"
+            fi
         else
             : >"$exports/$commit.full"
         fi
