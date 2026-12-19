@@ -4518,7 +4518,13 @@ def test_malformed_active_directive_is_refused(directive):
 
 
 @pytest.mark.parametrize(
-    "directive", ["!$fort active(s%on)", "!$fort private(v)"]
+    "directive",
+    [
+        "!$fort active(s%on)",
+        "!$fort private(v)",
+        "v=0 !$fort active(on)",
+        "v=0 !$fort active(a,b)",
+    ],
 )
 def test_directive_leaving_tested_variable_unchanged_allows_specialization(
     directive,

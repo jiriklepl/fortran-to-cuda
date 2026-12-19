@@ -1345,6 +1345,12 @@ def get_item_span(node: Base) -> tuple[int, int]:
     return node.item.span
 
 
+def get_source_line(node: Base) -> str:
+    """Read the first physical line of a statement or comment, in full."""
+    first, _ = get_item_span(node)
+    return node.item.reader.source_lines[first - 1]
+
+
 def get_first_line(node: object) -> int | None:
     """
     Get the first source line of a statement or comment.

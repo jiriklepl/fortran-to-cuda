@@ -54,7 +54,11 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base
 
-from compiler.frontend.syntax import get_item_span, parse_fortran
+from compiler.frontend.syntax import (
+    get_item_span,
+    get_source_line,
+    parse_fortran,
+)
 from compiler.resident.procedures import list_procedures, read_line_span
 from compiler.scopes.resident_followed import Stays
 from compiler.scopes.resident_splice import write_observe_field
@@ -203,7 +207,7 @@ def read_active_variable(comment: Base) -> str | None:
     Return None for any other comment and raise ValueError for a malformed
     ``active`` directive.
     """
-    match = FORT_LINE.match(str(comment))
+    match = FORT_LINE.match(get_source_line(comment))
     if match is None or not re.match(r"(?i)active\b", match.group("body")):
         return None
 
