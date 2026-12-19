@@ -2648,3 +2648,64 @@ def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
 
     assert summary.is_known()
     assert summary.variables == changed
+
+
+# A function of the sources with the name of an intrinsic one.
+FUNCS = dedent("""\
+    module funcs
+      implicit none
+    contains
+      logical function any(mask)
+        logical, intent(in) :: mask(:)
+        any = .true.
+      end function
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("uses", "runs"),
+    [
+        pytest.param("", False, id="intrinsic any"),
+        pytest.param("use funcs", True, id="any of a source"),
+    ],
+)
+def test_operand_of_intrinsic_function_has_its_result_type(uses, runs):
+    # `any` gives a LOGICAL, so `.and.` is the intrinsic operator, which runs
+    # no routine of `lib`; a function of the sources may give another type.
+    source = dedent("""\
+        module app
+          use settings
+          use lib
+          {uses}
+          implicit none
+        contains
+          subroutine on_event() bind(c)
+            flag = .true.
+          end subroutine
+          subroutine anyuse(k, a)
+            integer, intent(out) :: k
+            integer, intent(in) :: a(3)
+            k = 0
+            if (any(a > 0) .and. mode > 0) k = 1
+          end subroutine
+        end module
+        """).format(uses=uses)
+
+    summaries = summarize_changes(
+        [SETTINGS_BESIDE_LIB, FUNCS, source], outside_code=["lib_*"]
+    )
+
+    anyuse = next(
+        routine
+        for routine in list_procedures(parse_fortran(source))
+        if routine.qualified == "app::anyuse"
+    )
+    scopes = Scopes(anyuse, Names(anyuse, summaries.modules))
+    statement = next(
+        statement
+        for statement in list_own_statements(anyuse)
+        if kind_of(statement) == "If_Stmt"
+    )
+    changes = summaries.list_statement_changes(statement, scopes)
+    assert (Variable("settings", "flag") in changes.variables) == runs

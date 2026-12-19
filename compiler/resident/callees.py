@@ -184,6 +184,30 @@ _LITERAL_CATEGORIES = {
     "Char_Literal_Constant": _Category.CHARACTER,
 }
 
+# The intrinsic functions whose result is a scalar of one category, by
+# their names: ``size(a, 2)`` is a scalar INTEGER.
+_SCALAR_RESULTS = {
+    "allocated": _Category.LOGICAL,
+    "associated": _Category.LOGICAL,
+    "extends_type_of": _Category.LOGICAL,
+    "is_contiguous": _Category.LOGICAL,
+    "kind": _Category.NUMERIC,
+    "len": _Category.NUMERIC,
+    "present": _Category.LOGICAL,
+    "rank": _Category.NUMERIC,
+    "same_type_as": _Category.LOGICAL,
+    "size": _Category.NUMERIC,
+    "storage_size": _Category.NUMERIC,
+}
+
+# Those whose result is a scalar where only their mask is given, no DIM:
+# ``any(a > 0)``.
+_REDUCED_RESULTS = {
+    "all": _Category.LOGICAL,
+    "any": _Category.LOGICAL,
+    "count": _Category.NUMERIC,
+}
+
 # The intrinsic operators, in lower case, by the operands they take.
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "**"})
 _EQUALITY = frozenset({"==", "/=", ".eq.", ".ne."})
@@ -1282,7 +1306,7 @@ def _may_redefine_or_finalize(
 
     One may run where an operation or the assignment may be a defined one,
     where a DEALLOCATE statement or the result of a function reference may
-    be finalized.
+    be finalized: not one of an intrinsic type, as of ``any(a > 0)``.
     ``mode = 0`` and ``if (mode <= 0) k = 1`` of INTEGER variables run none.
     """
     return (
@@ -1290,6 +1314,7 @@ def _may_redefine_or_finalize(
         or kind_of(statement) == "Deallocate_Stmt"
         or any(
             calls_function(node, node, scopes)
+            and _read_operand_type(node, statement, scopes) is None
             for part in parts
             for node in walk(part)
         )
@@ -1414,6 +1439,8 @@ def _read_operand_type(
     kind = kind_of(operand)
     if kind in _INTRINSIC_OPERATIONS:
         return _read_operation_type(operand, at, scopes)
+    if kind == "Intrinsic_Function_Reference":
+        return _read_intrinsic_result(operand, at, scopes)
     if kind in _LITERAL_CATEGORIES:
         if kind == "Char_Literal_Constant" and get_literal_kind(operand):
             return None
@@ -1443,6 +1470,43 @@ def _read_operand_type(
     if category is None or rank is None:
         return None
     return _OperandType(category, rank)
+
+
+def _read_intrinsic_result(
+    reference: Base, at: Base, scopes: Scopes
+) -> _OperandType | None:
+    """
+    Read the type and rank of the result of a reference at ``at`` to an
+    intrinsic function whose result has a fixed type: LOGICAL for
+    ``any(a > 0)``.
+
+    Returns None for another function, and where a scope of the sources, or
+    a module that no source holds, may give the name another meaning.
+    """
+    name = str(get_designator(reference)).lower()
+    category = _SCALAR_RESULTS.get(name)
+    if category is None and len(list_actual_arguments(reference)) == 1:
+        category = _REDUCED_RESULTS.get(name)
+    if category is None or not _means_intrinsic(name, at, scopes):
+        return None
+    return _OperandType(category, 0)
+
+
+def _means_intrinsic(name: str, at: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether ``name`` at ``at`` can only mean the intrinsic routine of
+    the name: where no scope names it but by an INTRINSIC statement, and no
+    module that no source holds may bring it.
+    """
+    found = find_meaning_at(name, at, scopes)
+    if found is None:
+        return True
+    if isinstance(found, Declared):
+        node = scopes.names.modules.resolver.find_declaring_node(found)
+        return found.name == name and _declares_intrinsic(found, node)
+
+    origins = find_origins_at(name, at, scopes)
+    return origins is not None and origins.is_empty()
 
 
 def _read_selected_rank(
