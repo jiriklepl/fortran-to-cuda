@@ -308,12 +308,13 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
-def _includes_file(node: Base) -> bool:
+def find_include_line(node: Base) -> Base | None:
     """
-    Tell whether a scope has an INCLUDE line of its own.
+    Find the first INCLUDE line that a scope has of its own, None where it has
+    none.
 
-    In its specification part, the file may declare any name and, in a module,
-    make any name public or private.
+    In its specification part, the file may declare any name, give any
+    attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
     """
     written = (
@@ -321,9 +322,13 @@ def _includes_file(node: Base) -> bool:
         for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part")
         for item in list_children(find_part(node, part))
     )
-    return any(
-        kind_of(item) == "Include_Stmt"
-        for item in (*walk(find_part(node, "Specification_Part")), *written)
+    return next(
+        (
+            item
+            for item in (*walk(find_part(node, "Specification_Part")), *written)
+            if kind_of(item) == "Include_Stmt"
+        ),
+        None,
     )
 
 
@@ -578,7 +583,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         undecided=frozenset(undecided - named),
         namelists=namelists,
         imports=read_imports(node),
-        includes=_includes_file(node),
+        includes=find_include_line(node) is not None,
     )
 
 

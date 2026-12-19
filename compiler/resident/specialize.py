@@ -635,8 +635,9 @@ def specialize(
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
     the sources do not show its declaration, or it is VOLATILE,
-    ASYNCHRONOUS, BIND(C), a coarray, or in COMMON or EQUIVALENCE (see
-    ``_find_tested_variables``), or **Outside code** may keep it (see
+    ASYNCHRONOUS, BIND(C), a coarray, or in COMMON or EQUIVALENCE, or the
+    scope that declares it includes a file (see ``_find_tested_variables``),
+    or **Outside code** may keep it (see
     ``change_summaries.Handed``).
     Raises it too when a statement of a routine, or a routine that it may
     run, may change a tested variable, or where the summaries cannot name
@@ -699,8 +700,9 @@ def _find_tested_variables(
     Raises ValueError where a tested variable is one that the routine's
     statements cannot speak for: the sources do not show what its name means
     or where it is declared, code may reach it without naming it, as it
-    may a VOLATILE variable (see ``Names.find_exposure``), or **Outside
-    code** may keep it, as ``handed`` tells.
+    may a VOLATILE variable (see ``Names.find_exposure``), the scope that
+    declares it includes a file, which may give it such an attribute, or
+    **Outside code** may keep it, as ``handed`` tells.
     """
     tested: set[Variable] = set()
     for base in sorted(
@@ -720,6 +722,11 @@ def _find_tested_variables(
         if exposure is not None:
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
+            )
+        include = names.find_include(base)
+        if include is not None:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, whose declaring scope includes a file: {include}"
             )
 
         aliased = _is_aliased(
