@@ -24,6 +24,7 @@ from compiler.tests.test_resident_index_reads import (
     CHANGED_BEFORE,
     CHANGES,
     CHANGING,
+    DEEPER_READ,
     FIELD_OF_TARGET,
     FILL,
     FLAGGED,
@@ -695,3 +696,46 @@ def test_caller_loop_keeps_scalar_checked_nest_on_host(tmp_path, build_cache):
     assert device.output == native.output
     launches = list_launches(device.trace)
     assert not launches, "\n".join(device.trace[-40:])
+
+
+# Three calls: disjoint reads (device), own-iteration read (device), and
+# cross-iteration read (host).
+DEEPER_READING = dedent("""\
+    program deeper_reading
+    use walls
+    implicit none
+    integer :: i
+    allocate(points(8), nb(2, 8), v(20))
+    v = [(0.5d0 * i, i = 1, 20)]
+    do i = 1, 8
+      points(i) = point(2 * i)
+      nb(1, i) = 2 * i - 1
+      nb(2, i) = 2 * i + 1
+    end do
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    nb(1, 3) = points(3)%xi
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    nb(1, 3) = points(2)%xi
+    !$fort enter
+    call fill()
+    !$fort leave
+    print '(20f8.3)', v
+    !$fort close
+    end program
+    """)
+
+
+def test_read_one_loop_deeper_than_write_runs_and_falls_back(
+    tmp_path, build_cache
+):
+    device, native = build_and_run(
+        tmp_path, build_cache, DEEPER_READ, DEEPER_READING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 2

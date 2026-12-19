@@ -1644,3 +1644,139 @@ def test_nest_in_caller_loop_reading_no_scalar_is_checked(tmp_path):
         tmp_path, CALLER_LOOP_NO_SCALAR, "walls::inner", "walls::fill"
     )
     assert list_read_checked_tuples(tmp_path)
+
+
+# Each point reads its neighbours in an inner loop, one loop deeper than its
+# write.
+DEEPER_READ = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, 2
+          s = s + v(nb(j, i))
+        end do
+        v(points(i)%xi) = 0.5d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+# The deeper read stands inside an IF guard inside the writing loop.
+DEEPER_READ_GUARDED = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi, flag
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        if (points(i)%flag > 0) then
+          do j = 1, 2
+            s = s + v(nb(j, i))
+          end do
+        end if
+        v(points(i)%xi) = 0.5d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+# The read stands two loops deeper than the write.
+TWO_LOOPS_DEEPER_READ = dedent("""\
+    module walls
+    implicit none
+    type point
+      integer :: xi
+    end type
+    type(point), allocatable :: points(:)
+    integer, allocatable :: nb(:,:,:)
+    real(8), allocatable :: v(:)
+    contains
+    subroutine fill()
+      integer :: i, j, k
+      real(8) :: s
+      do i = 1, size(points)
+        s = 0
+        do j = 1, 2
+          do k = 1, 2
+            s = s + v(nb(k, j, i))
+          end do
+        end do
+        v(points(i)%xi) = 0.25d0 * s
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_read_one_loop_deeper_than_write_is_checked_and_numbered(tmp_path):
+    prepared = prepare_source(tmp_path, DEEPER_READ, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (item["indices"], len(item["loops"]), item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [
+        (["nb(j, i)"], 2, True),
+        (["points(i) % xi"], 1, False),
+    ]
+
+    # Iteration count increments in the outer write loop before the inner loop.
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    read_block = text[text.index("fort_seen_1(nb(j, i))") - 240 :]
+    assert "fort_count = fort_count + 1" in read_block
+    assert read_block.index("fort_count = fort_count + 1") < read_block.index(
+        "DO j = 1, 2"
+    )
+    assert (
+        "else if (fort_seen_1(nb(j, i)) /= 0 .and. "
+        "fort_seen_1(nb(j, i)) /= fort_count) then"
+    ) in text
+
+
+def test_deeper_read_under_outer_guard_counts_before_guard(tmp_path):
+    prepared = prepare_source(tmp_path, DEEPER_READ_GUARDED, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    read_start = text.index("fort_seen_1(nb(j, i))")
+    window = text[read_start - 300 : read_start]
+    assert window.index("fort_count = fort_count + 1") < window.index(
+        "if (points(i) % flag > 0) then"
+    )
+
+
+def test_read_two_loops_deeper_than_write_is_checked(tmp_path):
+    prepared = prepare_source(tmp_path, TWO_LOOPS_DEEPER_READ, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
+
+    (entry,) = read_entries(tmp_path)
+    assert [
+        (item["indices"], len(item["loops"]), item.get("read_only", False))
+        for item in entry["entry_nests"]["checked_tuples"]
+    ] == [
+        (["nb(k, j, i)"], 3, True),
+        (["points(i) % xi"], 1, False),
+    ]
