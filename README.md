@@ -36,7 +36,8 @@ It writes what it prints to `pre-push.log` in the git folder too; follow a runni
 tail -f "$(git rev-parse --git-path pre-push.log)"
 ```
 It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
-GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
+GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
+Its runners have no GPU, so the tests marked `cuda` skip there.
 
 Run the pre-commit checks together with `scripts/pre-commit` or separately with
 ```bash
