@@ -19,6 +19,8 @@ from fparser.two.Fortran2003 import Expr
 from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.syntax import (
+    get_argument_list,
+    get_reference_name,
     kind_of,
     parse_alone,
     parse_fortran_once,
@@ -225,15 +227,19 @@ def read_form(node: Base, strict: bool = False) -> Form:
             f"{node} is no sum of whole multiples of names and integer constants"
         )
 
-    if (
-        kind == "Intrinsic_Function_Reference"
-        and str(node.items[0]).lower() in {"min", "max"}
-        and kind_of(node.items[1]) == "Actual_Arg_Spec_List"
-    ):
-        return make_choice(
-            str(node.items[0]).lower(),
-            [read_form(item) for item in node.items[1].items],
-        )
+    if kind == "Intrinsic_Function_Reference" and get_reference_name(node) in {
+        "min",
+        "max",
+    }:
+        arguments = get_argument_list(node)
+        if (
+            arguments is not None
+            and kind_of(arguments) == "Actual_Arg_Spec_List"
+        ):
+            return make_choice(
+                get_reference_name(node),
+                [read_form(item) for item in arguments.items],
+            )
 
     # Any other expression is a part by its text.
     part = normalize(node)

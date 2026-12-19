@@ -20,7 +20,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
@@ -57,11 +57,12 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     HostUses,
-    LineSpans,
     ModuleImport,
     Rejection,
     ResourceRecord,
     Structure,
+    make_rejection,
+    mark_as_alternative,
 )
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
@@ -199,20 +200,6 @@ def make_host_statement_id(procedure: str, text: str) -> str:
     keep their text.
     """
     return make_short_id(procedure + "\n" + text)
-
-
-def mark_as_alternative(
-    outer: Sequence[tuple[int, int]],
-) -> dict[str, LineSpans]:
-    """
-    Make the mark of what is used only where given loops are no entries.
-
-    ``outer`` holds the spans of the loops: what carries the mark is used
-    only where they did not compile as entries. For the spans (12, 40) and
-    (14, 20) the mark is ``{"alternative_of": [[12, 40], [14, 20]]}``, and
-    for no span it is ``{}``.
-    """
-    return {"alternative_of": [list(span) for span in outer]} if outer else {}
 
 
 def _split_into_runs(
@@ -508,17 +495,11 @@ class _ProcedureScan:
             "exists": sorted(
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
-            **(
-                {"object_rank": binding.component_object.rank}
-                if element and binding.component_object.rank > 1
-                else {}
-            ),
-            **(
-                {"pointer": True}
-                if is_askable_pointer(owner, self.facts.assigned_pointers)
-                else {}
-            ),
         }
+        if element and binding.component_object.rank > 1:
+            item["object_rank"] = binding.component_object.rank
+        if is_askable_pointer(owner, self.facts.assigned_pointers):
+            item["pointer"] = True
 
         if root in arrays:
             item["name"] = arrays[root].name
@@ -571,20 +552,23 @@ class _ProcedureScan:
         inside = list_fields_inside(
             self.analysis, self.routine, nodes, through.references
         )
-        return {
+        found: HostUses = {
             "arrays": list_touched_arrays(uses),
             "calls": sorted(uses.calls - {OPAQUE}),
-            **({"reached": reached} if reached else {}),
-            **({"through": through.fields} if through.fields else {}),
-            **({"inside": inside} if inside else {}),
-            **(
-                {"opaque": True}
-                if OPAQUE in uses.calls
-                or through.assigned
-                or self._reaches_unknown(uses.calls)
-                else {}
-            ),
         }
+        if reached:
+            found["reached"] = reached
+        if through.fields:
+            found["through"] = through.fields
+        if inside:
+            found["inside"] = inside
+        if (
+            OPAQUE in uses.calls
+            or through.assigned
+            or self._reaches_unknown(uses.calls)
+        ):
+            found["opaque"] = True
+        return found
 
     def describe_host_code(
         self, nodes: Sequence[Base]
@@ -627,39 +611,34 @@ class _ProcedureScan:
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
 
-            self.found.host_statements.append(
-                {
-                    "procedure": self.procedure,
-                    "source": str(self.routine.scope.path),
-                    "first_line": first,
-                    "last_line": last,
-                    "text": text
-                    if len(text) <= _QUOTED_LENGTH
-                    else text[: _QUOTED_LENGTH - len(_CUT)] + _CUT,
-                    "id": make_host_statement_id(self.procedure, text),
-                    **used,
-                    **build_statement_form(nodes),
-                    "acknowledged": acknowledged,
-                    # The statements that open the parts of a construct take
-                    # their access before the first of them: what stands between
-                    # them is not theirs.
-                    **(
-                        {"opens": self.spans(nodes[0])[1]}
-                        if len(nodes) > 1
-                        and all(
-                            kind_of(node) in CONSTRUCT_HEADERS for node in nodes
-                        )
-                        else {}
-                    ),
-                    # Loops that do not run need nothing.
-                    **(
-                        {"runs": runs}
-                        if (runs := self._write_runs_condition(nodes))
-                        else {}
-                    ),
-                    **mark_as_alternative(outer),
-                }
-            )
+            statement: HostStatement = {
+                "procedure": self.procedure,
+                "source": str(self.routine.scope.path),
+                "first_line": first,
+                "last_line": last,
+                "text": text
+                if len(text) <= _QUOTED_LENGTH
+                else text[: _QUOTED_LENGTH - len(_CUT)] + _CUT,
+                "id": make_host_statement_id(self.procedure, text),
+                **used,
+                **build_statement_form(nodes),
+                "acknowledged": acknowledged,
+            }
+
+            # The statements that open the parts of a construct take their
+            # access before the first of them: what stands between them is not
+            # theirs.
+            if len(nodes) > 1 and all(
+                kind_of(node) in CONSTRUCT_HEADERS for node in nodes
+            ):
+                statement["opens"] = self.spans(nodes[0])[1]
+
+            # Loops that do not run need nothing.
+            if runs := self._write_runs_condition(nodes):
+                statement["runs"] = runs
+
+            mark_as_alternative(statement, outer)
+            self.found.host_statements.append(statement)
 
     def scan(self, sequence: Sequence[Base], outer: Outer = ()) -> None:
         """
@@ -1134,15 +1113,17 @@ class _SelectedProcedure(_ProcedureScan):
             return
 
         self.found.rejected.append(
-            {
-                "procedure": self.procedure,
-                "source": str(self.routine.scope.path),
-                "first_line": group.first,
-                "last_line": group.last,
-                "reason": str(error),
-                **mark_as_alternative(outer),
-                **self.describe_host_code(nodes),
-            }
+            make_rejection(
+                {
+                    "procedure": self.procedure,
+                    "source": str(self.routine.scope.path),
+                    "first_line": group.first,
+                    "last_line": group.last,
+                    "reason": str(error),
+                },
+                outer,
+                self.describe_host_code(nodes),
+            )
         )
 
     def _list_structures(
@@ -1184,14 +1165,12 @@ class _SelectedProcedure(_ProcedureScan):
                 for flag in ("pointer", "allocatable", "optional")
                 if flag in binding.attributes
             ]
-            structures.append(
-                {
-                    "name": name,
-                    "resource": root,
-                    **({"exists": there[0]} if there else {}),
-                    **({} if binding.contiguous else {"apart": True}),
-                }
-            )
+            structure: Structure = {"name": name, "resource": root}
+            if there:
+                structure["exists"] = there[0]
+            if not binding.contiguous:
+                structure["apart"] = True
+            structures.append(structure)
         return structures
 
     def _build_entry_record(
@@ -1256,7 +1235,7 @@ class _SelectedProcedure(_ProcedureScan):
                 updated["resource"], updated["resource"]
             )
             checked_tuples.append(updated)
-        record: dict[str, Any] = {
+        record: EntryNests = {
             "procedure": self.procedure,
             "source": str(self.routine.scope.path),
             "input_path": str(extract.path.resolve()),
@@ -1267,31 +1246,31 @@ class _SelectedProcedure(_ProcedureScan):
             # For the case that the entry does not compile and the nests stay
             # host code.
             "host_code": self.describe_host_code(nodes),
-            # Where no nest has an iteration, there is nothing to bind and
-            # nothing to launch.
-            **({"runs": runs} if runs else {}),
-            # The conditions of the branches that were left to the host: the
-            # entry is not for them.
-            **({"unless": unless} if unless else {}),
-            **({"spelled": spelled} if spelled else {}),
-            **({"imports": imports} if imports else {}),
-            # Arrays whose elements the call reads on the host: their values
-            # must be there.
-            **(
-                {
-                    "observed": sorted(
-                        {
-                            *(arrays_named[root] for root in fixed),
-                            *extracted.valued,
-                        }
-                    )
-                }
-                if fixed or extracted.valued
-                else {}
-            ),
-            **mark_as_alternative(group.outer),
         }
-        return cast(EntryNests, record)
+
+        # Where no nest has an iteration, there is nothing to bind and nothing
+        # to launch.
+        if runs:
+            record["runs"] = runs
+
+        # The conditions of the branches that were left to the host: the entry
+        # is not for them.
+        if unless:
+            record["unless"] = unless
+        if spelled:
+            record["spelled"] = spelled
+        if imports:
+            record["imports"] = imports
+
+        # Arrays whose elements the call reads on the host: their values must be
+        # there.
+        if fixed or extracted.valued:
+            record["observed"] = sorted(
+                {*(arrays_named[root] for root in fixed), *extracted.valued}
+            )
+
+        mark_as_alternative(record, group.outer)
+        return record
 
     def descend(self, loop: Base, outer: Outer) -> bool:
         """
@@ -1394,7 +1373,10 @@ class _SplitProcedure(_SelectedProcedure):
             group = self.setting.groups.get(
                 _GroupKey(self.procedure, first, last)
             )
-            for node in group.loops if group is not None else ():
+            if group is None:
+                continue
+
+            for node in group.loops:
                 self.record_nests(
                     (node,), group.sequence, (*group.outer, (first, last))
                 )

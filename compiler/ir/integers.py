@@ -107,17 +107,19 @@ def truncate_quotient(left: int, right: int) -> int:
     return -quotient if (left < 0) != (right < 0) else quotient
 
 
-class LinearTerms(NamedTuple):
+class LinearTerms[Term: Hashable](NamedTuple):
     """
     An INTEGER expression as a constant and integer multiples of terms, each a
     part whose value is not known.
     """
 
-    terms: dict[Hashable, int]
+    terms: dict[Term, int]
     constant: int
 
 
-def _scale(value: LinearTerms, factor: int) -> LinearTerms:
+def _scale[Term: Hashable](
+    value: LinearTerms[Term], factor: int
+) -> LinearTerms[Term]:
     return LinearTerms(
         {
             term: coefficient * factor
@@ -128,7 +130,9 @@ def _scale(value: LinearTerms, factor: int) -> LinearTerms:
     )
 
 
-def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
+def _sum[Term: Hashable](
+    left: LinearTerms[Term], right: LinearTerms[Term]
+) -> LinearTerms[Term]:
     terms = dict(left.terms)
     for term, coefficient in right.terms.items():
         terms[term] = terms.get(term, 0) + coefficient
@@ -142,9 +146,9 @@ def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
     )
 
 
-def collect_linear_terms(
-    expression: Expr, leaf: Callable[[Expr], LinearTerms | None]
-) -> LinearTerms | None:
+def collect_linear_terms[Term: Hashable](
+    expression: Expr, leaf: Callable[[Expr], LinearTerms[Term] | None]
+) -> LinearTerms[Term] | None:
     """
     Collect the linear terms of an INTEGER expression, to compare and cancel.
 

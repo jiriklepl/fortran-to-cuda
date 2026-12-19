@@ -11,7 +11,7 @@ questions here are asked of the original routines; nothing is rewritten.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
@@ -24,6 +24,7 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_parent_past,
     find_part,
     get_designator,
     get_keyword_argument,
@@ -76,13 +77,14 @@ def is_intrinsic_shadowed(
     )
 
 
-def _is_named_call(node: object) -> bool:
+def _is_named_call(node: object) -> TypeGuard[Base]:
     """
     Tell whether a node is a call or a reference of something that a plain name
     stands for.
     """
     return (
-        kind_of(node) in _CALLS
+        isinstance(node, Base)
+        and kind_of(node) in _CALLS
         and kind_of(get_designator(node)) in FUNCTION_NAMES
     )
 
@@ -406,14 +408,15 @@ def is_handed_on(
     elements as in the source.
     """
     # The call holds the argument in its list, after a keyword or without one.
-    above = name.parent
-    while kind_of(above) in {
-        *KEYWORD_ARGUMENTS,
-        "Actual_Arg_Spec_List",
-        "Component_Spec_List",
-        "Section_Subscript_List",
-    }:
-        above = above.parent
+    above = find_parent_past(
+        name,
+        {
+            *KEYWORD_ARGUMENTS,
+            "Actual_Arg_Spec_List",
+            "Component_Spec_List",
+            "Section_Subscript_List",
+        },
+    )
 
     if not _is_named_call(above) or above.items[0] is name:
         return False

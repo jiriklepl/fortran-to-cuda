@@ -18,7 +18,7 @@ from compiler.frontend.syntax import get_item_span, parse_fortran, require_part
 from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.editing import normalize_line_ends, separate_statements
 from compiler.resident.files import Identity, make_distinct_name, read_identity
-from compiler.resident.procedures import Selected, read_heading
+from compiler.resident.procedures import RoutinePatterns, Selected, read_heading
 from compiler.scopes.segments import (
     parse_license,
     read_collapse,
@@ -119,7 +119,7 @@ PREPROCESSOR_TIMEOUT = 120
 
 def configure_sources(
     paths: Iterable[Path],
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     directory: Path,
     *,
     fortran: str,

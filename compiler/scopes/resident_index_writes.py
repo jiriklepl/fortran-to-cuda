@@ -28,10 +28,14 @@ from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_begun_by,
+    find_parent_of_kind,
+    find_parent_past,
     get_assignment_target,
     get_assignment_value,
     get_designator,
     get_keyword_argument,
+    get_parent,
     get_reference_name,
     kind_of,
     list_actual_arguments,
@@ -1098,21 +1102,10 @@ def _find_numeric_array(
         binding is None
         or not binding.rank
         or str(binding.dtype).lower().startswith("type")
-        or _stands_before_field(reference)
+        or find_parent_begun_by(reference, "Data_Ref") is not None
     ):
         return None
     return binding
-
-
-def _stands_before_field(reference: Base) -> bool:
-    """
-    Tell whether a ``Part_Ref`` is the element before a ``%``, as ``points(i)``
-    in ``points(i)%left``.
-    """
-    return (
-        kind_of(reference.parent) == "Data_Ref"
-        and list_children(reference.parent)[0] is reference
-    )
 
 
 def _reads_only_keyed_values(
@@ -1467,8 +1460,9 @@ def _is_field_element(
     Tell whether a ``Part_Ref`` is the element of an array of derived type whose
     field a ``%`` reads, as ``points(i)`` in ``points(i)%left``.
     """
-    return _stands_before_field(reference) and bool(
-        collect_structure_fields(analysis, routine.scope, reference.parent)
+    field = find_parent_begun_by(reference, "Data_Ref")
+    return field is not None and bool(
+        collect_structure_fields(analysis, routine.scope, field)
     )
 
 
@@ -1514,11 +1508,10 @@ def _is_passed_to_call(reference: Base) -> bool:
 
     ``call put(v(k) + 1)`` passes a value instead.
     """
-    argument = reference.parent
-    if kind_of(argument) == "Actual_Arg_Spec":
-        argument = argument.parent
+    argument = find_parent_past(reference, {"Actual_Arg_Spec"})
     return (
-        kind_of(argument) == "Actual_Arg_Spec_List"
+        argument is not None
+        and kind_of(argument) == "Actual_Arg_Spec_List"
         and kind_of(argument.parent) == "Call_Stmt"
     )
 
@@ -1634,13 +1627,19 @@ def _list_integer_scalars(
                 and not binding.rank
                 and binding.dtype == "integer"
                 and str(name).lower() not in variables
-                and not (
-                    kind_of(name.parent) == "Data_Ref"
-                    and name.parent.items[0] is not name
-                )
+                and not _is_field_name(name)
             ):
                 found.add(binding.name)
     return sorted(found)
+
+
+def _is_field_name(name: Base) -> bool:
+    """
+    Tell whether a name is the field after a ``%``, as ``left`` in
+    ``points(i)%left``.
+    """
+    reference = find_parent_of_kind(name, "Data_Ref")
+    return reference is not None and reference.items[0] is not name
 
 
 def _list_loop_variables(loops: Iterable[Base]) -> set[str]:
@@ -1748,7 +1747,7 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     Tell whether ``reference`` stands in a statement after ``assignment`` in the
     body of the loop that holds it.
     """
-    loop = assignment.parent
+    loop = get_parent(assignment)
     node = next(
         (
             item
@@ -2090,7 +2089,10 @@ def _resolve_array_target(
     if kind_of(name_node) != "Name":
         return None
 
-    if kind_of(reference) == "Part_Ref" and _stands_before_field(reference):
+    if (
+        kind_of(reference) == "Part_Ref"
+        and find_parent_begun_by(reference, "Data_Ref") is not None
+    ):
         return None
 
     binding = state.analysis._find_binding(frame.routine.scope, name_node)
@@ -2130,7 +2132,10 @@ def _collect_actual_array_roots(
 ) -> None:
     """Refuse caller numeric arrays referenced inside ``node``."""
     for item in walk(node, (Name, Part_Ref)):
-        if kind_of(item) == "Part_Ref" and _stands_before_field(item):
+        if (
+            kind_of(item) == "Part_Ref"
+            and find_parent_begun_by(item, "Data_Ref") is not None
+        ):
             continue
 
         if (

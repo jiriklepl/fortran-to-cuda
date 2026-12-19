@@ -31,7 +31,8 @@ from compiler.resident.project import PREPARED
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m compiler.resident", description=__doc__.split("\n\n")[0]
+        prog="python -m compiler.resident",
+        description=(__doc__ or "").split("\n\n")[0],
     )
     parser.add_argument(
         "application", type=Path, help="The application's TOML description"

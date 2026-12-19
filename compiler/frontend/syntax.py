@@ -61,6 +61,9 @@ _ELSEWHERE = "fort:elsewhere"
 # The name of the scope that a piece parsed alone stands in.
 _PIECE = "fort:piece"
 
+# A node, or a tuple or list of nodes as fparser holds some parts of a node.
+NodeOrSequence = Base | Sequence[Any]
+
 
 @cache
 def load_parser() -> type[Program]:
@@ -459,7 +462,7 @@ def kind_of(node: object) -> str:
     return type(node).__name__
 
 
-def list_children(node: Base | Sequence[Any] | None) -> Sequence[Any]:
+def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
     """
     List a construct's statements, a statement's items, or the members of a
     tuple or list.
@@ -471,7 +474,7 @@ def list_children(node: Base | Sequence[Any] | None) -> Sequence[Any]:
     return getattr(node, "content", getattr(node, "items", ())) or ()
 
 
-def find_part(node: Base | Sequence[Any] | None, name: str) -> Base | None:
+def find_part(node: NodeOrSequence | None, name: str) -> Base | None:
     """Find the first child of the given kind, or None."""
     return next(
         (child for child in list_children(node) if kind_of(child) == name), None
@@ -1198,10 +1201,32 @@ def get_first_line(node: object) -> int | None:
     return span[0] if span else None
 
 
+def get_parent(node: Base) -> Base:
+    """
+    Get the node that ``node`` stands in, for a node the grammar puts in one.
+
+    Such a node is a statement of a block or a part of a statement; the whole
+    tree, which stands in none, raises ``ValueError``.
+    """
+    if node.parent is None:
+        raise ValueError(f"A {kind_of(node)} that stands in nothing")
+    return node.parent
+
+
+def widen_to_one_line_if(statement: Base) -> Base:
+    """
+    Widen a statement to the one-line IF that holds it, where one does.
+
+    ``if (c) a = 1`` for its ``a = 1``; any other statement is its own.
+    """
+    parent = find_parent_of_kind(statement, "If_Stmt")
+    return parent if parent is not None else statement
+
+
 def walk_ancestors(node: Base) -> Iterator[Base]:
     """Walk what a node stands in, from its parent out to the whole tree."""
-    while getattr(node, "parent", None) is not None:
-        node = node.parent
+    while (parent := getattr(node, "parent", None)) is not None:
+        node = parent
         yield node
 
 
@@ -1221,6 +1246,45 @@ def find_statement_of(node: Base) -> Base:
 
         node = node.parent
     return node
+
+
+def find_parent_begun_by(node: Base, kind: str) -> Base | None:
+    """
+    Find the parent of the given kind that a node stands first in, or None.
+
+    For ``a`` of ``a(i)`` and the kind ``Part_Ref`` it is ``a(i)``; for ``i``
+    it is None.
+    """
+    parent = find_parent_of_kind(node, kind)
+    return parent if parent is not None and parent.items[0] is node else None
+
+
+def find_parent_of_kind(node: Base, kind: str) -> Base | None:
+    """
+    Find the parent of a node where it is of the given kind, or None.
+
+    For ``a = 0`` of ``if (c) a = 0`` and the kind ``If_Stmt`` it is the IF
+    statement.
+    """
+    parent = node.parent
+    return parent if parent is not None and kind_of(parent) == kind else None
+
+
+def find_parent_past(node: Base, kinds: Collection[str]) -> Base | None:
+    """
+    Find the first node above a node that is of none of ``kinds``, or None.
+
+    For ``i`` of ``a(i, j)`` and the kind ``Section_Subscript_List`` it is
+    ``a(i, j)``.
+    """
+    return next(
+        (
+            above
+            for above in walk_ancestors(node)
+            if kind_of(above) not in kinds
+        ),
+        None,
+    )
 
 
 def is_inside(node: Base, kinds: Collection[str], top: Base) -> bool:

@@ -16,7 +16,7 @@ import copy
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import NamedTuple
+from typing import Any, NamedTuple, overload
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
@@ -165,8 +165,14 @@ def _read_parameter_declaration(
     constant, with an initializer and with the type and the shape that
     ``binding`` has.
     """
+    refusal = CompilationError(
+        "inline constant requires its original declaring scope"
+    )
     scope = binding.declaring_scope
-    owner = getattr(scope, "qualified", getattr(scope, "module", None))
+    if scope is None:
+        raise refusal
+
+    owner = getattr(scope, "qualified", scope.module)
     procedure = analysis.numerical_helpers.get(owner)
     declaring = (
         procedure.scope
@@ -177,14 +183,11 @@ def _read_parameter_declaration(
     # Only a constant that a module or a routine declares is outlined: not one
     # of a BLOCK, and not an ASSOCIATE name for one.
     if (
-        scope is None
-        or scope is not declaring
+        scope is not declaring
         or scope.bindings.get(binding.name) is not binding
         or binding.root != owner + "::" + binding.name
     ):
-        raise CompilationError(
-            "inline constant requires its original declaring scope"
-        )
+        raise refusal
 
     for node in list_children(find_part(scope.node, "Specification_Part")):
         if kind_of(node) != "Type_Declaration_Stmt":
@@ -581,6 +584,28 @@ class _Outline:
             raise CompilationError(
                 "inline constant initializer exceeds the expression budget"
             )
+
+    @overload
+    def _copy_initializer(
+        self,
+        value: tuple[Any, ...],
+        scope: Scope,
+        replace_name: Callable[[Base], object],
+        refuse: Callable[[str, Base], None],
+        *,
+        keywords: bool,
+    ) -> tuple[Any, ...]: ...
+
+    @overload
+    def _copy_initializer(
+        self,
+        value: object,
+        scope: Scope,
+        replace_name: Callable[[Base], object],
+        refuse: Callable[[str, Base], None],
+        *,
+        keywords: bool,
+    ) -> object: ...
 
     def _copy_initializer(
         self,

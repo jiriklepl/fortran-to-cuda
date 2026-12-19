@@ -113,6 +113,7 @@ def test_a_where_statement_asks_its_mask_of_each_element():
     body, records = lower_statement(
         "where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)"
     )
+    assert "arrays" in records[0]
     assert records[0]["arrays"] == ["a", "b"]
     assert body == (
         """\
@@ -232,6 +233,7 @@ def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_t
     tmp_path,
 ):
     fortran = find_fortran_compiler()
+    assert fortran is not None, "the test needs GNU Fortran"
     main = dedent("""\
         program main
           use work
@@ -293,6 +295,7 @@ def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its
     text, records = lower_array_statements(
         source, ["work::step"], shaped={("work::step", "total")}
     )
+    assert "arrays" in records[0]
     assert records[0]["arrays"] == ["other", "total"]
     assert "fort_arr1_fit" not in text
     assert (
@@ -381,7 +384,7 @@ if (w > 0) then
     ):
         body, records = lower_statement(statement)
         assert body == "    " + statement + "\n"
-        assert [record["reason"] for record in records] == [
+        assert [record.get("reason") for record in records] == [
             "it may give total a new shape"
         ]
 

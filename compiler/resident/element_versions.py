@@ -431,7 +431,7 @@ class _Handing(NamedTuple):
     # How many of the statement's calls of the routine hand it these elements,
     # but for those inside another of them: ``_write_calls_of_version`` must
     # find as many in its text.
-    count: int
+    call_count: int
 
 
 class _HandingStatement(NamedTuple):
@@ -526,7 +526,9 @@ def _list_handing(
         elif not _is_inside_call_of(call, written, statement):
             # ``_write_calls_of_version`` rewrites the outer one of two nested
             # calls: the inner one calls the version in the next round.
-            calls[written.lower()] = before._replace(count=before.count + 1)
+            calls[written.lower()] = before._replace(
+                call_count=before.call_count + 1
+            )
     return list(found.values())
 
 
@@ -1162,7 +1164,7 @@ def write_element_version(
             continue
 
         indent = read_indent(lines[first - 1])
-        if kept:
+        if declaration is not None and kept:
             output.append(declaration.write_line(indent, kept))
         for entity in indices:
             if fields:
@@ -1537,14 +1539,14 @@ def _write_calls_of_version(
             )
         cursor = closing + 1
 
-    if rewritten < handing.count:
+    if rewritten < handing.call_count:
         raise Unchanged(
             f"a call of {written} is not found in the text of its statement"
         )
 
     # A word of the statement may be the routine's name and call nothing, as
     # ``if`` is where a function is named so.
-    if rewritten > handing.count:
+    if rewritten > handing.call_count:
         raise Unchanged(
             f"the text of the statement shows more calls of {written} than it "
             "has"

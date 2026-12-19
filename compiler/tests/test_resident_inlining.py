@@ -266,6 +266,7 @@ def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_ca
     )
     assert shadowed != CAPTURED
     text, records = inline_calls(shadowed, ["m::caller"], ["m::callee"])
+    assert "reason" in records[0]
     assert records[0]["reason"] == "the caller names n itself"
     assert "call callee(y, 1)" in text
 
@@ -790,6 +791,7 @@ def test_a_call_that_an_if_statement_guards_stays_a_call():
     )
     assert guarded != SOURCE
     text, records = inline_edge_calls(guarded)
+    assert "reason" in records[0]
     assert records[0]["reason"] == "the call is not a statement of its own"
     assert "if (n > 0) call edge(u, 1)" in text
 
@@ -953,6 +955,7 @@ def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_i
         "        if (i == ubound(a, 1)) cycle\n",
     )
     text, records = inline_calls(asked, ["halos::sweep"], ["*::line"])
+    assert "reason" in records[0]
     assert (text, records[0]["reason"]) == (
         asked,
         "the bounds of a are asked for",

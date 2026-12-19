@@ -22,7 +22,11 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import find_component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    kind_of,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts
@@ -363,12 +367,9 @@ def _is_bound_object(reference: Base) -> bool:
     ``call frames(i) % output % save(u)``.
     """
     node = reference
-    while kind_of(node.parent) == "Data_Ref" and node.parent.items[0] is node:
-        node = node.parent
-    return (
-        kind_of(node.parent) == "Procedure_Designator"
-        and node.parent.items[0] is node
-    )
+    while (above := find_parent_begun_by(node, "Data_Ref")) is not None:
+        node = above
+    return find_parent_begun_by(node, "Procedure_Designator") is not None
 
 
 def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:

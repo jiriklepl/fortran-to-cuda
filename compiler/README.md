@@ -947,14 +947,19 @@ specialization where they hold and its body as written otherwise: a run in
 which they do not hold is still right, and slower. The nests that end up next
 to each other share an entry, and those that write different sections of one
 array, such as the ghost layers of opposite faces, share a launch. A routine
-that may change a variable the conditions name, also through a function that it
-passes the variable to or through a pointer, or uses that variable's name for an
-index or for an associate name of another variable, is refused, and so are
-conditions that decide no branch of a routine. What is not checked is that
-the variables keep their values from the test to the end of the call: a
-routine that is called from there could change one as a module variable, in a
-COMMON block or as a variable of its host. The conditions are for values that
-are set before the time step, such as a configuration.
+that may change a variable the conditions test, by any name of it (such as a
+USE rename), also through a function that it passes the variable to or through
+a pointer, or that changes a name whose meaning the sources do not show, or
+uses a tested name for an index or for an associate name of another variable,
+is refused. So are conditions that decide no branch of a routine, conditions
+that call a function other than an intrinsic one, and tested variables that
+the routine's statements cannot speak for: one whose declaration no source
+shows, and one that is VOLATILE, ASYNCHRONOUS, BIND(C), a coarray, or in
+COMMON or EQUIVALENCE. What is not checked is that the variables keep their
+values from the test to the end of the call: a routine that is called from
+there could change one as a module variable or as a variable of its host. The
+conditions are for values that are set before the time step, such as a
+configuration.
 
 Calls keep nests apart as well: a small routine that is called once per
 field, such as a halo update, gives each call its own entries. A selection

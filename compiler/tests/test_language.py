@@ -8,6 +8,7 @@ from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
 from compiler.ir import (
+    Assignment,
     CompilationError,
     ConditionalRegion,
     If,
@@ -15,6 +16,7 @@ from compiler.ir import (
     ScalarType,
     walk_expr,
 )
+from compiler.tests.ir_support import narrow
 
 
 def lower(tmp_path, body, declarations="", arguments="a,n"):
@@ -88,7 +90,7 @@ def test_logical_expressions_and_scalar_arguments(tmp_path):
 )
 def test_intrinsics_have_resolved_numeric_result_types(tmp_path, call):
     function = lower(tmp_path, "a(1)=" + call)
-    node = function.body.statements[0].value
+    node = narrow(function.body.statements[0], Assignment).value
     assert isinstance(node, IntrinsicCall)
     assert node.dtype in (
         ScalarType.INTEGER,

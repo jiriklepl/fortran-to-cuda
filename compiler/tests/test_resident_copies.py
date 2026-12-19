@@ -243,7 +243,7 @@ def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguo
             row["arrays"],
             row["calls"],
             row["access"],
-            row["unless"],
+            row.get("unless"),
         )
         for row in result["audit"]
     ] == [

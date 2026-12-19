@@ -933,7 +933,7 @@ class SourceEffects:
 
         Returns None where it means no variable that can be followed.
         """
-        if kind_of(name) == "Data_Ref":
+        if isinstance(name, Base) and kind_of(name) == "Data_Ref":
             return resolve_binding(self, scope, name)
         return self.variables.resolve(scope, str(name).lower())
 

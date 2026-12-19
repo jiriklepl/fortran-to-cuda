@@ -21,6 +21,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     get_item_span,
+    get_parent,
     get_routine_name,
     kind_of,
     list_children,
@@ -34,6 +35,7 @@ from compiler.resident.procedures import (
     LOOP,
     Place,
     Rewrite,
+    RoutinePatterns,
     TypeDeclaration,
     collect_escaping_names,
     find_entity_bounds,
@@ -99,7 +101,7 @@ _NOT_AUTOMATIC = re.compile(
 
 def keep_automatic_arrays(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
@@ -582,7 +584,7 @@ def _describes_external(body: Base) -> bool:
     pointers and deferred bindings; so does one named like a dummy argument of
     the routine that the interface block stands in.
     """
-    block = body.parent
+    block = get_parent(body)
     if str(block.content[0]).lower().startswith("abstract"):
         return False
 

@@ -13,7 +13,7 @@ from compiler.tests.resident_kept_values_support import KEPT, MAIN
 def test_a_sum_that_nests_use_is_folded_changed_and_asked_on_the_device():
     text, records = lower_reductions(KEPT, ["kept::fix"])
     assert [
-        (record["variables"], record["kept"], record["nests"])
+        (record.get("variables"), record.get("kept"), record.get("nests"))
         for record in records
     ] == [(["mean"], ["mean"], 4)]
     fix = text[text.index("subroutine fix") : text.index("end subroutine")]
