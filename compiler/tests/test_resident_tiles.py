@@ -9,11 +9,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -95,27 +92,22 @@ def test_tiled_nest_without_directive_is_one_entry_that_runs_only_while_its_tile
 @pytest.mark.cuda
 def test_tiled_nest_runs_on_device_and_its_original_statements_where_step_is_not_positive(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "tiled.f90", tmp_path / "run.f90"
     module.write_text(TILED)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("tiled::differences",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="run",
         programs={"run": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

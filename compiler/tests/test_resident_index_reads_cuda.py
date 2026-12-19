@@ -12,12 +12,8 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import FORTRAN_OPTIONS, build
+from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
     CALLER_LOOP,
@@ -378,7 +374,7 @@ def run_program(binary: Path, **variables) -> Run:
 
 def build_and_run(
     tmp_path,
-    build_cache,
+    resident_builder,
     module_text,
     program_text,
     *routines,
@@ -390,26 +386,19 @@ def build_and_run(
 
     Returns the runs of both.
     """
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "module.f90", tmp_path / "program.f90"
     module.write_text(module_text)
     program.write_text(program_text)
     prepared = prepare(
         ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="program",
         programs={"program": program},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
         fortran_options=fortran_options,
     )
     return Runs(
@@ -427,9 +416,9 @@ def list_launches(trace: list[str]) -> list[str]:
     ]
 
 
-def test_reads_beside_index_writes_are_native_ones(tmp_path, build_cache):
+def test_reads_beside_index_writes_are_native_ones(tmp_path, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, FILL, MAIN, "walls::fill"
+        tmp_path, resident_builder, FILL, MAIN, "walls::fill"
     )
     assert device.output == native.output
     assert len(device.output.splitlines()) == 2
@@ -442,11 +431,11 @@ def test_reads_beside_index_writes_are_native_ones(tmp_path, build_cache):
 
 def test_nest_that_only_reads_array_runs_after_one_that_writes_it(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         PASSES.format(nests=WRITE_PASS + READ_PASS),
         PASSING,
         "passes::twopass",
@@ -460,10 +449,10 @@ def test_nest_that_only_reads_array_runs_after_one_that_writes_it(
 
 def test_read_that_its_iteration_skips_keeps_nest_on_device(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, GUARDED, GUARDING, "walls::fill"
+        tmp_path, resident_builder, GUARDED, GUARDING, "walls::fill"
     )
     assert device.output == native.output
 
@@ -478,10 +467,10 @@ def test_read_that_its_iteration_skips_keeps_nest_on_device(
     ids=[*CHANGES, "a private array"],
 )
 def test_nest_that_changes_what_its_check_reads_keeps_native_values(
-    tmp_path, source, build_cache
+    tmp_path, source, resident_builder
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, source, SHIFTING, "walls::fill"
+        tmp_path, resident_builder, source, SHIFTING, "walls::fill"
     )
     assert device.output == native.output
 
@@ -507,10 +496,10 @@ def test_nest_that_changes_what_its_check_reads_keeps_native_values(
     ids=["in the routine", *MOVED_BY_DUMMY],
 )
 def test_reads_that_entry_moves_keep_native_values(
-    tmp_path, module, program, routines, build_cache
+    tmp_path, module, program, routines, resident_builder
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, module, program, *routines
+        tmp_path, resident_builder, module, program, *routines
     )
     assert device.output == native.output
 
@@ -536,11 +525,11 @@ CHANGING_PROGRAMS = {OFFSET: OFFSETTING, REACH: REACHING, FLAGGED: FLAGGING}
     ids=[name for table in UNKEYED.values() for name in table],
 )
 def test_read_through_what_check_does_not_key_keeps_native_values(
-    tmp_path, module, unkeyed, build_cache
+    tmp_path, module, unkeyed, resident_builder
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         unkeyed.write_into(module),
         CHANGING_PROGRAMS[module].format(
             before=unkeyed.before, between=unkeyed.between
@@ -557,11 +546,11 @@ def test_read_through_what_check_does_not_key_keeps_native_values(
 
 @pytest.mark.parametrize("keyed", KEYED_FLAGS.values(), ids=list(KEYED_FLAGS))
 def test_read_under_condition_that_host_changes_keeps_native_values(
-    tmp_path, keyed, build_cache
+    tmp_path, keyed, resident_builder
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         keyed.write_into(FLAGGED),
         FLAGGING.format(before=keyed.before, between=keyed.between),
         "walls::fill",
@@ -578,12 +567,12 @@ def test_read_under_condition_that_host_changes_keeps_native_values(
 
 def test_writes_beside_read_that_host_moves_keep_native_values(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     keyed = KEYED_FLAGS["an integer scalar in a condition"]
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         keyed.write_into(BESIDE),
         ADDING.format(before=keyed.before, between=keyed.between),
         "walls::fill",
@@ -600,10 +589,10 @@ def test_writes_beside_read_that_host_moves_keep_native_values(
 
 def test_forwarded_scalar_that_drops_fraction_keeps_native_values(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, HALVED, HALVING, "walls::fill"
+        tmp_path, resident_builder, HALVED, HALVING, "walls::fill"
     )
     assert device.output == native.output
 
@@ -615,11 +604,11 @@ def test_forwarded_scalar_that_drops_fraction_keeps_native_values(
 
 def test_name_that_construct_declares_keeps_native_values(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         SHADOWS["an integer of the routine"],
         OFFSETTING.format(before="moved = 0.2d0", between="moved = 0.8d0"),
         "walls::fill",
@@ -646,11 +635,11 @@ POINTED_AT_RUN_TIME = {
     "pointed", POINTED_AT_RUN_TIME.values(), ids=list(POINTED_AT_RUN_TIME)
 )
 def test_reads_that_pointer_moves_keep_native_values(
-    tmp_path, pointed, build_cache
+    tmp_path, pointed, resident_builder
 ):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         POINTED.format(routines=pointed.routines),
         MOVING.format(calls=pointed.calls),
         "walls::fill",
@@ -685,10 +674,12 @@ CALLING_IN_LOOP = dedent("""\
     """)
 
 
-def test_caller_loop_keeps_scalar_checked_nest_on_host(tmp_path, build_cache):
+def test_caller_loop_keeps_scalar_checked_nest_on_host(
+    tmp_path, resident_builder
+):
     device, native = build_and_run(
         tmp_path,
-        build_cache,
+        resident_builder,
         CALLER_LOOP,
         CALLING_IN_LOOP,
         "walls::inner",
@@ -733,10 +724,10 @@ DEEPER_READING = dedent("""\
 
 
 def test_read_one_loop_deeper_than_write_runs_and_falls_back(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, DEEPER_READ, DEEPER_READING, "walls::fill"
+        tmp_path, resident_builder, DEEPER_READ, DEEPER_READING, "walls::fill"
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 2
@@ -814,19 +805,23 @@ HELPER_LOOP_NON_ONE = dedent("""\
     """)
 
 
-def test_helper_read_runs_and_falls_back(tmp_path, build_cache):
+def test_helper_read_runs_and_falls_back(tmp_path, resident_builder):
     device, native = build_and_run(
-        tmp_path, build_cache, HELPER_NEAR, HELPER_NEAR_MAIN, "walls::fill"
+        tmp_path, resident_builder, HELPER_NEAR, HELPER_NEAR_MAIN, "walls::fill"
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 2
 
 
 def test_helper_loop_read_with_non_one_lower_bound_runs_and_falls_back(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, HELPER_LOOP, HELPER_LOOP_NON_ONE, "walls::fill"
+        tmp_path,
+        resident_builder,
+        HELPER_LOOP,
+        HELPER_LOOP_NON_ONE,
+        "walls::fill",
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 2

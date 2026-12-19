@@ -25,7 +25,7 @@ from compiler.resident.application import (
     load,
     prepare,
 )
-from compiler.resident.build import find_compiler_path
+from compiler.resident.build import Toolchain
 from compiler.resident.project import PREPARED
 
 
@@ -111,16 +111,20 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "Only a preparation is compared with an earlier one"
             )
 
+        toolchain = None
         if not args.prepare_only:
             if None in (args.cxx, args.nvcc, args.architecture):
                 raise ValueError(
                     "Building requires --cxx, --nvcc and --architecture"
                 )
 
-            # Found before preparing, which can take minutes, rather than when
-            # CMake is given them.
-            for tool in (args.fortran, args.cxx, args.nvcc):
-                find_compiler_path(tool)
+            # Check the compilers before preparation, which can take minutes.
+            toolchain = Toolchain.resolve(
+                fortran=args.fortran,
+                cxx=args.cxx,
+                nvcc=args.nvcc,
+                architecture=args.architecture,
+            )
 
         # The source trees that the description names, each by its name.
         given: dict[str, Path] = {}
@@ -153,16 +157,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                 earlier=args.compare,
             )
 
-        if not args.prepare_only:
+        if toolchain is not None:
             build(
                 application,
                 prepared,
                 given,
                 args.output,
-                fortran=args.fortran,
-                cxx=args.cxx,
-                nvcc=args.nvcc,
-                architecture=args.architecture,
+                toolchain=toolchain,
                 jobs=args.jobs,
                 strict_fp=not args.fast_fp,
                 cache=args.build_cache,

@@ -10,11 +10,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -79,26 +76,21 @@ def test_where_statement_of_selected_procedure_is_nest(tmp_path):
 
 
 @pytest.mark.cuda
-def test_where_statement_runs_on_device(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_where_statement_runs_on_device(tmp_path, resident_builder):
     module, source = tmp_path / "masked.f90", tmp_path / "main.f90"
     module.write_text(MASKED)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("masked::step",), minimum_nests=2)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -196,27 +188,22 @@ BLOCKS_MAIN = dedent("""\
 @pytest.mark.cuda
 def test_nest_that_sets_scalars_of_block_around_it_runs_on_device(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "blocks.f90", tmp_path / "main.f90"
     module.write_text(BLOCKS)
     source.write_text(BLOCKS_MAIN)
     project = ResidentProject(
         (module, source), Selection(("blocks::smooth",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

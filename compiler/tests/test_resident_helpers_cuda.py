@@ -9,12 +9,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_helpers import COUNTED, VECTORS, WALLS
 from compiler.tests.test_resident_index_reads_cuda import (
     build_and_run,
@@ -59,9 +54,8 @@ MAIN = dedent("""
     "walls", [WALLS, COUNTED, VECTORS], ids=["capped", "counted", "vectors"]
 )
 def test_wall_law_runs_on_device_with_host_results(
-    tmp_path, walls, build_cache
+    tmp_path, walls, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "walls.f90", tmp_path / "law.f90"
     module.write_text(walls)
 
@@ -83,18 +77,14 @@ def test_wall_law_runs_on_device_with_host_results(
     project = ResidentProject(
         (module, source), Selection(("walls::viscs",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="law",
         programs={"law": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -182,10 +172,10 @@ KEYWORDS_PROGRAM = dedent("""\
 
 def test_functions_referenced_with_keywords_run_on_device_with_host_results(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
     device, native = build_and_run(
-        tmp_path, build_cache, KEYWORDS, KEYWORDS_PROGRAM, "k::entry"
+        tmp_path, resident_builder, KEYWORDS, KEYWORDS_PROGRAM, "k::entry"
     )
     assert device.output == native.output
     assert len(list_launches(device.trace)) == 1

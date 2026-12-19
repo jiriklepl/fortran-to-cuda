@@ -10,11 +10,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -127,27 +124,22 @@ def test_array_that_host_code_behind_call_reads_ends_stay(tmp_path):
 
 @pytest.mark.cuda
 def test_values_statement_reads_before_its_calls_are_newest(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
     module.write_text(FLOW)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(SELECTED, minimum_nests=3)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name):
@@ -302,27 +294,22 @@ def test_array_component_handed_whole_is_procedures(tmp_path):
 
 @pytest.mark.cuda
 def test_array_component_handed_whole_keeps_its_newest_values(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "held.f90", tmp_path / "main.f90"
     module.write_text(HELD)
     source.write_text(HELD_MAIN)
     project = ResidentProject(
         (module, source), Selection(("held::*",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name):

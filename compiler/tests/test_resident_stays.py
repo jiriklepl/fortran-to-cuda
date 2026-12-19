@@ -13,12 +13,9 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.directives import find_stay_holders
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -166,27 +163,22 @@ def test_host_code_outside_every_stay_is_not_looked_at(tmp_path):
 @pytest.mark.cuda
 def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("work::scale",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -688,26 +680,23 @@ FRAMES_MAIN = dedent("""\
 
 
 @pytest.mark.cuda
-def test_field_comes_back_only_for_frames_that_are_due(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_field_comes_back_only_for_frames_that_are_due(
+    tmp_path, resident_builder
+):
     module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
     module.write_text(FRAMES)
     source.write_text(FRAMES_MAIN)
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -952,27 +941,22 @@ def test_selection_leaves_to_host_what_c_may_call(tmp_path):
 
 @pytest.mark.cuda
 def test_writers_bring_back_what_they_write_when_they_write_it(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "writers.f90", tmp_path / "main.f90"
     module.write_text(WRITERS)
     source.write_text(WRITERS_MAIN)
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -1016,27 +1000,22 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
 @pytest.mark.cuda
 def test_what_threads_of_reached_construct_call_runs_on_device(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "main.f90"
     module.write_text(SUMS)
     source.write_text(SUMS_MAIN)
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=2)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -1190,27 +1169,22 @@ ADDRESSED_MAIN = dedent("""\
 @pytest.mark.cuda
 def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "addressed.f90", tmp_path / "main.f90"
     module.write_text(ADDRESSED)
     source.write_text(ADDRESSED_MAIN)
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
     environment = {
         key: value

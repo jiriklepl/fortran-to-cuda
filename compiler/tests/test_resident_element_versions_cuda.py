@@ -9,12 +9,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.test_resident_element_versions import SHAPES, USER
 
 pytestmark = pytest.mark.cuda
@@ -43,9 +38,8 @@ MAIN = dedent("""\
 
 def test_samples_that_routine_takes_of_each_element_are_native_ones(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     sources = []
     for name, text in (
         ("shapes.f90", SHAPES),
@@ -57,20 +51,14 @@ def test_samples_that_routine_takes_of_each_element_are_native_ones(
     prepared = prepare(
         ResidentProject(tuple(sources), Selection(("user::sample",))),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="sampling",
         programs={"sampling": sources[-1]},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

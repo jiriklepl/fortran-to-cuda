@@ -8,12 +8,7 @@ import subprocess
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 from compiler.tests.resident_components_support import (
     MAIN,
     PROCEDURES,
@@ -24,29 +19,22 @@ pytestmark = pytest.mark.cuda
 
 
 def test_profiles_kept_in_arrays_of_object_are_native_ones(
-    tmp_path, build_cache
+    tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "profiling.f90", tmp_path / "profiled.f90"
     module.write_text(PROFILING)
     source.write_text(MAIN)
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",
-        fortran=fortran,
+        fortran=resident_builder.get_fortran(),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="profiled",
         programs={"profiled": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

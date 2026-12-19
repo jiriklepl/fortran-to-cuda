@@ -39,7 +39,7 @@ from compiler.offload.config import OffloadConfig
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.build import (
     Executable,
-    ObjectLibrary,
+    Library,
     write_cmake_lists,
     write_cmake_path,
 )
@@ -859,7 +859,7 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
     src.write_text("program p\nend program\n")
     text = write_cmake_lists(
         "app",
-        (ObjectLibrary("single", (), link=("mylib",)),),
+        (Library("single", (), link=("mylib",)),),
         (Executable("app", src, "single"),),
         include_directories=(tmp_path,),
         source_options={src: ("-O0", "-fno-fast-math")},

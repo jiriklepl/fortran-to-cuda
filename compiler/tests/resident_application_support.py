@@ -9,10 +9,11 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 import pytest
 
+from compiler.resident.build import Toolchain
 from compiler.resident.project import (
     PreparedProject,
     ResidentProject,
@@ -167,18 +168,6 @@ def read_entry_source(directory: str | Path) -> str:
     return Path(source).read_text()
 
 
-class CudaToolchain(NamedTuple):
-    """The paths of the compilers a CUDA test builds with, and its device."""
-
-    nvcc: str
-    host: str
-    fortran: str
-
-    # The compute capability of the first device without its point, such as
-    # `89` for 8.9.
-    architecture: str
-
-
 def count_build_jobs() -> int:
     """
     Count the compiler processes one build runs at a time.
@@ -189,7 +178,7 @@ def count_build_jobs() -> int:
     return max(1, (os.cpu_count() or 1) // workers)
 
 
-def require_cuda_toolchain():
+def require_cuda_toolchain() -> Toolchain:
     """
     Find the CUDA, C++ and Fortran compilers and the device's architecture.
 
@@ -223,10 +212,10 @@ def require_cuda_toolchain():
     if probe.returncode or not probe.stdout.strip():
         pytest.skip("CUDA device unavailable")
 
-    return CudaToolchain(
-        nvcc,
-        host,
-        fortran,
+    return Toolchain.resolve(
+        nvcc=nvcc,
+        cxx=host,
+        fortran=fortran,
         architecture=probe.stdout.splitlines()[0].strip().replace(".", ""),
     )
 

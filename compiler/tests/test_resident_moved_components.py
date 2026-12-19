@@ -10,11 +10,8 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
     require_fortran,
 )
 
@@ -101,8 +98,9 @@ def test_moving_allocation_of_component_releases_only_what_receiving_one_held(
 
 
 @pytest.mark.cuda
-def test_moved_components_keep_their_values_on_device(tmp_path, build_cache):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
+def test_moved_components_keep_their_values_on_device(
+    tmp_path, resident_builder
+):
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
     source.write_text(MAIN)
@@ -110,18 +108,14 @@ def test_moved_components_keep_their_values_on_device(tmp_path, build_cache):
         (module, source),
         Selection(("faces::smooth", "faces::step"), minimum_nests=1),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

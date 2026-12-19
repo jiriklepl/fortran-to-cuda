@@ -9,12 +9,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import (
-    count_build_jobs,
-    require_cuda_toolchain,
-)
 
 pytestmark = pytest.mark.cuda
 
@@ -71,16 +66,17 @@ MAIN = dedent("""\
 
 def test_part_of_kept_array_that_followed_host_code_changes_is_hosts_for_call(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sweeps.f90", tmp_path / "sweeping.f90"
     module.write_text(SWEEPS)
     source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("sweeps::step", "sweeps::relax"))
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
 
     # The main program runs in the stay it enters, and is looked at like a
     # followed procedure.
@@ -97,17 +93,11 @@ def test_part_of_kept_array_that_followed_host_code_changes_is_hosts_for_call(
     }
     assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
 
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="sweeping",
         programs={"sweeping": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -218,9 +208,8 @@ FIELDS = dedent("""\
 
 def test_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "components.f90", tmp_path / "fields.f90"
     module.write_text(COMPONENTS)
     source.write_text(FIELDS)
@@ -230,20 +219,16 @@ def test_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last
             ("components::step", "components::smooth", "components::scale")
         ),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
     summary = prepared["selection"]
     assert summary["rejected"] == []
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="fields",
         programs={"fields": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):
@@ -409,9 +394,8 @@ BUOYANT = dedent("""\
 
 def test_host_code_finds_kept_element_fields_that_routines_it_calls_reach(
     tmp_path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "forces.f90", tmp_path / "buoyant.f90"
     module.write_text(GASES)
     source.write_text(BUOYANT)
@@ -427,21 +411,17 @@ def test_host_code_finds_kept_element_fields_that_routines_it_calls_reach(
             )
         ),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
 
     # The loop of raise is the one entry: the other loops print, and stay.
     assert prepared["selection"]["entries"] == 1
-    binaries = build(
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="buoyant",
         programs={"buoyant": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

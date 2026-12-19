@@ -11,12 +11,9 @@ from textwrap import dedent, indent
 import pytest
 
 from compiler.resident.associations import expand_associations
-from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    count_build_jobs,
     find_fortran_compiler,
-    require_cuda_toolchain,
     require_fortran,
     run_fortran_program,
 )
@@ -2466,9 +2463,8 @@ MAIN = dedent("""\
 @pytest.mark.cuda
 def test_loop_over_points_that_associates_each_runs_on_device(
     tmp_path: Path,
-    build_cache,
+    resident_builder,
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
     module.write_text(
         HEAD
@@ -2484,18 +2480,14 @@ def test_loop_over_points_that_associates_each_runs_on_device(
     project = ResidentProject(
         (module, source), Selection(("lists::step",), minimum_nests=1)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
+    prepared = prepare(
+        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    )
+    binaries = resident_builder(
         prepared,
         tmp_path / "built",
         name="main",
         programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=count_build_jobs(),
-        cache=build_cache,
     )
 
     def run(name, **variables):

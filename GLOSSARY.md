@@ -272,13 +272,16 @@ _Avoid_: piece, loan
 
 ## Builds
 
+**Toolchain**:
+The Fortran, C++ and CUDA compilers by path and the CUDA architecture that a build uses.
+
 **Runtime library**:
 The resident runtime's sources (`compiler/runtime/`) compiled into a static library and its Fortran modules, which the
 resident build of an application links. It is compiled with the application's Fortran options, numerical options and
 definitions.
 
 **Build cache**:
-A directory that builds share, where each **Runtime library** is compiled once for its sources, compilers and options,
-and an empty project is configured once for each set of compilers. A configure starts from the compiler checks of one
+A directory that builds share, where each **Runtime library** is compiled once for its sources, **Toolchain** and options,
+and an empty project is configured once for each **Toolchain**. A configure starts from the compiler checks of one
 already configured, so CMake does not identify the compilers again.
 _Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)
