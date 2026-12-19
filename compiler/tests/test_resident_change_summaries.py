@@ -3097,3 +3097,223 @@ def test_operand_of_intrinsic_function_has_its_result_type(
     )
     changes = summaries.list_statement_changes(statement, scopes)
     assert (Variable("settings", "flag") in changes.variables) == runs
+
+
+SEPARATE_SETTINGS = dedent("""\
+    module settings
+      implicit none
+      integer :: mode = 1
+      interface
+        module subroutine set()
+        end subroutine
+      end interface
+    contains
+      subroutine step(v)
+        integer, intent(out) :: v
+        call set()
+        v = mode
+      end subroutine
+    end module
+    """)
+
+
+def test_routine_of_submodule_is_summarized_under_its_module():
+    submodule = dedent("""\
+        submodule (settings) settings_impl
+          implicit none
+        contains
+          module subroutine set()
+            mode = 2
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([SEPARATE_SETTINGS + submodule])
+
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries["settings::step"].is_known()
+    assert summaries["settings::step"].variables == {
+        Variable("settings", "mode")
+    }
+
+
+def test_routine_of_submodule_of_submodule_in_other_source_is_summarized():
+    submodules = dedent("""\
+        submodule (settings) settings_base
+          implicit none
+          integer :: step_mode = 2
+        end submodule
+        submodule (settings:settings_base) settings_impl
+          implicit none
+        contains
+          module subroutine set()
+            mode = step_mode
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([submodules, SEPARATE_SETTINGS])
+
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode")
+    }
+    assert summaries["settings::step"].is_known()
+    assert summaries["settings::step"].variables == {
+        Variable("settings", "mode")
+    }
+
+
+def test_calls_within_submodule_run_its_routines():
+    source = dedent("""\
+        module settings
+          implicit none
+          integer :: mode = 1
+          interface
+            module subroutine set()
+            end subroutine
+            module function next_mode() result(r)
+              integer :: r
+            end function
+          end interface
+        end module
+        submodule (settings) settings_impl
+          implicit none
+          integer :: counter = 0
+        contains
+          module subroutine set()
+            mode = next_mode()
+          end subroutine
+          module function next_mode() result(r)
+            integer :: r
+            call bump()
+            r = counter
+          end function
+          subroutine bump()
+            counter = counter + 1
+          end subroutine
+        end submodule
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["settings::set"].is_known()
+    assert summaries["settings::set"].variables == {
+        Variable("settings", "mode"),
+        Variable("settings:settings_impl", "counter"),
+    }
+    assert "settings:settings_impl::bump" in summaries
+
+
+def test_separate_module_procedure_without_body_gives_reason():
+    summary = summarize_changes([SEPARATE_SETTINGS])["settings::step"]
+
+    assert summary.reasons == {
+        Reason(
+            "settings::step",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls set, which no source defines",
+        )
+    }
+
+
+PROCEDURE_DECLARED = dedent("""\
+    module m
+      implicit none
+      integer :: k = 0, buf(4) = 0
+      abstract interface
+        subroutine work_i(n)
+          integer, intent(in) :: n
+        end subroutine
+        subroutine send_i(b, n)
+          integer, intent(in) :: b(*), n
+        end subroutine
+      end interface
+      procedure(work_i) :: work
+      procedure(send_i) :: mpi_send
+    contains
+      subroutine s_work()
+        call work(1)
+      end subroutine
+      subroutine s_send()
+        call mpi_send(buf, 4)
+      end subroutine
+    end module
+    subroutine work(n)
+      use m, only: k
+      integer, intent(in) :: n
+      k = n
+    end subroutine
+    """)
+
+
+def test_routine_of_procedure_declaration_resolves_to_external_routine():
+    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_work"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("m", "k")}
+
+
+def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
+    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_send"]
+
+    assert summary.is_known()
+    assert summary.handed.may_keep(Variable("m", "buf"), False)
+    assert not summary.may_change(Variable("m", "buf"), aliased=False)
+
+
+def test_procedure_pointer_of_procedure_declaration_gives_reason():
+    source = dedent("""\
+        module m
+          implicit none
+          abstract interface
+            real function f_i(x)
+              real, intent(in) :: x
+            end function
+          end interface
+          procedure(f_i), pointer :: gp => null()
+          real :: y = 0
+        contains
+          subroutine s()
+            y = gp(1.0)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["m::s"]
+
+    assert summary.reasons == {
+        Reason(
+            "m::s",
+            ReasonKind.UNRESOLVED_CALL,
+            "calls the procedure pointer gp",
+        )
+    }
+
+
+def test_binding_of_type_of_submodule_runs_its_routine():
+    submodule = dedent("""\
+        submodule (settings) settings_impl
+          implicit none
+          type :: setter
+          contains
+            procedure, nopass :: apply
+          end type
+        contains
+          subroutine apply()
+            mode = 2
+          end subroutine
+          module subroutine set()
+            type(setter) :: s
+            call s%apply()
+          end subroutine
+        end submodule
+        """)
+
+    summary = summarize_changes([SEPARATE_SETTINGS + submodule])[
+        "settings::set"
+    ]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}

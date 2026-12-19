@@ -57,6 +57,7 @@ from compiler.frontend.syntax import (
     list_enumerators,
     list_equivalence_objects,
     list_namelist_groups,
+    list_prefix_specs,
     list_written_in,
     parse_fortran,
     require_part,
@@ -568,8 +569,10 @@ def _read_scope_names(node: Base) -> ScopeNames:
             generics.add(generic)
 
     for routine in list_written_in(node):
+        # The body of a separate module procedure names nothing: its name is
+        # that of the interface body that a module or submodule declares.
         header = _find_header(routine)
-        if header is not None:
+        if header is not None and "module" not in list_prefix_specs(header):
             not_variables.add(get_routine_name(header))
         for entry in _list_entries(routine):
             not_variables.add(get_entry_names(entry).name)

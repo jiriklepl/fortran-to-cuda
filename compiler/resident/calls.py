@@ -19,6 +19,7 @@ from compiler.resident.associations import list_associate_names
 from compiler.resident.procedures import (
     Procedure,
     find_local_candidate,
+    read_chain_scope_name,
     read_routine_name,
 )
 
@@ -132,7 +133,7 @@ def _read_declaring_scope(caller: Procedure, found: Declared) -> str:
         ),
         0,
     )
-    return caller.qualified.rsplit("::", depth)[0]
+    return read_chain_scope_name(caller.chain, caller.qualified, depth)
 
 
 def _is_meant(found: Declared, routine: Procedure) -> bool:
