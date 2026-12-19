@@ -26,11 +26,11 @@ from compiler.frontend.syntax import (
     get_result_name,
     get_routine_name,
     get_submodule_names,
+    is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
     list_children,
     list_dummy_argument_names,
-    list_prefix_specs,
     list_written_in,
     parse_fortran,
     require_part,
@@ -520,7 +520,7 @@ def list_procedures(
                 _name_separate(name, hosts)
                 if hosts
                 and kind_of(hosts[0]) == "Submodule"
-                and "module" in list_prefix_specs(statement)
+                and is_separate_module_procedure(statement)
                 else prefix + "::" + name,
                 node,
                 hosts,
@@ -612,16 +612,37 @@ def _declares_separate_interface(scope: Base, name: str) -> bool:
     block.
     """
     return any(
-        kind_of(block) == "Interface_Block"
-        and any(
-            (header := find_part(body, kind)) is not None
-            and get_routine_name(header) == name
-            and "module" in list_prefix_specs(header)
-            for body in list_children(block)
-            for kind in ("Subroutine_Stmt", "Function_Stmt")
-        )
-        for block in list_children(find_part(scope, "Specification_Part"))
+        get_routine_name(header) == name
+        and is_separate_module_procedure(header)
+        for _body, header in list_interface_bodies(scope)
     )
+
+
+def list_interface_bodies(
+    scope: Base, *, abstract: bool = True
+) -> Iterator[tuple[Base, Base]]:
+    """
+    List the interface bodies of the interface blocks of a scope, each with
+    its **Header**: ``subroutine set()`` of ``interface`` ... ``end
+    interface``.
+
+    ``abstract`` tells whether those of abstract interface blocks count.
+    """
+    for block in list_children(find_part(scope, "Specification_Part")):
+        if kind_of(block) != "Interface_Block" or (
+            not abstract
+            and normalize(require_part(block, "Interface_Stmt")).startswith(
+                "abstract"
+            )
+        ):
+            continue
+
+        for body in list_children(block):
+            header = find_part(body, "Subroutine_Stmt") or find_part(
+                body, "Function_Stmt"
+            )
+            if header is not None:
+                yield body, header
 
 
 # The statements of a nest that holds nothing but loops, conditions and

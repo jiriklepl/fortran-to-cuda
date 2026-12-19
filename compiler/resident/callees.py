@@ -45,6 +45,7 @@ from compiler.frontend.syntax import (
     get_procedure_interface,
     get_result_name,
     get_routine_name,
+    is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
     list_attributes,
@@ -52,7 +53,6 @@ from compiler.frontend.syntax import (
     list_declared_names,
     list_entity_names,
     list_operands,
-    list_prefix_specs,
     list_procedure_names,
     list_reference_parts,
     list_written_in,
@@ -86,6 +86,7 @@ from compiler.resident.procedures import (
     Procedure,
     collapse_blanks,
     list_dummy_names,
+    list_interface_bodies,
     list_names_in,
     list_unit_chain,
     map_units,
@@ -2061,18 +2062,14 @@ def _find_interface_named(node: Base, name: str) -> Base | None:
     Find the interface ``name`` that a scope declares: an interface body, also
     an abstract one, or a routine that the scope writes.
     """
-    bodies = (
-        body
-        for statement in _list_specification_statements(node)
-        if kind_of(statement) == "Interface_Block"
-        for body in list_children(statement)
+    written = (
+        (routine, read_heading(routine)) for routine in list_written_in(node)
     )
     return next(
         (
             body
-            for body in (*bodies, *list_written_in(node))
-            if (header := _find_header(body)) is not None
-            and get_routine_name(header) == name
+            for body, header in (*list_interface_bodies(node), *written)
+            if get_routine_name(header) == name
         ),
         None,
     )
@@ -2234,21 +2231,15 @@ def _find_interface_body(node: Base, name: str) -> Base | None:
     one of an interface block that is not abstract, which is no separate
     module procedure's.
     """
-    for block in _list_specification_statements(node):
-        if kind_of(block) != "Interface_Block" or normalize(
-            require_part(block, "Interface_Stmt")
-        ).startswith("abstract"):
-            continue
-
-        for body in list_children(block):
-            header = _find_header(body)
-            if (
-                header is not None
-                and get_routine_name(header) == name
-                and "module" not in list_prefix_specs(header)
-            ):
-                return body
-    return None
+    return next(
+        (
+            body
+            for body, header in list_interface_bodies(node, abstract=False)
+            if get_routine_name(header) == name
+            and not is_separate_module_procedure(header)
+        ),
+        None,
+    )
 
 
 def _is_substring(found: Declared, modules: Modules, call: Base) -> bool:

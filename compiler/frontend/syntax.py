@@ -1479,6 +1479,15 @@ def list_prefix_specs(header: Base) -> set[str]:
     }
 
 
+def is_separate_module_procedure(header: Base) -> bool:
+    """
+    Tell whether a routine's header has the MODULE prefix: that of a separate
+    module procedure, ``module subroutine set()``, whose interface body and
+    body each have one.
+    """
+    return "module" in list_prefix_specs(header)
+
+
 def is_declared_pure(routine: Base) -> bool:
     """
     Tell whether a routine's header says that it is PURE.

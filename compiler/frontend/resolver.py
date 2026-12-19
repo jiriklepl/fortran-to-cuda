@@ -45,6 +45,7 @@ from compiler.frontend.syntax import (
     get_module_name,
     get_result_name,
     get_routine_name,
+    is_separate_module_procedure,
     kind_of,
     list_access_names,
     list_attributes,
@@ -57,7 +58,6 @@ from compiler.frontend.syntax import (
     list_enumerators,
     list_equivalence_objects,
     list_namelist_groups,
-    list_prefix_specs,
     list_written_in,
     parse_fortran,
     require_part,
@@ -581,7 +581,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         # The body of a separate module procedure names nothing: its name is
         # that of the interface body that a module or submodule declares.
         header = _find_header(routine)
-        if header is not None and "module" not in list_prefix_specs(header):
+        if header is not None and not is_separate_module_procedure(header):
             not_variables.add(get_routine_name(header))
         for entry in _list_entries(routine):
             not_variables.add(get_entry_names(entry).name)
