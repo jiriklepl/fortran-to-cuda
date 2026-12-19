@@ -3561,6 +3561,16 @@ OPENMP_ONLY_LINES = [
         main=CALL_STEP_OF_SETTINGS,
         openmp=True,
     ),
+    # gfortran reads a statement function where fparser reads an assignment.
+    list_program(
+        "statement function",
+        write_openmp_line_step(
+            "!$ integer :: f, x\n!$ f(x) = x + 1\n", "v = 0\n!$ v = f(-1)\n"
+        ),
+        prints="1",
+        main=CALL_STEP_OF_SETTINGS,
+        openmp=True,
+    ),
     # With OpenMP, `fast` is 2 and `mode == fast` is false.
     list_program(
         "USE gives constant another value",
