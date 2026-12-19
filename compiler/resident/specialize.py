@@ -627,9 +627,10 @@ def specialize(
     The check assumes what the standard lets a compiler assume: that the
     program keeps the rules for **Actual arguments** that share storage,
     and that no other thread changes a tested variable during the call.
-    It assumes too that the bodies of the sources are the ones linked, and
-    that **Outside code** reaches only what the program hands it, COMMON
-    blocks and BIND(C) variables by their names.
+    It assumes too that the bodies of the sources are the ones linked, that
+    **Outside code** reaches only what the program hands it, COMMON blocks
+    and BIND(C) variables by their names, and that the clauses of OpenMP
+    directives call no routine.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
@@ -721,7 +722,10 @@ def _find_tested_variables(
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
             )
-        if handed.may_keep(variable, _is_aliased(names, known, base)):
+        aliased = _is_aliased(
+            names, [path for path in known.paths if path[0] == base]
+        )
+        if handed.may_keep(variable, aliased):
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which outside code may keep"
             )
@@ -729,14 +733,15 @@ def _find_tested_variables(
     return frozenset(tested)
 
 
-def _is_aliased(names: Names, known: Conditions, base: str) -> bool:
+def _is_aliased(names: Names, paths: Sequence[Sequence[str]]) -> bool:
     """
-    Tell whether a pointer may reach the tested variable ``base``: whether
-    it, or a part that the conditions test, has TARGET or POINTER.
+    Tell whether a pointer may reach what the tested variable paths
+    ``paths`` select: whether a variable or part of them has TARGET or
+    POINTER (see ``Names.read_aliasing``).
+
+    ``[["cfg", "mode"]]`` is aliased where ``cfg`` has TARGET.
     """
-    aliasing = names.read_aliasing(
-        [path for path in known.paths if path[0] == base]
-    )
+    aliasing = names.read_aliasing(paths)
     return aliasing.target or aliasing.pointer
 
 
@@ -780,8 +785,8 @@ def _refuse_changing_statement(
     ``ChangeSummaries.list_statement_changes``), or that may change what the
     summaries cannot name.
 
-    ``aliased`` tells whether a pointer may reach a tested variable. The
-    message names the statements on the way to the change.
+    ``aliased`` tells whether a pointer may reach a tested variable.
+    The message names the statements on the way to the change.
     """
     changes = summaries.list_statement_changes(statement, scopes)
     if changes.reasons:
@@ -792,10 +797,9 @@ def _refuse_changing_statement(
         steps = summaries.trace_statement_changes(
             statement, scopes, lambda found: reason in found.reasons
         )
-        raise ValueError(
-            f"Procedure {name} may change what an assumed condition tests: "
-            + _write_steps(steps)
-            + f", where {reason.routine} {reason.text}"
+        raise _refuse_change(
+            name,
+            _write_steps(steps) + f", where {reason.routine} {reason.text}",
         )
 
     def changes_tested(found: FollowedChanges) -> bool:
@@ -807,10 +811,18 @@ def _refuse_changing_statement(
         steps = summaries.trace_statement_changes(
             statement, scopes, changes_tested
         )
-        raise ValueError(
-            f"Procedure {name} may change what an assumed condition tests: "
-            + _write_steps(steps)
-        )
+        raise _refuse_change(name, _write_steps(steps))
+
+
+def _refuse_change(name: str, detail: str) -> ValueError:
+    """
+    Make the error that refuses the routine ``name`` for what ``detail``
+    names: ``Procedure config::step may change what an assumed condition
+    tests: mode = 2``.
+    """
+    return ValueError(
+        f"Procedure {name} may change what an assumed condition tests: {detail}"
+    )
 
 
 def _write_steps(steps: Sequence[ChangeStep]) -> str:
@@ -839,19 +851,18 @@ def _specialize_procedure(
     Returns the edit that writes the body twice, as the module shows:
     ``scopes`` are those of the routine, ``summaries`` tell what its
     statements may change, ``conditions`` are the texts that the IF tests,
-    and ``known`` what they decide. Raises ValueError as ``specialize``
-    says.
+    and ``known`` what they decide.
+    Raises ValueError as ``specialize`` says.
     """
-    procedure = scopes.routine
+    routine = scopes.routine
     names = scopes.names
-    execution = find_part(procedure.node, "Execution_Part")
+    execution = find_part(routine.node, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
 
     _refuse_calling_conditions(conditions, scopes, name)
     tested = _find_tested_variables(known, names, summaries.handed, name)
-    aliasing = names.read_aliasing(known.paths)
-    aliased = aliasing.target or aliasing.pointer
+    aliased = _is_aliased(names, known.paths)
 
     for node in walk(execution):
         item = getattr(node, "item", None)
@@ -870,14 +881,11 @@ def _specialize_procedure(
             for item in list_given_names(node)
             if not item.whole
         ):
-            raise ValueError(
-                f"Procedure {name} may change what an assumed condition tests: "
-                + collapse_blanks(node)
-            )
+            raise _refuse_change(name, collapse_blanks(node))
 
     # The conditions are tested once, at entry: nothing that the body runs
     # may change them.
-    for statement in list_own_statements(procedure):
+    for statement in list_own_statements(routine):
         _refuse_changing_statement(
             statement, scopes, summaries, tested, aliased, name
         )
