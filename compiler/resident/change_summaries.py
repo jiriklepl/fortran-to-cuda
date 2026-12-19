@@ -487,6 +487,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         # that a procedure pointer handed to it points to, and a binding of
         # an object of a type that extends one of its own.
         self._callees = _follow_calls(
+            self.routines.bound_variables,
             routines,
             self.routines.bound_to_c
             | self.routines.pointer_targets
@@ -506,7 +507,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         }
 
         # What all the routines of the sources hand to **Outside code**.
-        self.handed = Handed()
+        self.handed = Handed(variables=self.routines.bound_variables)
         for summary in self.values():
             self.handed = self.handed.join(summary.handed)
 
@@ -986,8 +987,7 @@ def _find_variable_at(
     A name that no scope names is an implicit variable of the routine.
     Returns a reason where the sources do not show what the name means, and
     where it may be an implicit variable of a host.
-    Returns None for a variable of a BLOCK construct that ends with it, and
-    for one of a module that no source holds, which is **Outside code**'s.
+    Returns None for a variable of a BLOCK construct that ends with it.
     """
     routine = scopes.routine
     found = find_meaning_at(name, at, scopes)
@@ -1005,11 +1005,17 @@ def _find_variable_at(
     if not isinstance(found, Declared):
         # A valid program has no two variables of one name at hand: where
         # the sources show one, a module that they do not hold has none.
+        # Where they show none, the name is that module's or an implicit
+        # variable, which is the routine's own or may be a host's.
         origins = find_origins_at(name, at, scopes)
         if origins is None or len(origins.declared) > 1:
             return unseen
         if not origins.declared:
-            return None
+            return (
+                unseen
+                if routine.is_internal()
+                else Variable(routine.qualified, name)
+            )
         found = origins.declared[0]
     if is_block_local(found):
         if _keeps_block_value(found, scopes.names):
@@ -1162,15 +1168,18 @@ def _model_outside_routine(qualified: str, routines: Iterable[str]) -> _Routine:
 
 
 def _follow_calls(
-    routines: Iterable[_Routine], called_from_outside: frozenset[str]
+    bound_variables: frozenset[Variable],
+    routines: Iterable[_Routine],
+    called_from_outside: frozenset[str],
 ) -> dict[str, ChangeSummary]:
     """
     Summarize each routine, following its calls, and the intrinsic routines
     and **Outside code** that they may call.
 
     **Outside code** runs the routines ``called_from_outside`` and those that
-    the routines hand it; that which the description names only those handed
-    to it.
+    the routines hand it, and may change the variables ``bound_variables``
+    by their names; that which the description names runs only the routines
+    handed to it.
     A routine that the sources do not show, handed to it, gives each a reason.
     Routines that call each other are summarized together: each summary
     grows from what the routine changes by itself until no summary grows.
@@ -1198,6 +1207,7 @@ def _follow_calls(
                 DESCRIBED_OUTSIDE, handed.described_routines
             ),
         ]
+        outside[0].own_changes.variables.update(bound_variables)
         for model in outside:
             model.own_changes.reasons.update(handed.reasons)
             summaries.setdefault(model.qualified, _summarize(_Changes(), model))

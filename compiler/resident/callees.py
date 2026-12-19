@@ -44,6 +44,7 @@ from compiler.frontend.syntax import (
     list_actual_arguments,
     list_children,
     list_declared_names,
+    list_entity_names,
     list_operands,
     list_prefix_specs,
     list_procedure_names,
@@ -63,6 +64,7 @@ from compiler.resident.names import (
     Named,
     Names,
     Redefinitions,
+    Variable,
     is_intrinsic_type,
     list_subscripts,
     read_generic_specs,
@@ -391,6 +393,10 @@ class SourceRoutines(NamedTuple):
     # The routines with BIND(C), which **Outside code** may call.
     bound_to_c: frozenset[str] = frozenset()
 
+    # The variables of modules with BIND(C), which **Outside code** may
+    # change by their names.
+    bound_variables: frozenset[Variable] = frozenset()
+
     # Those whose binding labels a literal gives, by their labels:
     # ``{"step": ("config::step",)}`` for ``subroutine step() bind(c)``.
     labels: Mapping[str, tuple[str, ...]] = {}
@@ -476,6 +482,13 @@ def read_source_routines(
             if _binds_to_c(read_heading(scopes.routine.node))
         ),
         labels=_collect_labels(scopes.routine for scopes in routines),
+        bound_variables=frozenset(
+            variable
+            for text in texts
+            for module in parse_fortran(text).content
+            if kind_of(module) == "Module"
+            for variable in _list_bound_variables(module)
+        ),
         outside_types=any(
             modules.resolver.may_bring_any_name(read_use_statement(statement))
             for text in texts
@@ -632,6 +645,22 @@ def _extends_outside(name: str, parents: Mapping[str, str | None]) -> bool:
         seen.add(parent)
         parent = parents[parent]
     return False
+
+
+def _list_bound_variables(module: Base) -> Iterator[Variable]:
+    """
+    List the variables of a module that BIND(C) gives a binding label, by an
+    attribute or by a BIND statement.
+    """
+    name = get_module_name(module)
+    for variable, declared in read_declarations(module).items():
+        if "bind(" in normalize(declared.attributes):
+            yield Variable(name, variable)
+    for statement in _list_specification_statements(module):
+        if kind_of(statement) == "Bind_Stmt":
+            for variable in list_entity_names(statement):
+                if not variable.startswith("/"):
+                    yield Variable(name, variable)
 
 
 def _binds_to_c(header: Base) -> bool:
@@ -1078,7 +1107,7 @@ def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
 
 def _resolve_binding(
     name: str,
-    receiver: Base,
+    receiver: Base | None,
     at: Base,
     scopes: Scopes,
     routines: SourceRoutines,
@@ -1096,7 +1125,10 @@ def _resolve_binding(
         return Callees(reason=f"calls the procedure pointer component {name}")
 
     found = routines.bindings.get(name)
-    if _read_type_name(receiver, at, scopes) in routines.closed_types:
+    if (
+        receiver is not None
+        and _read_type_name(receiver, at, scopes) in routines.closed_types
+    ):
         # A type of the sources without the binding has a component of the
         # name.
         return found or Callees()
@@ -1170,6 +1202,13 @@ def _resolve_name(
                 for original in origins.intrinsic
             ),
             Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
+            # Where no scope names it, those modules may bring no such name:
+            # it is an intrinsic or an external routine.
+            Callees()
+            if origins.declared
+            else _resolve_undeclared(name, routines, call)._replace(
+                reason=None
+            ),
         ]
     )
 

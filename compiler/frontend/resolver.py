@@ -645,8 +645,14 @@ class Origins(NamedTuple):
 
     def join(self, other: Origins) -> Origins:
         """Join the meanings of here and of ``other``."""
+        # A node of the parser is no key: keep each meaning once by the
+        # identity of its scope.
+        declared = {
+            (found.module, found.name, id(found.node)): found
+            for found in (*self.declared, *other.declared)
+        }
         return Origins(
-            tuple(dict.fromkeys((*self.declared, *other.declared))),
+            tuple(declared.values()),
             self.intrinsic | other.intrinsic,
             self.outside | other.outside,
         )
@@ -918,10 +924,14 @@ class Resolver:
         scope of ``chain`` (see ``Origins``), looked for as ``find_meaning``
         does.
 
+        A scope where only modules that no source holds may bring the name
+        leaves it to the scopes around: they decide where those modules bring
+        no such name.
         Returns None where the sources do not show what it may mean: an INCLUDE
         line, a VOLATILE statement, or a name that a USE statement lists
         where its module offers none.
         """
+        origins = Origins()
         for node in chain:
             found = self._find_origins_in(
                 self.find_scope_names(node),
@@ -929,9 +939,13 @@ class Resolver:
                 Declared(module=None, name=name, node=node),
                 (),
             )
-            if found is None or not found.is_empty():
-                return found
-        return Origins()
+            if found is None:
+                return None
+
+            origins = origins.join(found)
+            if found.declared:
+                return origins
+        return origins
 
     def find_brought_origins(
         self, imports: Iterable[Import], name: str

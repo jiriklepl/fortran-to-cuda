@@ -25,6 +25,10 @@ of an input tree)::
     # Modules that the application's own build generates (see below).
     generated = ["BuildInfo"]
 
+    # Routines without a body in the sources that change only what they are
+    # given (see below).
+    outside_code = ["MPI_*"]
+
     # The only sources whose own arrays get the TARGET a binding needs;
     # without the key, those of every source.
     addressable = ["elmm:src/a.f90", ...]
@@ -82,9 +86,6 @@ of an input tree)::
     [[assume]]
     procedures = ["Faces"]
     conditions = ["kind(west) == PERIODIC"]
-
-    # Routines that no source holds and that change only what they are given.
-    outside_code = ["MPI_*"]
 
     # One change of a source; who gets it is said below.
     [[edit]]

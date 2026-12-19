@@ -1928,3 +1928,76 @@ def test_binding_of_closed_source_type_runs_no_outside_code():
 
     assert summaries.handed.routines == set()
     assert summaries["app::s"].variables == set()
+
+
+def test_use_of_outside_module_in_routine_leaves_host_names_seen():
+    source = dedent("""\
+        module user
+          implicit none
+          integer :: x = 0, count = 0
+        contains
+          subroutine bar(k)
+            integer, intent(inout) :: k
+            count = count + 1
+          end subroutine
+          subroutine s()
+            use lib
+            x = 5
+            call bar(x)
+          end subroutine
+        end module
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert {Variable("user", "x"), Variable("user", "count")} <= (
+        summary.variables
+    )
+
+
+def test_external_routine_beside_use_of_outside_module_stays_candidate():
+    source = dedent("""\
+        module state
+          implicit none
+          integer :: count = 0
+        end module
+        module user
+          use lib
+          implicit none
+        contains
+          subroutine s()
+            call foo()
+          end subroutine
+        end module
+        subroutine foo()
+          use state, only: count
+          count = count + 1
+        end subroutine
+        """)
+
+    summary = summarize_changes([source])["user::s"]
+
+    assert Variable("state", "count") in summary.variables
+
+
+def test_bind_c_variable_may_change_in_any_call_of_outside_code():
+    source = dedent("""\
+        module m
+          use iso_c_binding, only: c_int
+          implicit none
+          integer(c_int), bind(c, name='mode') :: mode = 1
+          interface
+            subroutine poke() bind(c)
+            end subroutine
+          end interface
+        contains
+          subroutine s()
+            call poke()
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+
+    assert summaries["m::s"].variables == {Variable("m", "mode")}
+    assert summaries.handed.may_keep(Variable("m", "mode"), False)
