@@ -126,23 +126,23 @@ def find_fixed_elements(
 
             # Whether the reference stands under a condition inside its nest.
             conditional = False
+            reaches_nest = False
             for above in walk_ancestors(reference):
                 if id(above) in tops:
+                    reaches_nest = True
                     break
 
                 conditional = conditional or kind_of(above) in CONDITIONAL
-            else:
-                above = None
 
-            if fixed and above is not None and conditional:
+            if not fixed or not reaches_nest:
+                refused.add(root)
+            elif conditional:
                 guarded.setdefault(root, []).append(reference)
-            elif fixed and above is not None:
+            else:
                 found.setdefault(root, []).append(reference)
                 reached.setdefault(root, set()).add(
                     normalize_text_of(reference)
                 )
-            else:
-                refused.add(root)
 
     for root, references in guarded.items():
         if all(

@@ -2,6 +2,7 @@
 What the extraction of a region refuses, and why: the same reason in every run.
 """
 
+from copy import copy
 from textwrap import dedent
 
 import pytest
@@ -148,12 +149,8 @@ def test_element_under_condition_counts_as_such_beside_equal_nest(
         for item in list_children(routine.execution)
         if kind_of(item) == "Block_Nonlabel_Do_Construct"
     )
-    elements = find_fixed_elements(
-        analysis,
-        routine,
-        nests,
-        collect_array_uses(ExportFacts(analysis), routine, nests),
-    )
+    uses = collect_array_uses(ExportFacts(analysis), routine, nests)
+    elements = find_fixed_elements(analysis, routine, nests, uses)
     (references,) = elements.values()
 
     # The element the second nest reads unconditionally comes first, the one
@@ -162,6 +159,17 @@ def test_element_under_condition_counts_as_such_beside_equal_nest(
         any(above is nests[1] for above in walk_ancestors(reference))
         for reference in references
     ] == [True, False]
+
+    # When the inner loop is itself the nest, the IF stands outside it.
+    inner = next(
+        node
+        for node in walk_ancestors(references[1])
+        if kind_of(node) == "Block_Nonlabel_Do_Construct"
+    )
+    assert find_fixed_elements(analysis, routine, (inner,), uses)
+
+    # A shallow copy holds the same statements, still inside the original.
+    assert not find_fixed_elements(analysis, routine, (copy(nests[1]),), uses)
 
 
 @pytest.mark.parametrize("bound", ["nwhile", "nk"])
