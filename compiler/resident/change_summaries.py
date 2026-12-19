@@ -999,7 +999,7 @@ def _find_variable_at(
     if found is None:
         return (
             unseen
-            if routine.is_internal()
+            if _may_be_host_implicit(name, scopes)
             else Variable(routine.qualified, name)
         )
     if not isinstance(found, Declared):
@@ -1013,7 +1013,7 @@ def _find_variable_at(
         if not origins.declared:
             return (
                 unseen
-                if routine.is_internal()
+                if _may_be_host_implicit(name, scopes)
                 else Variable(routine.qualified, name)
             )
         found = origins.declared[0]
@@ -1022,6 +1022,19 @@ def _find_variable_at(
             return Variable(routine.qualified, name)
         return None
     return Variable(scopes.names.read_scope_name(found), found.name)
+
+
+def _may_be_host_implicit(name: str, scopes: Scopes) -> bool:
+    """
+    Tell whether a name that no scope of a routine declares may be an
+    implicit variable of a host routine: one whose own statements name it.
+    """
+    return any(
+        name in list_names_in(find_part(host, part))
+        for host in scopes.routine.hosts
+        if kind_of(host) != "Module"
+        for part in ("Specification_Part", "Execution_Part")
+    )
 
 
 def _is_outside_variable(name: str, at: Base, scopes: Scopes) -> bool:
