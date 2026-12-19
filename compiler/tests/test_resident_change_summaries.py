@@ -2729,3 +2729,30 @@ def test_routine_handed_beside_outside_module_is_run(outside_code):
         Variable("settings", "mode")
     }
     assert summaries.handed.described_routines == {"settings::set"}
+
+
+# A call of an MPI routine that hands names that only `mpi` brings, beside a
+# TARGET that no call hands.
+RECEIVING = dedent("""\
+    module m
+      use mpi
+      implicit none
+      integer :: w(4) = 0
+      integer, target :: t = 1
+    contains
+      subroutine s()
+        integer :: req, ierr
+        call mpi_irecv(w, 4, mpi_integer, 0, 0, mpi_comm_world, req, ierr)
+      end subroutine
+    end module
+    """)
+
+
+def test_names_only_outside_module_brings_are_handed_as_its_own():
+    handed = summarize_changes([RECEIVING], ("MPI_*",)).handed
+
+    assert not handed.aliased
+    assert not handed.may_keep(Variable("m", "t"), True)
+    assert Variable("m", "w") in handed.variables
+    assert Variable("m::s", "mpi_integer") not in handed.variables
+    assert Variable("m::s", "mpi_comm_world") not in handed.variables

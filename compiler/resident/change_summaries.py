@@ -486,6 +486,10 @@ class _Actual(NamedTuple):
     # name: it names a dummy procedure or a procedure pointer.
     unresolved: Reason | None = None
 
+    # Whether it designates what only modules that no source holds bring:
+    # **Outside code**'s own, which handing it gives nothing of the sources.
+    outside: bool = False
+
 
 class _Call(NamedTuple):
     """A call of a routine's body, by the routine it runs."""
@@ -535,6 +539,9 @@ class _Changes:
         Add an **Actual argument** handed to **Outside code**, which the
         description may name (see ``Handed.described_routines``).
         """
+        if actual.outside:
+            return
+
         unresolved = frozenset(
             [] if actual.unresolved is None else [actual.unresolved]
         )
@@ -1489,9 +1496,10 @@ def _read_actual(
     aliased = scopes.may_designate_pointer(
         actual, at
     ) or scopes.may_designate_target(actual, at)
+    outside = _is_outside_variable(standing.name, standing.at, scopes)
     if isinstance(variable, Reason):
-        return _Actual(None, aliased, variable)
-    return _Actual(variable, aliased)
+        return _Actual(None, aliased, variable, outside=outside)
+    return _Actual(variable, aliased, outside=outside)
 
 
 def _add_change(change: Change, scopes: Scopes, changes: _Changes) -> None:

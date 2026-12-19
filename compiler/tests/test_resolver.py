@@ -724,3 +724,27 @@ def test_name_that_outside_module_cannot_bring_means_host_routine(
     assert origins is not None
     assert origins.declared == (Declared("settings", "set"),)
     assert bool(origins.outside) == outside
+
+
+def test_name_that_only_outside_module_brings_is_its_own():
+    text = dedent("""\
+        module m
+          use mpi
+          implicit none
+          integer, target :: t = 1
+        contains
+          subroutine s()
+            integer :: ierr
+            call mpi_barrier(mpi_comm_world, ierr)
+          end subroutine
+        end module
+        """)
+    s = _find_routine(text, "m::s")
+    resolver = Resolver.read([text], ("MPI_*",))
+
+    origins = resolver.find_origins(s.chain, "mpi_comm_world")
+
+    assert resolver.find_meaning(s.chain, "mpi_comm_world") is UNKNOWN
+    assert origins is not None
+    assert not origins.declared
+    assert origins.outside == {"mpi"}
