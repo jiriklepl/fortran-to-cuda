@@ -34,7 +34,7 @@ reason and is unknown.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import NamedTuple
@@ -92,6 +92,7 @@ from compiler.resident.names import (
     Variable,
 )
 from compiler.resident.procedures import (
+    Procedure,
     collapse_blanks,
     collect_escaping_names,
     list_dummy_names,
@@ -328,6 +329,20 @@ class FollowedChanges(NamedTuple):
     reasons: frozenset[Reason]
 
 
+class ChangeStep(NamedTuple):
+    """
+    A statement on the way from a statement to a change, through the calls
+    it makes: ``ChangeStep("settings::set", "mode = 2")``.
+    """
+
+    # The qualified name of the routine whose statement it is (see
+    # ``ChangeSummaries``).
+    routine: str
+
+    # Its text, its blanks collapsed.
+    statement: str
+
+
 class _Actual(NamedTuple):
     """What an **Actual argument** of a call designates."""
 
@@ -481,6 +496,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
         routines = [_read_routine(scopes, self.routines) for scopes in named]
 
+        # The scopes of each routine of the sources, whose statements
+        # ``trace_statement_changes`` reads.
+        self._scopes = {scopes.routine.qualified: scopes for scopes in named}
+
         # The summaries of the routines of the sources, of intrinsic routines
         # and of **Outside code**, which calls may run.
         # **Outside code** may call a routine with BIND(C) by its label, one
@@ -537,14 +556,92 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         ``_HOLDING``): ask about each statement of a body, and about each
         comment, which may be a line that only OpenMP compiles.
         """
-        changes = _apply_calls(
-            _read_statement(statement, scopes, self.routines), self._callees
+        return _freeze(
+            _apply_calls(
+                _read_statement(statement, scopes, self.routines),
+                self._callees,
+            )
         )
-        return FollowedChanges(
-            frozenset(changes.variables),
-            changes.stores_aliased,
-            frozenset(changes.reasons),
+
+    def trace_statement_changes(
+        self,
+        statement: Base,
+        scopes: Scopes,
+        finds: Callable[[FollowedChanges], bool],
+    ) -> tuple[ChangeStep, ...]:
+        """
+        Trace a change that ``finds`` tells from a statement of the routine
+        of ``scopes`` (see ``list_statement_changes``) to the statement that
+        makes it, through the calls on the way.
+
+        For ``call reset()``, where ``settings::reset`` calls ``set``, which
+        does ``mode = 2``, and ``finds`` tells a change of
+        ``Variable("settings", "mode")``, the steps are ``call reset()``,
+        ``call set()`` and ``mode = 2``.
+        The steps end at a call of what the sources hold no statements of,
+        such as **Outside code**.
+        Returns the statement alone where it makes no such change.
+        """
+        traced = self._trace(statement, scopes, finds, set())
+        if traced is None:
+            return (
+                ChangeStep(
+                    scopes.routine.qualified, collapse_blanks(statement)
+                ),
+            )
+        return traced
+
+    def _trace(
+        self,
+        statement: Base,
+        scopes: Scopes,
+        finds: Callable[[FollowedChanges], bool],
+        visited: set[str],
+    ) -> tuple[ChangeStep, ...] | None:
+        """
+        Trace as ``trace_statement_changes`` does, through no routine of
+        ``visited``; returns None where the statement makes no such change.
+        """
+        read = _read_statement(statement, scopes, self.routines)
+        if not finds(_freeze(_apply_calls(read, self._callees))):
+            return None
+
+        step = ChangeStep(scopes.routine.qualified, collapse_blanks(statement))
+
+        # What it changes by itself, and through the **Actual arguments** of
+        # its calls.
+        local = _Changes(
+            variables=set(read.variables),
+            stores_aliased=read.stores_aliased,
+            reasons=set(read.reasons),
         )
+        for call in read.calls:
+            changed = self._callees[call.callee].changed_dummies
+            for dummy, actual in call.actuals.items():
+                if dummy in changed:
+                    local.change(actual)
+        if finds(_freeze(local)):
+            return (step,)
+
+        for call in read.calls:
+            summary = self._callees[call.callee]
+            if call.callee in visited or not finds(
+                FollowedChanges(
+                    summary.variables, summary.stores_aliased, summary.reasons
+                )
+            ):
+                continue
+
+            callee = self._scopes.get(call.callee)
+            if callee is None:
+                return (step,)
+
+            visited.add(call.callee)
+            for inner in list_own_statements(callee.routine):
+                traced = self._trace(inner, callee, finds, visited)
+                if traced is not None:
+                    return (step, *traced)
+        return (step,)
 
 
 def summarize_changes(
@@ -621,10 +718,21 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
         direct,
     )
 
-    # The statements of its execution part, and its comments anywhere but in
-    # its internal routines.
-    # A comment of a host counts too, but in the host's statements and
-    # routines: a line that only OpenMP compiles may give a name a meaning.
+    for statement in list_own_statements(routine):
+        direct.add(_read_statement(statement, scopes, routines))
+    return direct
+
+
+def list_own_statements(routine: Procedure) -> Iterator[Base]:
+    """
+    List the statements and comments whose changes a routine's summary
+    counts as its own: those of its execution part, and its comments anywhere
+    but in its internal routines.
+
+    A comment of a host counts too, but in the host's statements and
+    routines: a line that only OpenMP compiles may give a name a meaning.
+    For ``subroutine step(v)`` with the body ``v = 1``, it lists ``v = 1``.
+    """
     for scope in routine.chain:
         for part in list_children(scope):
             kind = kind_of(part)
@@ -637,8 +745,7 @@ def _collect_own_changes(scopes: Scopes, routines: SourceRoutines) -> _Changes:
                 if kind_of(node) == "Comment" or (
                     kind == "Execution_Part" and kind_of(node).endswith("_Stmt")
                 ):
-                    direct.add(_read_statement(node, scopes, routines))
-    return direct
+                    yield node
 
 
 def _read_statement(
@@ -1072,6 +1179,15 @@ def _keeps_block_value(found: Declared, names: Names) -> bool:
                 find_part(found.node, "Specification_Part")
             )
         )
+    )
+
+
+def _freeze(changes: _Changes) -> FollowedChanges:
+    """Freeze what statements change, their calls applied."""
+    return FollowedChanges(
+        frozenset(changes.variables),
+        changes.stores_aliased,
+        frozenset(changes.reasons),
     )
 
 
