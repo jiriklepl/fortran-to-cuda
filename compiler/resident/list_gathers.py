@@ -52,8 +52,10 @@ Where the nest that reads the copies does not compile into an entry, the
 preparation turns the switch off (see ``compiler.resident.switches``), and the
 original nest runs as it was, without gathering.
 
-The copies are refreshed only when the resident domain generation or stamp,
-or a dummy table's identity or bounds, may have changed since the last gather.
+The copies are refreshed only when the resident domain's generation or
+``list_stamp``, or a dummy table's address or bounds, may have changed since
+the last gather: ``list_stamp`` moves with every host access that may change a
+table, but not with the gather's own writes of the copies.
 They are SAVE allocatable variables of the selected routine, which an entry
 binds like any array of its own.
 Every call of the routine shares them, as a selected routine runs on one
@@ -209,7 +211,9 @@ class GatherRecord(TypedDict):
     # The gathering's tag, ``fort_gath1_`` (see ``_Gathering.tag``).
     tag: NotRequired[str]
 
-    # Gathered fields as ``type%field`` (matching ``resource["of"]``).
+    # Gathered fields as ``module::type%field``, the module that declares the
+    # list's type, empty for a type outside a module (see ``field_origin`` of
+    # the export's resources).
     fields: NotRequired[list[str]]
 
     tables: NotRequired[list[GatheredTable]]
@@ -295,7 +299,8 @@ class _Copies(NamedTuple):
         ``points(i)%ip(j)%coef``.
 
         With ``shifted``, subtract each axis lower-bound dummy so an
-        assumed-shape ``start`` dummy in a helper version is indexed from 1.
+        assumed-shape ``start`` dummy in a **Version** of a helper is indexed
+        from 1.
         """
         if shifted:
             parts = find_top_level_parts(reference.element_subscript, ",")
@@ -1978,7 +1983,8 @@ def _list_extra_args(
     caller_is_helper: bool,
 ) -> _ExtraArgs:
     """
-    Return extra dummy names and actual expressions for a helper version.
+    Return extra dummy names and actual expressions for a **Version** of a
+    helper.
     """
     dummies: list[str] = []
     actuals: list[str] = []
