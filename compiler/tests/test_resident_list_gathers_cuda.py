@@ -254,7 +254,7 @@ def test_nested_element_version_helper_lists_are_the_native_ones(
     assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
-def test_element_helper_of_another_source_interpolations_are_the_native_ones(
+def test_element_helper_of_another_source_interpolations_are_native(
     tmp_path, build_cache
 ):
     program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")

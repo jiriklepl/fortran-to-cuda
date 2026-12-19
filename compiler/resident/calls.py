@@ -34,7 +34,7 @@ class ModuleDefinition[Source: Hashable](NamedTuple):
     """
 
     source: Source
-    procedure: Procedure
+    routine: Procedure
     module: str
 
 
@@ -53,10 +53,12 @@ class ModuleRoutines[Source: Hashable]:
             for module, sources in map_held_modules(texts).items()
         }
 
+        # The routines of each text read so far, by the text: a changed text is
+        # read anew.
         self._routines: dict[str, dict[str, Procedure]] = {}
 
     def list_routines(self, source: Source) -> dict[str, Procedure]:
-        """List the routines of a source by qualified name."""
+        """List the routines of a source by **Routine key**."""
         text = self.texts[source]
         if text not in self._routines:
             self._routines[text] = {
@@ -82,28 +84,24 @@ class ModuleRoutines[Source: Hashable]:
         sources do not show.
         """
         found = resolver.find_declared(scope.list_scopes_at(call), name)
-        source = (
-            None
-            if found is None or found.module is None
-            else self.module_sources.get(found.module)
-        )
-        if (
-            found is None
-            or found.module is None
-            or source is None
-            # Most names that a module may bring are variables: a source is
-            # parsed for one it declares a routine of.
-            or not may_declare_routine(self.texts[source], found.name)
+        if found is None or found.module is None:
+            return None
+
+        # Most names that a module may bring are variables: a source is parsed
+        # for one it declares a routine of.
+        source = self.module_sources.get(found.module)
+        if source is None or not may_declare_routine(
+            self.texts[source], found.name
         ):
             return None
 
-        procedure = self.list_routines(source).get(
+        routine = self.list_routines(source).get(
             f"{found.module}::{found.name}"
         )
         return (
             None
-            if procedure is None
-            else ModuleDefinition(source, procedure, found.module)
+            if routine is None
+            else ModuleDefinition(source, routine, found.module)
         )
 
 

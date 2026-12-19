@@ -102,9 +102,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.resolver import (
-    Resolver,
-)
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -181,9 +179,9 @@ from .names import (
 from .specialize import Decider, Folder
 from .versions import (
     add_use,
+    check_module_usable,
     declare_public,
     find_reason_against_version,
-    names_outside_use_statements,
     rename_in_copy,
 )
 
@@ -2671,7 +2669,6 @@ class _Elsewhere[Source: Hashable]:
     """
 
     def __init__(self, texts: Mapping[Source, str]) -> None:
-        self.texts = texts
         self.routines = ModuleRoutines(texts)
         self._resolved: _Resolved | None = None
 
@@ -2679,7 +2676,7 @@ class _Elsewhere[Source: Hashable]:
         """
         Read the resolver of the texts as they are: anew where a text changed.
         """
-        texts = list(self.texts.values())
+        texts = list(self.routines.texts.values())
         if self._resolved is None or any(
             text is not kept
             for text, kept in zip(texts, self._resolved.texts, strict=True)
@@ -2752,7 +2749,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
     In the same source only field versions are made across modules. Their
     edits wait with the caller's so both use the same line numbers.
     A call stays where ``scope`` names the module of the version otherwise
-    (see ``versions.names_outside_use_statements``).
+    (see ``versions.check_module_usable``).
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, ModuleDefinition[Source]] = {}
@@ -2762,8 +2759,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
         if definition is None:
             return None
 
-        defined[definition.procedure.qualified] = definition
-        return definition.procedure
+        defined[definition.routine.qualified] = definition
+        return definition.routine
 
     known: dict[int, Names] = {}
 
@@ -2786,11 +2783,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
         )
         if reason is not None:
             raise Unchanged(reason)
-        if names_outside_use_statements(scope, definition.module):
-            raise Unchanged(
-                f"{scope.qualified} names {definition.module} otherwise, and "
-                "could not use the module of a version"
-            )
+        check_module_usable(scope, definition.module)
 
         other = definition.source
         if other != source:
@@ -2867,7 +2860,7 @@ def _find_reason_for_no_version[Source: Hashable](
     """
     if definition.source == source and not fields:
         return "the routine is of another module of the same source"
-    if definition.procedure.qualified in selected:
+    if definition.routine.qualified in selected:
         return (
             "the routine is selected, in another source: the edits of a "
             "description name it there"

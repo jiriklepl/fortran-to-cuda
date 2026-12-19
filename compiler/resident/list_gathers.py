@@ -200,9 +200,9 @@ from compiler.resident.switches import (
 )
 from compiler.resident.versions import (
     add_use,
+    check_module_usable,
     declare_public,
     find_reason_against_version,
-    names_outside_use_statements,
     rename_in_copy,
 )
 
@@ -569,10 +569,9 @@ class _Reachable[Source: Hashable]:
         # The source whose nests the pass gathers.
         self.own = own
 
-    @property
-    def text(self) -> str:
-        """The text of the source whose nests the pass gathers."""
-        return self.routines.texts[self.own]
+    def read_text(self, source: Source) -> str:
+        """Read the text of a source as it stands."""
+        return self.routines.texts[source]
 
     def list_other_texts(self) -> list[str]:
         """List the texts of the other sources."""
@@ -593,7 +592,7 @@ class _Reachable[Source: Hashable]:
 
     def read_lines(self, source: Source) -> list[str]:
         """Read the lines of a source, each with its end."""
-        return self.routines.texts[source].splitlines(keepends=True)
+        return self.read_text(source).splitlines(keepends=True)
 
     def find_called(
         self, caller: Procedure, call: Base, name: str, resolver: Resolver
@@ -617,12 +616,12 @@ class _Reachable[Source: Hashable]:
         if (
             definition is None
             or find_reason_in_caller(
-                caller, call, name, definition.procedure, resolver
+                caller, call, name, definition.routine, resolver
             )
             is not None
         ):
             return None
-        return definition.procedure
+        return definition.routine
 
 
 class _SourceGathers[Source: Hashable](NamedTuple):
@@ -665,11 +664,12 @@ def _gather_source[Source: Hashable](
     Helpers stand.
     """
     own = reachable.own
-    rewrite = Rewrite.begin(reachable.text, routines)
+    text = reachable.read_text(own)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
-        return _SourceGathers(reachable.text, {}, [])
+        return _SourceGathers(text, {}, [])
 
-    modules = Modules.read(reachable.text, reachable.list_other_texts())
+    modules = Modules.read(text, reachable.list_other_texts())
     numbers = Numbered(Prefix.GATHER)
     elsewhere: dict[Source, list[Edit]] = {}
     taken: dict[Source, set[str]] = {}
@@ -694,6 +694,7 @@ def _gather_source[Source: Hashable](
             except Unchanged as error:
                 records.append({**record, "reason": str(error)})
                 continue
+
             if planned is None:
                 continue
 
@@ -751,13 +752,13 @@ def _plan_nest[Source: Hashable](
     nest: Base,
     scope: Procedure,
     context: _NestContext[Source],
-    routine: str,
+    gatherer: str,
     record: GatherRecord,
 ) -> _NestGather[Source] | None:
     """
     Plan how a nest of the selected routine ``scope`` reads gathered copies of
     the lists it reads, itself or through its **Helpers**, with the routine
-    ``routine`` that gathers them: ``fort_gath1``.
+    ``gatherer`` that gathers them: ``fort_gath1``.
 
     Returns None for a nest that reads no list where it chooses the element.
     Raises ``Unchanged`` for one whose copies would not be exact (see the
@@ -800,7 +801,7 @@ def _plan_nest[Source: Hashable](
             helper_names,
         )
 
-    gathering = _name_copies(routine, all_reads.values())
+    gathering = _name_copies(gatherer, all_reads.values())
     version_names: dict[str, str] = {}
     for index, (qualified, helper) in enumerate(helpers.items(), 1):
         home = reachable.find_source(qualified)
@@ -808,7 +809,7 @@ def _plan_nest[Source: Hashable](
             get_routine_name(read_heading(helper.callee.node)),
             gathering,
             index,
-            {reachable.text, reachable.routines.texts[home]},
+            {reachable.read_text(reachable.own), reachable.read_text(home)},
             context.taken.get(home, set()) | set(version_names.values()),
         )
 
@@ -824,13 +825,15 @@ def _plan_nest[Source: Hashable](
         else list(context.lines[first - 1 : last])
     )
     uses = list(context.uses)
-    crossing = _Crossing(version_names)
+    crossing = _CrossModuleCalls(version_names)
     if helpers:
         caller_map = _find_called_version_map(
             nest, scope, reachable, names, helpers
         )
+
         for qualified in sorted(set(caller_map.values())):
             crossing.add_call(scope, qualified, uses)
+
         rewritten = _write_helper_calls(
             rewritten,
             caller_map,
@@ -846,7 +849,7 @@ def _plan_nest[Source: Hashable](
         helper_uses: list[str] = []
         for called in helper.called_versions.values():
             crossing.add_call(helper.callee, called, helper_uses)
-        version = _write_helper_version(
+        version_edit = _write_helper_version(
             helper,
             version_names[qualified],
             helpers,
@@ -855,7 +858,7 @@ def _plan_nest[Source: Hashable](
             reachable.read_lines(home),
             helper_uses,
         )
-        edits.append((home, version))
+        edits.append((home, version_edit))
 
     # The module of a Helper that another module calls publishes its Version.
     for qualified in sorted(crossing.published):
@@ -912,11 +915,10 @@ def _name_version(
     )
 
 
-class _Crossing:
+class _CrossModuleCalls:
     """
     The calls of **Versions** of **Helpers** of other modules that a
-    gathering writes: the USE statements that the callers need, and the
-    Versions that their modules declare PUBLIC.
+    gathering writes, which make the modules publish the Versions.
     """
 
     def __init__(self, version_names: Mapping[str, str]) -> None:
@@ -944,11 +946,7 @@ class _Crossing:
         if module == _read_module(caller.qualified):
             return
 
-        if names_outside_use_statements(caller, module):
-            raise Unchanged(
-                f"{caller.qualified} names {module} otherwise, and could not "
-                "use the module of a version"
-            )
+        check_module_usable(caller, module)
         self.published.add(called)
         add_use(used, caller, module, self.version_names[called])
 
@@ -1858,15 +1856,15 @@ def _declare_copies(
     rewrite: Rewrite,
     scope: Procedure,
     gatherings: Iterable[_Gathering],
-    versions: Sequence[str],
+    version_uses: Sequence[str],
 ) -> None:
     """
     Declare a selected routine's switches, copies and totals, after the USE
     statement that gives the totals their kind and the USE statements
-    ``versions`` that bring the **Versions** of Helpers of other modules.
+    ``version_uses`` that bring the **Versions** of Helpers of other modules.
     """
     heading = read_line_span(read_heading(scope.node))[1]
-    uses = [_SIZE_KIND, *versions]
+    uses = [_SIZE_KIND, *version_uses]
     declarations = _write_copy_declarations(gatherings)
 
     # A routine without specifications has its declarations after the heading

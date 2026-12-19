@@ -1586,7 +1586,7 @@ def _run_split(directory, texts):
 
 
 def _check_same_output(tmp_path, texts, gathered):
-    """Check that the gathered sources print what the original ones do."""
+    """Gathered sources print what the original ones do."""
     original = _run_split(tmp_path / "original", texts)
     assert _run_split(tmp_path / "gathered", gathered) == original
     assert len(original.splitlines()) == 3
@@ -1705,7 +1705,7 @@ OUTER_DRIVER = dedent("""\
     """)
 
 
-def test_gathers_lists_that_helper_of_a_third_module_reads(tmp_path):
+def test_gathers_lists_that_helper_of_third_module_reads(tmp_path):
     texts = {
         "walls": TABLE_WALLS,
         "stencils": STENCILS,
@@ -1883,6 +1883,48 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
     assert (
         f"use walls, only: {version}\n" in (sources / "driver.f90").read_text()
     )
+
+
+# The point's Helper hands it on to the Helper beside it that reads its list,
+# as ELMM's TIBPoint_Viscosity does to TIBPoint_Interpolate.
+NESTED_ELEMENT_WALLS = ELEMENT_WALLS.replace(
+    "end module",
+    dedent("""\
+        pure real(8) function scaled_point(p, f) result(s)
+          type(point), intent(in) :: p
+          real(8), intent(in) :: f(:)
+          s = 2 * interp_point(p, f)
+        end function
+        end module
+        """),
+)
+
+
+def test_nest_calling_nested_element_helper_of_another_source_becomes_entry(
+    tmp_path,
+):
+    texts = {
+        "walls": NESTED_ELEMENT_WALLS,
+        "driver": ELEMENT_DRIVER.replace(
+            "interpolate_one => interp_point", "interpolate_one => scaled_point"
+        ),
+    }
+    for name, text in texts.items():
+        (tmp_path / f"{name}.f90").write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            (tmp_path / "walls.f90", tmp_path / "driver.f90"),
+            Selection(("driver::interpolate",), minimum_nests=0),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["rejected"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert [
+        (record["lists"], record["compiled"], record["versions"])
+        for record in prepared["gathered_lists"]
+    ] == [(["pp%ip"], True, ["walls::scaled_point_fort_1_fort_gath1"])]
 
 
 def test_nest_after_statement_and_directive_is_gathered(tmp_path):

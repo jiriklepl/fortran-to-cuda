@@ -794,9 +794,9 @@ Forms beyond plain array loops that are supported in selected routines:
   goes from element to element of a table may read REAL or default INTEGER
   fields of their rank-one allocatable lists on the device, including in
   a pure helper, of its own module or of another, in any source. The table
-  may have several dimensions. The compiler gathers
-  these fields and keeps the copies across calls until a host write or a new
-  stay may have changed them. A device write to a gathered field rules out
+  may have several dimensions. The compiler gathers these fields and keeps
+  the copies across calls until a host write or a new stay may have changed
+  them. A device write to a gathered field rules out
   gathering. See `gathered_lists` in `prepared.json` for the decision.
   Any other loop
   that goes from list to list is the host's, and what stands in it is an

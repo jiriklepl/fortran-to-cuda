@@ -1,6 +1,10 @@
 """
-What the two kinds of **Version** share: a **Pruned copy** (see ``helpers``),
-and a version that takes an element's index (see ``element_versions``).
+What the kinds of **Version** share: a **Pruned copy** (see ``helpers``), a
+version that takes an element's index (see ``element_versions``), and one that
+reads gathered copies of lists (see ``list_gathers``).
+A version of a module routine that another module calls is declared PUBLIC,
+and the caller names it in a USE statement (see ``declare_public`` and
+``add_use``).
 
 A version is a copy of a **Routine**'s text under a name of its own, which a
 call names in place of the routine's (see ``rename_in_copy``).
@@ -166,7 +170,7 @@ def declare_public(
     )
 
 
-def names_outside_use_statements(scope: Procedure, name: str) -> bool:
+def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
     """
     Tell whether a routine names ``name``, in lower case, anywhere but in its
     USE statements.
@@ -200,3 +204,16 @@ def add_use(
         for item in read_imports(scope.node)
     ):
         used.append(use)
+
+
+def check_module_usable(scope: Procedure, module: str) -> None:
+    """
+    Raise ``Unchanged`` where a routine could not use the module of a version
+    it calls: where it names the module otherwise, as a variable ``walls``
+    does ``walls``.
+    """
+    if _names_outside_use_statements(scope, module):
+        raise Unchanged(
+            f"{scope.qualified} names {module} otherwise, and could not use "
+            "the module of a version"
+        )
