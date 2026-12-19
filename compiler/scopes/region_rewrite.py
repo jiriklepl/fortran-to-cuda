@@ -26,6 +26,7 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    find_parent_of_kind,
     find_part,
     get_argument_list,
     get_designator,
@@ -38,6 +39,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_alone,
     require_part,
+    walk_ancestors,
 )
 from compiler.ir import CompilationError
 from compiler.ir.integers import fits_integer
@@ -151,13 +153,17 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     That is as the first argument of SIZE without DIM, or of SIZE, LBOUND or
     UBOUND along one of its dimensions: ``size(cells)`` or ``ubound(cells, 1)``.
     """
-    parent = getattr(getattr(reference, "parent", None), "parent", None)
+    above = next(walk_ancestors(reference), None)
+    parent = (
+        find_parent_of_kind(above, "Intrinsic_Function_Reference")
+        if above is not None
+        else None
+    )
     if not (
         binding.rank >= 1
         and str(binding.dtype).lower().startswith("type")
         and (kind_of(reference) == "Name" or "list" in binding.attributes)
         and parent is not None
-        and kind_of(parent) == "Intrinsic_Function_Reference"
     ):
         return False
 

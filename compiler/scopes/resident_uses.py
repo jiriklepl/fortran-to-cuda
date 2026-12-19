@@ -45,6 +45,7 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     get_argument_list,
     get_assignment_target,
@@ -457,7 +458,7 @@ class _ArrayUses:
             or binding.rank
             or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None
             or find_parent_begun_by(name, "Data_Ref") is not None
-            or kind_of(name.parent) == "Procedure_Designator"
+            or find_parent_of_kind(name, "Procedure_Designator") is not None
         ):
             return []
         return list_array_components(self.analysis, scope, binding, scope)

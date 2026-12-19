@@ -345,7 +345,7 @@ class _Array:
                 and list_names_in(statement.items[0])[:1] == [name]
                 and (
                     item is statement.items[0]
-                    or item.parent is statement.items[0]
+                    or get_parent(item) is statement.items[0]
                 )
             ):
                 self._note_assignment(statement, logical)

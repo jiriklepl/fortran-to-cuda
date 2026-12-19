@@ -71,6 +71,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_item_span,
     get_label,
+    get_parent,
     kind_of,
     list_children,
     parse_fortran,
@@ -559,8 +560,8 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     does one of a WHERE or a FORALL construct, which holds assignments alone.
     """
     statement = find_statement_of(node)
-    while kind_of(statement) in _INSIDE and statement.parent is not None:
-        statement = statement.parent
+    if kind_of(statement) in _INSIDE:
+        statement = get_parent(statement)
 
     for above in walk_ancestors(statement):
         if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
