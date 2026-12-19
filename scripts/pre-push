@@ -50,12 +50,14 @@ worker_memory=1500
 # The remote's main as it is now, which every pushed branch should contain:
 # the tests of a branch without it are not the tests of what it would merge.
 # Only a remote that this repository knows is fetched.
-# A failed fetch leaves the main of the last fetch.
+# The fetch asks for no password and gives up on a stalled transfer.
+# A failed fetch leaves the main of the last fetch, if there was one.
 remote_main=
 if [ -n "$remote" ]; then
     if git remote get-url "$remote" >/dev/null 2>&1 &&
-        ! git fetch --quiet "$remote" main 2>/dev/null; then
-        say "pre-push: could not fetch main of $remote; comparing with its last fetch."
+        ! GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+            fetch --quiet "$remote" main 2>/dev/null; then
+        say "pre-push: could not fetch main of $remote."
     fi
     remote_main=$(git rev-parse --verify --quiet "refs/remotes/$remote/main^{commit}")
 fi
@@ -86,14 +88,20 @@ while read -r local_ref local_object _remote_ref remote_object; do
     if [ -n "$remote" ]; then
         case $remote_object in
         *[!0]*) base=$(git rev-parse --verify --quiet "$remote_object^{commit}") ;;
-        *) base=$(git merge-base "refs/remotes/$remote/main" "$commit" 2>/dev/null) ;;
+        *) [ -n "$remote_main" ] && base=$(git merge-base "$remote_main" "$commit") ;;
         esac
     fi
 
     # A warning only: the push goes on.
-    if [ -n "$remote_main" ] && ! git merge-base --is-ancestor "$remote_main" "$commit"; then
-        say "pre-push: $local_ref does not contain $remote/main $(printf '%.8s' "$remote_main"); rebase or merge it to test what it would merge."
-    fi
+    # A tag marks a commit as it is, so only a branch is warned about.
+    case $local_ref in
+    refs/heads/*)
+        if [ -n "$remote_main" ] && ! git merge-base --is-ancestor "$remote_main" "$commit"; then
+            behind="$local_ref does not contain $remote/main $(printf '%.8s' "$remote_main")"
+            say "pre-push: $behind; rebase or merge to test what merges."
+        fi
+        ;;
+    esac
 
     if [ -n "$base" ] && git diff --quiet "$base" "$commit" -- $tested_paths; then
         say "pre-push: $local_ref changes none of: $tested_paths; skipping its tests."
