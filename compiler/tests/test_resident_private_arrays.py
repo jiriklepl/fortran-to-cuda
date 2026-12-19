@@ -1021,7 +1021,8 @@ def test_bound_function_requires_stable_arguments_module_and_common(
 
 
 @pytest.mark.parametrize(
-    ("effect", "expanded"), [("call log_step()", True), ("k = k + 1", False)]
+    ("effect", "expanded"),
+    [("call log_step()", True), ("k = k + 1", False), ("!$ k = k + 1", False)],
 )
 def test_prepare_follows_calls_across_sources_without_assumptions(
     tmp_path, effect, expanded
@@ -1213,5 +1214,46 @@ def test_bound_function_requires_unchanged_common_with_equivalence(
               {changed} = 2
             end subroutine
             """).format(storage=storage, changed=changed),
+    )
+    assert_refused(source, CALLING)
+
+
+@pytest.mark.parametrize(
+    ("statement", "effect", "changes_bound"),
+    [
+        ("!$ call bump()", "nmod = 2", True),
+        ("call bump()", "!$ nmod = 2", True),
+        ("!$ call bump()", "other = 2", False),
+    ],
+)
+def test_loop_follows_openmp_only_changes(statement, effect, changes_bound):
+    source = write_counted_loop(
+        "nmod",
+        statement,
+        first="nmod = 1\n",
+        routine=dedent(f"""\
+            subroutine bump()
+              integer :: other
+              {effect}
+            end subroutine
+            """),
+    )
+    if changes_bound:
+        assert_refused(source, CHANGING)
+    else:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0].get("expanded")
+
+
+def test_bound_cannot_repeat_openmp_only_output():
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent("""\
+            integer function width()
+              !$ print *, 'oops'
+              width = 4
+            end function
+            """),
     )
     assert_refused(source, CALLING)
