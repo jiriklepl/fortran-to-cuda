@@ -41,6 +41,7 @@ from enum import Enum
 from functools import partial
 from typing import NamedTuple
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import (
@@ -57,6 +58,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
 )
 from compiler.resident.associations import (
+    Change,
     Scopes,
     calls_function,
     list_changed_references,
@@ -99,8 +101,10 @@ from compiler.resident.names import (
 )
 from compiler.resident.openmp_directives import (
     NAME,
+    DirectivePart,
     list_tokens,
     read_directive,
+    split_directive,
 )
 from compiler.resident.procedures import (
     Procedure,
@@ -211,6 +215,82 @@ _INTRINSIC_REDUCTIONS = frozenset(
         *("max", "min", "iand", "ior", "ieor"),
     }
 )
+
+# The OpenMP constructs whose directives change nothing by themselves, by the
+# words of their names, and the other directives that change nothing but
+# what their clauses or arguments change (see ``_list_changed_items``).
+_OPENMP_CONSTRUCTS = frozenset(
+    {
+        *("parallel", "do", "simd", "do simd", "parallel do"),
+        *("parallel do simd", "sections", "parallel sections", "single"),
+        *("workshare", "parallel workshare", "master", "masked", "critical"),
+        *("taskgroup", "task", "taskloop", "taskloop simd", "atomic"),
+        *("ordered", "scope", "loop", "parallel loop"),
+    }
+)
+_OPENMP_DIRECTIVES = frozenset(
+    {
+        *_OPENMP_CONSTRUCTS,
+        *(f"end {construct}" for construct in _OPENMP_CONSTRUCTS),
+        *("section", "barrier", "taskwait", "taskyield", "flush", "scan"),
+        *("depobj", "threadprivate"),
+    }
+)
+
+# The directives whose names take an argument: ``critical (update)``.
+# ``depobj(o)`` changes ``o``.
+_TAKING_ARGUMENT = frozenset(
+    {"critical", "end critical", "flush", "depobj", "threadprivate"}
+)
+
+
+class _Listing(Enum):
+    """
+    Where the list items that a clause changes stand in its arguments, if it
+    changes any.
+    """
+
+    # It changes nothing: ``schedule(static)``.
+    NONE = "none"
+
+    # After the first ``:``: ``reduction(+: s)``.
+    AFTER_COLON = "after colon"
+
+    # Before the first ``:``, or all: ``linear(k: 2)``.
+    BEFORE_COLON = "before colon"
+
+    # After the first ``:``, or all: ``lastprivate(conditional: s)``.
+    AFTER_ANY_COLON = "after any colon"
+
+    # All of them: ``private(s)``.
+    ALL = "all"
+
+
+# The clauses that the summary knows, by where their list items stand.
+# ``default`` changes nothing only as ``default(shared)`` or ``default(none)``.
+_CLAUSES = {
+    **dict.fromkeys(
+        (
+            *("shared", "firstprivate", "copyin", "if", "num_threads"),
+            *("schedule", "collapse", "nowait", "depend", "proc_bind"),
+            *("ordered", "untied", "mergeable", "final", "priority"),
+            *("grainsize", "num_tasks", "nogroup", "safelen", "simdlen"),
+            *("aligned", "nontemporal", "order", "bind", "filter", "hint"),
+            *("allocate", "affinity", "inclusive", "exclusive", "destroy"),
+            *("read", "write", "update", "capture", "compare", "weak"),
+            *("fail", "seq_cst", "acq_rel", "release", "acquire", "relaxed"),
+            *("threads", "simd"),
+        ),
+        _Listing.NONE,
+    ),
+    **dict.fromkeys(
+        ("reduction", "in_reduction", "task_reduction"), _Listing.AFTER_COLON
+    ),
+    "linear": _Listing.BEFORE_COLON,
+    "lastprivate": _Listing.AFTER_ANY_COLON,
+    **dict.fromkeys(("private", "copyprivate", "detach"), _Listing.ALL),
+}
+_INERT_DEFAULTS = frozenset({"shared", "none"})
 
 
 class ReasonKind(Enum):
@@ -826,20 +906,15 @@ def _read_statement(
     Read what a statement, or a comment, may change by itself, and the calls
     it makes.
 
-    A comment changes nothing, unless it is a line that only OpenMP compiles,
-    ``!$ n = 1``, or an OpenMP directive that may run a routine (see
-    ``_find_comment_reason``), which the summary does not recognize.
+    A comment changes nothing, unless it is an OpenMP directive (see
+    ``_read_comment``).
     """
-    changes = _Changes()
     qualified = scopes.routine.qualified
     kind = kind_of(statement)
     if kind == "Comment":
-        reason = _find_comment_reason(statement, scopes, routines)
-        if reason is not None:
-            changes.reasons.add(
-                Reason(qualified, ReasonKind.UNRECOGNIZED_STATEMENT, reason)
-            )
-        return changes
+        return _read_comment(statement, scopes, routines)
+
+    changes = _Changes()
 
     if kind not in _KNOWN_STATEMENTS:
         changes.reasons.add(
@@ -915,11 +990,7 @@ def _read_statement(
         *changed,
         *(scopes.find_standing_for(name, statement) for name in found.objects),
     ]:
-        variable = _find_variable_at(change.name, change.at, scopes)
-        if isinstance(variable, Reason):
-            changes.reasons.add(variable)
-        elif variable is not None:
-            changes.variables.add(variable)
+        _add_change(change, scopes, changes)
 
     # A namelist READ changes the objects of its group also where the
     # routine sees them by another name or by none.
@@ -956,39 +1027,165 @@ def _read_statement(
     return changes
 
 
-def _find_comment_reason(
+def _read_comment(
     comment: Base, scopes: Scopes, routines: SourceRoutines
-) -> str | None:
+) -> _Changes:
     """
-    Tell why the summary does not recognize a comment of the routine of
-    ``scopes``: it is a line that only OpenMP compiles, or it opens an OpenMP
-    directive that may run a routine (see ``_may_run_routine``) or whose last
-    line goes on.
+    Read what a comment of the routine of ``scopes`` may change.
 
-    Returns None for any other comment, and for a line that continues a
-    directive: the line that opens the directive tells for it.
+    An OpenMP directive changes the list items of its clauses with no
+    statement doing it (see ``_list_changed_items``):
+    ``!$omp parallel do linear(k)`` changes ``k``.
+    The summary does not recognize a line that only OpenMP compiles, nor a
+    directive that may run a routine (see ``_may_run_routine``), whose last
+    line goes on, or whose clauses it does not know.
+    The line that opens a directive tells for the lines that continue it.
     """
+    changes = _Changes()
+    qualified = scopes.routine.qualified
+
+    def add_reason(text: str) -> _Changes:
+        changes.reasons.add(
+            Reason(qualified, ReasonKind.UNRECOGNIZED_STATEMENT, text)
+        )
+        return changes
+
     if OPENMP_ONLY_LINE.match(str(comment)):
-        return "has a line that only OpenMP compiles: " + collapse_blanks(
-            comment
+        return add_reason(
+            "has a line that only OpenMP compiles: " + collapse_blanks(comment)
         )
 
     directive = read_directive(comment)
     if directive is None:
-        return "has an OpenMP directive that does not end: " + collapse_blanks(
-            comment
+        return add_reason(
+            "has an OpenMP directive that does not end: "
+            + collapse_blanks(comment)
         )
     if not directive:
-        return None
+        return changes
 
+    written = "!$omp " + collapse_blanks(directive)
     redefinitions = read_redefinitions(
         scopes, list_blocks_around(comment, scopes), routines
     )
     if _may_run_routine(directive, redefinitions, routines.declares_reductions):
-        return "has an OpenMP directive that may run a routine: !$omp " + (
-            collapse_blanks(directive)
+        return add_reason(
+            "has an OpenMP directive that may run a routine: " + written
         )
-    return None
+
+    items = _list_changed_items(directive)
+    if items is None:
+        return add_reason(
+            "has an OpenMP directive that the summary does not recognize: "
+            + written
+        )
+
+    for item in items:
+        _add_change(scopes.find_standing_for(item, comment), scopes, changes)
+        reference = Fortran2003.Name(item)
+        if scopes.may_designate_pointer(
+            reference, comment
+        ) or scopes.may_designate_target(reference, comment):
+            changes.stores_aliased = True
+    return changes
+
+
+def _list_changed_items(directive: str) -> list[str] | None:
+    """
+    List the lower-case names that an OpenMP directive changes, its lines
+    joined (see ``openmp_directives.read_directive``).
+
+    ``parallel do private(k) reduction(+: s) schedule(static)`` changes ``k``
+    and ``s``: in the construct, they name copies that start undefined or at
+    the identity of the reduction, and ``s`` gets its result after it.
+    Returns None where the summary does not know the directive or one of its
+    clauses (see ``_OPENMP_DIRECTIVES`` and ``_CLAUSES``), and where a list
+    item is no name.
+    """
+    tokens = list_tokens(directive)
+    parts = None if tokens is None else split_directive(tokens)
+    if not parts:
+        return None
+
+    length = next(
+        (
+            length
+            for length in range(len(parts), 0, -1)
+            if _is_directive_name(parts[:length])
+        ),
+        None,
+    )
+    if length is None:
+        return None
+
+    named = parts[length - 1]
+    items = (
+        list(named.arguments)
+        if named.word == "depobj" and named.arguments is not None
+        else []
+    )
+    for clause in parts[length:]:
+        if clause.word == "default":
+            arguments = [
+                argument.lower() for argument in clause.arguments or ()
+            ]
+            if len(arguments) != 1 or arguments[0] not in _INERT_DEFAULTS:
+                return None
+            continue
+
+        listed = _read_list(clause)
+        if listed is None:
+            return None
+        items += listed
+
+    if not all(NAME.fullmatch(item) for item in items):
+        return None
+    return [item.lower() for item in items]
+
+
+def _is_directive_name(parts: Sequence[DirectivePart]) -> bool:
+    """
+    Tell whether the first parts of a directive name one that
+    ``_OPENMP_DIRECTIVES`` holds.
+
+    The last part may hold the argument of the name: ``critical (update)``.
+    """
+    name = " ".join(part.word for part in parts)
+    return (
+        name in _OPENMP_DIRECTIVES
+        and all(part.arguments is None for part in parts[:-1])
+        and (parts[-1].arguments is None or name in _TAKING_ARGUMENT)
+    )
+
+
+def _read_list(clause: DirectivePart) -> list[str] | None:
+    """
+    Read the list items that a clause changes, one token each:
+    ``["s", "t"]`` of ``reduction(max: s, t)``, none of ``nowait``.
+
+    Returns None for a clause that ``_CLAUSES`` does not hold, and where an
+    item is more than one token.
+    """
+    listing = _CLAUSES.get(clause.word)
+    if listing is _Listing.NONE:
+        return []
+
+    arguments = clause.arguments or ()
+    colon = arguments.index(":") if ":" in arguments else None
+    if listing is _Listing.AFTER_COLON and colon is not None:
+        listed = arguments[colon + 1 :]
+    elif listing is _Listing.BEFORE_COLON:
+        listed = arguments[:colon]
+    elif listing is _Listing.AFTER_ANY_COLON:
+        listed = arguments if colon is None else arguments[colon + 1 :]
+    elif listing is _Listing.ALL:
+        listed = arguments
+    else:
+        return None
+
+    if len(listed) % 2 == 0 or any(token != "," for token in listed[1::2]):
+        return None
+    return list(listed[::2])
 
 
 def _may_run_routine(
@@ -1281,6 +1478,18 @@ def _read_actual(
     if isinstance(variable, Reason):
         return _Actual(None, aliased, variable)
     return _Actual(variable, aliased)
+
+
+def _add_change(change: Change, scopes: Scopes, changes: _Changes) -> None:
+    """
+    Add the change of the variable that a name stands for (see
+    ``Scopes.find_standing_for``), or why the sources do not show it.
+    """
+    variable = _find_variable_at(change.name, change.at, scopes)
+    if isinstance(variable, Reason):
+        changes.reasons.add(variable)
+    elif variable is not None:
+        changes.variables.add(variable)
 
 
 def _find_variable_at(

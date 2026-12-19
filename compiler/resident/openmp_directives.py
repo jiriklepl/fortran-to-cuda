@@ -1,17 +1,19 @@
 """
 OpenMP directives of free-form sources, as text: the lines of a directive
-joined, and its tokens.
+joined, its tokens, and its parts.
 
 ``!$omp parallel do &`` and ``!$omp& private(k)`` make the directive
-`` parallel do  private(k)``.
+`` parallel do  private(k)``, whose parts are ``parallel``, ``do``, and
+``private`` with the argument ``k``.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from typing import NamedTuple
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, list_children
 
@@ -38,6 +40,23 @@ _TOKEN = re.compile(
 
 # A name: ``num_threads`` of ``num_threads(4)``.
 NAME = re.compile(r"(?i)[a-z_]\w*")
+
+# The start of a THREADPRIVATE directive, its lines joined (see
+# ``read_directive``).
+_THREADPRIVATE = re.compile(r"(?i)\s*threadprivate\b")
+
+
+class DirectivePart(NamedTuple):
+    """
+    A word of a directive's name, or a clause, with its arguments:
+    ``DirectivePart("private", ("a", ",", "b"))`` for ``private(a, b)``.
+    """
+
+    # Lower case.
+    word: str
+
+    # The tokens between its parentheses, or None without parentheses.
+    arguments: tuple[str, ...] | None
 
 
 def read_directive(comment: Base) -> str | None:
@@ -124,3 +143,66 @@ def list_tokens(text: str) -> list[str] | None:
         tokens.append(token[1])
         place = token.end()
     return tokens
+
+
+def split_directive(tokens: list[str]) -> list[DirectivePart] | None:
+    """
+    Split the tokens of a directive (see ``list_tokens``) into its parts:
+    the words of its name and its clauses, each with its arguments.
+
+    ``parallel do private(k), schedule(static)`` gives ``parallel``, ``do``,
+    ``private`` and ``schedule``.
+    ``enddo`` gives ``end`` and ``do``, as ``end do``.
+    Returns None where a part is no name, or its parentheses do not match.
+    """
+    first = tokens[0].lower() if tokens else ""
+    if first.startswith("end") and first != "end":
+        tokens = ["end", first.removeprefix("end"), *tokens[1:]]
+
+    parts: list[DirectivePart] = []
+    place = 0
+    while place < len(tokens):
+        word = tokens[place]
+        place += 1
+        if word == "," and parts:
+            continue
+        if not NAME.fullmatch(word):
+            return None
+
+        if place == len(tokens) or tokens[place] != "(":
+            parts.append(DirectivePart(word.lower(), None))
+            continue
+
+        depth = 0
+        for end in range(place, len(tokens)):
+            depth += {"(": 1, ")": -1}.get(tokens[end], 0)
+            if depth == 0:
+                parts.append(
+                    DirectivePart(word.lower(), tuple(tokens[place + 1 : end]))
+                )
+                place = end + 1
+                break
+        else:
+            return None
+    return parts
+
+
+def list_threadprivate_names(node: Base | None) -> set[str]:
+    """
+    List the lower-case names that the THREADPRIVATE directives among the
+    comments of ``node`` name: ``{"mode"}`` for ``!$omp threadprivate(mode)``.
+
+    The names of COMMON blocks, ``work`` of ``/work/``, are among them.
+    """
+    found: set[str] = set()
+    for comment in walk(node):
+        if kind_of(comment) != "Comment":
+            continue
+
+        directive = read_directive(comment)
+        if directive and _THREADPRIVATE.match(directive):
+            found.update(
+                name.lower()
+                for name in NAME.findall(_THREADPRIVATE.sub("", directive, 1))
+            )
+    return found

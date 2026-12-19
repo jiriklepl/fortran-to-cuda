@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
 from compiler.resident.editing import find_top_level_parts
+from compiler.resident.openmp_directives import list_threadprivate_names
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
@@ -531,6 +532,8 @@ def _read_exposures(
     Code that no statement of the sources shows may read or change a variable
     that is VOLATILE, ASYNCHRONOUS, BIND(C) or a coarray; other routines may
     name its storage otherwise where it is in COMMON or in EQUIVALENCE.
+    A THREADPRIVATE variable is a copy for each thread, which a statement of
+    one thread does not show for the others.
     ``{"mode": "VOLATILE", "k": "in COMMON"}`` for
     ``integer, volatile :: mode`` and ``common /work/ k``.
     ``declared`` are the scope's type declarations.
@@ -541,7 +544,11 @@ def _read_exposures(
         if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
     }
 
-    for statement in list_children(find_part(node, "Specification_Part")):
+    specification = find_part(node, "Specification_Part")
+    found.update(
+        dict.fromkeys(list_threadprivate_names(specification), "THREADPRIVATE")
+    )
+    for statement in list_children(specification):
         kind = kind_of(statement)
         if kind == "Common_Stmt":
             names = list(get_array_specs(statement))

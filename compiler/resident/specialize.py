@@ -664,9 +664,9 @@ def specialize(
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
     the sources do not show its declaration, or it is VOLATILE,
-    ASYNCHRONOUS, BIND(C), a coarray, or in COMMON or EQUIVALENCE (see
-    ``_find_tested_variables``), or **Outside code** may keep it (see
-    ``change_summaries.Handed``).
+    ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in COMMON or
+    EQUIVALENCE (see ``_find_tested_variables``), or **Outside code** may
+    keep it (see ``change_summaries.Handed``).
     Raises it too when a statement of a routine, or a routine that it may
     run, may change a tested variable, or where the summaries cannot name
     all that it may change (see ``ChangeSummaries.list_statement_changes``):

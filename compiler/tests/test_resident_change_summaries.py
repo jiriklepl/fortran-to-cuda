@@ -845,6 +845,19 @@ def test_openmp_directive_that_may_run_routine_gives_reason(directive, written):
         "    !$omp parallel default(shared) private(v) copyin(/shared/)",
         "    !$omp parallel if(parallel: n >= 2 .and. .true.) num_threads(2_8)",
         "    !$omp critical (update)",
+        "    !$omp parallel do collapse(2) shared(n) firstprivate(mode)",
+        "    !$omp end do nowait",
+        "    !$omp enddo",
+        "    !$omp endparallel",
+        "    !$OMP END PARALLEL DO",
+        "    !$omp end single",
+        "    !$omp atomic update",
+        "    !$omp section",
+        "    !$omp barrier",
+        "    !$omp parallel workshare",
+        "    !$omp task depend(inout: mode) untied",
+        "    !$omp flush(mode)",
+        "    !$omp threadprivate(mode)",
     ],
 )
 def test_openmp_directive_of_literals_and_names_changes_nothing(directive):
@@ -854,6 +867,42 @@ def test_openmp_directive_of_literals_and_names_changes_nothing(directive):
 
     assert summary.is_known()
     assert not summary.variables
+
+
+# A directive whose clause on the next line changes `mode`.
+CONTINUED_CLAUSE = indent(
+    dedent("""\
+        !$omp parallel &
+        !$omp& private(n, mode)"""),
+    "    ",
+)
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "    !$omp parallel do linear(mode)",
+        "    !$omp simd linear(mode: 2)",
+        "    !$omp parallel reduction(+: mode)",
+        "    !$omp parallel reduction(task, max: s, mode)",
+        "    !$omp task in_reduction(+: mode)",
+        "    !$omp taskgroup task_reduction(+: mode)",
+        "    !$omp parallel private(n, mode)",
+        "    !$omp parallel do lastprivate(conditional: mode)",
+        "    !$omp end single copyprivate(mode)",
+        "    !$omp task detach(mode)",
+        "    !$omp depobj(mode) depend(in: n)",
+        "    !$omp depobj(mode) destroy",
+        pytest.param(CONTINUED_CLAUSE, id="continued"),
+    ],
+)
+def test_openmp_clause_changes_its_list_items(directive):
+    source = STEP_AFTER_DIRECTIVE.format(directive=directive)
+
+    summary = summarize_changes([source])["config::step"]
+
+    assert summary.is_known()
+    assert summary.variables == {Variable("settings", "mode")}
 
 
 @pytest.mark.parametrize(
@@ -866,6 +915,17 @@ def test_openmp_directive_of_literals_and_names_changes_nothing(directive):
             "    !$omp declare reduction(join : integer : omp_out = omp_out)",
             id="declared",
         ),
+        pytest.param(
+            "    !$omp parallel default(private)", id="default private"
+        ),
+        pytest.param(
+            "    !$omp parallel default(firstprivate)",
+            id="default firstprivate",
+        ),
+        pytest.param("    !$omp target map(from: mode)", id="target"),
+        pytest.param("    !$omp parallel private(/work/)", id="common block"),
+        pytest.param("    !$omp parallel copyout(mode)", id="clause"),
+        pytest.param("    !$omp cancel parallel", id="directive"),
     ],
 )
 def test_openmp_directive_that_summary_cannot_tell_gives_reason(directive):
