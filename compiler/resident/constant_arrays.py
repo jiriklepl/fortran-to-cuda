@@ -564,17 +564,19 @@ def _fold(
             if not array.constant.startswith("-")
             else "(" + array.constant + ")"
         )
-        for match in compile_name_pattern(array.name).finditer(code.masked):
+        pattern = compile_name_pattern(array.name)
+        for match, opening, closing in code.list_references(pattern):
             if first + bisect_right(starts, match.start()) - 1 in removed:
                 continue
 
-            opening = code.skip_blanks(match.end())
             if code.masked[opening : opening + 1] != "(":
                 raise ValueError(
                     f"{scope.qualified}: {array.name} is used by more than its elements"
                 )
 
-            code.change(match.start(), code.find_closing(opening) + 1, written)
+            code.change(
+                match.start(), code.require_closing(closing) + 1, written
+            )
 
         records.append(
             {

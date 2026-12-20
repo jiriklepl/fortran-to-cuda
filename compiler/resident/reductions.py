@@ -116,6 +116,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import (
     INDENT,
+    Code,
     Edit,
     Numbered,
     Prefix,
@@ -1705,29 +1706,24 @@ def _rewrite_references(
     replaced = 0
     result: list[str] = []
     for line in lines:
-        code, comment = split_comment(line)
-        cursor, parts = 0, []
-        for match in pattern.finditer(code):
-            if match.start() < cursor:
+        code = Code([line])
+        cursor = 0
+        for match, opening, closing in code.list_references(
+            pattern, text=code.text
+        ):
+            if match.start() < cursor or closing is None:
                 continue
 
-            closing = find_closing_parenthesis(code, match.end() - 1)
-            new = (
-                None
-                if closing is None
-                else written(
-                    code[match.start() : closing + 1],
-                    code[match.end() : closing],
-                )
+            new = written(
+                code.text[match.start() : closing + 1],
+                code.text[opening + 1 : closing],
             )
-            if closing is None or new is None:
-                continue
+            if new is not None:
+                code.change(match.start(), closing + 1, new)
+                cursor = closing + 1
+                replaced += 1
 
-            parts += [code[cursor : match.start()], new]
-            cursor = closing + 1
-            replaced += 1
-
-        result.append("".join(parts) + code[cursor:] + comment + "\n")
+        result.extend(code.write_lines())
     return result, replaced
 
 

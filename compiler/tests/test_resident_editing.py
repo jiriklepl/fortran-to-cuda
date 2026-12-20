@@ -397,3 +397,14 @@ def test_lines_end_in_line_feed_alone():
         normalize_line_ends("a = 1\r\nb = 2\rc = 3\x0c\n")
         == "a = 1\nb = 2 c = 3 \n"
     )
+
+
+def test_inner_reference_can_change_when_outer_reference_stays():
+    code = Code(["x = f(f(i)) + p % f(i) ! f(i)"])
+    pattern = compile_name_pattern("f", r"\s*\(")
+    for match, opening, closing in code.list_references(
+        pattern, skip_components=True
+    ):
+        if closing is not None and code.text[opening + 1 : closing] == "i":
+            code.change(match.start(), closing + 1, "x")
+    assert code.write_lines() == ["x = f(x) + p % f(i) ! f(i)\n"]

@@ -950,11 +950,11 @@ def _add_loop_subscripts(
     # The loops' dimensions after the array's own are added to what is there.
     appended = own == list(range(len(own)))
     suffix = ", ".join(entry for entry in layout if entry is not None)
-    for match in compile_name_pattern(name).finditer(code.masked):
-        following = code.skip_blanks(match.end())
+    pattern = compile_name_pattern(name)
+    for match, following, closing in code.list_references(pattern):
         inquiry = find_called_before(code.masked, match.start())
         if code.masked[following : following + 1] == "(":
-            closing = code.find_closing(following)
+            closing = code.require_closing(closing)
             if appended:
                 code.change(closing, closing, ", " + suffix)
                 continue
@@ -1406,10 +1406,10 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
 
             first, last = read_line_span(loop)
             code = Code(lines[first - 1 : last])
-            for match in compile_name_pattern(
-                sorted(logical), r"\s*\("
-            ).finditer(code.masked):
-                closing = code.find_closing(match.end() - 1)
+            pattern = compile_name_pattern(sorted(logical), r"\s*\(")
+            for match, _opening, closing in code.list_references(pattern):
+                closing = code.require_closing(closing)
+
                 following = code.skip_blanks(closing + 1)
                 if (
                     code.masked[following : following + 1] == "="

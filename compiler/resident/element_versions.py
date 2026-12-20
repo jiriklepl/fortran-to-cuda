@@ -1427,16 +1427,14 @@ def _write_calls_of_version(
     plain = code.read_plain()
     cursor = 0
     rewritten = 0
-    for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
-        # After ``%``, with blanks between or none, the name is a component.
-        if found.start() < cursor or plain[: found.start()].rstrip().endswith(
-            "%"
-        ):
+    pattern = compile_name_pattern(written, r"\s*\(")
+    for found, opening, closing in code.list_references(
+        pattern, text=plain, skip_components=True
+    ):
+        if found.start() < cursor:
             continue
 
         rewritten += 1
-        opening = found.end() - 1
-        closing = find_closing_parenthesis(plain, opening)
         if closing is None:
             raise Unchanged(
                 f"a call of {written} is not closed in its statement"

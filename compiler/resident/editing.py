@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
 # What a statement is indented by inside the construct or the routine that holds
@@ -532,6 +532,14 @@ def mask_literals(code: str) -> str:
     return CHARACTER_LITERAL.sub(lambda found: " " * len(found.group(0)), code)
 
 
+class _Reference(NamedTuple):
+    """Match and parentheses, or next nonblank and None for a bare name."""
+
+    match: re.Match[str]
+    opening: int
+    closing: int | None
+
+
 class Code:
     """
     The code of some lines without their comments, as one text in which places
@@ -559,13 +567,53 @@ class Code:
         """
         return self.masked.replace("&", " ")
 
+    def list_references(
+        self,
+        pattern: re.Pattern[str],
+        *,
+        text: str | None = None,
+        skip_components: bool = False,
+    ) -> Iterator[_Reference]:
+        """
+        List references including nested matches, so callers can skip an
+        outer reference and still change an inner one.
+
+        Match through the opening parenthesis or just the name. For a bare
+        name, look for subscripts on the same line. A missing closing
+        parenthesis gives None. With skip_components, also skip names
+        separated from a percent sign by blanks.
+        """
+        if text is None:
+            text = self.masked
+
+        for match in pattern.finditer(text):
+            if skip_components and text[: match.start()].rstrip().endswith("%"):
+                continue
+
+            opening = match.end() - 1
+            if text[opening] != "(":
+                opening = self.skip_blanks(match.end())
+
+            closing = (
+                find_closing_parenthesis(text, opening)
+                if text[opening : opening + 1] == "("
+                else None
+            )
+            yield _Reference(match, opening, closing)
+
     def find_closing(self, opening: int) -> int:
         """
         Find the place of the parenthesis that closes the one at ``opening``.
 
         Raises ``ValueError`` where the lines end before it.
         """
-        place = find_closing_parenthesis(self.masked, opening)
+        return self.require_closing(
+            find_closing_parenthesis(self.masked, opening)
+        )
+
+    @staticmethod
+    def require_closing(place: int | None) -> int:
+        """Reject a missing closing parenthesis in a complete statement."""
         if place is None:
             raise ValueError(
                 "A parenthesis is not closed in the lines of one statement"

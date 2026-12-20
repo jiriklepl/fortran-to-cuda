@@ -1508,8 +1508,8 @@ def _write_reads(
         sorted({read.lists.table for read in by_local.values()}), r"\s*\("
     )
     count = cursor = 0
-    for match in pattern.finditer(plain):
-        reference = _find_reference(code, plain, match.end() - 1)
+    for match, opening, closing in code.list_references(pattern, text=plain):
+        reference = _find_reference(code, plain, opening, closing)
         if reference is None:
             continue
 
@@ -1559,7 +1559,9 @@ def _write_reads(
     return code.write_lines()
 
 
-def _find_reference(code: Code, plain: str, opening: int) -> _Reference | None:
+def _find_reference(
+    code: Code, plain: str, opening: int, closing: int | None
+) -> _Reference | None:
     """
     Find the read of a field of an element of a list whose first subscript
     opens at ``opening``: ``(i)%ip(j)%coef`` of ``points(i)%ip(j)%coef``.
@@ -1569,7 +1571,6 @@ def _find_reference(code: Code, plain: str, opening: int) -> _Reference | None:
     None where no component with a subscript and a field follow, or where a
     parenthesis is not closed in these lines.
     """
-    closing = find_closing_parenthesis(plain, opening)
     if closing is None:
         return None
 
@@ -2239,17 +2240,14 @@ def _write_helper_calls(
     code = Code(lines)
     plain = code.read_plain()
     pattern = compile_name_pattern(sorted(called_versions), r"\s*\(")
-    for match in pattern.finditer(plain):
-        if plain[: match.start()].rstrip().endswith("%"):
-            continue
-
+    for match, opening, closing in code.list_references(
+        pattern, text=plain, skip_components=True
+    ):
         spelling = match.group(0).split("(", 1)[0].strip().lower()
         qualified = called_versions.get(spelling)
         if qualified is None:
             continue
 
-        opening = match.end() - 1
-        closing = find_closing_parenthesis(plain, opening)
         if closing is None:
             raise Unchanged(f"a call of {spelling} is not closed in its nest")
 
