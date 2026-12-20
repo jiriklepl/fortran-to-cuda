@@ -236,7 +236,12 @@ def test_range_proofs_are_sound_against_enumerated_source_arithmetic(
             range(left.lower, left.upper + 1),
             range(right.lower, right.upper + 1),
         ):
-            result = evaluate(expression, {ITERATOR: x, INNER: y}, checked=True)
+            result = evaluate(
+                expression,
+                {ITERATOR: x, INNER: y},
+                key=lambda symbol: symbol,
+                checked=True,
+            )
             assert proof.interval.lower <= result <= proof.interval.upper
     assert accepted
 

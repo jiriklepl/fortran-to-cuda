@@ -1,5 +1,7 @@
 """Construct and interpret small examples of compiler IR in tests."""
 
+from operator import attrgetter
+
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -58,11 +60,24 @@ def make_function(
     )
 
 
-def evaluate(expression, scalars, *, extents=None, arrays=None, checked=False):
+def lower_name(symbol: Symbol) -> str:
+    return symbol.name.lower()
+
+
+def evaluate(
+    expression,
+    scalars,
+    *,
+    key=attrgetter("name"),
+    extents=None,
+    arrays=None,
+    checked=False,
+):
     """Interpret source arithmetic independently of the compiler.
 
     The range oracle keys values by symbol and checks every intermediate.
-    The footprint and schedule oracles supply names and optional array data.
+    Footprints use lowercase names.
+    Schedules use exact names by default.
     """
 
     def visit(node):
@@ -73,23 +88,14 @@ def evaluate(expression, scalars, *, extents=None, arrays=None, checked=False):
                 else float(node.value)
             )
         elif isinstance(node, Reference):
-            symbol = node.symbol
-            if symbol in scalars:
-                result = scalars[symbol]
-            elif symbol.name in scalars:
-                result = scalars[symbol.name]
-            else:
-                result = scalars[symbol.name.lower()]
+            result = scalars[key(node.symbol)]
         elif isinstance(node, Size):
             assert extents is not None
-            name = node.symbol.name
-            result = extents[name if name in extents else name.lower()][
-                node.dimension - 1
-            ]
+            result = extents[key(node.symbol)][node.dimension - 1]
         elif isinstance(node, ArrayAccess):
             assert arrays is not None
             coordinates = tuple(visit(index) for index in node.indices)
-            result = arrays[node.symbol.name][coordinates]
+            result = arrays[key(node.symbol)][coordinates]
         elif isinstance(node, Unary):
             value = visit(node.operand)
             result = -value if node.operator == "-" else value
@@ -109,8 +115,13 @@ def evaluate(expression, scalars, *, extents=None, arrays=None, checked=False):
                 assert node.operator == "/"
                 if right == 0:
                     raise ArithmeticError("zero divisor")
-                quotient = abs(left) // abs(right)
-                result = quotient if (left >= 0) == (right >= 0) else -quotient
+                if isinstance(left, int) and isinstance(right, int):
+                    quotient = abs(left) // abs(right)
+                    result = (
+                        quotient if (left >= 0) == (right >= 0) else -quotient
+                    )
+                else:
+                    result = left / right
         if checked and not INTEGER_MIN <= result <= INTEGER_MAX:
             raise ArithmeticError("integer overflow")
         return result
