@@ -862,9 +862,13 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
         "call date_and_time(values=values)",
         "call ieee_set_flag(ieee_invalid, .false.)",
         "call ieee_set_halting_mode(ieee_invalid, .false.)",
-        "call ieee_get_modes(modes)\ncall ieee_set_modes(modes)",
+        dedent("""\
+            call ieee_get_modes(modes)
+            call ieee_set_modes(modes)"""),
         "call ieee_set_rounding_mode(ieee_nearest)",
-        "call ieee_get_status(state)\ncall ieee_set_status(state)",
+        dedent("""\
+            call ieee_get_status(state)
+            call ieee_set_status(state)"""),
         "call ieee_set_underflow_mode(.true.)",
     ],
 )

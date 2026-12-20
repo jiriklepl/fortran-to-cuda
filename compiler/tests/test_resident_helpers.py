@@ -951,7 +951,9 @@ def test_two_references_in_one_statement_share_pruned_copy():
 
 @pytest.mark.parametrize("prefix", ["", "steep(a(i)) + "])
 def test_continued_function_reference_reports_one_refusal(prefix):
-    continued = "steep &\n &(a(i+1))"
+    continued = dedent("""\
+        steep &
+         &(a(i+1))""")
     source = FUNCTIONS.replace("steep(a(i))", prefix + continued)
     text, records = prepare_helpers(source, ["slopes::limit"])
     calls = [item for item in records if item.get("callee") == "slopes::steep"]

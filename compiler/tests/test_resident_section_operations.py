@@ -580,7 +580,7 @@ def test_sum_keeps_double_precision_when_wp_is_shadowed(tmp_path, local):
     before, after = run_before_and_after(
         tmp_path,
         source.read_text(),
-        (RESIDENT / "section_operations/total.f90").read_text(),
+        RESIDENT / "section_operations/total.f90",
         rewritten,
     )
     assert after == before == ["1.0000000030000000E+00"]
