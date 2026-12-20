@@ -660,14 +660,18 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     return sorted(compute_closure(callees or [OPAQUE], visit))
 
 
-def _takes_integer_array(routine: Routine, name: str, dummy: Binding) -> bool:
-    """Include shapes given separately, as in INTEGER a then DIMENSION a(6)."""
-    if dummy.dtype != "integer":
-        return False
+def _may_take_integer_array(
+    routine: Routine, name: str, dummy: Binding | None
+) -> bool:
+    """Tell whether a Dummy argument can receive an INTEGER array."""
+    if dummy is not None:
+        if dummy.dtype not in {"integer", "class(*)"}:
+            return False
+        if dummy.rank:
+            return True
 
-    if dummy.rank:
-        return True
-
+    # DIMENSION can give the shape separately, even for an implicitly
+    # typed Dummy argument with no binding.
     spec = find_part(routine.scope.node, "Specification_Part")
     return any(
         kind_of(statement) in SHAPING
@@ -757,22 +761,26 @@ def _find_handing_calls(
                 callee = target.qualified
                 for position, (key, value) in enumerate(associated.items()):
                     dummy = target.scope.bindings.get(key)
-                    if dummy is None:
-                        continue
 
                     # Even a contiguous component can be bound under a Dummy
                     # argument when Host access cannot track the same storage.
-                    if _takes_integer_array(
+                    if _may_take_integer_array(
                         target, key, dummy
                     ) and _cannot_track_component(
-                        analysis, routine, targets, value, integer_dummy=True
+                        analysis,
+                        routine,
+                        targets,
+                        value,
+                        integer_dummy=dummy is not None
+                        and dummy.dtype == "integer",
                     ):
                         untracked.append(write_text_of(value))
                         reached[callee] = None
                         continue
 
                     if (
-                        not dummy.rank
+                        dummy is None
+                        or not dummy.rank
                         or callee not in wanted
                         or not _takes_copies(dummy)
                     ):

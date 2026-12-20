@@ -35,6 +35,7 @@ from compiler.tests.test_resident_components import (
     write_nested_solver,
     write_parent_solver,
     write_pointed_solver,
+    write_polymorphic_solver,
     write_pure_reader_solver,
     write_reading_solver,
     write_reentering_solver,
@@ -298,6 +299,20 @@ def build_solver(tmp_path, resident_builder, solver):
         ),
         pytest.param(write_continued_solver(loop=False), 0, id="continued"),
         pytest.param(write_forwarding_solver(), 0, id="forwarded"),
+        pytest.param(write_polymorphic_solver(), 0, id="polymorphic"),
+        pytest.param(
+            write_polymorphic_solver("integer"), 1, id="polymorphic-default"
+        ),
+        pytest.param(
+            write_shaped_solver("dimension a(6)", implicit=True),
+            0,
+            id="implicit",
+        ),
+        pytest.param(
+            write_shaped_solver("dimension a(6)", "integer", implicit=True),
+            1,
+            id="implicit-default",
+        ),
         pytest.param(write_shaped_solver("dimension a(6)"), 0, id="dimension"),
         pytest.param(
             write_shaped_solver("dimension a(6)", "integer"),

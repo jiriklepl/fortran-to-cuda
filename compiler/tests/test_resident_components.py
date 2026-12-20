@@ -373,13 +373,29 @@ def write_forwarding_solver(type_spec="integer(c_int)"):
     )
 
 
-def write_shaped_solver(shape, type_spec="integer(c_int)"):
+def write_shaped_solver(shape, type_spec="integer(c_int)", *, implicit=False):
     """Give the Dummy argument its shape in a separate statement."""
+    typing = "implicit integer(a)" if implicit else "integer :: a"
     declaration = dedent(f"""\
-        integer :: a
+        {typing}
         {shape}""")
     return write_forwarding_solver(type_spec).replace(
         "integer, intent(inout) :: a(:)", declaration
+    )
+
+
+def write_polymorphic_solver(type_spec="integer(c_int)"):
+    """Forward an unlimited polymorphic array after SELECT TYPE."""
+    forward = dedent("""\
+        select type(x => a)
+        type is(integer)
+          call write_values(x)
+        end select""")
+    return (
+        write_forwarding_solver(type_spec)
+        .replace("integer, intent(inout) :: a(:)", "class(*) :: a(:)")
+        .replace(", contiguous", "")
+        .replace("call write_values(a)", forward)
     )
 
 
@@ -402,10 +418,14 @@ def write_forwarding_pointer_solver():
     "solver",
     [
         pytest.param(write_forwarding_solver(), id="direct"),
+        pytest.param(write_polymorphic_solver(), id="polymorphic"),
         pytest.param(write_forwarding_pointer_solver(), id="pointer"),
         pytest.param(write_shaped_solver("dimension a(6)"), id="dimension"),
         pytest.param(write_shaped_solver("dimension a(:)"), id="assumed"),
         pytest.param(write_shaped_solver("target :: a(6)"), id="target"),
+        pytest.param(
+            write_shaped_solver("dimension a(6)", implicit=True), id="implicit"
+        ),
     ],
 )
 def test_stay_ends_before_forwarding_component_to_entry(tmp_path, solver):
@@ -419,6 +439,25 @@ def test_stay_ends_before_forwarding_component_to_entry(tmp_path, solver):
     routine = read_routine_text(text, "init")
     before_call = routine[: routine.index("call forward(d%bcs)")]
     assert "call resident%end_epoch()" in before_call
+
+
+@pytest.mark.parametrize(
+    "declaration", ["implicit integer(a)", "class(*) :: a"]
+)
+def test_scalar_argument_keeps_stay_for_unrelated_array(tmp_path, declaration):
+    update = dedent("""\
+        integer :: other(6)
+        other = 0
+        call write_values(other)""")
+    solver = (
+        write_forwarding_solver()
+        .replace("integer, intent(inout) :: a(:)", declaration)
+        .replace("call write_values(a)", update)
+        .replace("call forward(d%bcs)", "call forward(d%bcs(1))")
+    )
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "resident%end_epoch" not in routine
 
 
 def write_pure_reader_solver():
