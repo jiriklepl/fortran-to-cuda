@@ -1219,6 +1219,13 @@ def _read_routine(
         for name in names.resolver.find_scope_names(block).named
         if names.modules.read_scope(block).find_one_call_local(name) is None
     }
+
+    # Specialization omits dummy arguments and results from changed variables.
+    # This can hide writes to a saved BLOCK variable with the same name.
+    changes = _collect_own_changes(scopes, routines, compiles_openmp)
+    if blocks & escaping:
+        changes.may_access_external_state = True
+
     return _Routine(
         qualified=scopes.routine.qualified,
         changed_dummies=list_changed_dummies(names.node, names.modules),
@@ -1234,7 +1241,7 @@ def _read_routine(
         )
         - escaping,
         saves_all=names.scopes[0].saves_all,
-        own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
+        own_changes=changes,
     )
 
 
