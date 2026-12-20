@@ -3,16 +3,16 @@
 Run from the [repository root](../README.md#setup) with `.venv` active.
 Start with the affected tests and [check what skipped](#passed-or-skipped).
 
-| Task | Command |
+| Command | Task |
 | --- | --- |
-| [Pre-commit checks](#coding-standards) | `scripts/pre-commit` |
-| One compiler module | `python -m pytest compiler/tests/test_language.py` |
-| Script tests | `python -m pytest scripts/tests` |
-| Node runner | `python -m pytest containers/tests` |
-| Full suite | `python -m pytest -n auto` |
-| [Compiler types](#types) | `python scripts/check_pyright.py main` |
-| [Script types](#types) | `python -m pyright --project pyright-scripts.json` |
-| [Rebased branch](#rebases) | `python scripts/check_rebase.py <old-tip>` |
+| `scripts/pre-commit` | [Pre-commit checks](#coding-standards) |
+| `python -m pytest compiler/tests/test_language.py` | One compiler module |
+| `python -m pytest scripts/tests` | Script tests |
+| `python -m pytest containers/tests` | Node runner |
+| `python -m pytest -n auto` | Full suite |
+| `python scripts/check_pyright.py main` | [Compiler types](#types) |
+| `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
+| `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
 
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
@@ -48,12 +48,12 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 `scripts/pre-commit` runs all four checks. See [rules and examples](../CODING_STANDARDS.md).
 
-| Check | Run separately |
+| Command | Check |
 | --- | --- |
-| Lint | `python -m ruff check .` |
-| Formatting | `python -m ruff format --check .` |
-| Glossary | `python scripts/check_glossary.py GLOSSARY.md` |
-| New standards violations in staged files | `python scripts/check_standards.py` |
+| `python -m ruff check .` | Lint |
+| `python -m ruff format --check .` | Formatting |
+| `python scripts/check_glossary.py GLOSSARY.md` | Glossary |
+| `python scripts/check_standards.py` | New standards violations in staged files |
 
 [The standards checker](../scripts/check_standards.py) ignores findings that move within a module.
 

@@ -2,10 +2,10 @@
 
 Use `gh` on **mntjams/ftc** only. This repository is a fork.
 
-| When | Command |
+| Command | When |
 | --- | --- |
-| Before issue work in a new checkout | `gh repo set-default mntjams/ftc` |
-| After setup and before creating the first issue each session | `gh repo view --json nameWithOwner` |
+| `gh repo set-default mntjams/ftc` | Before issue work in a new checkout |
+| `gh repo view --json nameWithOwner` | After setup and before creating the first issue each session |
 
 If the target differs, confirm it with the user before proceeding.
 
@@ -30,13 +30,13 @@ Keep what helps reproduce, scope, implement, review or verify the change.
 
 **The `## Agent Brief` comment takes precedence over the issue body.**
 
-| Task | Command |
+| Command | Task |
 | --- | --- |
-| Read body and brief | `gh issue view 42 --json number,title,body,labels,comments` |
-| Find candidates | `gh issue list --state open --label needs-triage --json number,title,body,labels,comments` |
-| Create from a heredoc | `gh issue create --title "..." --body-file -` |
-| Update [labels](triage-labels.md) | `gh issue edit 42 --remove-label needs-triage --add-label needs-info` |
-| Explain, then close | `gh issue comment 42 --body "..."` then `gh issue close 42` |
+| `gh issue view 42 --json number,title,body,labels,comments` | Read body and brief |
+| `gh issue list --state open --label needs-triage --json number,title,body,labels,comments` | Find candidates |
+| `gh issue create --title "..." --body-file -` | Create from a heredoc |
+| `gh issue edit 42 --remove-label needs-triage --add-label needs-info` | Update [labels](triage-labels.md) |
+| `gh issue comment 42 --body "..."` then `gh issue close 42` | Explain, then close |
 
 Outside a terminal, `--comments` alone omits the body.
 On a closed issue, `close --comment` silently drops the comment.

@@ -39,18 +39,24 @@ OUTPUT_DIR="$PWD/results/resident-smoke" WORK_DIR="$PWD/results/resident-smoke/w
 
 Omit `--steps` to run to the configured end.
 
-- **Direct run** — `./containers/entrypoint.sh resident --help`
-- **Slurm** — `./run_on_node.sh --help`
+- `./containers/entrypoint.sh resident --help` — Direct run options
+- `./run_on_node.sh --help` — Slurm options
 
-| To change | Options |
+| Option | Effect |
 | --- | --- |
-| Input | `--config DIR` or individual overrides `--grid`, `--domain-size`, `--end-time`, `--cfl`, `--advection`, `--re` |
-| Precision and math | `--precision dp` (default) or `sp`, optional [`--fast-fp`](#the-native-control) |
-| Toolchain | `--fortran`, `--cuda-host`, `--nvcc`, `--arch auto` |
-| Device for a direct run | `--gpu` with a visible CUDA ordinal or UUID |
-| Parallelism | `--threads` starts both runs with the same team (default 4). `--gpu-threads` sets the team during residency (default 1). `--jobs` controls compilation. |
-| Device budget | `--gpu-budget 16G` or a byte count with optional K, M or G. Defaults to free memory less a reserve. |
-| Measurement | `--warmups 1 --repeats 7` by default. Use `--timeout` and `--build-timeout` to cap wall time. |
+| `--config DIR` | Load a custom case |
+| `--grid`, `--domain-size` | Override cell counts or domain lengths |
+| `--end-time`, `--cfl`, `--advection`, `--re` | Override individual case settings |
+| `--precision dp` or `sp` | Double (default) or single precision |
+| [`--fast-fp`](#the-native-control) | Relax floating-point settings for both builds |
+| `--fortran`, `--cuda-host`, `--nvcc`, `--arch auto` | Select compilers and CUDA architecture |
+| `--gpu` | Select a visible CUDA ordinal or UUID for a direct run |
+| `--threads` | Starting OpenMP team for both runs (default 4) |
+| `--gpu-threads` | OpenMP team during residency (default 1) |
+| `--jobs` | Limit parallel compilation |
+| `--gpu-budget 16G` | Limit device memory in bytes with optional K, M or G. Defaults to free memory less a reserve. |
+| `--warmups 1 --repeats 7` | Default warmup and timing counts |
+| `--timeout`, `--build-timeout` | Cap run and build time in seconds |
 
 GPU runs ignore inherited runtime switches. Repeat `--gpu-env FORT_NAME=VALUE` to set them for
 diagnostics, timing and profiling. The report lists them under `gpu_environment`.

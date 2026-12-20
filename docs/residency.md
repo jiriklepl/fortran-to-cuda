@@ -175,12 +175,12 @@ which must use unchanged scalar dummy arguments.
 For manual integration, link the translation units in `compiler.runtime.RESIDENT_SOURCES`.
 Forced device placement rejects Entries that would leave a region on the host.
 
-| Task | API |
+| API | Task |
 | --- | --- |
-| Record source spans and bindings | [`export_resident_entries`](../compiler/scopes/resident_entries.py) |
-| Write `compiler-report.json` per Entry | [`compile_resident_entry` or `compile_resident_entries`](../compiler/scopes/resident_compile.py) |
-| Insert calls and fallback blocks | [`splice_resident_entries`](../compiler/scopes/resident_splice.py) |
-| Add `TARGET` where required | [`make_arrays_addressable`](../compiler/resident/storage.py) |
+| [`export_resident_entries`](../compiler/scopes/resident_entries.py) | Record source spans and bindings |
+| [`compile_resident_entry` or `compile_resident_entries`](../compiler/scopes/resident_compile.py) | Write `compiler-report.json` per Entry |
+| [`splice_resident_entries`](../compiler/scopes/resident_splice.py) | Insert calls and fallback blocks |
+| [`make_arrays_addressable`](../compiler/resident/storage.py) | Add `TARGET` where required |
 
 External device code such as ELMM's solver shares the stream and domain.
 Use the [`resident_domain`](../compiler/runtime/resident_domain.f90) named `resident` in `fort_resident_application`.

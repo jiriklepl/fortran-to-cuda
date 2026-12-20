@@ -2,11 +2,11 @@
 
 Choose how to integrate FTC. Run commands from the [repository root](../README.md#setup).
 
-| Goal | Command | Result |
+| Command | Goal | Result |
 | --- | --- | --- |
-| Adapt an application | [`python -m compiler.resident`](#resident-build-of-an-application) | Rewritten sources, a native control and a resident executable |
-| Compile one Routine | [`python -m compiler`](#command-line) | CUDA Entry and Fortran interface for a caller that owns the residency domain |
-| Export only the runtime | [`--emit-scoped-runtime`](#shared-residency-runtime) | Common runtime sources and a versioned manifest |
+| [`python -m compiler.resident`](#resident-build-of-an-application) | Adapt an application | Rewritten sources, a native control and a resident executable |
+| [`python -m compiler`](#command-line) | Compile one module subroutine | CUDA Entry and Fortran interface for a caller that owns the residency domain |
+| [`--emit-scoped-runtime`](#shared-residency-runtime) | Export only the runtime | Common runtime sources and a versioned manifest |
 
 For a rejected loop, check [resident rewrites](../docs/resident-rewrites.md),
 [direct Entry restrictions](#supported-fortran-subset) and the [caller contract](#legality-and-caller-contract).
@@ -152,6 +152,7 @@ for argument order, buffer lifetime and native fallback.
 
 | Option | Effect |
 | --- | --- |
+| `--list-candidates` | Check every module subroutine. With `--json`, `annotated` flags a `! kernel` comment just before the subroutine header. |
 | `--opt-level 0` | Disable fusion and scalar motion. Default to source indexing and scheduling. Distribution and Interchange can still expose parallel work. |
 | `--opt-level 1` (default) | Enable checked fusion, scalar motion, automatic indexing and scheduling |
 | `--schedule source` or `auto` | Override axis ordering |
@@ -332,11 +333,11 @@ For `do i = 2, n`, wide addressing can apply to `i-1` while `i+1` keeps source a
 
 ## Development and validation
 
-| Tests | Command |
+| Command | Tests |
 | --- | --- |
-| Exclude native and CUDA tests | `python -m pytest compiler/tests -m "not native and not cuda"` |
-| Resident application, including box preparation with GNU Fortran | `python -m pytest compiler/tests/test_resident_application.py` |
-| Full compiler suite, including native and CUDA comparisons | `python -m pytest compiler/tests -n auto` |
+| `python -m pytest compiler/tests -m "not native and not cuda"` | Exclude native and CUDA tests |
+| `python -m pytest compiler/tests/test_resident_application.py` | Resident application, including box preparation with GNU Fortran |
+| `python -m pytest compiler/tests -n auto` | Full compiler suite, including native and CUDA comparisons |
 
 Check [skips and prerequisites](../docs/verification.md#passed-or-skipped).
 

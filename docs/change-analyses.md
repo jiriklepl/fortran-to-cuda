@@ -3,12 +3,12 @@
 Choose the analysis by the decision you need to make. An unresolved call has a different
 meaning for each analysis. For example, an empty list of known callees cannot establish purity.
 
-| Task for a single Entry | API |
+| API | Task for a single Entry |
 | --- | --- |
-| Lower source to IR | [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) |
-| Analyze the IR | [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) |
-| Get optimized IR and a checked plan | [`prepare_function`](../compiler/driver/pipeline.py) |
-| Emit sources from both | [`compiler.emission.generate_sources`](../compiler/emission/driver.py) |
+| [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) | Lower source to IR |
+| [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) | Analyze the IR |
+| [`prepare_function`](../compiler/driver/pipeline.py) | Get optimized IR and a checked plan |
+| [`compiler.emission.generate_sources`](../compiler/emission/driver.py) | Emit sources from both |
 
 ## Name and statement queries
 
@@ -60,11 +60,11 @@ and flag calls that might reach unknown code.
 A `ChangeSummary` tracks `names.Variable` by declaring scope and name, lists a Routine's own dummies
 by name and excludes locals that live for one call.
 
-| Task | API |
+| API | Task |
 | --- | --- |
-| Query a statement or trace the route to a change | `ChangeSummaries.list_statement_changes` or `trace_statement_changes` |
-| Account for Actual arguments passed on | `ChangeSummaries.handed` |
-| Check repeated bound evaluation | `list_functions` and `may_stop_or_do_io` |
+| `ChangeSummaries.list_statement_changes` or `trace_statement_changes` | Query a statement or trace the route to a change |
+| `ChangeSummaries.handed` | Account for Actual arguments passed on |
+| `list_functions` and `may_stop_or_do_io` | Check repeated bound evaluation |
 
 `resident.callees.resolve_call` considers generic specifics, type bindings, defined operators,
 assignments, intrinsics and Outside code. It can include multiple possible callees.
