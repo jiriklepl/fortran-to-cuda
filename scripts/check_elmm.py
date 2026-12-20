@@ -142,9 +142,8 @@ def use_compiler_of(root: Path, side: Side) -> None:
     """
     sys.path.insert(0, str(side.export))
 
-    # Older heads have the yield calculations but no shared reader and
-    # printer. Supply only that module from the checker's commit. All
-    # compiler imports still resolve to the requested head.
+    # For older heads, supply only the missing comparison module.
+    # The requested head still provides its own yield calculations.
     reporting = Path("compiler/resident/comparison.py")
     if not (side.export / reporting).is_file():
         import compiler.resident
