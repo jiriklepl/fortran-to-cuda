@@ -156,6 +156,10 @@ _INTRINSIC_OPERATIONS = frozenset(
 )
 
 
+# Operations whose operands a Routine can receive as Actual arguments.
+OPERATIONS = DEFINED_OPERATIONS | _INTRINSIC_OPERATIONS | {"Assignment_Stmt"}
+
+
 class _Category(Enum):
     """The intrinsic types, by the intrinsic operations that they take."""
 
@@ -847,7 +851,7 @@ def _read_derived_types(
                     operators.setdefault(spec, []).append(
                         join_callees(
                             _resolve_name(name, lookup, known, specific=True)
-                            for name in _list_specific_names(item)
+                            for name in list_specific_names(item)
                         )
                     )
 
@@ -1005,7 +1009,7 @@ def _bind(
     )
 
 
-def _list_specific_names(block: Base) -> Iterator[str]:
+def list_specific_names(block: Base) -> Iterator[str]:
     """
     List the names of the routines of an interface block: those that its
     PROCEDURE statements list, and those of its interface bodies.
@@ -1273,7 +1277,7 @@ def list_possible_implicit_calls(
     chain: Iterable[Base],
     *,
     defines_io: bool,
-    assignments_only: bool = False,
+    operations_only: bool = False,
 ) -> Iterator[Base]:
     """Yield calls by defined operations, defined I/O and finalization."""
     node, *hosts = chain
@@ -1284,12 +1288,9 @@ def list_possible_implicit_calls(
         if kind_of(block) == "Block_Construct":
             visible = visible.join(modules.read_redefinitions_in(block))
 
-    if assignments_only and "assignment(=)" not in visible.specs:
-        return
-
     # An object can be finalized by a statement or on leaving its scope.
     # Include the Routine itself even if it has no executable statement.
-    if visible.finalizes and not assignments_only:
+    if visible.finalizes and not operations_only:
         yield read_header(routine.node)
         yield from (
             node
@@ -1301,9 +1302,9 @@ def list_possible_implicit_calls(
     scopes = Scopes(routine, Names(routine, modules)) if visible.specs else None
     for node in walk(part):
         kind = kind_of(node)
-        if assignments_only and kind != "Assignment_Stmt":
-            continue
-        if kind in DEFINED_OPERATIONS or (defines_io and kind in TRANSFERRING):
+        if kind in DEFINED_OPERATIONS or (
+            not operations_only and defines_io and kind in TRANSFERRING
+        ):
             yield node
         elif scopes is None:
             continue
@@ -2188,7 +2189,7 @@ def _resolve_generic(
         for block in _list_specification_statements(node)
         if kind_of(block) == "Interface_Block"
         and get_generic_name(block) == found.name
-        for name in _list_specific_names(block)
+        for name in list_specific_names(block)
     ]
 
     origins = resolver.find_brought_origins(

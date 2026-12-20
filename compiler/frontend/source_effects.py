@@ -434,6 +434,9 @@ class SourceEffects:
         # Defined input or output, including type-bound generics.
         self.defines_io = False
 
+        # Generic specs of defined assignment, including imports and bindings.
+        self.assignment_specs: list[Base] = []
+
         # Which scope gives a name its meaning, in the modules of the sources.
         self.resolver = Resolver(
             lambda module: (
@@ -554,6 +557,11 @@ class SourceEffects:
                 source_nodes += isinstance(node, Base)
                 if kind_of(node) == "Dtio_Generic_Spec":
                     self.defines_io = True
+                if (
+                    kind_of(node) == "Generic_Spec"
+                    and str(node).lower() == "assignment(=)"
+                ):
+                    self.assignment_specs.append(node)
 
                 if kind_of(node) in {
                     "Function_Subprogram",

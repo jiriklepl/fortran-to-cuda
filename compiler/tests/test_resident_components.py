@@ -1356,3 +1356,131 @@ def test_defined_assignment_can_hand_component_to_writer(
     caller = read_routine_text(text, "init")
     before = caller[: caller.index(statement)]
     assert ("resident%end_epoch()" in before) is exit_needed
+
+
+def write_reading_solver(statement, type_spec="integer(c_int)"):
+    """Read the same component before and after a host write."""
+    return dedent(f"""\
+        module fft_dp
+          use iso_c_binding, only: c_int
+          implicit none
+          type solver
+            {type_spec} :: bcs(6)
+          end type
+          type pair
+            integer :: val
+          end type
+          integer :: cache(6)
+          interface assignment(=)
+            module procedure assign
+          end interface
+          interface operator(.consume.)
+            module procedure consume
+          end interface
+          interface operator(+)
+            module procedure add
+          end interface
+        contains
+          function consume(a) result(t)
+            integer, contiguous, intent(in) :: a(:)
+            type(pair) :: t
+            call assign(t, a)
+          end function
+          function add(offset, a) result(t)
+            type(pair), intent(in) :: offset
+            integer, contiguous, intent(in) :: a(:)
+            type(pair) :: t
+            call assign(t, a)
+            t%val = t%val + offset%val
+          end function
+          subroutine assign(t, a)
+            type(pair), intent(out) :: t
+            integer, contiguous, intent(in) :: a(:)
+            call read_values(a, cache)
+            t%val = sum(cache(1:2))
+          end subroutine
+          subroutine read_values(a, b)
+            integer, contiguous, intent(in) :: a(:)
+            integer, contiguous, intent(out) :: b(:)
+            integer i
+            do i = 1, size(a)
+              b(i) = a(i) + 1
+            end do
+          end subroutine
+          subroutine init(d, v)
+            type(solver), intent(inout) :: d
+            integer, intent(out) :: v
+            type(pair) :: t
+            {statement}
+            d%bcs(1) = 2
+            {statement}
+            v = t%val
+          end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "t = d%bcs",
+        "call assign(t, d%bcs)",
+        "t = .consume. d%bcs",
+        "t = consume(d%bcs)",
+        "t = pair(0) + d%bcs",
+        "t = .consume. (d%bcs(:))",
+    ],
+)
+def test_defined_operation_can_hand_component_to_reader(tmp_path, statement):
+    caller = prepare_solver_init(tmp_path, write_reading_solver(statement))
+    first, second, _ = caller.split(statement)
+    assert "resident%end_epoch()" in first
+    assert "resident%end_epoch()" in second[second.index("d%bcs(1) = 2") :]
+
+
+def test_defined_operator_can_receive_forwarded_component(tmp_path):
+    relay = dedent("""\
+        subroutine relay(t, a)
+          type(pair), intent(out) :: t
+          integer, contiguous, intent(in) :: a(:)
+          t = .consume. a
+        end subroutine
+        """)
+    source = (
+        write_reading_solver("call relay(t, d%bcs)")
+        # Only the operator can invoke a Routine implicitly in relay.
+        .replace("interface assignment(=)", "interface named_assign")
+        .replace("end module", relay + "end module")
+    )
+    caller = prepare_solver_init(tmp_path, source)
+    assert caller.count("resident%end_epoch()") == 2
+
+
+@pytest.mark.parametrize("statement", ["t = d%bcs", "t = .consume. d%bcs"])
+def test_known_integer_operand_keeps_entry_active(tmp_path, statement):
+    caller = prepare_solver_init(
+        tmp_path, write_reading_solver(statement, "integer")
+    )
+    assert "resident%end_epoch()" not in caller
+    assert "resident%host_takes" in caller[: caller.index("d%bcs(1) = 2")]
+
+
+def test_assignment_from_bound_function_preserves_unrelated_entry(tmp_path):
+    binding = dedent("""\
+        contains
+          procedure :: value
+        end type""")
+    reader = dedent("""\
+        integer function value(d, i)
+          class(solver) :: d
+          integer :: i
+          value = d%bcs(i)
+        end function
+        """)
+    source = (
+        write_assigning_solver("v = d%value(1)")
+        .replace("end type", binding, 1)
+        .replace("end module", reader + "end module")
+    )
+    caller = prepare_solver_init(tmp_path, source)
+    assert "resident%end_epoch()" not in caller

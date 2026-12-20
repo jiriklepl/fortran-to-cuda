@@ -14,9 +14,11 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    find_parent_past,
     find_part,
     get_array_specs,
     get_extended_type,
+    get_module_name,
     get_parent,
     kind_of,
     list_attributes,
@@ -24,7 +26,9 @@ from compiler.frontend.syntax import (
     list_declared_names,
     require_part,
 )
+from compiler.resident.callees import list_specific_names
 from compiler.resident.names import Modules
+from compiler.scopes.resident_syntax import DERIVED_TYPE
 
 
 class BoundProcedures(TypedDict):
@@ -119,6 +123,36 @@ class ExportFacts:
     def modules(self) -> Modules:
         """Read visible definitions of assignment, operators and FINAL."""
         return Modules(self.analysis.resolver)
+
+    @cached_property
+    def may_assign_integer(self) -> bool:
+        """Tell whether a defined assignment can take INTEGER on its right."""
+        # A reference like obj%f(i) can be a function or an array element.
+        # Rule out an INTEGER operand only when every assignment in the
+        # sources excludes it, across all scopes and USE associations.
+        for spec in self.analysis.assignment_specs:
+            names = _list_assignment_routines(spec)
+            if not names:
+                return True
+
+            for name in names:
+                routine = self.analysis.routines.get(name)
+                if routine is None or len(routine.arguments) != 2:
+                    return True
+
+                _, rhs = routine.arguments
+                dummy = routine.scope.bindings.get(rhs)
+                if dummy is None:
+                    return True
+                if dummy.dtype in {"real", "complex", "logical", "character"}:
+                    continue
+
+                derived = DERIVED_TYPE.fullmatch(dummy.dtype)
+                if not derived or not self.analysis.derived_types.resolve(
+                    routine.scope, derived[1]
+                ):
+                    return True
+        return not self.analysis.assignment_specs
 
     @cached_property
     def bound_procedures(self) -> BoundProcedures:
@@ -226,6 +260,35 @@ def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
         if kind_of(part) == "Specification_Part"
         for name in list_routine_pointers(analysis, get_parent(part))
     }
+
+
+def _list_assignment_routines(spec: Base) -> list[str]:
+    """List assignment Routines of one module, or none if unresolved."""
+    statement = get_parent(spec)
+    if kind_of(statement) != "Interface_Stmt":
+        return []
+
+    block = get_parent(statement)
+    owner = find_parent_past(block, {"Specification_Part"})
+    if owner is None or kind_of(owner) != "Module":
+        return []
+
+    # An interface body can name an external Routine or another module's
+    # binding, even when the name matches a Routine in this module.
+    if any(
+        kind_of(item)
+        not in {
+            "Interface_Stmt",
+            "End_Interface_Stmt",
+            "Procedure_Stmt",
+            "Comment",
+        }
+        for item in list_children(block)
+    ):
+        return []
+
+    module = get_module_name(owner)
+    return [f"{module}::{name}" for name in list_specific_names(block)]
 
 
 def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:

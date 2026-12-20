@@ -60,7 +60,6 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import (
-    Assignment_Stmt,
     Call_Stmt,
     Function_Reference,
     Part_Ref,
@@ -80,6 +79,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     walk_ancestors,
 )
+from compiler.resident.callees import OPERATIONS
 from compiler.resident.editing import (
     Edit,
     Numbered,
@@ -231,20 +231,21 @@ def place_copies(
         execution = (
             None if scope is None else find_part(scope.node, "Execution_Part")
         )
-        if item["kind"] == "Assignment_Stmt":
-            kinds = (Assignment_Stmt,)
-        elif item["kind"] == "Call_Stmt":
-            kinds = (Call_Stmt,)
-        else:
-            kinds = _REFERENCES
-        found.append(
-            [
+        if execution is None:
+            found.append([])
+            continue
+
+        if item["kind"] in OPERATIONS:
+            nodes = (
                 node
-                for node in walk(execution, kinds)
-                if normalize_text_of(node) == item["call"]
-            ]
-            if execution is not None
-            else []
+                for node in walk(execution)
+                if kind_of(node) == item["kind"]
+            )
+        else:
+            kinds = (Call_Stmt,) if item["kind"] == "Call_Stmt" else _REFERENCES
+            nodes = walk(execution, kinds)
+        found.append(
+            [node for node in nodes if normalize_text_of(node) == item["call"]]
         )
 
     # Separate loop termination from the branch target before moving labels.
