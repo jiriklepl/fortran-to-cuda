@@ -415,7 +415,7 @@ def test_rejected_type_raises_expected_message(
             "wp",
             ScalarType.REAL32,
         ),
-        # An ONLY list may bring one constant under two names.
+        # An ONLY list may bring one named constant under two names.
         (
             "use, intrinsic::iso_fortran_env, only: real64, wp=>real64",
             "real64",
@@ -468,7 +468,7 @@ def test_real_precision_comes_from_declarations(
         ),
         ("integer,parameter::wp=other,other=wp", "wp", "cyclic kind parameter"),
         ("real::wp", "wp", "unresolved INTEGER kind parameter wp"),
-        # Without ONLY, a renamed constant is not there under its own name.
+        # Renaming without ONLY hides the named constant’s original name.
         (
             "use, intrinsic::iso_fortran_env, wp=>real64",
             "real64",

@@ -21,6 +21,7 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
+from compiler.tests.native_support import detect_compute_capability
 from compiler.tests.source_paths import resolve_source
 
 BOX = Path(__file__).resolve().parent / "apps/box"
@@ -522,20 +523,11 @@ def require_cuda_toolchain() -> Toolchain:
     ):
         pytest.skip("CUDA, Fortran, CMake and Ninja are required")
 
-    probe = subprocess.run(
-        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if probe.returncode or not probe.stdout.strip():
-        pytest.skip("CUDA device unavailable")
-
     return Toolchain.resolve(
         nvcc=nvcc,
         cxx=host,
         fortran=fortran,
-        architecture=probe.stdout.splitlines()[0].strip().replace(".", ""),
+        architecture=detect_compute_capability(),
     )
 
 

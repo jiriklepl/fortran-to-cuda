@@ -151,7 +151,7 @@ def _build_case(rank, order, reverse, identifier):
     return Case(region, bounds, counts)
 
 
-def _decoder(kernel):
+def _extract_decoder(kernel):
     start = next(
         index
         for index, line in enumerate(kernel)
@@ -165,7 +165,7 @@ def _decoder(kernel):
     return kernel[start:end]
 
 
-def _case_function(library, identifier):
+def _bind_case_function(library, identifier):
     function = getattr(library, f"case_{identifier}")
     function.argtypes = [
         ctypes.POINTER(ctypes.c_int),
@@ -239,7 +239,7 @@ def coordinate_program(tmp_path_factory):
             + "*".join(f"extents[{a}]" for a in range(rank))
             + ";"
         )
-        source.extend(_decoder(kernel))
+        source.extend(_extract_decoder(kernel))
         source.extend(
             f"    out[{axis}]=fort_internal_ordinal{axis};"
             for axis in range(rank)
@@ -268,7 +268,7 @@ def test_generated_coordinates_cover_each_signed_work_item_once(
     total = math.prod(counts)
     values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
     visits = (ctypes.c_int * (total + 2))()
-    function = _case_function(library, identifier)
+    function = _bind_case_function(library, identifier)
     function(values, visits, *grid, -1)
     expected = [SENTINEL] * (total + 2)
     for ordinals in itertools.product(*(range(count) for count in counts)):
@@ -294,7 +294,7 @@ def test_empty_extent_at_each_schedule_position_skips_decoder(
     library, cases = coordinate_program
     identifier, _bounds, counts = cases[(rank, order, reverse)]
     total = math.prod(counts)
-    function = _case_function(library, identifier)
+    function = _bind_case_function(library, identifier)
     for axis in order:
         values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
         visits = (ctypes.c_int * (total + 2))()
@@ -432,7 +432,7 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     nvcc = require_nvcc()
     order = (4, 2, 0, 3, 1)
     region, _, _ = _build_case(5, order, False, 0)
-    decoder = "\n".join(_decoder(generate_kernel(region)))
+    decoder = "\n".join(_extract_decoder(generate_kernel(region)))
     declarations = "\n".join(
         f"const std::size_t fort_internal_extent{a}=r.extents[{a}];"
         for a in range(5)

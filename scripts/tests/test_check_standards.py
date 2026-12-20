@@ -698,7 +698,7 @@ def test_only_new_findings_fail_locally_and_in_ci(repository: Repository):
         assert result.stdout == f"{MODULE}:3: wrap at 80 columns\n"
 
 
-def corrections(source: str) -> dict[int, str]:
+def collect_corrections(source: str) -> dict[int, str]:
     with pytest.MonkeyPatch.context() as local:
         local.chdir(ROOT)
         vocabulary = check_standards.read_vocabulary(
@@ -714,7 +714,7 @@ def corrections(source: str) -> dict[int, str]:
 
 
 def test_suggest_getters_for_identifiable_node_fields():
-    result = corrections(
+    result = collect_corrections(
         """\
 from fparser.two.Fortran2003 import Call_Stmt, Function_Stmt
 from fparser.two.utils import Base, walk
@@ -748,7 +748,7 @@ def visit(tree, declaration):
 
 
 def test_allow_getters_and_unrelated_reads():
-    result = corrections(
+    result = collect_corrections(
         """\
 from fparser.two.utils import Base
 
@@ -774,7 +774,7 @@ def inspect_other(call: object, entity: object):
 
 
 def test_suggest_dedent_for_multiline_fortran():
-    result = corrections(
+    result = collect_corrections(
         r'''source = "\n".join(["subroutine entry(a)", "real :: a", "end subroutine entry"])
 program = "PROGRAM demo\nprint *, 1\nEND PROGRAM demo"
 name = "entry"
@@ -790,7 +790,7 @@ func = "\n".join(["real(8) function f(x)", "real(8) :: x", "end function f"])
 
 
 def test_allow_dedent_and_ordinary_multiline_text():
-    result = corrections(
+    result = collect_corrections(
         r'''"""
 Example:
 subroutine entry(a)
@@ -823,7 +823,7 @@ error = "\n".join(["Program failed", "missing input", "End program"])
 
 
 def test_local_base_does_not_identify_call():
-    result = corrections(
+    result = collect_corrections(
         """\
 class Base:
     items = (1, 2)
@@ -856,8 +856,8 @@ runtime_libraries = []
 cuda_kernel = parameter = version = subheading = 1
 example = "procedure"
 """
-    assert not corrections(allowed)
-    result = corrections(
+    assert not collect_corrections(allowed)
+    result = collect_corrections(
         allowed
         + "\n\nclass ModuleDefinition:\n    helper_VERSIONS: list[str]\n"
     )
@@ -923,7 +923,7 @@ def test_glossary_in_staged_changes_and_ci(
 
 
 def test_glossary_leaves_other_meanings_to_review():
-    result = corrections(
+    result = collect_corrections(
         '''"""Link the shared library and check the numerical requirements."""
 
 # Find the place to edit each piece of the constant expression.
