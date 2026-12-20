@@ -196,12 +196,12 @@ def _may_call_function(
         case "Function_Reference":
             return True
         case "Part_Ref":
-            return (
-                analysis._find_binding(scope, get_reference_name(node)) is None
-            )
+            # A typed external function also has a scalar binding.
+            binding = analysis._find_binding(scope, get_reference_name(node))
+            return binding is None or not binding.rank
         case "Structure_Constructor":
-            # pick() parses like box(). Even a known type may share its
-            # name with a generic function.
+            # pick() parses like box().
+            # Even a known type may share its name with a generic function.
             name = get_reference_name(node)
             return analysis.derived_types.resolve(scope, name) is None or bool(
                 analysis._list_candidates(scope, name)

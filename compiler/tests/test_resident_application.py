@@ -1675,6 +1675,8 @@ def test_call_through_component_is_bound_in_type_component_is_declared_with(
     [
         ("pick()", ""),
         ("pick(2)", ""),
+        ("draw(2)", ""),
+        ("draw()", ""),
         ("n", " .and. ((n) >= (1))"),
         ("storage_size(box())", " .and. ((STORAGE_SIZE(box())) >= (1))"),
     ],
@@ -1703,23 +1705,18 @@ def test_host_access_does_not_repeat_function_call_in_loop_bound(
             integer, intent(in) :: n
             real(8), intent(inout) :: u(0:n)
             integer :: i
+            integer, external :: draw
             do i = 1, {bound}
               u(i) = 2 * u(i-1)
             end do
             end subroutine
             end module
-
-            program main
-            use work
-            real(8) :: u(0:64) = 1
-            !$fort enter
-            call scale(u, 64)
-            !$fort close
-            end program
             """)
     )
     prepared = prepare(
-        ResidentProject((source,), Selection(("work::scale",))),
+        ResidentProject(
+            (source, RESIDENT / "host_bound.f90"), Selection(("work::scale",))
+        ),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
@@ -1727,7 +1724,7 @@ def test_host_access_does_not_repeat_function_call_in_loop_bound(
     scale = text.split("subroutine scale", 1)[1].split("end subroutine", 1)[0]
     assert f"fort_host = resident%active{comparison}\n" in scale
     assert f"do i = 1, {bound}" in scale
-    if bound.startswith("pick("):
+    if bound.startswith(("pick(", "draw(")):
         assert scale.count(bound) == 1
 
 
