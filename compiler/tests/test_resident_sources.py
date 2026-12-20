@@ -574,16 +574,53 @@ def test_named_end_across_continuation_precedes_unnamed_end():
     assert source[start:end] == "end subroutine &\n  & task\n"
 
 
+def test_named_end_skips_blank_and_comment_lines_before_continuation():
+    source = dedent("""\
+        subroutine task()
+        end subroutine & ! note
+
+          ! continued name
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert start == source.index("end subroutine")
+    assert end == source.index("subroutine other")
+
+
 def test_reformatted_anchor_keeps_continued_literal():
-    source = "call log('a&\n&)!b', n)\n"
-    assert find_unique_span(source, "CALL log('a&\n&)!b', n)\n") == (
+    source = dedent("""\
+        call log('a&
+        &)!b', n)
+        """)
+    assert find_unique_span(source, source.replace("call", "CALL")) == (
         0,
         len(source),
     )
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_comment_between_literal_lines_keeps_both_calls_visible(quote):
+    source = dedent(f"""\
+        call update()
+        call log({quote}a&
+          ! don't edit "this
+        &b{quote})
+        call update()
+        """)
+    assert [call.text for call in find_all_calls(source, "update")] == [
+        "call update()",
+        "call update()",
+    ]
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+
+
 @pytest.mark.parametrize("remark", [")", "isn't a directive"])
 def test_inline_omp_comment_does_not_change_call_span(remark):
-    source = f"call log(1,& !$omp {remark}\n & 2)"
+    source = dedent(f"""\
+        call log(1,& !$omp {remark}
+         & 2)""")
     (call,) = find_all_calls(source, "log")
     assert call.text == source

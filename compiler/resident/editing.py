@@ -27,9 +27,12 @@ _WIDTH = 110
 # is written.
 INTEGER_LITERAL = re.compile(r"[+-]?\d+\Z")
 
-# A character literal, to the end of the line where it is continued on the next.
+# A line consisting of a comment between continued parts of a literal
+# can hold either quote without ending the literal.
+_LITERAL_BREAK = r"\n(?:[ \t]*![^\n]*\n)*+"
 CHARACTER_LITERAL = re.compile(
-    r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)"
+    rf"'(?:[^'\n]|''|{_LITERAL_BREAK})*(?:'|$)"
+    rf'|"(?:[^"\n]|""|{_LITERAL_BREAK})*(?:"|$)'
 )
 
 # Read literals and ordinary comments together.
