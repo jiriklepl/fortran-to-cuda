@@ -18,12 +18,12 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
+from compiler.resident.names import read_scope_name
 from compiler.resident.procedures import (
     Procedure,
     find_local_candidate,
     list_procedures,
     may_declare_routine,
-    read_chain_scope_name,
     read_routine_name,
 )
 
@@ -176,9 +176,16 @@ def find_reason_in_caller(
         )
 
     if resolver.is_generic(found):
+        scope = read_scope_name(
+            found,
+            resolver,
+            caller.chain,
+            caller.qualified,
+            name_block_after_routine=True,
+        )
         return (
             f"{found.name} is a generic name of "
-            f"{_read_declaring_scope(caller, found)}, which may mean another "
+            f"{scope}, which may mean another "
             "routine"
         )
 
@@ -195,27 +202,6 @@ def _list_constructs_around(statement: Base) -> list[Base]:
             break
         constructs.append(node)
     return constructs
-
-
-def _read_declaring_scope(caller: Procedure, found: Declared) -> str:
-    """
-    Read the name of the scope that declares a name that the resolver found
-    from ``caller``: its module, ``walls``, or ``caller`` or a routine that
-    holds it, ``walls::sample``.
-    A BLOCK construct is named by its routine.
-    """
-    if found.node is None:
-        return str(found.module)
-
-    depth = next(
-        (
-            depth
-            for depth, node in enumerate(caller.chain)
-            if node is found.node
-        ),
-        0,
-    )
-    return read_chain_scope_name(caller.chain, caller.qualified, depth)
 
 
 def _is_meant(found: Declared, routine: Procedure) -> bool:

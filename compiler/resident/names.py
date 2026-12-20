@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from itertools import dropwhile
@@ -28,6 +29,7 @@ from compiler.frontend.resolver import (
     Declared,
     Import,
     NodeCache,
+    Origins,
     Resolution,
     Resolver,
     ScopeNames,
@@ -71,6 +73,7 @@ from compiler.resident.procedures import (
     read_chain_scope_name,
     read_declarations,
     read_header,
+    read_unit_name,
 )
 
 # Intrinsic functions whose result for arrays is the function of each element.
@@ -995,7 +998,12 @@ def read_path(reference: Base) -> list[str] | None:
 
 
 def read_scope_name(
-    found: Declared, resolver: Resolver, chain: Sequence[Base], qualified: str
+    found: Declared,
+    resolver: Resolver,
+    chain: Sequence[Base],
+    qualified: str,
+    *,
+    name_block_after_routine: bool = False,
 ) -> str:
     """
     Read the name of the scope where the resolver found a name, asked in the
@@ -1007,7 +1015,7 @@ def read_scope_name(
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.
     Raises ``ValueError`` for a scope that is none of these, such as a
-    BLOCK construct.
+    BLOCK construct, unless naming that BLOCK after its routine.
     """
     if found.module is not None:
         return found.module
@@ -1015,6 +1023,9 @@ def read_scope_name(
     node = resolver.find_declaring_node(found)
     if kind_of(node) == "Module":
         return get_module_name(node)
+
+    if name_block_after_routine and kind_of(node) == "Block_Construct":
+        return qualified
 
     for place, scope in enumerate(chain):
         if scope is node:
@@ -1049,7 +1060,74 @@ def list_kind_names(selector: Base) -> list[str]:
     ]
 
 
-class Names:
+@dataclass(eq=False)
+class VisibleNames:
+    """Names visible in a unit or routine and any enclosing BLOCKs."""
+
+    chain: tuple[Base, ...]
+    qualified: str
+    modules: Modules
+    blocks: tuple[Base, ...] = ()
+
+    @staticmethod
+    def look_in_unit(chain: Sequence[Base], modules: Modules) -> VisibleNames:
+        """Look in a module, or a submodule and its ancestors."""
+        return VisibleNames(tuple(chain), read_unit_name(chain[0]), modules)
+
+    def list_scopes(self) -> tuple[Base, ...]:
+        """List scopes, innermost first."""
+        return self.blocks + self.chain
+
+    def find_meaning(self, name: str) -> Resolution:
+        """Find what this name means here."""
+        return self.modules.resolver.find_meaning(self.list_scopes(), name)
+
+    def find_origins(self, name: str) -> Origins | None:
+        """Find each meaning this name may have here."""
+        return self.modules.resolver.find_origins(self.list_scopes(), name)
+
+    def find_visible_module_variable(self, name: str) -> Entity | None:
+        """Find a visible module variable, including names brought by BLOCKs."""
+        found = self.modules.resolver.find_visible_declaration(
+            self.list_scopes(), name
+        )
+        if found is None:
+            return None
+
+        scope = self.modules.read_declaring(found)
+        module = found.module or scope.module
+        if module is None or scope.variables.get(found.name) is None:
+            return None
+        return Entity(module, found.name)
+
+    def read_scope_name(self, found: Declared) -> str:
+        """Read the name of the scope where a name was found."""
+        return read_scope_name(
+            found, self.modules.resolver, self.chain, self.qualified
+        )
+
+    def enter_declaring(self, origin: Declared) -> VisibleNames:
+        """Look up names where a declaration gets its meaning."""
+        return self.enter(self.modules.resolver.find_declaring_node(origin))
+
+    def enter(self, node: Base) -> VisibleNames:
+        """Look up names from an enclosing scope or a module."""
+        if node in self.blocks:
+            blocks = self.blocks[self.blocks.index(node) :]
+            return VisibleNames(
+                self.chain, self.qualified, self.modules, blocks
+            )
+        if node in self.chain:
+            place = self.chain.index(node)
+            return VisibleNames(
+                self.chain[place:],
+                read_chain_scope_name(self.chain, self.qualified, place),
+                self.modules,
+            )
+        return self.look_in_unit((node,), self.modules)
+
+
+class Names(VisibleNames):
     """
     What the scopes of one routine declare, and what reaches them from
     modules.
@@ -1060,11 +1138,8 @@ class Names:
     dummies: set[str]
 
     def __init__(self, scope: Procedure, modules: Modules):
-        self.modules, self.resolver = modules, modules.resolver
-
-        # Innermost first: the routine, then its hosts.
-        self.chain = scope.chain
-        self.qualified = scope.qualified
+        super().__init__(scope.chain, scope.qualified, modules)
+        self.resolver = modules.resolver
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
         self.own = self.scopes[0].declarations
@@ -1086,6 +1161,15 @@ class Names:
             for statement in list_children(
                 find_part(scope.node, "Specification_Part")
             )
+        )
+
+    def look_at(self, at: Base) -> VisibleNames:
+        """Look up names from enclosing BLOCKs out to the routine and hosts."""
+        blocks = tuple(self.scope.list_blocks_at(at))
+        return (
+            VisibleNames(self.chain, self.qualified, self.modules, blocks)
+            if blocks
+            else self
         )
 
     def find_host_declaration(
@@ -1304,7 +1388,7 @@ class Names:
         objects are.
         """
         found = (
-            self.resolver.find_meaning(self.chain, group)
+            self.find_meaning(group)
             if block is None
             else self.resolver.find_in_scope(block, group)
         )
@@ -1341,7 +1425,7 @@ class Names:
         that name.
         """
         found = (
-            self.resolver.find_meaning(self.chain, group)
+            self.find_meaning(group)
             if block is None
             else self.resolver.find_in_scope(block, group)
         )
@@ -1384,7 +1468,7 @@ class Names:
             return UNKNOWN
 
         there = self.resolver.find_meaning(self.chain[place:], name)
-        here = self.resolver.find_meaning(self.chain, name)
+        here = self.find_meaning(name)
         if not (
             isinstance(there, Declared)
             and isinstance(here, Declared)
@@ -1425,7 +1509,7 @@ class Names:
         array.
         Returns None where no scope names the name.
         """
-        return self._read_named(self.resolver.find_meaning(self.chain, name))
+        return self._read_named(self.find_meaning(name))
 
     def _find_declared(self, name: str) -> Declared | None:
         """
@@ -1473,17 +1557,10 @@ class Names:
         Returns UNKNOWN where the sources do not show what the name means, and
         None where no scope names it.
         """
-        found = self.resolver.find_meaning(self.chain, name)
+        found = self.find_meaning(name)
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def read_scope_name(self, found: Declared) -> str:
-        """
-        Read the name of the scope where the resolver found a name (see
-        ``read_scope_name``).
-        """
-        return read_scope_name(found, self.resolver, self.chain, self.qualified)
 
     def find_exposure(self, name: str) -> str | None:
         """

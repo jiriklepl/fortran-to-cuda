@@ -83,10 +83,7 @@ from compiler.resident.callees import (
     IntrinsicRoutine,
     OutsideCode,
     SourceRoutines,
-    find_meaning_at,
-    find_origins_at,
     is_block_local,
-    list_blocks_around,
     list_calls,
     list_changed_dummies,
     list_hidden_calls,
@@ -1388,7 +1385,7 @@ def _read_comment(
 
     written = "!$omp " + collapse_blanks(directive)
     redefinitions = read_redefinitions(
-        scopes, list_blocks_around(comment, scopes), routines
+        scopes, scopes.routine.list_blocks_at(comment), routines
     )
     if _may_run_routine(directive, redefinitions, routines.declares_reductions):
         return add_reason(
@@ -1430,7 +1427,7 @@ def _may_name_variable(name: str, at: Base, scopes: Scopes) -> bool:
     namelist group or an enumerator.
     A procedure pointer counts, as a PRIVATE clause that lists it does.
     """
-    found = find_meaning_at(name, at, scopes)
+    found = scopes.names.look_at(at).find_meaning(name)
     if not isinstance(found, Declared):
         return True
 
@@ -2001,7 +1998,8 @@ def find_variable_at(
     Returns None for a variable of a BLOCK construct that ends with it.
     """
     routine = scopes.routine
-    found = find_meaning_at(name, at, scopes)
+    lookup = scopes.names.look_at(at)
+    found = lookup.find_meaning(name)
     unseen = Reason(
         routine.qualified,
         ReasonKind.UNSEEN_VARIABLE,
@@ -2018,7 +2016,7 @@ def find_variable_at(
         # the sources show one, a module that they do not hold has none.
         # Where they show none, the name is that module's or an implicit
         # variable, which is the routine's own or may be a host's.
-        origins = find_origins_at(name, at, scopes)
+        origins = lookup.find_origins(name)
         if origins is None or len(origins.declared) > 1:
             return unseen
         if not origins.declared:
@@ -2065,10 +2063,11 @@ def _is_outside_variable(name: str, at: Base, scopes: Scopes) -> bool:
     Tell whether ``name`` at the node ``at`` of a routine is a variable of
     **Outside code**: only modules that no source holds may bring it.
     """
-    if isinstance(find_meaning_at(name, at, scopes), Declared):
+    lookup = scopes.names.look_at(at)
+    if isinstance(lookup.find_meaning(name), Declared):
         return False
 
-    origins = find_origins_at(name, at, scopes)
+    origins = lookup.find_origins(name)
     return (
         origins is not None
         and not origins.declared

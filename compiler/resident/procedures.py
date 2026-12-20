@@ -303,14 +303,17 @@ class Procedure:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
 
+    def list_blocks_at(self, statement: Base) -> Iterator[Base]:
+        """List enclosing BLOCKs up to this routine, innermost first."""
+        for node in walk_ancestors(statement):
+            if node is self.node:
+                break
+            if kind_of(node) == "Block_Construct":
+                yield node
+
     def list_scopes_at(self, statement: Base) -> tuple[Base, ...]:
         """List the scopes at a statement, including enclosing BLOCKs."""
-        blocks = (
-            node
-            for node in walk_ancestors(statement)
-            if kind_of(node) == "Block_Construct"
-        )
-        return (*blocks, *self.chain)
+        return (*self.list_blocks_at(statement), *self.chain)
 
     def is_internal(self) -> bool:
         """
