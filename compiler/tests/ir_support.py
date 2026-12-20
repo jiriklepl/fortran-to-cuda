@@ -1,5 +1,6 @@
 """Construct and interpret small examples of compiler IR in tests."""
 
+from collections.abc import Callable
 from operator import attrgetter
 
 from compiler.ir import (
@@ -68,7 +69,7 @@ def evaluate(
     expression,
     scalars,
     *,
-    key=attrgetter("name"),
+    key: Callable[[Symbol], str | Symbol] = attrgetter("name"),
     extents=None,
     arrays=None,
     checked=False,
