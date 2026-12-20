@@ -159,8 +159,8 @@ outside Nests. Calls in the loop can prevent this rewrite.
   Invariant scalar or PRESENT guards can move outside. OpenMP `private` information survives as `!$fort private`.
   With `collapse`, per-iteration initialization belongs inside the innermost collapsed loop.
 - Allocation evaluates bounds again. For a nonintrinsic function, [change summaries](change-analyses.md)
-  must rule out changes, pointer stores, I/O and stops through calls. Internal functions can read caller locals.
-  Arguments, module variables and COMMON storage must remain stable.
+  must rule out changes, pointer stores, I/O, stops, clock reads and changes to external state through calls.
+  Internal functions can read caller locals. Arguments, module variables and COMMON storage must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
 - Automatic array conversion excludes private arrays, named-constant bounds and RECURSIVE, PURE or ELEMENTAL

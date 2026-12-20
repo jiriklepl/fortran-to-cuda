@@ -790,10 +790,18 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for routine in routines
         }
 
-        self._calling_outside = {
+        stateful_intrinsics = {
+            INTRINSIC + name
+            for name, intrinsic in INTRINSIC_ROUTINES.items()
+            if intrinsic.external_state
+        }
+        self._accessing_external_state = {
             routine.qualified
             for routine in routines
-            if any(call.calls_outside() for call in routine.own_changes.calls)
+            if any(
+                call.calls_outside() or call.callee in stateful_intrinsics
+                for call in routine.own_changes.calls
+            )
         }
 
         # What all the routines of the sources hand to **Outside code**.
@@ -844,9 +852,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             or self.find_common_block(variable) is not None
         )
 
-    def may_stop_or_do_io(self, qualified: str) -> bool:
+    def may_access_external_state(self, qualified: str) -> bool:
         """
-        Tell whether a routine may stop or do input or output, calls followed.
+        Tell whether a routine may stop, do I/O, change external state or
+        read a clock, calls followed.
 
         For a known summary, only **Outside code** has no body to inspect.
         """
@@ -858,7 +867,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                 continue
 
             seen.add(routine)
-            if routine in self._calling_outside or any(
+            if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
                 for statement in list_own_statements(

@@ -11,6 +11,8 @@ from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
     BUOYANT_ENTRIES,
+    CALLBACK,
+    CALLBACK_DECLARATIONS,
     CHANGES,
     ENTRIES,
     GASES,
@@ -21,6 +23,7 @@ from compiler.tests.test_resident_host_writes import (
     SHIFTING,
     SHIFTING_ENTRIES,
     WALLS_SOURCE,
+    prepare_callback,
     write_host_writes,
     write_single,
 )
@@ -165,3 +168,37 @@ def test_field_read_through_element_version_of_other_module_is_current(
     native = run_program(binaries["main-native"])
     assert float(native.output) == pytest.approx(8.84e4, rel=1e-3)
     assert device.output == native.output
+
+
+@pytest.fixture(
+    scope="module",
+    params=CALLBACK_DECLARATIONS.values(),
+    ids=list(CALLBACK_DECLARATIONS),
+)
+def callback(request, tmp_path_factory, resident_builder):
+    tmp_path = tmp_path_factory.mktemp("callback")
+    prepared = prepare_callback(
+        tmp_path, request.param, resident_builder.get_fortran()
+    )
+    return resident_builder(
+        prepared,
+        tmp_path / "built",
+        name="callback",
+        programs={"callback": CALLBACK},
+    )
+
+
+@pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])
+def test_write_through_dummy_argument_reaches_index_check(callback, queue):
+    native = run_program(callback["callback-native"])
+    device = run_program(
+        callback["callback"],
+        FORT_RUNTIME_TRACE="1",
+        FORT_SCOPE_GRAPH_QUEUE=queue,
+    )
+    assert native.output == "va(8), va(10):      3.0     1.0\n"
+    assert device.output == native.output, "\n".join(device.trace[-40:])
+
+    # The first step launches. After touch, the second check finds that points
+    # 4 and 5 both add to cell 8 and the loop runs on the host.
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
