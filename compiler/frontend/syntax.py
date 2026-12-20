@@ -1763,11 +1763,6 @@ _KINDED_LITERALS = frozenset(
 )
 
 
-def get_literal_value(node: Base) -> str:
-    """Read the value without its kind selector, such as ``1`` of ``1_ik``."""
-    return node.items[0]
-
-
 def get_literal_kind(node: Base) -> str | None:
     """
     Read the kind that a literal constant gives itself, as written.
