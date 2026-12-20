@@ -920,6 +920,46 @@ def test_reduction_calls_helper_reading_volatile_import_once(
     assert not any("split" in record for record in records)
 
 
+@pytest.mark.parametrize("name", ["x", "half"], ids=["dummy", "result"])
+@pytest.mark.parametrize("save", [", save", ""], ids=["explicit", "implicit"])
+def test_split_preserves_counter_hiding_dummy_or_result(tmp_path, name, save):
+    source = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    integer :: count
+                    block
+                      integer{save} :: {name} = 0
+                      {name} = {name} + 1
+                      count = {name}
+                    end block
+                    half = x / 2 + count"""),
+            ),
+        ],
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [0, 2.5]
+    assert not any("split" in record for record in records)
+
+    stable = source.replace(
+        f"integer{save} :: {name} = 0",
+        dedent(f"""\
+            integer :: {name}
+            {name} = 0"""),
+    )
+    assert _is_split(stable)
+
+
 def test_implied_do_control_in_copied_assignment_runs_once(tmp_path):
     source = (
         INNER.replace("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))")
