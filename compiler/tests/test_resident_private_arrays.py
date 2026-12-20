@@ -972,12 +972,72 @@ def test_bound_reads_volatile_actual_argument_once_per_column(
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize("sentinel", ["", "!$ "], ids=["always", "openmp"])
+def test_associate_bound_reads_host_array_made_volatile_in_routine(
+    tmp_path, name, sentinel
+):
+    expose = dedent(f"""\
+        module expose
+          integer :: {name}(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width(k)",
+        "u(i,j) = line(i) * line(i)",
+        more=f"{sentinel}volatile :: {name}\n",
+        first=dedent(f"""\
+            associate (k => {name}(1))
+            block
+              integer :: {name}
+            """),
+        after=dedent("""\
+            end block
+            end associate
+            """),
+        routine=dedent("""\
+            integer function width(k)
+              integer, intent(in) :: k
+              width = k
+            end function
+            """),
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose
+            implicit none"""),
+    )
+
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+    flags = ["-fopenmp"] if sentinel else []
+    assert_two_width_calls(tmp_path, text, *flags)
+
+    stable = source.replace(f"{sentinel}volatile :: {name}", "")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
 @pytest.mark.parametrize(
     ("opening", "limit", "closing"),
     [
         ("", "{name}(1)", ""),
         ("associate (k => {name}(1))\n", "k", "end associate\n"),
         ("associate (k => {name})\n", "k(1)", "end associate\n"),
+        ("associate (k => get())\n", "k", "end associate\n"),
+        ("associate (k => get_array())\n", "k(1)", "end associate\n"),
+        (
+            dedent("""\
+                associate (values => get_array())
+                associate (k => values(1))
+                """),
+            "k",
+            dedent("""\
+                end associate
+                end associate
+                """),
+        ),
         (
             dedent("""\
                 block
@@ -1002,6 +1062,16 @@ def test_pointer_store_may_change_imported_array_bound(
         "p = 2",
         first=opening.format(name=name),
         after=closing,
+        routine=dedent(f"""\
+            function get() result(r)
+              integer, pointer :: r
+              r => {name}(1)
+            end function
+            function get_array() result(r)
+              integer, pointer :: r(:)
+              r => {name}
+            end function
+            """),
     ).replace(
         "implicit none",
         dedent("""\
@@ -1018,6 +1088,9 @@ def test_pointer_store_may_change_imported_array_bound(
 @pytest.mark.parametrize(
     ("opening", "limit", "closing"),
     [
+        ("associate (k => 1)\n", "k", "end associate\n"),
+        ("associate (k => size(u, dim=2))\n", "k", "end associate\n"),
+        ("associate (k => get())\n", "k", "end associate\n"),
         ("associate (k => n - 1)\n", "k", "end associate\n"),
         ("associate (k => n)\n", "k", "end associate\n"),
         (
@@ -1049,9 +1122,29 @@ def test_pointer_store_keeps_unrelated_bound_stable(opening, limit, closing):
             p => k
             {opening}""").format(opening=opening),
         after=closing,
+        routine=dedent("""\
+            integer function get()
+              get = 1
+            end function
+            """),
     )
     _, records = expand_private_arrays(source, ["lines::smooth"])
     assert records[0].get("expanded")
+
+
+def test_pointer_store_may_change_result_of_unresolved_selector():
+    source = write_counted_loop(
+        "k",
+        "p = 2",
+        first="associate (k => get())\n",
+        after="end associate\n",
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose, only: p, get
+            implicit none"""),
+    )
+    assert_refused(source, CHANGING)
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])

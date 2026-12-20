@@ -537,14 +537,22 @@ class _LoopChanges:
 
     def may_change_bound(self, bound: Base) -> bool:
         """Tell whether the loop may change a variable in this bound."""
+        stores_aliased = self.stores_aliased or self.unknown
         for variable, reference in list_referenced_variables(
             bound, self.scopes
         ):
+            if not isinstance(variable, Change):
+                if stores_aliased and self.summaries.may_return_pointer(
+                    variable, self.scopes
+                ):
+                    return True
+                continue
+
             if self.may_change(variable):
                 return True
 
             if (
-                (self.stores_aliased or self.unknown)
+                stores_aliased
                 and self.scopes.read_variable_path(reference, bound)
                 and (
                     self.scopes.may_designate_pointer(reference, bound)
