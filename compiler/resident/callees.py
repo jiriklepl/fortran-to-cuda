@@ -26,7 +26,7 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
-    declares_procedure_pointers,
+    declares_routine_pointers,
     find_header,
     find_part,
     get_actual_value,
@@ -35,6 +35,7 @@ from compiler.frontend.syntax import (
     get_assignment_value,
     get_bound_name,
     get_call_receiver,
+    get_declared_binding,
     get_designator,
     get_extended_type,
     get_generic_name,
@@ -43,8 +44,8 @@ from compiler.frontend.syntax import (
     get_initial_target,
     get_literal_kind,
     get_operator,
-    get_procedure_interface,
     get_result_name,
+    get_routine_interface,
     get_routine_name,
     is_header,
     is_separate_module_procedure,
@@ -59,7 +60,9 @@ from compiler.frontend.syntax import (
     list_written_in,
     parse_alone,
     parse_fortran,
+    read_binding_label,
     read_generic_binding,
+    read_label,
     read_specific_binding,
     require_part,
     unwrap_parentheses,
@@ -154,6 +157,10 @@ _INTRINSIC_OPERATIONS = frozenset(
 )
 
 
+# Operations whose operands a Routine can receive as Actual arguments.
+OPERATIONS = DEFINED_OPERATIONS | _INTRINSIC_OPERATIONS | {"Assignment_Stmt"}
+
+
 class _Category(Enum):
     """The intrinsic types, by the intrinsic operations that they take."""
 
@@ -234,6 +241,9 @@ _POINTER_OR_ALLOCATABLE = re.compile(r"\b(?:pointer|allocatable)\b")
 # The type spec of an object of a derived type, in normalized text, with the
 # name of the type: ``class(grid)``.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
+
+# The statements that may run a routine of defined input or output.
+TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
 
 # What gives a derived type a routine of defined input or output:
 # ``generic :: write(formatted) => write_point`` or
@@ -719,7 +729,7 @@ def read_source_routines(
             for scopes in routines
             if _binds_to_c(read_header(scopes.routine.node))
         ),
-        labels=_collect_labels(scopes.routine for scopes in routines),
+        labels=_collect_labels(routines),
         bound_variables=frozenset(
             variable
             for unit in units.values()
@@ -823,7 +833,7 @@ def _read_derived_types(
                     operators.setdefault(spec, []).append(
                         join_callees(
                             _resolve_name(name, lookup, known, specific=True)
-                            for name in _list_specific_names(item)
+                            for name in list_specific_names(item)
                         )
                     )
 
@@ -913,39 +923,43 @@ def _has_pointer_result(names: Names) -> bool:
 
 
 def _collect_labels(
-    routines: Iterable[Procedure],
+    routines: Sequence[Scopes],
 ) -> dict[str, tuple[str, ...]]:
     """
     Collect the routines with BIND(C) whose binding labels a literal gives,
     by their labels.
     """
     labels: dict[str, tuple[str, ...]] = {}
-    for routine in routines:
+    for scopes in routines:
+        routine = scopes.routine
         label = read_label(read_header(routine.node))
         if label is not None:
             labels[label] = (*labels.get(label, ()), routine.qualified)
     return labels
 
 
-def read_label(header: Base) -> str | None:
-    """
-    Read the binding label that the BIND clause of a **Header** gives:
-    ``x`` for ``bind(c, name='x')``, the name in lower case for ``bind(c)``.
+def may_call_source_binding(
+    node: Base, name: str, labels: set[str | None]
+) -> bool:
+    """Tell whether a BIND(C) interface may name a body in the sources."""
+    if not labels:
+        return False
 
-    Returns None without a BIND clause, and for a label that no literal
-    gives.
-    """
-    if not is_header(header):
-        return None
+    declaration = _find_routine_declaration(node, name)
+    if declaration is not None:
+        # A named interface can supply BIND(C) without an attribute on
+        # the declaration itself.
+        # Its binding label does not carry over.
+        binding = get_declared_binding(declaration)
+        label = name if binding is None else read_binding_label(binding, name)
+        return label is None or None in labels or label in labels
 
-    binding = get_header_binding(header)
-    if binding is None:
-        return None
-    if binding.name is None:
-        return get_routine_name(header)
-
-    literal = re.fullmatch(r"""\s*(['"])(.*)\1\s*""", str(binding.name))
-    return None if literal is None else literal[2].strip()
+    for _, header in list_interface_bodies(node, abstract=False):
+        if get_routine_name(header) == name and _binds_to_c(header):
+            label = read_label(header)
+            if label is None or None in labels or label in labels:
+                return True
+    return False
 
 
 def _bind(
@@ -977,7 +991,7 @@ def _bind(
     )
 
 
-def _list_specific_names(block: Base) -> Iterator[str]:
+def list_specific_names(block: Base) -> Iterator[str]:
     """
     List the names of the routines of an interface block: those that its
     PROCEDURE statements list, and those of its interface bodies.
@@ -1262,6 +1276,60 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
             yield declared
 
 
+def list_possible_implicit_calls(
+    modules: Modules,
+    name: str,
+    chain: Iterable[Base],
+    *,
+    defines_io: bool,
+    operations_only: bool = False,
+) -> Iterator[Base]:
+    """Yield calls by defined operations, defined I/O and finalization."""
+    node, *hosts = chain
+    routine = Procedure(name, node, tuple(hosts))
+    part = find_part(routine.node, "Execution_Part")
+    visible = modules.read_redefinitions(routine)
+    for block in walk(part):
+        if kind_of(block) == "Block_Construct":
+            visible = visible.join(modules.read_redefinitions_in(block))
+
+    # An object can be finalized by a statement or on leaving its scope.
+    # Include the Routine itself even if it has no executable statement.
+    if visible.finalizes and not operations_only:
+        yield read_header(routine.node)
+        yield from (
+            node
+            for node in walk(part)
+            if getattr(node, "item", None) is not None
+        )
+        return
+
+    scopes = Scopes(routine, Names(routine, modules)) if visible.specs else None
+    for node in walk(part):
+        kind = kind_of(node)
+        if kind in DEFINED_OPERATIONS or (
+            not operations_only and defines_io and kind in TRANSFERRING
+        ):
+            yield node
+        elif scopes is None:
+            continue
+        elif kind == "Assignment_Stmt" and "assignment(=)" in visible.specs:
+            if not _is_intrinsic_assignment(
+                get_assignment_target(node),
+                get_assignment_value(node),
+                node,
+                scopes,
+            ):
+                yield node
+        elif kind in _INTRINSIC_OPERATIONS:
+            spec = read_generic_specs(f"operator({get_operator(node)})")
+            if (
+                spec & visible.specs
+                and _read_operation_type(node, node, scopes) is None
+            ):
+                yield node
+
+
 def list_hidden_calls(
     statement: Base,
     parts: Iterable[Base],
@@ -1498,14 +1566,22 @@ def _read_operand_type(
     if kind == "Part_Ref":
         rank = _read_selected_rank(operand, rank, at, scopes)
     elif kind == "Data_Ref":
-        if any(kind_of(part) != "Name" for part in list_path_parts(operand)):
+        *parents, last = list_path_parts(operand)
+        if any(kind_of(part) != "Name" for part in parents):
             return None
         for place in range(2, len(path) + 1):
             component = scopes.find_selected_declaration(path[:place], at)
             if component is None or rank is None:
                 return None
             declared = component
-            rank += _read_rank(component) or 0
+            component_rank = _read_rank(component)
+            if place == len(path) and kind_of(last) == "Part_Ref":
+                component_rank = _read_selected_rank(
+                    last, component_rank, at, scopes
+                )
+            if component_rank is None:
+                return None
+            rank += component_rank
     category = _categorize(declared.dtype)
     if category is None or rank is None:
         return None
@@ -1972,7 +2048,7 @@ def _resolve_declared(
     if qualified is not None and qualified in routines.dummy_names:
         return Callees((Callee(qualified),))
 
-    declaration = _find_procedure_declaration(node, name)
+    declaration = _find_routine_declaration(node, name)
     if declaration is not None:
         return _resolve_external(name, routines) or _resolve_declared_procedure(
             name, declaration, lookup.enter(node), routines
@@ -2011,7 +2087,7 @@ def _may_redirect_call(body: Base) -> bool:
     return False
 
 
-def _find_procedure_declaration(node: Base, name: str) -> Base | None:
+def _find_routine_declaration(node: Base, name: str) -> Base | None:
     """
     Find the PROCEDURE statement of a scope that declares an external routine
     ``name``: ``procedure(work_i) :: work``, which no POINTER makes a
@@ -2023,7 +2099,7 @@ def _find_procedure_declaration(node: Base, name: str) -> Base | None:
             for statement in _list_specification_statements(node)
             if kind_of(statement) == "Procedure_Declaration_Stmt"
             and name in list_declared_names(statement)
-            and not declares_procedure_pointers(statement)
+            and not declares_routine_pointers(statement)
         ),
         None,
     )
@@ -2044,7 +2120,7 @@ def _resolve_declared_procedure(
     if not _is_listed_outside(name, routines):
         return Callees(reason=f"calls {name}, which no source defines")
 
-    interface = get_procedure_interface(declaration)
+    interface = get_routine_interface(declaration)
     found = None if interface is None else lookup.find_meaning(interface)
     body = (
         _find_interface_named(
@@ -2127,7 +2203,7 @@ def _resolve_generic(
         for block in _list_specification_statements(node)
         if kind_of(block) == "Interface_Block"
         and get_generic_name(block) == found.name
-        for name in _list_specific_names(block)
+        for name in list_specific_names(block)
     ]
 
     origins = resolver.find_brought_origins(

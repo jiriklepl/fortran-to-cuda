@@ -15,6 +15,7 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_components import write_solver
 
 SOURCE = RESIDENT / "temporaries/smooth.f90"
 
@@ -379,3 +380,410 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
         )
         == []
     )
+
+
+def test_repeated_component_call_can_end_epoch_while_old_is_allocated(tmp_path):
+    declaration = dedent("""\
+        module smooth
+        use fft_dp
+        type(solver) :: d
+        """)
+    after = dedent("""\
+        deallocate(old)
+        call write_values(d%bcs)
+        """)
+    source = (
+        write_smooth("call write_values(d%bcs)")
+        .replace("module smooth", declaration)
+        .replace("deallocate(old)", after)
+    )
+
+    result, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": write_solver("integer(c_int)"), SOURCE.name: source},
+        ("smooth::twice", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+
+    assert text.count("call resident%end_epoch()") == 2
+    assert result["temporaries"] == []
+
+
+def write_smooth_with_work(call):
+    """Call work through another name before deallocating old."""
+    module = dedent("""\
+        module smooth
+        use fft_dp
+        type(solver) :: d
+        """)
+    local = dedent("""\
+        d%bcs = 1
+        allocate(old(""")
+    function = dedent("""\
+        integer function work(x)
+        integer :: x
+        call write_values(d%bcs)
+        work = x
+        end function
+        end module
+        """)
+    return (
+        write_smooth(call)
+        .replace("module smooth", module)
+        .replace("allocate(old(", local)
+        .replace("end module", function)
+    )
+
+
+def write_smooth_with_function():
+    """Call a function through a component before deallocating old."""
+    holder = dedent("""\
+        type holder
+          procedure(work), pointer, nopass :: q
+          integer :: work(1)
+        end type
+        contains""")
+    local = dedent("""\
+        type(holder) :: h
+        h%q => work
+        h%work = 1
+        d%bcs = 1""")
+    return (
+        write_smooth_with_work("i = h%q(1)")
+        .replace("contains", holder)
+        .replace("d%bcs = 1", local)
+    )
+
+
+def write_smooth_with_relay():
+    """Call work through the host's Dummy argument."""
+    relay = dedent("""\
+        subroutine relay(q)
+          procedure(work) :: q
+          call inner()
+        contains
+          subroutine inner()
+            integer :: v
+            v = q(1)
+          end subroutine
+        end subroutine
+        end module
+        """)
+    return write_smooth_with_work("call relay(work)").replace(
+        "end module", relay
+    )
+
+
+def write_smooth_with_external(declaration="integer, external :: q"):
+    """Reach work through a function outside the module."""
+    local = dedent(f"""\
+        {declaration}
+        d%bcs = 1""")
+    external = dedent("""\
+        integer function q(x)
+          use smooth, only: work
+          integer :: x
+          q = work(x)
+        end function
+        """)
+    return (
+        write_smooth_with_work("i = q(1)").replace("d%bcs = 1", local)
+        + external
+    )
+
+
+def write_smooth_with_generic(*, external=True, local=False):
+    """Call a generic with an external function, a module function or both."""
+    body = dedent("""\
+        interface g
+          integer function q(x)
+            integer :: x
+          end function
+        end interface
+        """)
+
+    # Only the external function, if present, takes an INTEGER.
+    dtype = "real" if external else "integer"
+    other = dedent(f"""\
+        interface g
+          module procedure other
+        end interface
+        contains
+          integer function other(x)
+            {dtype} :: x
+            other = 0
+          end function
+        """)
+    api = dedent("""\
+        module api
+        end module
+        module smooth
+          use api, only: r => g""")
+    specifics = (body if external else "") + (other if local else "")
+    return (
+        write_smooth_with_external("")
+        .replace(
+            "module smooth", api.replace("end module", specifics + "end module")
+        )
+        .replace("i = q(1)", "i = r(1)")
+    )
+
+
+def write_smooth_extending_generic(*, external):
+    """Add a module function to an imported generic."""
+    extra = dedent("""\
+        module extra
+          use api, only: g
+          interface g
+            module procedure more
+          end interface
+        contains
+          integer function more(x)
+            real :: x
+            more = 0
+          end function
+        end module
+        module smooth
+          use extra, only: r => g""")
+    return write_smooth_with_generic(
+        external=external, local=not external
+    ).replace("module smooth\n  use api, only: r => g", extra)
+
+
+def write_smooth_with_binding():
+    """Give the function and its interface different Fortran names."""
+    interface = dedent("""\
+        interface
+          integer(c_int) function r(x) bind(c, name="foo")
+            import c_int
+            integer(c_int) :: x
+          end function
+        end interface""")
+    return (
+        write_smooth_with_external(interface)
+        .replace("i = q(1)", "i = r(1)")
+        .replace(
+            "integer function q(x)", 'integer function q(x) bind(c, name="foo")'
+        )
+    )
+
+
+def write_smooth_with_operator(*, after=False):
+    """Call work as a defined operator on either side of DEALLOCATE."""
+    interface = dedent("""\
+        interface operator(.invoke.)
+          module procedure work
+        end interface
+        contains""")
+    call = "i = .invoke. 1"
+    source = (
+        write_smooth_with_work(call)
+        .replace("contains", interface)
+        .replace("integer :: x", "integer, intent(in) :: x")
+    )
+    if after:
+        source = source.replace(
+            f"{call}\ndeallocate(old)", f"deallocate(old)\n{call}"
+        )
+    return source
+
+
+def write_smooth_with_assignment():
+    """Call work through defined assignment."""
+    interface = dedent("""\
+        type item
+          integer :: value
+        end type
+        interface assignment(=)
+          module procedure set
+        end interface
+        contains
+        subroutine set(t, x)
+          type(item), intent(out) :: t
+          integer, intent(in) :: x
+          t%value = work(x)
+        end subroutine""")
+    return (
+        write_smooth_with_work("t = 1")
+        .replace("contains", interface)
+        .replace("d%bcs = 1", "type(item) :: t\nd%bcs = 1")
+    )
+
+
+def write_smooth_with_finalizer():
+    """Call work on leaving a BLOCK."""
+    definition = dedent("""\
+        type item
+          integer :: value
+        contains
+          final :: finish
+        end type
+        contains
+        subroutine finish(t)
+          type(item) :: t
+          integer :: i
+          i = work(t%value)
+        end subroutine""")
+    block = dedent("""\
+        block
+          type(item) :: t
+          t%value = 1
+        end block""")
+    return write_smooth_with_work(block).replace("contains", definition)
+
+
+def write_smooth_hiding_work():
+    """Hide the module function with an array in a BLOCK."""
+    call = dedent("""\
+        block
+          integer :: work(1) = 0
+          i = work(1)
+        end block""")
+    return write_smooth_with_work(call)
+
+
+@pytest.mark.parametrize(
+    ("source", "lent"),
+    [
+        pytest.param(
+            write_smooth_with_function(), False, id="function_component"
+        ),
+        pytest.param(
+            write_smooth_with_function().replace("h%q(1)", "h%work(1)"),
+            True,
+            id="array_component",
+        ),
+        pytest.param(write_smooth_with_relay(), False, id="host"),
+        pytest.param(
+            write_smooth_with_relay().replace(
+                "integer :: v", "integer :: v, q(1) = 0"
+            ),
+            True,
+            id="hidden_host",
+        ),
+        pytest.param(write_smooth_hiding_work(), True, id="hidden_module"),
+        pytest.param(write_smooth_with_external(), False, id="external"),
+        pytest.param(write_smooth_with_binding(), False, id="binding"),
+        pytest.param(write_smooth_with_operator(), False, id="operator"),
+        pytest.param(write_smooth_with_operator(after=True), True, id="after"),
+        pytest.param(write_smooth_with_assignment(), False, id="assignment"),
+        pytest.param(write_smooth_with_finalizer(), False, id="finalizer"),
+        pytest.param(write_smooth_with_generic(), False, id="generic"),
+        pytest.param(
+            write_smooth_with_generic(local=True), False, id="mixed_generic"
+        ),
+        pytest.param(
+            write_smooth_extending_generic(external=True),
+            False,
+            id="extended_external",
+        ),
+        pytest.param(
+            write_smooth_extending_generic(external=False),
+            True,
+            id="extended_module",
+        ),
+        pytest.param(
+            write_smooth_with_generic(external=False, local=True),
+            True,
+            id="known_generic",
+        ),
+        pytest.param(
+            write_smooth_with_external("integer :: q"), False, id="typed"
+        ),
+        pytest.param(
+            write_smooth_with_external("procedure(integer) :: q"),
+            False,
+            id="interface",
+        ),
+        pytest.param(
+            write_smooth_with_external("integer :: q(1) = 0"),
+            True,
+            id="hidden_external",
+        ),
+    ],
+)
+def test_function_can_end_epoch_but_array_element_cannot(
+    tmp_path, source, lent
+):
+    result, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": write_solver("integer(c_int)"), SOURCE.name: source},
+        ("smooth::*", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+
+    assert "call resident%end_epoch()" in text
+    assert bool(result["temporaries"]) is lent
+
+
+def write_smooth_with_io(call, *, after=False):
+    """Call work through type-bound output or a READ interface."""
+    definition = dedent("""\
+        type item
+          integer :: value
+        contains
+          procedure :: emit
+          generic :: write(formatted) => emit
+        end type
+        contains
+        subroutine emit(dtv, unit, iotype, v_list, iostat, iomsg)
+          class(item), intent(in) :: dtv
+          integer, intent(in) :: unit, v_list(:)
+          character(*), intent(in) :: iotype
+          integer, intent(out) :: iostat
+          character(*), intent(inout) :: iomsg
+          iostat = work(dtv%value)
+        end subroutine""")
+    if call.startswith("read"):
+        definition = dedent("""\
+            type item
+              integer :: value
+            end type
+            interface read(formatted)
+              module procedure receive
+            end interface
+            contains
+            subroutine receive(dtv, unit, iotype, v_list, iostat, iomsg)
+              class(item), intent(inout) :: dtv
+              integer, intent(in) :: unit, v_list(:)
+              character(*), intent(in) :: iotype
+              integer, intent(out) :: iostat
+              character(*), intent(inout) :: iomsg
+              iostat = work(dtv%value)
+            end subroutine""")
+    local = dedent("""\
+        type(item) :: t
+        character(100) :: buf
+        t%value = 0
+        buf = '1'
+        d%bcs = 1""")
+    source = (
+        write_smooth_with_work(call)
+        .replace("contains", definition)
+        .replace("d%bcs = 1", local)
+    )
+    if after:
+        source = source.replace(
+            f"{call}\ndeallocate(old)", f"deallocate(old)\n{call}"
+        )
+    return source
+
+
+@pytest.mark.parametrize(
+    ("call", "after"),
+    [
+        ("write(buf,*) t", False),
+        ("read(buf,*) t", False),
+        ("print *, t", False),
+        ("write(buf,*) t", True),
+    ],
+)
+def test_defined_io_may_end_epoch_before_deallocation(tmp_path, call, after):
+    result, text = prepare_sources(
+        tmp_path,
+        {
+            "solver.f90": write_solver("integer(c_int)"),
+            SOURCE.name: write_smooth_with_io(call, after=after),
+        },
+        ("smooth::*", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+    assert "call resident%end_epoch()" in text
+    assert bool(result["temporaries"]) is after

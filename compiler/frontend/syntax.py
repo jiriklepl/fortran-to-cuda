@@ -1014,7 +1014,7 @@ def list_attributes(statement: Base) -> list[str]:
     return [str(item) for item in list_children(attributes)]
 
 
-def declares_procedure_pointers(statement: Base) -> bool:
+def declares_routine_pointers(statement: Base) -> bool:
     """
     Tell whether a statement is a PROCEDURE statement that declares procedure
     pointers: ``procedure(f_i), pointer :: gp``.
@@ -1025,7 +1025,7 @@ def declares_procedure_pointers(statement: Base) -> bool:
     )
 
 
-def get_procedure_interface(statement: Base) -> str | None:
+def get_routine_interface(statement: Base) -> str | None:
     """
     Read the lower-case name of the interface that a PROCEDURE statement
     gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.
@@ -1639,6 +1639,42 @@ def get_header_binding(statement: Base) -> HeaderBinding | None:
         return None
 
     return HeaderBinding(binding.items[0])
+
+
+def get_declared_binding(statement: Base) -> HeaderBinding | None:
+    """Get the BIND attribute of a Routine declaration, if present."""
+    attributes = find_part(statement, "Proc_Attr_Spec_List")
+    binding = find_part(attributes, "Language_Binding_Spec")
+    return None if binding is None else HeaderBinding(binding.items[0])
+
+
+def read_label(header: Base) -> str | None:
+    """
+    Read the binding label that the BIND clause of a **Header** gives:
+    ``x`` for ``bind(c, name='x')``, the name in lower case for ``bind(c)``.
+
+    Returns None without a BIND clause, and for a label that no literal
+    gives.
+    """
+    if not is_header(header):
+        return None
+
+    binding = get_header_binding(header)
+    if binding is None:
+        return None
+    return read_binding_label(binding, get_routine_name(header))
+
+
+def read_binding_label(binding: HeaderBinding, name: str) -> str | None:
+    """Read the label given by BIND(C) on a Header or declaration."""
+    if binding.name is None:
+        return name
+
+    if kind_of(binding.name) != "Char_Literal_Constant":
+        return None
+
+    literal = re.fullmatch(r"""\s*(['"])(.*)\1\s*""", str(binding.name))
+    return None if literal is None else literal[2].strip()
 
 
 def _get_source_item(node: Base) -> Line | Comment:

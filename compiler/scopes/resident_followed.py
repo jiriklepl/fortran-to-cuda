@@ -6,31 +6,49 @@ others do with arrays.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, Routine
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.resolver import Declared, Origins
+from compiler.frontend.source_effects import Binding, Routine, Scope
 from compiler.frontend.syntax import (
+    find_header,
+    find_part,
     find_statement_of,
     get_designator,
+    get_generic_name,
     get_item_span,
+    get_parent,
     kind_of,
     list_children,
+    list_dummy_argument_names,
+    list_reference_parts,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import (
+    list_possible_implicit_calls,
+    may_call_source_binding,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
+    find_declared_type,
     find_routine,
     is_followable,
     list_call_sites,
     list_called,
+    list_scope_nodes,
     may_be_ours,
 )
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import (
+    CallSite,
+    ExportFacts,
+    list_routine_pointers,
+)
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
@@ -582,6 +600,220 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
+def _list_generic_targets(
+    facts: ExportFacts, scope: Scope, origin: Declared
+) -> Iterator[str]:
+    """Include specifics from interface bodies, USE and host association."""
+    analysis = facts.analysis
+    resolver = analysis.resolver
+    pending = [origin]
+    seen: list[Declared] = []
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.append(current)
+
+        owner = scope
+        if current.module is not None:
+            owner = analysis.modules[current.module]
+        else:
+            while owner.parent is not None and owner.node is not current.node:
+                owner = owner.parent
+
+        # The call graph omits interface bodies, even in a generic
+        # that also lists a module Routine.
+        node, name = owner.node, current.name
+        if any(
+            find_header(item) is not None
+            for block in list_children(find_part(node, "Specification_Part"))
+            if kind_of(block) == "Interface_Block"
+            and get_generic_name(block) == name
+            for item in list_children(block)
+        ):
+            yield OPAQUE
+            return
+
+        for module, specific in owner.generics.get(name, ()):
+            target = f"{module}::{specific}"
+            if find_routine(analysis, target) is None:
+                yield OPAQUE
+                return
+            yield target
+
+        brought = resolver.find_brought_origins(
+            resolver.find_scope_names(node).imports, name
+        )
+        if brought is None:
+            yield OPAQUE
+            return
+        pending.extend(brought.declared)
+
+        if owner.parent is not None:
+            outer = resolver.find_origins(list_scope_nodes(owner.parent), name)
+            if outer is None:
+                yield OPAQUE
+                return
+            pending.extend(
+                item for item in outer.declared if resolver.is_generic(item)
+            )
+
+
+def _names_indirect_routine(
+    facts: ExportFacts, origins: Origins, *, resolved: bool
+) -> bool:
+    """Check each visible declaration, following USE renames and reexports."""
+    resolver = facts.analysis.resolver
+    labels = facts.analysis.binding_labels
+    for declaration in origins.declared:
+        name = declaration.name
+        node = (
+            resolver.find_module(declaration.module)
+            if declaration.module is not None
+            else declaration.node
+        )
+
+        if name in facts.routine_pointers and (
+            node is None or name in list_routine_pointers(facts.analysis, node)
+        ):
+            return True
+
+        # A C binding label can name a body with another Fortran name.
+        if node is not None and may_call_source_binding(node, name, labels):
+            return True
+
+        # A Dummy argument can be called from an internal Routine.
+        # An interface body or a separate declaration can make it callable
+        # without giving it a variable binding.
+        if (
+            not resolved
+            and node is not None
+            and name in resolver.find_scope_names(node).not_variables
+            and (header := find_header(node)) is not None
+            and name in list_dummy_argument_names(header)
+        ):
+            return True
+
+    return False
+
+
+def _list_possible_targets(
+    facts: ExportFacts, routine: Routine, site: CallSite
+) -> list[str]:
+    """Include targets missing from the call graph, marking Opaque calls."""
+    designator = get_designator(site.node)
+    if kind_of(designator) == "Procedure_Designator":
+        return site.names or [OPAQUE]
+
+    # A forwarded Dummy argument may have an unresolved name in the graph.
+    analysis = facts.analysis
+    resolved = bool(site.names) and all(
+        find_routine(analysis, target) is not None for target in site.names
+    )
+
+    name = str(designator).lower()
+    scope = find_source_scope(analysis, site.node, routine.scope)
+    if scope is not routine.scope:
+        # A specific module Routine imported in a BLOCK has an explicit
+        # interface even where a wildcard USE could also bring its name.
+        # Two distinct specific Routines would make the reference invalid.
+        resolver = analysis.resolver
+        declaration = resolver.find_visible_declaration(
+            list_scope_nodes(scope), name
+        )
+        if (
+            declaration is not None
+            and declaration.module is not None
+            and not resolver.is_generic(declaration)
+        ):
+            target = f"{declaration.module}::{declaration.name}"
+            if find_routine(analysis, target) is not None:
+                return [target]
+
+        # The call graph uses the enclosing Routine.
+        # A BLOCK can import another target or declare one for which
+        # the graph has no candidate.
+        candidates = analysis._list_candidates(scope, name)
+        if any(
+            target not in site.names
+            and (
+                target in analysis.functions
+                or find_routine(analysis, target) is not None
+            )
+            for target in candidates
+        ):
+            return [OPAQUE]
+
+        resolved = resolved and bool(candidates)
+
+    origins = analysis.resolver.find_origins(list_scope_nodes(scope), name)
+    if origins is None:
+        if name in facts.routine_pointers:
+            return [OPAQUE]
+    elif _names_indirect_routine(facts, origins, resolved=resolved):
+        return [OPAQUE]
+    else:
+        generic = [
+            item
+            for item in origins.declared
+            if analysis.resolver.is_generic(item)
+        ]
+        if generic:
+            if not resolved:
+                return [OPAQUE]
+            targets = set(site.names)
+            for item in generic:
+                targets.update(_list_generic_targets(facts, scope, item))
+            return [OPAQUE] if OPAQUE in targets else sorted(targets)
+
+    if resolved:
+        return site.names
+
+    # A typed function reference parses like an array element.
+    binding = analysis._find_binding(scope, designator)
+    if kind_of(site.node) != "Call_Stmt" and binding is not None:
+        if binding.rank:
+            return []
+
+        if (
+            binding.root.startswith("argument::")
+            and "external" in binding.attributes
+        ):
+            return [OPAQUE]
+    elif may_be_ours(facts, routine, name):
+        return [OPAQUE]
+
+    # A USE rename can hide the name of an external Routine.
+    names = {item.name for item in origins.declared} if origins else set()
+    if any(
+        f"$external::{item}" in analysis.functions
+        or f"$external::{item}" in analysis.routines
+        for item in names or {name}
+    ):
+        return [OPAQUE]
+    return site.names
+
+
+def list_possible_calls(
+    facts: ExportFacts, routine: Routine
+) -> Iterator[CallSite]:
+    """List possible calls, marking Opaque calls that can reach any Entry."""
+    for site in list_call_sites(facts, routine):
+        # In h%q(a), q(a) parses like a subscripted array component.
+        # Look for data in the type of h, ignoring unrelated names q.
+        parent = get_parent(site.node)
+        if (
+            kind_of(parent) == "Data_Ref"
+            and list_reference_parts(parent)[-1] is site.node
+        ):
+            if find_declared_type(facts.analysis, routine, parent) is None:
+                yield CallSite(site.node, [OPAQUE])
+        else:
+            yield CallSite(
+                site.node, _list_possible_targets(facts, routine, site)
+            )
+
+
 def find_epoch_exits(
     facts: ExportFacts,
     selected: Collection[str],
@@ -609,24 +841,26 @@ def find_epoch_exits(
             and _CLOSING.match(str(node))
         }
 
+        # An implicit call may reach a generated exit.
+        if generated:
+            lines.update(
+                get_item_span(find_statement_of(item))[0]
+                for item in list_possible_implicit_calls(
+                    facts.modules,
+                    name,
+                    list_scope_nodes(routine.scope),
+                    defines_io=facts.analysis.defines_io,
+                )
+            )
+
         # An unresolved call through a pointer can reach a routine with
         # an exit even when there is no edge to it in the call graph.
         calls[name] = set()
-        for call, names in list_call_sites(facts, routine):
-            if names:
-                calls[name].update(names)
-                continue
-
-            designator = get_designator(call)
-            if kind_of(designator) == "Procedure_Designator" or (
-                may_be_ours(facts, routine, str(designator).lower())
-                and (
-                    kind_of(call) == "Call_Stmt"
-                    or facts.analysis._find_binding(routine.scope, designator)
-                    is None
-                )
-            ):
-                lines.add(get_item_span(find_statement_of(call))[0])
+        for site in list_possible_calls(facts, routine):
+            if OPAQUE in site.names:
+                lines.add(get_item_span(find_statement_of(site.node))[0])
+            else:
+                calls[name].update(site.names)
 
         if lines:
             exits.setdefault(name, set()).update(lines)
@@ -639,7 +873,7 @@ def find_epoch_exits(
         routine = facts.analysis.routines[name]
         exits.setdefault(name, set()).update(
             get_item_span(find_statement_of(site.node))[0]
-            for site in list_call_sites(facts, routine)
+            for site in list_possible_calls(facts, routine)
             if not closing.isdisjoint(site.names)
         )
     return exits

@@ -22,13 +22,16 @@ from compiler.ir import CompilationError
 from compiler.resident.callees import OutsideCall
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
-from compiler.scopes.resident_calls import list_call_sites, list_called
+from compiler.scopes.resident_calls import (
+    list_call_sites,
+    list_called,
+)
 from compiler.scopes.resident_compile import (
     compile_resident_entries,
     compile_resident_entry,
     make_compiling_pool,
 )
-from compiler.scopes.resident_copies import find_copied_calls
+from compiler.scopes.resident_copies import CopiedCall, find_copied_calls
 from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
@@ -54,7 +57,7 @@ from compiler.scopes.resident_records import (
     Temporary,
     make_rejection,
 )
-from compiler.scopes.resident_syntax import DO_CONSTRUCT
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
@@ -177,12 +180,49 @@ def _read_program_names(paths: Iterable[Path]) -> set[str]:
     }
 
 
-def _keep_unnamed_fields_on_host(
-    exports: Iterable[Exported], host_procedures: Mapping[str, HostRecord]
+def _find_reentering_callees(
+    facts: ExportFacts, calls: Iterable[CopiedCall], stays: Stays
+) -> set[str]:
+    """Find routines reached by an untracked component across a stay opening."""
+    # An Opaque call can reach any routine, but not a main program.
+    opening = stays.entering | stays.staying
+    if not opening:
+        return set()
+
+    can_reenter = any(not _PROGRAM.fullmatch(name) for name in opening)
+
+    # The exit guards the whole statement.
+    # A condition, an Actual argument or a repeated evaluation can open
+    # another stay before the writer.
+    # Do not rely on the order in which functions are evaluated.
+    unsafe: set[str] = set()
+    for call in calls:
+        if "untracked_reaches" not in call or not (
+            can_reenter or call["procedure"] in opening
+        ):
+            continue
+
+        reached = call["untracked_reaches"]
+        if OPAQUE in reached:
+            return {
+                name
+                for name in facts.analysis.routines
+                if not _PROGRAM.fullmatch(name)
+            }
+        unsafe.update(reached)
+    return unsafe
+
+
+def _keep_untracked_arrays_on_host(
+    exports: Iterable[Exported],
+    host_procedures: Mapping[str, HostRecord],
+    reentering: Collection[str],
 ) -> None:
     """
-    Leave to the host the nests whose entries would keep a field that host code
-    reaches unnamed.
+    Reject Entries whose arrays Host access cannot track.
+
+    A call handing over an untracked component may open another stay.
+    Keep all nests reached by such a call on the host.
 
     A routine that the selection calls and that is not selected may reach the
     fields of an array that one object holds in a way no access names: through a
@@ -207,7 +247,14 @@ def _keep_unnamed_fields_on_host(
                     if (of := resource.get("of")) in unnamed
                 }
             )
-            if not reached or entry.get("descends"):
+            if entry["procedure"] in reentering:
+                reason = "a call handing over an untracked component may open another stay"
+            elif reached and not entry.get("descends"):
+                reason = (
+                    "host code that the selection calls reaches fields the entry would keep where "
+                    "no access names them: " + ", ".join(reached)
+                )
+            else:
                 kept.append(entry)
                 continue
 
@@ -218,8 +265,7 @@ def _keep_unnamed_fields_on_host(
                         "source": entry["source"],
                         "first_line": entry["first_line"],
                         "last_line": entry["last_line"],
-                        "reason": "host code that the selection calls reaches fields the entry would keep where "
-                        "no access names them: " + ", ".join(reached),
+                        "reason": reason,
                     },
                     entry.get("alternative_of", ()),
                     entry["host_code"],
@@ -419,8 +465,6 @@ def export_resident_entries(
 
         exports.append(export)
 
-    _keep_unnamed_fields_on_host(exports, host_procedures)
-
     def list_temporaries(
         generated: Mapping[str, set[int]],
     ) -> list[Temporary]:
@@ -454,6 +498,10 @@ def export_resident_entries(
         asking,
         launching,
         host_procedures,
+    )
+
+    _keep_untracked_arrays_on_host(
+        exports, host_procedures, _find_reentering_callees(facts, copies, stays)
     )
 
     return {

@@ -14,12 +14,19 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import Association, Data_Ref
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, Routine, SourceEffects
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.source_effects import (
+    Binding,
+    Routine,
+    Scope,
+    SourceEffects,
+)
 from compiler.frontend.syntax import (
     get_designator,
     kind_of,
     list_reference_parts,
     parse_alone,
+    unwrap_parentheses,
     walk_ancestors,
 )
 from compiler.scopes.resident_syntax import list_subscripts_of
@@ -34,21 +41,33 @@ class StandIn(NamedTuple):
     # The reference that names it by variables of the routine.
     reference: Base
 
+    # Where the selector names the original variable, even across BLOCKs.
+    scope: Scope
+
     # Whether the associate name stands for all that ``reference`` names, not
     # for an element or a section of it.
     whole: bool
 
-    # Whether another associate name hides the variable of ``reference`` where
-    # the reference stands, so that it cannot be written there.
+    # Whether a local declaration or associate name hides the variable of
+    # ``reference`` where the Stand-in would be written.
     hidden: bool = False
+
+    # A parenthesized selector supplies a value that may have its own storage.
+    temporary: bool = False
 
     @property
     def names_whole_variable(self) -> bool:
         """Tell whether the associate name is a variable, under another name."""
-        return self.whole and kind_of(self.reference) == "Name"
+        return (
+            self.whole
+            and not self.temporary
+            and kind_of(self.reference) == "Name"
+        )
 
 
-def _find_selector(wanted: str, place: Base) -> Base | None:
+def _find_selector(
+    analysis: SourceEffects, wanted: str, place: Base
+) -> Base | None:
     """
     Find the selector that the name ``wanted`` is associated with at ``place``.
 
@@ -58,6 +77,13 @@ def _find_selector(wanted: str, place: Base) -> Base | None:
     """
     inner = place
     for construct in walk_ancestors(place):
+        # A declaration or USE in a BLOCK can hide an outer associate name.
+        if (
+            kind_of(construct) == "Block_Construct"
+            and analysis.resolver.find_in_scope(construct, wanted) is not None
+        ):
+            return None
+
         if (
             kind_of(construct) == "Associate_Construct"
             and inner is not construct.content[0]
@@ -136,28 +162,36 @@ def _write_holder(selector: Base) -> Base:
     )
 
 
-def _follow_selectors(
-    analysis: SourceEffects, routine: Routine, reference: Base
+def follow_selectors(
+    analysis: SourceEffects,
+    routine: Routine,
+    reference: Base,
+    *,
+    include_values: bool = False,
 ) -> StandIn | None:
     """
     Follow the associate name that a reference begins with to variables of the
     routine.
 
-    None as ``find_stand_in`` says. The result is never ``hidden``.
+    For an array handover, ``include_values`` also follows parenthesized
+    selectors to the variable supplying the value. Only ``find_stand_in``
+    checks whether that variable is hidden.
     """
     name = find_leading_name(reference)
     selector = (
-        _find_selector(str(name).lower(), name)
+        _find_selector(analysis, str(name).lower(), name)
         if kind_of(name) == "Name"
         else None
     )
-    if selector is None or kind_of(selector) not in {
-        "Name",
-        "Part_Ref",
-        "Data_Ref",
-    }:
-        # No associate name, or an expression, which stands for its value: no
-        # variable.
+    if selector is None:
+        return None
+
+    temporary = include_values and kind_of(selector) == "Parenthesis"
+    if temporary:
+        selector = unwrap_parentheses(selector)
+
+    if kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"}:
+        # An expression, such as a + 1, has no variable Stand-in.
         return None
 
     # An element or a section stands for its array, and one of a field or of
@@ -175,15 +209,25 @@ def _follow_selectors(
     # The selector may begin with an associate name of a construct around this
     # one.
     lead = find_leading_name(selector)
-    followed = _follow_selectors(analysis, routine, lead)
+    scope = find_source_scope(analysis, selector, routine.scope)
+    followed = follow_selectors(
+        analysis, routine, lead, include_values=include_values
+    )
     if followed is not None:
         stand_in = _replace_leading_name(stand_in, followed.reference)
+        scope = followed.scope
         whole = whole and followed.whole
-    elif analysis._find_binding(routine.scope, lead) is None:
+        temporary = temporary or followed.temporary
+    elif analysis._find_binding(scope, lead) is None:
         # A function, say.
         return None
 
-    return StandIn(_replace_leading_name(reference, stand_in), whole)
+    return StandIn(
+        _replace_leading_name(reference, stand_in),
+        scope,
+        whole,
+        temporary=temporary,
+    )
 
 
 def find_stand_in(
@@ -207,13 +251,15 @@ def find_stand_in(
     None where the reference begins with no associate name, and where the
     selector is no variable, such as ``a + 1``.
     """
-    followed = _follow_selectors(analysis, routine, reference)
+    followed = follow_selectors(analysis, routine, reference)
     if followed is None:
         return None
 
     variable = str(find_leading_name(followed.reference)).lower()
+    scope = find_source_scope(analysis, reference, routine.scope)
     return followed._replace(
-        hidden=_find_selector(variable, reference) is not None
+        hidden=analysis._find_binding(scope, variable)
+        is not analysis._find_binding(followed.scope, variable)
     )
 
 
@@ -240,5 +286,5 @@ def find_associated_array(
     if stand_in is None or not stand_in.names_whole_variable:
         return None
 
-    binding = analysis._find_binding(routine.scope, stand_in.reference)
+    binding = analysis._find_binding(stand_in.scope, stand_in.reference)
     return binding if binding is not None and binding.rank else None

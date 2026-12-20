@@ -86,6 +86,7 @@ from compiler.resident.callees import (
     INTRINSIC,
     INTRINSIC_ROUTINES,
     OUTSIDE,
+    TRANSFERRING,
     Call,
     Callee,
     Callees,
@@ -199,9 +200,6 @@ _KNOWN_STATEMENTS = frozenset(
 # The statements that hold another statement, which counts for itself:
 # ``if (k > 0) call set()`` makes the calls of ``k > 0`` alone.
 _HOLDING = frozenset({"If_Stmt", "Where_Stmt", "Forall_Stmt"})
-
-# The statements that may run a routine of defined input or output.
-_TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
 
 # The parts of a scope that hold the routines it writes.
 _ROUTINE_PARTS = frozenset(
@@ -1470,7 +1468,7 @@ def _read_statement(
         ):
             changes.hand(target)
 
-    if routines.defines_io and kind in _TRANSFERRING:
+    if routines.defines_io and kind in TRANSFERRING:
         changes.reasons.add(
             Reason(
                 qualified,
