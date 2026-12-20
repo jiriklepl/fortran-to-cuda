@@ -98,7 +98,6 @@ from compiler.frontend.syntax import (
     kind_of,
     list_written_in,
     walk_ancestors,
-    walk_nodes,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -538,19 +537,22 @@ class _LoopChanges:
 
     def may_change_bound(self, bound: Base) -> bool:
         """Tell whether the loop may change a variable in this bound."""
-        if self.stores_aliased or self.unknown:
-            aliasing = self.names.read_aliasing(
-                path
-                for item in walk_nodes(bound)
-                if (path := self.scopes.read_variable_path(item, bound))
-            )
-            if aliasing.pointer or aliasing.target:
+        for variable, reference in list_referenced_variables(
+            bound, self.scopes
+        ):
+            if self.may_change(variable):
                 return True
 
-        return any(
-            self.may_change(ref)
-            for ref in list_referenced_variables(bound, self.scopes)
-        )
+            if (
+                (self.stores_aliased or self.unknown)
+                and self.scopes.read_variable_path(reference, bound)
+                and (
+                    self.scopes.may_designate_pointer(reference, bound)
+                    or self.scopes.may_designate_target(reference, bound)
+                )
+            ):
+                return True
+        return False
 
     def may_change(self, bound: Change) -> bool:
         """Tell whether the loop may change what this name stands for."""

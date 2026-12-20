@@ -1243,12 +1243,21 @@ def _may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
     """Tell whether a reference may see changes from outside the routine."""
     return any(
         scopes.names.look_at(ref.at).find_exposure(ref.name) is not None
-        for ref in list_referenced_variables(part, scopes)
+        for ref, _ in list_referenced_variables(part, scopes)
     )
 
 
-def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
-    """Yield names to resolve, including arrays parsed as intrinsics."""
+class VariableReference(NamedTuple):
+    """The variable a reference stands for and its path in the source."""
+
+    variable: Change
+    reference: Base
+
+
+def list_referenced_variables(
+    part: Base, scopes: Scopes
+) -> Iterator[VariableReference]:
+    """Yield references to resolve, including arrays parsed as intrinsics."""
     # A USE inside a BLOCK introduces names without reading their values.
     if kind_of(part) == "Use_Stmt":
         return
@@ -1265,16 +1274,21 @@ def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
             continue
 
         # In obj%field(i), resolve obj and i in this scope.
-        reference = find_parent_begun_by(node, "Part_Ref") or node
+        reference = (
+            find_parent_begun_by(node, "Part_Ref")
+            or find_parent_begun_by(node, "Intrinsic_Function_Reference")
+            or node
+        )
+        path = find_parent_of_kind(reference, "Data_Ref")
         if (
-            find_parent_of_kind(reference, "Data_Ref") is not None
+            path is not None
             and find_parent_begun_by(reference, "Data_Ref") is None
         ):
             continue
 
         variable = scopes.find_reference(str(node).lower(), part)
         if isinstance(variable, Change):
-            yield variable
+            yield VariableReference(variable, path or reference)
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:
