@@ -159,6 +159,40 @@ def test_volatile_statement_exposes_import_until_shadowed(array):
         assert not reading.may_access_external_state("m::local")
 
 
+@pytest.mark.parametrize("array", ["size", "sensor"])
+@pytest.mark.parametrize("export", ["readings", "other"])
+def test_reexport_keeps_volatile_attribute_through_renames(array, export):
+    source = dedent(f"""\
+        module expose
+          integer :: samples(1) = [1]
+        end module
+        module relay
+          use expose, only: readings => samples, other => samples
+          !$ volatile :: readings
+        end module
+        module forwarded
+          use relay
+        end module
+        module m
+          use forwarded, only: {array} => {export}
+        contains
+          integer function width()
+            integer :: work(sum({array}))
+            width = sum(shape(work))
+          end function
+          integer function direct()
+            direct = sum({array})
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for routine in ("m::width", "m::direct"):
+        assert not summaries.may_access_external_state(routine)
+        assert summaries.with_openmp.may_access_external_state(routine)
+        for reading in (summaries, summaries.with_openmp):
+            assert reading[routine].changes_nothing()
+
+
 def test_volatile_read_in_block_accesses_state_without_changing_variables():
     source = dedent("""\
         module expose
@@ -880,6 +914,41 @@ def test_line_that_only_openmp_compiles_and_cannot_be_read_gives_reason(line):
             "has a line that only OpenMP compiles: " + line,
         )
     }
+
+
+@pytest.mark.parametrize(
+    ("holder", "variable"),
+    [
+        ("arr(1)", "arr"),
+        ("arr(i)", "arr"),
+        ("obj%w", "obj"),
+        ("scalar", "scalar"),
+    ],
+)
+def test_pointer_assignment_changes_holder(holder, variable):
+    source = dedent(f"""\
+        module m
+          implicit none
+          type box
+            integer, pointer :: p => null()
+          end type
+          type container
+            type(box) :: w
+          end type
+          type(box) :: arr(2), scalar
+          type(container) :: obj
+          integer, target :: x = 1
+        contains
+          subroutine point(i)
+            integer, intent(in) :: i
+            {holder}%p => x
+          end subroutine
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::point"].variables == {Variable("m", variable)}
+        assert not reading["m::point"].stores_aliased
 
 
 def test_reassociation_through_pointer_stores_aliased():

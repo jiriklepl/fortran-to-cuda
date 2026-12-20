@@ -1394,6 +1394,10 @@ def _read_base(designator: Base) -> str:
 
     For ``points(j)%x(2)`` that is ``points``.
     """
+    if kind_of(designator) == "Data_Pointer_Object":
+        # In arr(i)%p => x the holder is itself a designator.
+        return _read_base(list_reference_parts(designator)[0])
+
     first = list_path_parts(unwrap_substring(designator))[0]
     if kind_of(first) == "Name":
         return str(first).lower()
