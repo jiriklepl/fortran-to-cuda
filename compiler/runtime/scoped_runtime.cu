@@ -1372,21 +1372,14 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
         require(!remaining,FORT_SCOPE_RESOURCE,"prepared resources pin the remaining device budget");
     }
     const auto downloads=c.stats.download_bytes;
-    try {
+    settle_downloads_on_failure(c, [&]() {
         for (auto *b : victims) {
             const auto before=c.stats.download_bytes;
             queue_publication(c,*b);
             const auto bytes=c.stats.download_bytes-before;
             if (bytes) { ++c.residency_stats.dirty_evictions; c.residency_stats.dirty_download_bytes+=bytes; }
         }
-    } catch (...) {
-        // Never leave already-queued async D2H downloads in flight while host_current
-        // has been marked valid for earlier victims.
-        if (c.stats.download_bytes!=downloads) {
-            try { wait(c); } catch (...) {}
-        }
-        throw;
-    }
+    });
     // Publications borrow caller host memory. Complete the whole batch before
     // returning a host mirror as current or retiring its source allocation.
     if (c.stats.download_bytes!=downloads) wait(c);
