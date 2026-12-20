@@ -106,6 +106,7 @@ enddo
     assert graph["runtime_api"] == "fort_scope_graph_enqueue_v1"
     assert [group["regions"] for group in graph["groups"]] == [[0], [1]]
     assert "Normalized IR:" in result.stderr
+    assert report["execution_plan"] in result.stderr
 
 
 def test_json_generation_reports_conditional_and_imperfect_regions(tmp_path):
@@ -188,7 +189,8 @@ def test_json_rejection_does_not_publish_or_replace_outputs(
     for filename, text in before.items():
         (output / filename).write_text(text)
     result, report, _ = compile_report(tmp_path, body, *arguments, entry=entry)
-    assert result.returncode != 0
+    assert result.returncode == 1
+    assert result.stderr == f"error: {report['reason']}\n"
     assert report["supported"] is False
     assert reason in report["reason"]
     assert report["outputs"] == []
