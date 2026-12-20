@@ -161,6 +161,7 @@ def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
     directory, _prepared = box
     stepper = (directory / "sources/stepper.f90").read_text()
     store = read_routine_text(stepper, "store")
+    assert "subroutine store(a, b)" in store.splitlines()[0]
 
     # Where the nest has no iteration, the original statements have nothing to
     # do either.
@@ -860,6 +861,7 @@ def test_fields_of_array_of_derived_type_are_bound_through_domain(box):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
     sense = read_routine_text(text, "sense")
+    assert "subroutine sense(a)" in sense.splitlines()[0]
 
     # Each field the nest uses is one resource; the one it writes is marked so,
     # and the array needs TARGET.
@@ -896,6 +898,7 @@ def test_write_through_indices_is_checked_per_write_version_and_falls_back(
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
     inject = read_routine_text(text, "inject")
+    assert "subroutine inject(a)" in inject.splitlines()[0]
     check = inject.index(
         "if (any(fort_checked /= [resident%generation, resident%written(["
     )
