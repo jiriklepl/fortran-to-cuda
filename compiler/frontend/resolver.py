@@ -1113,11 +1113,19 @@ class Resolver:
                     else _EMPTY
                 )
 
-            if found is None or (brought.listed and found.is_empty()):
+            # An INCLUDE in the imported module may change its exports.
+            # An unresolved call inside it supplies no candidates, leaving
+            # those from other modules visible.
+            if found is None:
+                if not self._can_reexport:
+                    return None
+                read = self._read_module(module)
+                if read is None or read.names.includes:
+                    return None
+                found = _EMPTY
+            elif brought.listed and found.is_empty():
                 return None
-
-            # An unresolved re-export need not hide another module's answer.
-            if held and self._can_reexport and not self._can_reexport(found):
+            elif held and self._can_reexport and not self._can_reexport(found):
                 found = _CYCLE if found.cyclic else _EMPTY
 
             origins = origins.join(found)

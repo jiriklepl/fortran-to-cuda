@@ -911,7 +911,7 @@ def _write_element_assignments(
         name: bounds
         for name, item in declared.items()
         if item.bounds is not None
-        and (bounds := read_constant_bounds(item.bounds)) is not None
+        and (bounds := read_constant_bounds(item)) is not None
     }
     scalars = {name for name, item in declared.items() if item.bounds is None}
 
