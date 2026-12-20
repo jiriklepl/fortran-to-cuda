@@ -34,8 +34,8 @@ call report()
 | `stay` … `end stay` | Scope residency to this block. Takes the same options as `enter`. Nested stays preserve the outer epoch and host team. |
 | `close` | Publish values and release device state. Call before deallocating the registered arrays. |
 | `publish [if(<condition>)]` | Bring back all values and forget device copies before unknown host accesses. |
-| `observe(<arrays>) [if(<condition>)]` | Update named arrays on the host and keep their device copies valid. |
-| `release(<arrays>)` | Retire temporary device copies before deallocation. |
+| `observe(<arrays>) [if(<condition>)]` | Refresh named arrays for host reads only. Device copies stay valid. Use `publish` if the host may write. |
+| `release(<arrays>)` | Discard temporary device copies without downloading their values before deallocation. |
 | `active(<logical>)` | Store whether residency is active. |
 | `host` | Inside a loop, leave it entirely to host code that manages its own accesses. FTC skips extraction, descent and reporting. |
 | `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
@@ -207,9 +207,9 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
 - `fort_scope_forget_definition` clears semantic coverage while preserving physical versions and storage.
   Exact writes define values. Retaining or registering storage does not define its contents.
   A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
-- Close publishes values and releases the stream and pool. After execution failure, never replay the work.
-  Only workspace releases, statistics queries and `fort_scope_dispose_v1` remain available.
-  Disposal frees a failed context without publishing.
+- Close publishes values and releases the stream and pool.
+- **After execution failure, never replay the work.** You can still query statistics and release workspace.
+  Use `fort_scope_dispose_v1` to free the failed context without publishing.
 
 ### Memory budget
 

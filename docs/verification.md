@@ -180,7 +180,8 @@ Check pytest's summary or `pre-push.log`. A passing run can skip every GPU test.
 ```text
 pre-push: selected: 101 passed, 0 failed, 0 errored, 21 skipped
 pre-push: cuda: 0 passed, 0 failed, 0 errored, 20 skipped (all 20 CUDA tests skipped)
-pre-push: skips: 20 (20 CUDA) missing nvcc
+pre-push: skips: 20 (20 CUDA) CUDA device unavailable
+pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED names no sources
 ```
 
 | Report | Meaning |

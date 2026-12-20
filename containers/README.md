@@ -29,11 +29,10 @@ Choose a [description](../benchmarks/README.md#elmm) with `--elmm master` (defau
 
 Use Linux with a visible NVIDIA GPU, compatible driver and toolkit, GNU Fortran 15,
 a CUDA-compatible C++ compiler, FFTW (single, double and OpenMP), BLAS and LAPACK.
-The worker needs Python 3.12+ with `venv` and `pip`. Missing packages, including CMake 4+ and Ninja,
-install in a private environment and may need network access.
+The runner uses `python3` by default. Set `PYTHON` if needed to select Python 3.12+ with `venv` and `pip`.
+It installs missing packages, including CMake 4+ and Ninja, in a private environment and may need network access.
 
 ```bash
-export PYTHON="$PWD/.venv/bin/python"
 OUTPUT_DIR="$PWD/results/resident-smoke" WORK_DIR="$PWD/results/resident-smoke/work" \
     ./containers/entrypoint.sh resident --steps 2 --repeats 1 --warmups 0
 ```
