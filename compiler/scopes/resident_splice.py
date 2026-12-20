@@ -1945,6 +1945,7 @@ def write_host_access_block(
     inner = (
         condition
         if condition is not None
+        and not code.get("reentrant")
         and not {item["name"].split("%", 1)[0].lower() for item in arrays}
         & set(code["condition_names"])
         else None

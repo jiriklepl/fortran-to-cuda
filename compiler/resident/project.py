@@ -516,6 +516,10 @@ class HostAudit:
                 and item["resource"] in self.gathered_tables
             )
         }
+        if code.get("reentrant"):
+            # Publishing leaves Entries active.
+            # Host code could launch one, then read or free its data.
+            return Need([], LEAVE, [])
         if code.get("acknowledged"):
             return None
 

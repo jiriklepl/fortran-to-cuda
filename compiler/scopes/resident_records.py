@@ -199,6 +199,7 @@ class HostUses(TypedDict):
     through: NotRequired[list[TableField]]
     inside: NotRequired[list[str]]
     opaque: NotRequired[bool]
+    reentrant: NotRequired[bool]
 
 
 class HostCode(HostUses, StatementForm):
@@ -261,6 +262,7 @@ class Rejection(TypedDict, total=False):
     reached: list[ArrayItem]
     through: list[TableField]
     opaque: bool
+    reentrant: bool
     kind: str
     leaves: bool
     condition: str
