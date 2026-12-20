@@ -15,14 +15,23 @@ from compiler.resident.yields import (
     EntryKey,
     Yield,
     collect_entry_sequential,
-    collect_gather_statements,
     collect_reasons,
-    collect_statements,
     compare,
     compare_entries,
-    count_entry_keys,
     list_added_entries,
 )
+
+# A pinned head without this module still exports the collector by this name.
+from compiler.resident.yields import (
+    _collect_access_statements as collect_access_statements,
+)
+
+
+def count_entry_keys(
+    entries: Mapping[EntryKey, Sequence[int]],
+) -> Counter[EntryKey]:
+    """Count each **Entry** once for each recorded sequential loop count."""
+    return Counter({key: len(counts) for key, counts in entries.items()})
 
 
 class Preparation(NamedTuple):
@@ -42,18 +51,18 @@ class Preparation(NamedTuple):
 
 def collect_preparation(
     yielded: Yield,
-    packages: Sequence[Mapping[str, Any]] | None,
+    entries: dict[EntryKey, list[int]] | None,
     selection: Mapping[str, Any] | None = None,
     audit: Sequence[Mapping[str, Any]] = (),
 ) -> Preparation:
     """Collect comparison data from the available preparation records."""
     return Preparation(
         yielded,
-        count_entry_keys(packages) if packages is not None else Counter(),
-        collect_entry_sequential(packages) if packages is not None else None,
+        count_entry_keys(entries) if entries is not None else Counter(),
+        entries,
         collect_reasons(selection) if selection is not None else {},
-        collect_statements(audit),
-        collect_gather_statements(audit),
+        collect_access_statements(audit, gather=False),
+        collect_access_statements(audit, gather=True),
     )
 
 
@@ -87,10 +96,27 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
                 f"{record} does not say what its preparation yields: prepare it again"
             )
 
-        if earlier:
-            return collect_preparation(
-                yielded, _read_record(packages) if packages.is_file() else None
+        if "gather_accesses" not in yielded:
+            raise ValueError(
+                f"{record} lacks gather_accesses: prepare it again with the current compiler"
             )
+
+        if earlier and not packages.is_file():
+            return collect_preparation(yielded, None)
+
+        records = _read_record(packages)
+        if any(
+            "entry_nests" not in entry
+            for package in records
+            for entry in package["entries"]
+        ):
+            raise ValueError(
+                f"{packages} lacks entry_nests: prepare it again with the current compiler"
+            )
+
+        entries = collect_entry_sequential(records)
+        if earlier:
+            return collect_preparation(yielded, entries)
 
         resident = folder / RESIDENT / PREPARED
         selection = _read_record(resident)["selection"]
@@ -99,7 +125,7 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
 
         return collect_preparation(
             yielded,
-            _read_record(packages),
+            entries,
             selection,
             _read_record(folder / HOST_ACCESSES),
         )

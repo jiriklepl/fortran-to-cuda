@@ -7,22 +7,23 @@ from textwrap import dedent, indent
 
 import pytest
 
+from compiler.resident.__main__ import main
 from compiler.resident.application import load, prepare
+from compiler.resident.comparison import (
+    collect_access_statements,
+    count_entry_keys,
+)
 from compiler.resident.yields import (
     AddedEntry,
     Comparison,
     EntryKey,
     Yield,
     collect_entry_sequential,
-    collect_gather_statements,
     collect_reasons,
-    collect_statements,
     compare,
     compare_entries,
     compute_yield,
-    count_entry_keys,
     list_added_entries,
-    normalize_yield,
 )
 from compiler.tests.resident_application_support import (
     require_fortran,
@@ -81,7 +82,9 @@ def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
         {"procedure": "m::walls", "text": "CALL peek", "access": "publish"},
     ]
     found = compute_yield(
-        [make_package(("m::step", 2), ("m::step", 1), ("m::walls", 1))],
+        collect_entry_sequential(
+            [make_package(("m::step", 2), ("m::step", 1), ("m::walls", 1))]
+        ),
         summary,
         audit,
     )
@@ -99,13 +102,17 @@ def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
     # another.
     assert (
         compute_yield(
-            [make_package(("other::step", 3), ("m::walls", 1))],
+            collect_entry_sequential(
+                [make_package(("other::step", 3), ("m::walls", 1))]
+            ),
             {"rejected": []},
             [],
         )["compiled"]
         == found["compiled"]
     )
-    assert collect_statements(audit) == {"step": ["CALL show(a)"]}
+    assert collect_access_statements(audit, gather=False) == {
+        "step": ["CALL show(a)"]
+    }
 
     # The reasons go without the files they were found in.
     assert collect_reasons(summary) == {
@@ -121,6 +128,7 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "compiled": {"m::step": 3, "m::walls": 1, "m::moved": 2},
         "host": {"m::step": 1, "m::walls": 1},
         "sequential": {"m::walls": 2},
+        "gather_accesses": {},
         "accesses": {"m::step": 1, "m::walls": 2},
         "leaves": ["m::step: CALL finish(a)"],
         "publishes": [],
@@ -129,6 +137,7 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "compiled": {"m::step": 2, "m::walls": 2},
         "host": {"m::step": 2},
         "sequential": {"m::step": 2, "m::walls": 1},
+        "gather_accesses": {},
         "accesses": {"m::step": 4, "m::walls": 1},
         "leaves": ["m::walls: IF (masked) CALL correct(a)"],
         "publishes": ["m::step: CALL peek"],
@@ -199,7 +208,7 @@ def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular()
         },
     ]
 
-    found = compute_yield([], {"rejected": []}, audit)
+    found = compute_yield({}, {"rejected": []}, audit)
 
     assert found["accesses"] == {
         "fort_gath1_helper1": 1,
@@ -210,11 +219,11 @@ def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular()
     assert found["publishes"] == [
         "scalar_ib::fort_gath2_count: CALL flush_gather"
     ]
-    assert collect_statements(audit) == {
+    assert collect_access_statements(audit, gather=False) == {
         "interp_fort_gath1": ["s = s + c"],
         "fort_gath1_helper1": ["s = s + d"],
     }
-    assert collect_gather_statements(audit) == {
+    assert collect_access_statements(audit, gather=True) == {
         "scalar_ib": [
             "fort_gath1_1_coef(n) = points(e)%ip(k)%coef",
             "t = t + size(points(e)%ip)",
@@ -222,20 +231,8 @@ def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular()
     }
 
 
-def test_gather_accesses_compare_without_entries_and_normalize_older_yield():
+def test_gather_accesses_compare_without_entries():
     older: Yield = {
-        "compiled": {"m::ib": 1},
-        "host": {},
-        "sequential": {},
-        "accesses": {
-            "ib::fort_gath1": 1,
-            "ib::fort_gath1_count": 1,
-            "ib": 2,
-        },
-        "leaves": [],
-        "publishes": [],
-    }
-    assert normalize_yield(older) == {
         "compiled": {"m::ib": 1},
         "host": {},
         "sequential": {},
@@ -245,15 +242,7 @@ def test_gather_accesses_compare_without_entries_and_normalize_older_yield():
         "publishes": [],
     }
 
-    grown: Yield = {
-        "compiled": {"m::ib": 1},
-        "host": {},
-        "sequential": {},
-        "accesses": {"ib": 2},
-        "gather_accesses": {"ib": 3},
-        "leaves": [],
-        "publishes": [],
-    }
+    grown: Yield = {**older, "gather_accesses": {"ib": 3}}
     comparison = compare(
         older,
         grown,
@@ -334,6 +323,10 @@ def make_entry(procedure, *spans, directory="/out"):
     }
 
 
+def count_entries(packages):
+    return count_entry_keys(collect_entry_sequential(packages))
+
+
 def test_entries_compare_by_routine_key_and_spans_without_paths():
     before = [
         {
@@ -352,7 +345,8 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
         {"entries": [make_entry("m::step", (10, 20), directory="/other")]},
     ]
     assert compare_entries(
-        count_entry_keys(before), count_entry_keys(elsewhere)
+        count_entries(before),
+        count_entries(elsewhere),
     ) == ([], [])
 
     # As many nests in the routine as before, in other entries.
@@ -366,7 +360,8 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
         }
     ]
     assert compare_entries(
-        count_entry_keys(before), count_entry_keys(split)
+        count_entries(before),
+        count_entries(split),
     ) == (
         [EntryKey("m::walls", ((5, 8),)), EntryKey("m::walls", ((9, 12),))],
         [EntryKey("m::walls", ((5, 8), (9, 12)))],
@@ -377,29 +372,21 @@ def test_entries_compare_by_routine_key_and_spans_without_paths():
     )
 
 
-def test_entry_keys_match_across_package_key_rename():
-    earlier = {
-        "region": {
-            "procedure": "m::walls",
-            "source_loop_spans": [[5, 8], [9, 12]],
-        }
-    }
-    current = make_entry("m::walls", (5, 8), (9, 12))
-
-    assert count_entry_keys([{"entries": [earlier, current]}]) == {
-        EntryKey("m::walls", ((5, 8), (9, 12))): 2
-    }
-
-
 def test_entry_that_appears_more_often_is_added():
     once = [{"entries": [make_entry("m::step", (10, 20))]}]
     twice = [{"entries": [make_entry("m::step", (10, 20))] * 2}]
 
-    assert compare_entries(count_entry_keys(once), count_entry_keys(twice)) == (
+    assert compare_entries(
+        count_entries(once),
+        count_entries(twice),
+    ) == (
         [EntryKey("m::step", ((10, 20),))],
         [],
     )
-    assert compare_entries(count_entry_keys(twice), count_entry_keys(once)) == (
+    assert compare_entries(
+        count_entries(twice),
+        count_entries(once),
+    ) == (
         [],
         [EntryKey("m::step", ((10, 20),))],
     )
@@ -441,10 +428,10 @@ def test_added_entry_with_sequential_loops_and_gather_is_not_worse():
         },
     ]
 
-    before = compute_yield(before_packages, {"rejected": []}, before_audit)
-    found = compute_yield(found_packages, {"rejected": []}, found_audit)
     before_entries = collect_entry_sequential(before_packages)
+    before = compute_yield(before_entries, {"rejected": []}, before_audit)
     found_entries = collect_entry_sequential(found_packages)
+    found = compute_yield(found_entries, {"rejected": []}, found_audit)
 
     assert list_added_entries(before_entries, found_entries) == [
         AddedEntry(EntryKey("m::ib", ((10, 14),)), 1),
@@ -455,7 +442,7 @@ def test_added_entry_with_sequential_loops_and_gather_is_not_worse():
         before,
         found,
         {},
-        gather_statements=collect_gather_statements(found_audit),
+        gather_statements=collect_access_statements(found_audit, gather=True),
         before_entries=before_entries,
         found_entries=found_entries,
     )
@@ -483,15 +470,17 @@ def test_matched_entry_sequential_increase_is_worse_beside_added_entry():
             ]
         }
     ]
-    before = compute_yield(before_packages, {"rejected": []}, [])
-    found = compute_yield(found_packages, {"rejected": []}, [])
+    before_entries = collect_entry_sequential(before_packages)
+    before = compute_yield(before_entries, {"rejected": []}, [])
+    found_entries = collect_entry_sequential(found_packages)
+    found = compute_yield(found_entries, {"rejected": []}, [])
 
     comparison = compare(
         before,
         found,
         {},
-        before_entries=collect_entry_sequential(before_packages),
-        found_entries=collect_entry_sequential(found_packages),
+        before_entries=before_entries,
+        found_entries=found_entries,
     )
     assert comparison.worse == [
         "ib: entries run 2 loops one iteration after another, 0 before"
@@ -509,15 +498,17 @@ def test_routine_with_removed_and_added_entries_falls_back_to_routine_total():
     found_packages = [
         {"entries": [make_sequential_entry("m::ib", (2, 5), sequential=1)]}
     ]
-    before = compute_yield(before_packages, {"rejected": []}, [])
-    found = compute_yield(found_packages, {"rejected": []}, [])
+    before_entries = collect_entry_sequential(before_packages)
+    before = compute_yield(before_entries, {"rejected": []}, [])
+    found_entries = collect_entry_sequential(found_packages)
+    found = compute_yield(found_entries, {"rejected": []}, [])
 
     comparison = compare(
         before,
         found,
         {},
-        before_entries=collect_entry_sequential(before_packages),
-        found_entries=collect_entry_sequential(found_packages),
+        before_entries=before_entries,
+        found_entries=found_entries,
     )
     assert comparison.worse == [
         "ib: entries run 1 loops one iteration after another, 0 before"
@@ -537,11 +528,13 @@ def test_duplicate_entry_key_matches_base_multiplicity_and_treats_surplus_as_add
             ]
         }
     ]
-    before = compute_yield(before_packages, {"rejected": []}, [])
-    found = compute_yield(found_packages, {"rejected": []}, [])
     before_entries = collect_entry_sequential(before_packages)
+    before = compute_yield(before_entries, {"rejected": []}, [])
     found_entries = collect_entry_sequential(found_packages)
+    found = compute_yield(found_entries, {"rejected": []}, [])
 
+    assert found["compiled"] == {"ib": 2}
+    assert found["sequential"] == {"ib": 3}
     assert list_added_entries(before_entries, found_entries) == [
         AddedEntry(EntryKey("m::ib", ((1, 4),)), 3)
     ]
@@ -576,16 +569,18 @@ def test_gather_increase_without_added_entry_in_same_routine_is_worse():
             "access": "arrays",
         }
     ]
-    before = compute_yield(before_packages, {"rejected": []}, [])
-    found = compute_yield(found_packages, {"rejected": []}, found_audit)
+    before_entries = collect_entry_sequential(before_packages)
+    before = compute_yield(before_entries, {"rejected": []}, [])
+    found_entries = collect_entry_sequential(found_packages)
+    found = compute_yield(found_entries, {"rejected": []}, found_audit)
 
     comparison = compare(
         before,
         found,
         {},
-        gather_statements=collect_gather_statements(found_audit),
-        before_entries=collect_entry_sequential(before_packages),
-        found_entries=collect_entry_sequential(found_packages),
+        gather_statements=collect_access_statements(found_audit, gather=True),
+        before_entries=before_entries,
+        found_entries=found_entries,
     )
     assert comparison.worse == [
         "ib: gather runs 1 host statements taking arrays from the device, "
@@ -594,18 +589,49 @@ def test_gather_increase_without_added_entry_in_same_routine_is_worse():
     assert comparison.gather_costs == []
 
 
-def test_collect_entry_sequential_reads_legacy_region_key():
-    legacy = {
-        "region": {
-            "procedure": "m::walls",
-            "source_loop_spans": [[5, 8], [9, 12]],
-        },
-        "entry": {"region_execution": [{"sequential_loops": 2}]},
-    }
+@pytest.mark.parametrize(
+    ("record", "missing"),
+    [("prepared.json", "gather_accesses"), ("packages.json", "entry_nests")],
+)
+def test_compare_rejects_unsupported_records_before_preparing(
+    tmp_path, capsys, record, missing
+):
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    packages = [make_package(("m::step", 1))]
+    yielded = dict(
+        compute_yield(collect_entry_sequential(packages), {"rejected": []}, [])
+    )
+    if missing == "gather_accesses":
+        del yielded[missing]
+    else:
+        entry = packages[0]["entries"][0]
+        entry["region"] = entry.pop(missing)
+    (earlier / "prepared.json").write_text(json.dumps({"yields": yielded}))
+    (earlier / "packages.json").write_text(json.dumps(packages))
+    output = tmp_path / "new"
 
-    assert collect_entry_sequential([{"entries": [legacy]}]) == {
-        EntryKey("m::walls", ((5, 8), (9, 12))): [2]
-    }
+    with pytest.raises(SystemExit) as failure:
+        main(
+            [
+                str(ROOT / "benchmarks/cdu/cdu.toml"),
+                "--compare",
+                str(earlier),
+                "--output",
+                str(output),
+                "--fortran",
+                "gfortran",
+                "--prepare-only",
+            ]
+        )
+
+    assert failure.value.code == 1
+    message = capsys.readouterr().err
+    assert str(earlier / record) in message
+    assert missing in message
+    assert "prepare it again" in message
+    assert "Traceback" not in message
+    assert not output.exists()
 
 
 @pytest.fixture(scope="module")
