@@ -1087,13 +1087,19 @@ def test_external_function_may_forward_component(tmp_path, declaration):
     assert "call resident%end_epoch()" in work[: work.index("v = q(d%bcs)")]
 
 
-def test_imported_function_outside_module_can_forward_component(tmp_path):
-    api = dedent("""\
+@pytest.mark.parametrize(
+    "declaration",
+    ["procedure(integer) :: q", "integer, external :: q"],
+)
+@pytest.mark.parametrize("block", [False, True])
+def test_imported_function_outside_module_can_forward_component(
+    tmp_path, declaration, block
+):
+    api = dedent(f"""\
         module api
-          procedure(integer) :: q
+          {declaration}
         end module
-        module fft_dp
-          use api, only: update => q""")
+        """)
     external = dedent("""\
         integer function q(a)
           use fft_dp, only: write_values
@@ -1102,14 +1108,58 @@ def test_imported_function_outside_module_can_forward_component(tmp_path):
           q = 0
         end function
         """)
-    solver = (
+    solver = write_solver("integer(c_int)")
+    if block:
+        other = dedent("""\
+            integer function update(a)
+              integer :: a(6)
+              update = 0
+            end function
+            end module""")
+        call = dedent("""\
+            block
+              use api, only: update => q
+              v = update(d%bcs)
+            end block""")
+        solver = solver.replace("end module", other)
+    else:
+        module = dedent("""\
+            module fft_dp
+              use api, only: update => q""")
+        solver = solver.replace("module fft_dp", module)
+        call = "v = update(d%bcs)"
+
+    solver = solver.replace("call write_values(d%bcs)", call)
+    caller = prepare_solver_init(tmp_path, api + solver + external)
+    assert "resident%end_epoch()" in caller[: caller.index("v = update")]
+
+
+def write_imported_subroutine_solver():
+    """Pass the component to an external subroutine under a USE rename."""
+    api = dedent("""\
+        module api
+          procedure() :: q
+        end module
+        module fft_dp
+          use api, only: update => q""")
+    external = dedent("""\
+        subroutine q(a)
+          use fft_dp, only: write_values
+          integer :: a(6)
+          call write_values(a)
+        end subroutine
+        """)
+    return (
         write_solver("integer(c_int)")
         .replace("module fft_dp", api)
-        .replace("call write_values(d%bcs)", "v = update(d%bcs)")
+        .replace("call write_values(d%bcs)", "call update(d%bcs)")
         + external
     )
-    caller = prepare_solver_init(tmp_path, solver)
-    assert "resident%end_epoch()" in caller[: caller.index("v = update")]
+
+
+def test_imported_subroutine_can_forward_component(tmp_path):
+    caller = prepare_solver_init(tmp_path, write_imported_subroutine_solver())
+    assert "resident%end_epoch()" in caller[: caller.index("call update")]
 
 
 def write_host_callback_solver(target, call):

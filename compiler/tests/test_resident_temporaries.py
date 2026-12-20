@@ -491,6 +491,74 @@ def write_smooth_with_external(declaration="integer, external :: q"):
     )
 
 
+def write_smooth_with_generic(*, external=True, local=False):
+    """Call a generic with an external function, a module function or both."""
+    body = dedent("""\
+        interface g
+          integer function q(x)
+            integer :: x
+          end function
+        end interface
+        """)
+
+    # Only the external function, if present, takes an INTEGER.
+    dtype = "real" if external else "integer"
+    other = dedent(f"""\
+        interface g
+          module procedure other
+        end interface
+        contains
+          integer function other(x)
+            {dtype} :: x
+            other = 0
+          end function
+        """)
+    api = dedent("""\
+        module api
+        end module
+        module smooth
+          use api, only: r => g""")
+    specifics = (body if external else "") + (other if local else "")
+    return (
+        write_smooth_with_external("")
+        .replace(
+            "module smooth", api.replace("end module", specifics + "end module")
+        )
+        .replace("i = q(1)", "i = r(1)")
+    )
+
+
+def write_smooth_extending_generic(*, external):
+    """Add a module function to an imported generic."""
+    extra = dedent("""\
+        module extra
+          use api, only: g
+          interface g
+            module procedure more
+          end interface
+        contains
+          integer function more(x)
+            real :: x
+            more = 0
+          end function
+        end module
+        module smooth
+          use extra, only: r => g""")
+    return write_smooth_with_generic(
+        external=external, local=not external
+    ).replace("module smooth\n  use api, only: r => g", extra)
+
+
+def write_smooth_hiding_work():
+    """Hide the module function with an array in a BLOCK."""
+    call = dedent("""\
+        block
+          integer :: work(1) = 0
+          i = work(1)
+        end block""")
+    return write_smooth_with_work(call)
+
+
 @pytest.mark.parametrize(
     ("source", "lent"),
     [
@@ -510,7 +578,27 @@ def write_smooth_with_external(declaration="integer, external :: q"):
             True,
             id="hidden_host",
         ),
+        pytest.param(write_smooth_hiding_work(), True, id="hidden_module"),
         pytest.param(write_smooth_with_external(), False, id="external"),
+        pytest.param(write_smooth_with_generic(), False, id="generic"),
+        pytest.param(
+            write_smooth_with_generic(local=True), False, id="mixed_generic"
+        ),
+        pytest.param(
+            write_smooth_extending_generic(external=True),
+            False,
+            id="extended_external",
+        ),
+        pytest.param(
+            write_smooth_extending_generic(external=False),
+            True,
+            id="extended_module",
+        ),
+        pytest.param(
+            write_smooth_with_generic(external=False, local=True),
+            True,
+            id="known_generic",
+        ),
         pytest.param(
             write_smooth_with_external("integer :: q"), False, id="typed"
         ),
