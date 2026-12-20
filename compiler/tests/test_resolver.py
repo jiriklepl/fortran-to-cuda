@@ -11,16 +11,14 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
-from fparser.two.utils import walk
 
 from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
+from compiler.frontend.syntax import parse_fortran, parse_fortran_once
 from compiler.resident.associations import Scopes
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names, Variable
 from compiler.resident.procedures import Procedure, list_procedures
-from compiler.resident.result_functions import ResultFunctions
 from compiler.tests.resident_application_support import (
     prepare_sources,
 )
@@ -193,55 +191,6 @@ def test_preparation_refuses_module_that_two_sources_hold(tmp_path):
             {"first.f90": MODULES, "second.f90": USED_MODULE},
             ("used::*",),
         )
-
-
-# A generic name whose routine for REAL(8) changes a variable of its module.
-GENERIC = dedent("""\
-    module counting
-    implicit none
-    real(8) :: total = 0
-    interface f
-      module procedure f, f_counted
-    end interface
-    contains
-    real function f(x)
-      real, intent(in) :: x
-      f = 2 * x
-    end function
-    real(8) function f_counted(x)
-      real(8), intent(in) :: x
-      total = total + x
-      f_counted = total
-    end function
-    end module
-    """)
-
-GENERIC_USER = dedent("""\
-    module user
-    use counting
-    implicit none
-    contains
-    subroutine s(a, b)
-      real(8), intent(inout) :: a(:)
-      real(8), intent(in) :: b(:)
-      integer :: i
-      do i = 1, size(a)
-        a(i) = f(b(i))
-      end do
-    end subroutine
-    end module
-    """)
-
-
-def test_generic_name_is_no_function_that_only_computes_its_result():
-    routine = _find_routine(GENERIC_USER, "user::s")
-    statement = next(
-        node
-        for node in walk(routine.node)
-        if kind_of(node) == "Assignment_Stmt"
-    )
-    functions = ResultFunctions(routine, Modules.read(GENERIC_USER, [GENERIC]))
-    assert not functions.calls_only_results(statement, (), ())
 
 
 # A named constant of a module for kinds, and the host's of the same name.

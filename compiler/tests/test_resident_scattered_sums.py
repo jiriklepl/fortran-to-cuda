@@ -554,6 +554,21 @@ wall = wall + 1
     ) == (with_face, [])
 
 
+def test_scattered_split_rejects_clock_read_in_copied_assignment():
+    text = WITH_FUNCTIONS.replace("xi = up(i)%xi", "xi = first(i)").replace(
+        "first = up(i)%xi",
+        dedent("""\
+            integer :: ticks
+            call system_clock(ticks)
+            first = up(i)%xi"""),
+    )
+    selected = ["forcing::sources"]
+    safe = text.replace("call system_clock(ticks)", "ticks = 0")
+    _, records = lower_scattered_sums(safe, selected, unordered=["*"])
+    assert records[0].get("split") == 2
+    assert lower_scattered_sums(text, selected, unordered=["*"]) == (text, [])
+
+
 def test_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
     text, records = lower_scattered_sums(
         SOURCES, ["forcing::sources"], unordered=["*"]

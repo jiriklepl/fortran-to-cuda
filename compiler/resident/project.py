@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
-from compiler.frontend.resolver import map_held_modules
+from compiler.frontend.resolver import Resolver, map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import (
     lower_array_statements,
@@ -31,6 +31,7 @@ from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.change_summaries import (
     ChangeSummaries,
+    FunctionSummaries,
     summarize_changes,
 )
 from compiler.resident.configure import configure_sources
@@ -45,6 +46,7 @@ from compiler.resident.named_constants import (
     IntegerConstants,
     collect_integer_constants,
 )
+from compiler.resident.names import Modules
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
@@ -1486,13 +1488,39 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             "element_sums",
             apply_to_each(partial(lower_element_sums, unordered=unordered)),
         ),
+    )
+
+    # Include the versions and their calls.
+    # Scattered sums copy existing calls and zero their scratch before use.
+    # Neither pass changes module declarations.
+    functions = FunctionSummaries(
+        list(sources.texts.values()), selection.outside_code
+    )
+
+    # Declaration lookups still allow any name from a missing module.
+    modules = Modules(Resolver(functions.modules.find_module))
+    run(
         _Pass(
             "scattered_sums",
-            apply_to_each(partial(lower_scattered_sums, unordered=unordered)),
+            apply_to_each(
+                partial(
+                    lower_scattered_sums,
+                    unordered=unordered,
+                    modules=modules,
+                    summaries=functions,
+                )
+            ),
         ),
         _Pass(
             "reductions",
-            apply_to_each(partial(lower_reductions, unordered=unordered)),
+            apply_to_each(
+                partial(
+                    lower_reductions,
+                    unordered=unordered,
+                    modules=modules,
+                    summaries=functions,
+                )
+            ),
             ("tag",),
         ),
     )

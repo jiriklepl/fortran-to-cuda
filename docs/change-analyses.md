@@ -61,7 +61,9 @@ and flag calls that might reach unknown code.
 ## Changes across Routines
 
 [Specialization and private array expansion](resident-rewrites.md) use
-`resident.change_summaries.summarize_changes` once per preparation.
+`resident.change_summaries.summarize_changes` after inlining.
+Scattered-sum and reduction splits share `FunctionSummaries` over the sources with Versions.
+They resolve calls against all sources and summarize only the bodies those calls reach.
 A `ChangeSummary` tracks `names.Variable` by declaring scope and name, lists a Routine's own dummies
 by name and excludes locals that live for one call.
 
@@ -69,7 +71,12 @@ by name and excludes locals that live for one call.
 | --- | --- |
 | `ChangeSummaries.list_statement_changes` or `trace_statement_changes` | Query a statement or trace the route to a change |
 | `ChangeSummaries.handed` | Account for Actual arguments passed on |
-| `list_functions` and `may_access_external_state` | Check repeated bound evaluation |
+| `list_repeatable_functions` | Check copied loop bounds and expressions moved or repeated by a split |
+
+An unknown target, an observable write, I/O, a stop or access to external state such as a
+clock or random number generator blocks repetition. Splits also check that no function can
+see the other Nest’s writes, including through internal calls. Private array expansion
+keeps its extra checks on module and COMMON variables and internal functions.
 
 `resident.callees.resolve_call` considers generic specifics, type bindings, defined operators,
 assignments, intrinsics and Outside code. It can include multiple possible callees.

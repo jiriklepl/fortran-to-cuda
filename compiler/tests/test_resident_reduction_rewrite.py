@@ -1143,6 +1143,168 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
     return text
 
 
+def _call_from_residual(call: str, routines: str) -> str:
+    """Replace half(t) with a call to a module function."""
+    return _edit(
+        INNER,
+        [
+            ("half(t)", call),
+            ("end module solve", routines + "end module solve"),
+        ],
+    )
+
+
+def test_split_reads_pruned_copy(tmp_path):
+    text = _call_from_residual(
+        "scale(t)",
+        dedent("""\
+            pure real(8) function scale(x, weight)
+              real(8), intent(in) :: x
+              real(8), optional, intent(in) :: weight
+              scale = x
+              if (present(weight)) scale = weight * x
+            end function
+            """),
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"solve.f90": text}, ("solve::residual",)
+    )
+    assert prepared["helpers"][0]["version"] == "scale_fort_1"
+    assert prepared["reductions"][0]["split"] == ["bnorm"]
+
+
+@pytest.mark.parametrize("depth", [4, 5])
+def test_split_follows_function_chain(depth):
+    routines = ""
+    for i in range(1, depth + 1):
+        value = f"f{i + 1}(x)" if i < depth else "x / 2"
+        routines += dedent(f"""\
+            real(8) function f{i}(x)
+              real(8), intent(in) :: x
+              f{i} = {value}
+            end function
+            """)
+    assert _is_split(_call_from_residual("f1(t)", routines))
+
+
+# A generic name whose routine for REAL(8) changes a variable of its module.
+GENERIC = dedent("""\
+    module counting
+    implicit none
+    real(8) :: total = 0
+    interface f
+      module procedure f, f_counted
+    end interface
+    contains
+    real function f(x)
+      real, intent(in) :: x
+      f = 2 * x
+    end function
+    real(8) function f_counted(x)
+      real(8), intent(in) :: x
+      total = total + x
+      f_counted = total
+    end function
+    end module
+    """)
+
+
+def test_split_requires_safe_generic_specifics():
+    text = INNER.replace("half(t)", "f(t)").replace(
+        "  implicit none",
+        dedent("""\
+            use counting
+            implicit none"""),
+    )
+    assert not _is_split(text, [GENERIC])
+    safe = _edit(GENERIC, [("  total = total + x\n", "")])
+    assert _is_split(text, [safe])
+
+
+def test_split_can_repeat_type_bound_function():
+    text = (
+        _call_from_residual(
+            "o%scaled(t)",
+            dedent("""\
+                real(8) function scaled(self, x)
+                  class(scaler), intent(in) :: self
+                  real(8), intent(in) :: x
+                  scaled = self%f * x
+                end function
+                """),
+        )
+        .replace(
+            "  implicit none",
+            """\
+  implicit none
+  type scaler
+    real(8) :: f = 0.5d0
+  contains
+    procedure :: scaled
+  end type""",
+        )
+        .replace(
+            "    real(8) :: t",
+            dedent("""\
+                real(8) :: t
+                type(scaler) :: o"""),
+        )
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        _edit(text, [("o%scaled(t)", "o%scaled(counted(1)*t)")])
+    )
+
+
+def test_split_follows_subroutine_calls_on_locals():
+    text = INNER.replace(
+        "      half = x / 2",
+        """\
+      real(8) :: y
+      call twice(x, y)
+      half = y / 4""",
+    ).replace(
+        "  end subroutine residual",
+        dedent("""\
+            subroutine twice(arg, value)
+              real(8), intent(in) :: arg
+              real(8), intent(out) :: value
+              value = 2 * arg
+            end subroutine
+          end subroutine residual"""),
+    )
+    assert _is_split(text)
+
+    # Sibling routines can see both the array written in the other nest
+    # and scalars that must be passed explicitly.
+    for captured in ("r(1,1,1)", "t", "bnorm"):
+        assert not _is_split(
+            _edit(text, [("2 * arg", f"2 * arg + {captured}")])
+        )
+
+
+@pytest.mark.parametrize(
+    "call", ["random_number(x)", "cpu_time(x)", "unknown(x)"]
+)
+@pytest.mark.parametrize("in_bound", [True, False])
+def test_split_rejects_transitive_effects(call, in_bound):
+    observe = dedent(f"""\
+        subroutine observe()
+          real :: x
+          call {call}
+        end subroutine
+        end module solve""")
+    text = INNER.replace("end module solve", observe)
+    if in_bound:
+        text = text.replace("do i = 1, nx", "do i = 1, width(nx)")
+    assignment = "width = n" if in_bound else "half = x / 2"
+    assert _is_split(text)
+    body = dedent(f"""\
+        call observe()
+        {assignment}""")
+    assert not _is_split(_edit(text, [(assignment, body)]))
+
+
 @pytest.mark.parametrize(
     "edits",
     [
