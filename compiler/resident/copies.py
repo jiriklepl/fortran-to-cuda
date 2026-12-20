@@ -436,14 +436,14 @@ def _rewrite_statement(
             + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines)
-    indent = read_indent(line)
+    before, body = _move_label(statement, lines)
+    indent = read_indent(body[0])
     tested = _write_call_block(
         node, arguments, indent + "  ", names, pointed=True, statement=statement
     )
     untested = [
         *_write_stay_end(indent + "  "),
-        *(indent + "  " + text.lstrip() for text in [line, *lines[first:last]]),
+        *(indent + "  " + text.lstrip() for text in body),
     ]
     return _Rewriting(
         Edit(
@@ -544,22 +544,34 @@ def _expand_terminal_loops(
     return edits
 
 
-def _move_label(statement: Base, lines: Sequence[str]) -> tuple[list[str], str]:
+def _move_label(
+    statement: Base, lines: Sequence[str]
+) -> tuple[list[str], Sequence[str]]:
     """
     Move a statement label to a CONTINUE before its generated code.
 
     Branches to ``10 call scale(y)`` reach ``10 continue`` first.
     """
-    first, _last = get_item_span(statement)
-    line = lines[first - 1]
+    first, last = get_item_span(statement)
+    body = lines[first - 1 : last]
     label = get_label(statement)
     if label is None:
-        return [], line
+        return [], body
 
-    statement_text = re.sub(rf"^\s*0*{label}\s+", "", line)
-    return [f"{read_indent(line)}{label} continue\n"], " " * (
-        len(line) - len(statement_text)
-    ) + statement_text
+    before = [f"{read_indent(body[0])}{label} continue\n"]
+    # A label may end on a line of its own: `11&` then `& call scale(y)`.
+    # Strip its digits and continuation markers up to the first token.
+    for index, line in enumerate(body):
+        rest = line.lstrip().removeprefix("&").lstrip()
+        rest = rest.lstrip("0123456789").lstrip()
+        if rest and not rest.startswith(("&", "!")):
+            opening = " " * (len(line) - len(rest)) + rest
+            return before, [opening, *body[index + 1 :]]
+
+        if "!" in line:
+            before.append(line[line.index("!") :])
+
+    raise ValueError(f"No statement after label {label}")
 
 
 def _write_stay_end(indent: str) -> list[str]:
@@ -587,12 +599,12 @@ def _end_stay_before(node: Base, lines: Sequence[str]) -> Edit:
     does one of a WHERE or a FORALL construct, which holds assignments alone.
     """
     head = find_exit_statement(node)
-    first, _last = get_item_span(head)
+    first, last = get_item_span(head)
     block = _write_stay_end(read_indent(lines[first - 1]))
-    before, line = _move_label(head, lines)
+    before, body = _move_label(head, lines)
     if not before:
         return Edit.insert_before(first, block)
-    return Edit(first, first, [*before, *block, line])
+    return Edit(first, last, [*before, *block, *body])
 
 
 def _rewrite_call(
@@ -622,8 +634,8 @@ def _rewrite_call(
             f"A call that {what} shares its lines: " + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines)
-    indent = read_indent(line)
+    before, body = _move_label(statement, lines)
+    indent = read_indent(body[0])
     inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
     if test:
         block = _write_branches(

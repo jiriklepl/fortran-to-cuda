@@ -48,6 +48,8 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_do_counter,
+    find_part,
     find_statement_of,
     get_actual_value,
     get_bound_name,
@@ -192,6 +194,9 @@ class CopiedCall(TypedDict):
 
     # Where the stay ends for each occurrence of this call.
     lines: NotRequired[list[int]]
+
+    # A DO WHILE condition can be evaluated again without another exit.
+    repeated: NotRequired[bool]
 
     # Where no temporary can stand in for a copy: why.
     # The stay on the device ends before the statement where the copy is made.
@@ -644,11 +649,18 @@ def find_copied_calls(
     # Any can fall between allocation and deallocation of Lent storage.
     for (caller, call), record in calls.items():
         if "leave" in record or "untracked" in record:
-            record["lines"] = [
-                get_item_span(find_exit_statement(site.node))[0]
+            statements = [
+                find_exit_statement(site.node)
                 for site in facts.call_sites[caller]
                 if normalize_text_of(site.node) == call
             ]
+            record["lines"] = [get_item_span(node)[0] for node in statements]
+            if "untracked" in record and any(
+                (control := find_part(node, "Loop_Control")) is not None
+                and find_do_counter(control) is None
+                for node in statements
+            ):
+                record["repeated"] = True
     return list(calls.values())
 
 

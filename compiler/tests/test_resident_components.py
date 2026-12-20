@@ -282,6 +282,52 @@ def test_unknown_dummy_kind_keeps_loop_on_host(tmp_path, type_spec):
     assert "call write_values(d%bcs)" in routine
 
 
+def write_reentering_solver(type_spec, *, indirect=False):
+    """Open another stay before the loop writes the component."""
+    enter = "call activate()" if indirect else "!$fort enter"
+    solver = write_solver(type_spec).replace(
+        "do i = 1, size(a)",
+        dedent(f"""\
+            {enter}
+            do i = 1, size(a)"""),
+    )
+    if not indirect:
+        return solver
+
+    activate = dedent("""\
+        subroutine activate()
+          !$fort enter
+        end subroutine
+        """)
+    return solver.replace("end module", activate + "end module")
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_untracked_component_stays_on_host_when_callee_opens_stay(
+    tmp_path, indirect
+):
+    solver = write_reentering_solver("integer(c_int)", indirect=indirect)
+
+    prepare_solver_init(tmp_path, solver, entries=0)
+
+
+def test_opening_stay_in_untracked_call_preserves_unrelated_entry(tmp_path):
+    solver = write_reentering_solver("integer(c_int)")
+    other = write_solver("integer").replace("fft_dp", "tracked")
+
+    prepared, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": solver, "other.f90": other},
+        ("fft_dp::*", "tracked::*"),
+    ).select_source("other.f90")
+
+    assert prepared["selection"]["entries"] == 1
+    assert "resident%bind_integer32" in read_routine_text(text, "write_values")
+    (rejected,) = prepared["selection"]["rejected"]
+    assert rejected["procedure"] == "fft_dp::write_values"
+    assert "untracked component" in rejected["reason"]
+
+
 def write_forwarding_solver():
     """Pass the array through an assumed-shape Dummy argument."""
     forward = dedent("""\
@@ -447,6 +493,37 @@ def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path, solver):
     assert "call resident%end_epoch()" in before_call
 
 
+def write_continued_solver(*, loop):
+    """Continue the call after its label, with or without a space."""
+    if loop:
+        call = dedent("""\
+            11 &
+              &call write_values(d%bcs)""")
+        return write_shared_solver().replace(
+            "11 call write_values(d%bcs)", call
+        )
+
+    branch = dedent("""\
+        go to 11
+        11&
+          & call write_values(d%bcs)""")
+    return write_solver("integer(c_int)").replace(
+        "call write_values(d%bcs)", branch
+    )
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_branch_to_continued_call_reaches_epoch_exit(tmp_path, loop):
+    routine = prepare_solver_init(tmp_path, write_continued_solver(loop=loop))
+
+    target = routine[routine.index("go to 11") :]
+    after_label = target[target.index("11 continue") :]
+    before_call = after_label[: after_label.index("call write_values(d%bcs)")]
+    assert "call resident%end_epoch()" in before_call
+    assert before_call.count("11") == 1
+    assert "&" not in before_call
+
+
 def write_indirect_function_solver():
     """Forward the component to the Entry through a function pointer."""
     update = dedent("""\
@@ -473,6 +550,32 @@ def test_stay_ends_before_function_pointer_can_forward_component(tmp_path):
     assert (
         "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
     )
+
+
+def write_while_solver():
+    """Reopen the stay between two evaluations of the DO WHILE condition."""
+    loop = dedent("""\
+        do while (update(d%bcs) == 0)
+          !$fort enter
+        end do""")
+    update = dedent("""\
+        integer function update(a)
+          integer, contiguous :: a(:)
+          integer, save :: n = 0
+          n = n + 1
+          call write_values(a)
+          update = n - 1
+        end function
+        """)
+    return (
+        write_solver("integer(c_int)")
+        .replace("call write_values(d%bcs)", loop)
+        .replace("end module", update + "end module")
+    )
+
+
+def test_untracked_component_stays_on_host_when_do_while_reopens_stay(tmp_path):
+    prepare_solver_init(tmp_path, write_while_solver(), entries=0)
 
 
 def write_nested_solver(function):

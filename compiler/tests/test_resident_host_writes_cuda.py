@@ -18,15 +18,18 @@ from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import (
     ASSOCIATING,
     write_block_solver,
+    write_continued_solver,
     write_forwarding_solver,
     write_hidden_solver,
     write_indirect_function_solver,
     write_indirect_solver,
     write_labelled_solver,
     write_nested_solver,
+    write_reentering_solver,
     write_shadowed_solver,
     write_shared_solver,
     write_solver,
+    write_while_solver,
 )
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
@@ -218,6 +221,18 @@ def check_component_sum(binaries, expected, launches):
         assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
 
 
+def build_solver(tmp_path, resident_builder, solver):
+    """Build the component sum with the caller and writer selected."""
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"solver.f90": solver},
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::init", "fft_dp::write_values"),
+    )
+    return binaries
+
+
 @pytest.mark.parametrize(
     ("solver", "launches"),
     [
@@ -231,6 +246,14 @@ def check_component_sum(binaries, expected, launches):
         pytest.param(
             write_solver("integer(kind(c_int))", "integer(c_int)"), 0, id="kind"
         ),
+        pytest.param(write_reentering_solver("integer"), 1, id="enter-default"),
+        pytest.param(write_reentering_solver("integer(c_int)"), 0, id="enter"),
+        pytest.param(
+            write_reentering_solver("integer(c_int)", indirect=True),
+            0,
+            id="enter-indirect",
+        ),
+        pytest.param(write_continued_solver(loop=False), 0, id="continued"),
         pytest.param(write_forwarding_solver(), 0, id="forwarded"),
         pytest.param(write_indirect_solver("integer"), 1, id="pointer-default"),
         pytest.param(write_indirect_solver("integer(c_int)"), 0, id="pointer"),
@@ -245,14 +268,7 @@ def check_component_sum(binaries, expected, launches):
 def test_component_sum_reads_values_written_by_dummy_argument(
     tmp_path, resident_builder, solver, launches
 ):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": solver},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::init", "fft_dp::write_values"),
-    )
-
+    binaries = build_solver(tmp_path, resident_builder, solver)
     check_component_sum(binaries, ["4", "2"], launches)
 
 
@@ -261,19 +277,14 @@ def test_component_sum_reads_values_written_by_dummy_argument(
     [
         pytest.param(write_labelled_solver(), id="plain"),
         pytest.param(write_shared_solver(), id="shared"),
+        pytest.param(write_continued_solver(loop=True), id="continued"),
+        pytest.param(write_while_solver(), id="while"),
     ],
 )
-def test_component_sum_includes_both_iterations_of_labelled_do(
+def test_component_sum_includes_both_updates(
     tmp_path, resident_builder, solver
 ):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": solver},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::init", "fft_dp::write_values"),
-    )
-
+    binaries = build_solver(tmp_path, resident_builder, solver)
     check_component_sum(binaries, ["6", "3"], 0)
 
 
