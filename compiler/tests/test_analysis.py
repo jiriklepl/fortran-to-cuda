@@ -359,26 +359,36 @@ def test_unknown_indirect_write_and_undefined_bound_are_rejected():
         )
 
 
-def test_affine_host_integer_and_size_bounds():
+@pytest.mark.parametrize(
+    ("operator", "value", "parameter"),
+    [
+        pytest.param("+", 1, "p1", id="affine_host_integer_and_size_bounds"),
+        pytest.param(
+            "/",
+            2,
+            "h0_3",
+            id="nonaffine_host_integer_is_frozen_invariant_parameter",
+        ),
+    ],
+)
+def test_host_integer_bound_is_captured(operator, value, parameter):
     arr = Symbol(0, "arr", ScalarType.REAL, 1, "inout", True)
     n = Symbol(1, "n", ScalarType.INTEGER, intent="in", parameter=True)
     i = Symbol(2, "i", ScalarType.INTEGER)
     limit = Symbol(3, "limit", ScalarType.INTEGER)
     host = Assignment(
-        Reference(limit), Binary("+", Reference(n), make_integer(1)), LOCATION
+        Reference(limit),
+        Binary(operator, Reference(n), make_integer(value)),
+        LOCATION,
     )
     stmt = Assignment(
         ArrayAccess(arr, (Reference(i),)), make_integer(1), LOCATION
     )
     loop = Loop(i, make_integer(1), Reference(limit), Block((stmt,)), LOCATION)
-    report = (
-        build_execution_plan(
-            make_function((host, loop), (arr, n, i, limit), (arr, n))
-        )
-        .regions[0]
-        .report
-    )
-    assert "p1" in report.domain
+    function = make_function((host, loop), (arr, n, i, limit), (arr, n))
+    region = build_execution_plan(function).regions[0]
+    assert parameter in region.report.domain
+    assert limit in region.captured_symbols
 
 
 # Each specification lists, for each statement, its accesses as
@@ -493,24 +503,6 @@ def test_inner_bounds_cannot_change_even_with_prior_host_definition(
             build_execution_plan(function)
 
 
-def test_nonaffine_host_integer_is_frozen_invariant_parameter():
-    arr = Symbol(0, "arr", ScalarType.REAL, 1, "inout", True)
-    n = Symbol(1, "n", ScalarType.INTEGER, intent="in", parameter=True)
-    i = Symbol(2, "i", ScalarType.INTEGER)
-    limit = Symbol(3, "limit", ScalarType.INTEGER)
-    host = Assignment(
-        Reference(limit), Binary("/", Reference(n), make_integer(2)), LOCATION
-    )
-    stmt = Assignment(
-        ArrayAccess(arr, (Reference(i),)), make_integer(1), LOCATION
-    )
-    loop = Loop(i, make_integer(1), Reference(limit), Block((stmt,)), LOCATION)
-    function = make_function((host, loop), (arr, n, i, limit), (arr, n))
-    region = build_execution_plan(function).regions[0]
-    assert "h0_3" in region.report.domain
-    assert limit in region.captured_symbols
-
-
 def plan_entry(tmp_path, declarations, body, arguments="a,n"):
     source = tmp_path / "generalized.f90"
     source.write_text(
@@ -532,9 +524,21 @@ def plan_entry(tmp_path, declarations, body, arguments="a,n"):
     return build_execution_plan(lower_file(source, "entry"))
 
 
-@pytest.mark.parametrize("step", [2, -2, 3, -3])
+@pytest.mark.parametrize(
+    "step",
+    [
+        "2",
+        "-2",
+        "3",
+        "-3",
+        pytest.param(
+            "4/2",
+            id="constant_integer_stride_expression_keeps_exact_congruence",
+        ),
+    ],
+)
 def test_exact_constant_stride_can_remove_neighbor_conflict(tmp_path, step):
-    first, last = (1, 9) if step > 0 else (9, 1)
+    first, last = (9, 1) if step.startswith("-") else (1, 9)
     plan = plan_entry(
         tmp_path,
         dedent("""\
@@ -548,6 +552,7 @@ def test_exact_constant_stride_can_remove_neighbor_conflict(tmp_path, step):
     )
     assert len(plan.regions) == 1
     assert "mod" in plan.regions[0].report.domain
+    assert not plan.regions[0].report.conservative
 
 
 @pytest.mark.parametrize("step", [2, -2, 3, -3])
@@ -856,30 +861,31 @@ SOMETIMES_SET = pytest.mark.parametrize(
 
 @pytest.mark.parametrize("level", [None, 0, 1])
 @SOMETIMES_SET
-def test_scalar_sometimes_set_in_inner_loop_fails_semantic_check(
-    tmp_path, upper, assignment, level
+@pytest.mark.parametrize(
+    ("before", "error", "message"),
+    [
+        pytest.param(
+            "",
+            CompilationError,
+            "Scalar 't' is read before its per-iteration definition; loop-written scalar is live after the region but its loop may be empty",
+            id="scalar_sometimes_set_in_inner_loop_fails_semantic_check",
+        ),
+        # With `t` set before the nest, the semantic check passes it.
+        pytest.param(
+            "t = 0",
+            ParallelizationError,
+            "Scalar 't' is read before its per-iteration definition",
+            id="scalar_sometimes_set_in_inner_loop_is_not_defined_after_it",
+        ),
+    ],
+)
+def test_read_of_scalar_sometimes_set_in_inner_loop(
+    tmp_path, upper, assignment, level, before, error, message
 ):
-    function = lower_scalar_after_inner_loop(tmp_path, upper, assignment)
-    with pytest.raises(
-        CompilationError,
-        match="Scalar 't' is read before its per-iteration definition; loop-written scalar is live after the region but its loop may be empty",
-    ):
-        plan_at(function, level)
-
-
-@pytest.mark.parametrize("level", [None, 0, 1])
-@SOMETIMES_SET
-def test_scalar_sometimes_set_in_inner_loop_is_not_defined_after_it(
-    tmp_path, upper, assignment, level
-):
-    # With `t` set before the nest, the semantic check passes it.
     function = lower_scalar_after_inner_loop(
-        tmp_path, upper, assignment, before="t = 0"
+        tmp_path, upper, assignment, before=before
     )
-    with pytest.raises(
-        ParallelizationError,
-        match="Scalar 't' is read before its per-iteration definition",
-    ):
+    with pytest.raises(error, match=message):
         plan_at(function, level)
 
 
@@ -915,21 +921,6 @@ def test_size_bounds_stay_rectangular_when_array_data_is_written(tmp_path):
             enddo"""),
     )
     assert len(plan.regions[0].loops) == 2
-
-
-def test_constant_integer_stride_expression_keeps_exact_congruence(tmp_path):
-    plan = plan_entry(
-        tmp_path,
-        dedent("""\
-            real(knd),intent(inout)::a(:)
-            integer,intent(in)::n
-            integer::i"""),
-        dedent("""\
-            do i=1,9,4/2
-            a(i)=a(i-1)
-            enddo"""),
-    )
-    assert not plan.regions[0].report.conservative
 
 
 class Instance(NamedTuple):

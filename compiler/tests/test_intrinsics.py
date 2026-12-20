@@ -88,6 +88,7 @@ def test_requested_intrinsics_are_registered():
 @pytest.mark.parametrize(
     ("call", "message"),
     [
+        ("erf(1.0_knd)", "unsupported intrinsic"),
         ("exp(1)", "invalid argument types"),
         ("atan2(1.,1.d0)", "invalid argument types"),
         ("real(.true.)", "invalid argument types"),
@@ -110,7 +111,9 @@ def test_requested_intrinsics_are_registered():
         ("epsilon(1)", "invalid argument types"),
         ("tiny(1)", "invalid argument types"),
         ("huge(.true.)", "invalid argument types"),
-        ("size(n)", "requires an array"),
+        pytest.param(
+            "size(n)", "SIZE requires an array", id="size(n)-requires an array"
+        ),
         ("lbound(a)", "array-valued results are unsupported"),
         ("ubound(a)", "array-valued results are unsupported"),
         ("ubound(a,dim=0)", "outside rank"),
@@ -119,7 +122,6 @@ def test_requested_intrinsics_are_registered():
         ("size(a,kind=8)", "only default INTEGER result kind 4"),
         ("sin(a=1.)", "unknown keyword a in call to intrinsic SIN"),
         ("real(1,a=2)", "duplicate argument a in call to intrinsic REAL"),
-        ("merge(1,mask=.true.)", "expects 3 arg"),
         ("real(kind=8)", "missing required argument"),
         ("mod(n,0)", "division by zero"),
         ("modulo(1,0)", "division by zero"),
@@ -128,12 +130,30 @@ def test_requested_intrinsics_are_registered():
     ],
 )
 def test_invalid_intrinsics_are_rejected(tmp_path, call, message):
+    statement = "a(1)=" + call
     with pytest.raises(CompilationError, match=message) as failure:
-        prepare_function(
-            lower(tmp_path, "a(1)=" + call), options=CompilerOptions()
-        )
+        prepare_function(lower(tmp_path, statement), options=CompilerOptions())
+
+    path = tmp_path / "language.f90"
     assert failure.value.location is not None
-    assert failure.value.location.file_line.path.endswith("language.f90")
+    lines = path.read_text().splitlines()
+    assert failure.value.location.file_line == FileLine(
+        str(path), lines.index(statement) + 1
+    )
+
+
+def test_merge_missing_argument_reports_syntax_error(tmp_path):
+    statement = "a(1)=merge(1,mask=.true.)"
+    with pytest.raises(CompilationError, match="expects 3 arg") as failure:
+        prepare_function(lower(tmp_path, statement), options=CompilerOptions())
+
+    path = tmp_path / "language.f90"
+    assert failure.value.location is not None
+    assert failure.value.location.file_line == FileLine(str(path), 1)
+    line = path.read_text().splitlines().index(statement) + 1
+    assert f"invalid Fortran syntax: at line {line}\n>>>{statement}" in str(
+        failure.value
+    )
 
 
 def test_ir_validation_checks_conversion_kind_and_result_type():

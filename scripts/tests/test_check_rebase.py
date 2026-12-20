@@ -121,29 +121,22 @@ def test_invalid_arguments_exit_2(repository: Repository, arguments: list[str]):
     assert result.stderr
 
 
-def test_unknown_old_tip_exits_2(repository: Repository):
-    result = repository.run_check("no-such-ref")
-
+@pytest.mark.parametrize(
+    ("arguments", "name"),
+    [
+        pytest.param([], "no-such-ref", id="unknown_old_tip_exits_2"),
+        pytest.param(["--base"], "no-such-base", id="unknown_base_exits_2"),
+        pytest.param(["--tip"], "no-such-tip", id="unknown_tip_exits_2"),
+    ],
+)
+def test_unknown_revision_exits_2(
+    repository: Repository, arguments: list[str], name: str
+):
+    if arguments:
+        arguments = [repository.run_git("rev-parse", "HEAD"), *arguments]
+    result = repository.run_check(*arguments, name)
     assert result.returncode == 2
-    assert "no-such-ref" in result.stderr
-
-
-def test_unknown_base_exits_2(repository: Repository):
-    head = repository.run_git("rev-parse", "HEAD")
-
-    result = repository.run_check(head, "--base", "no-such-base")
-
-    assert result.returncode == 2
-    assert "no-such-base" in result.stderr
-
-
-def test_unknown_tip_exits_2(repository: Repository):
-    head = repository.run_git("rev-parse", "HEAD")
-
-    result = repository.run_check(head, "--tip", "no-such-tip")
-
-    assert result.returncode == 2
-    assert "no-such-tip" in result.stderr
+    assert name in result.stderr
 
 
 def test_unrelated_histories_exit_2(repository: Repository):

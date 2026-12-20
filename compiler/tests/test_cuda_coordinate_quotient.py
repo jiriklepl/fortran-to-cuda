@@ -153,6 +153,32 @@ def _build_case(rank, order, reverse, identifier):
     return Case(region, bounds, counts)
 
 
+def _decoder(kernel):
+    start = next(
+        index
+        for index, line in enumerate(kernel)
+        if "std::size_t fort_internal_index = fort_internal_point;" in line
+    )
+    end = next(
+        index
+        for index in range(start + 1, len(kernel))
+        if "const int " in kernel[index]
+    )
+    return kernel[start:end]
+
+
+def _case_function(library, identifier):
+    function = getattr(library, f"case_{identifier}")
+    function.argtypes = [
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_int,
+    ]
+    return function
+
+
 @pytest.fixture(scope="module")
 def coordinate_program(tmp_path_factory):
     directory = tmp_path_factory.mktemp("coordinate_quotient")
@@ -202,16 +228,6 @@ def coordinate_program(tmp_path_factory):
 
         # Compile the actual emitted decoder separately to sample huge domains
         # without allocating their arrays or iterating billions of work items.
-        start = next(
-            index
-            for index, line in enumerate(kernel)
-            if "std::size_t fort_internal_index = fort_internal_point;" in line
-        )
-        end = next(
-            index
-            for index in range(start + 1, len(kernel))
-            if "const int " in kernel[index]
-        )
         source.append(
             f'extern "C" void decode_{identifier}(std::size_t flat,const std::size_t *extents,std::size_t *out) {{'
         )
@@ -225,7 +241,7 @@ def coordinate_program(tmp_path_factory):
             + "*".join(f"extents[{a}]" for a in range(rank))
             + ";"
         )
-        source.extend(kernel[start:end])
+        source.extend(_decoder(kernel))
         source.extend(
             f"    out[{axis}]=fort_internal_ordinal{axis};"
             for axis in range(rank)
@@ -250,14 +266,7 @@ def test_generated_coordinates_cover_each_signed_work_item_once(
     total = math.prod(counts)
     values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
     visits = (ctypes.c_int * (total + 2))()
-    function = getattr(library, f"case_{identifier}")
-    function.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_int,
-    ]
+    function = _case_function(library, identifier)
     function(values, visits, *grid, -1)
     expected = [SENTINEL] * (total + 2)
     for ordinals in itertools.product(*(range(count) for count in counts)):
@@ -283,14 +292,7 @@ def test_empty_extent_at_each_schedule_position_skips_decoder(
     library, cases = coordinate_program
     identifier, _bounds, counts = cases[(rank, order, reverse)]
     total = math.prod(counts)
-    function = getattr(library, f"case_{identifier}")
-    function.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_int,
-    ]
+    function = _case_function(library, identifier)
     for axis in order:
         values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
         visits = (ctypes.c_int * (total + 2))()
@@ -434,16 +436,7 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
 
     order = (4, 2, 0, 3, 1)
     region, _, _ = _build_case(5, order, False, 0)
-    lines = generate_kernel(region)
-    start = next(
-        i
-        for i, line in enumerate(lines)
-        if "std::size_t fort_internal_index = fort_internal_point;" in line
-    )
-    end = next(
-        i for i in range(start + 1, len(lines)) if "const int " in lines[i]
-    )
-    decoder = "\n".join(lines[start:end])
+    decoder = "\n".join(_decoder(generate_kernel(region)))
     declarations = "\n".join(
         f"const std::size_t fort_internal_extent{a}=r.extents[{a}];"
         for a in range(5)

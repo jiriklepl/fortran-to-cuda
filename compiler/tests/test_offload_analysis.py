@@ -22,7 +22,7 @@ from compiler.ir import (
 from compiler.ir.nodes import format_expr
 
 
-def analyze(tmp_path, declarations, body):
+def analyze(tmp_path, declarations, body) -> EntryAnalysis:
     """
     Compile a subroutine `work` and build the unit of each region of its plan.
 
@@ -206,36 +206,169 @@ def test_opposite_planes_remain_finite_union_not_whole_volume(tmp_path):
     assert len(find_footprint(analysis, "b").reads) == 1
 
 
-def test_reverse_unit_stride_preserves_physical_bounds(tmp_path):
-    analysis = analyze(
-        tmp_path,
-        RANK1,
-        dedent("""\
-            do i=n,2,-1
-            a(i)=b(i-1)
-            end do"""),
-    )
-    assert enumerate_points(
-        find_footprint(analysis, "a").writes[0], {"n": 6}, {}
-    ) == {(i,) for i in range(2, 7)}
-    assert enumerate_points(
-        find_footprint(analysis, "b").reads[0], {"n": 6}, {}
-    ) == {(i,) for i in range(1, 6)}
+REVERSE = dedent("""\
+    do i=n,2,-1
+    a(i)=b(i-1)
+    end do""")
 
 
-def test_nonunit_stride_is_full_array_footprint_not_legality_rejection(
-    tmp_path,
+@pytest.mark.parametrize(
+    (
+        "declarations",
+        "body",
+        "array",
+        "access",
+        "scalars",
+        "dimensions",
+        "points",
+    ),
+    [
+        pytest.param(
+            RANK1,
+            REVERSE,
+            "a",
+            "writes",
+            {"n": 6},
+            {},
+            {(i,) for i in range(2, 7)},
+            id="reverse_unit_stride_preserves_physical_bounds-writes",
+        ),
+        pytest.param(
+            RANK1,
+            REVERSE,
+            "b",
+            "reads",
+            {"n": 6},
+            {},
+            {(i,) for i in range(1, 6)},
+            id="reverse_unit_stride_preserves_physical_bounds-reads",
+        ),
+        pytest.param(
+            RANK1,
+            dedent("""\
+                do i=1,n
+                t=i+1
+                a(t)=b(i)
+                end do"""),
+            "a",
+            "writes",
+            {"n": 4},
+            {},
+            {(2,), (3,), (4,), (5,)},
+            id="private_affine_index_is_resolved",
+        ),
+        pytest.param(
+            RANK1,
+            dedent("""\
+                do i=1,min(n,size(a,1))
+                a(i)=b(i)
+                end do"""),
+            "a",
+            "writes",
+            {"n": 8},
+            {"a": (4,)},
+            {(1,), (2,), (3,), (4,)},
+            id="descriptor_minimum_bound_limits_box",
+        ),
+        # m=0 empties the unit but the projected read box has n elements.
+        pytest.param(
+            dedent("""\
+                real, intent(inout) :: a(:,:)
+                real, intent(in) :: b(:)
+                integer :: i,j"""),
+            dedent("""\
+                do j=1,m
+                do i=1,n
+                a(i,j)=b(i)
+                end do
+                end do"""),
+            "b",
+            "reads",
+            {"n": 5, "m": 0},
+            {},
+            {(i,) for i in range(1, 6)},
+            id="unused_loop_axis_still_guards_read_box",
+        ),
+    ],
+)
+def test_footprint_box_points(
+    tmp_path, declarations, body, array, access, scalars, dimensions, points
 ):
-    analysis = analyze(
-        tmp_path,
-        RANK1,
-        dedent("""\
-            do i=1,n,2
-            a(i)=b(i)
-            end do"""),
-    )
-    assert find_footprint(analysis, "a").full_write
-    assert find_footprint(analysis, "b").full_read
+    analysis = analyze(tmp_path, declarations, body)
+    footprint = find_footprint(analysis, array)
+    if access == "writes":
+        assert not footprint.full_write
+        (box,) = footprint.writes
+    else:
+        assert not footprint.full_read
+        (box,) = footprint.reads
+    assert enumerate_points(box, scalars, dimensions) == points
+
+
+@pytest.mark.parametrize(
+    ("declarations", "body", "full_write", "full_read"),
+    [
+        pytest.param(
+            RANK1,
+            dedent("""\
+                do i=1,n,2
+                a(i)=b(i)
+                end do"""),
+            True,
+            True,
+            id="nonunit_stride_is_full_array_footprint_not_legality_rejection",
+        ),
+        # A REAL may round `i+1`. No iteration box bounds what `b(t)` reads.
+        *[
+            pytest.param(
+                dedent("""\
+                    real, intent(inout) :: a(:)
+                    real, intent(in) :: b(:)
+                    integer :: i,j,t
+                    real :: r"""),
+                dedent(f"""\
+                    do i=1,n
+                    r=i+1
+                    t={t_value}
+                    a(i)=b(t)
+                    end do"""),
+                False,
+                True,
+                id=f"index_through_real_scalar_reads_whole_array-{t_value}",
+            )
+            for t_value in ("r", "int(r)")
+        ],
+        pytest.param(
+            RANK2,
+            dedent("""\
+                do i=1,n
+                t=1
+                do j=1,m
+                a(i,j)=b(i,j)+t
+                end do
+                end do"""),
+            True,
+            True,
+            id="imperfect_sequential_loop_uses_full_footprints",
+        ),
+        pytest.param(
+            RANK2,
+            dedent("""\
+                do i=1,n
+                a(i,i)=b(i,i)
+                end do"""),
+            True,
+            True,
+            id="repeated_iterator_in_array_axes_is_not_rectangle",
+        ),
+    ],
+)
+def test_whole_array_footprints(
+    tmp_path, declarations, body, full_write, full_read
+):
+    analysis = analyze(tmp_path, declarations, body)
+    assert find_footprint(analysis, "a").full_write is full_write
+    assert find_footprint(analysis, "b").full_read is full_read
 
 
 def test_squared_indices_never_reuse_injective_dependence_surrogates(tmp_path):
@@ -270,46 +403,6 @@ def test_private_affine_index_substitution_uses_current_definition(tmp_path):
     assert not source.full_read
     assert len(source.reads) == 2
     assert {evaluate(box.lower[0], {}, {}) for box in source.reads} == {2, 3}
-
-
-def test_private_affine_index_is_resolved(tmp_path):
-    analysis = analyze(
-        tmp_path,
-        RANK1,
-        dedent("""\
-            do i=1,n
-            t=i+1
-            a(t)=b(i)
-            end do"""),
-    )
-    result = find_footprint(analysis, "a")
-    assert not result.full_write
-    assert enumerate_points(result.writes[0], {"n": 4}, {}) == {
-        (2,),
-        (3,),
-        (4,),
-        (5,),
-    }
-
-
-@pytest.mark.parametrize("t_value", ["r", "int(r)"])
-def test_index_through_real_scalar_reads_whole_array(tmp_path, t_value):
-    # A REAL may round `i+1`: no box of the iterations bounds what `b(t)` reads.
-    analysis = analyze(
-        tmp_path,
-        dedent("""\
-            real, intent(inout) :: a(:)
-            real, intent(in) :: b(:)
-            integer :: i,j,t
-            real :: r"""),
-        dedent(f"""\
-            do i=1,n
-            r=i+1
-            t={t_value}
-            a(i)=b(t)
-            end do"""),
-    )
-    assert find_footprint(analysis, "b").full_read
 
 
 def test_conditional_writes_preserve_holes_and_mark_upper_bounds(tmp_path):
@@ -356,66 +449,6 @@ def test_read_box_preserves_invariant_offset_order(tmp_path):
         format_expr(box.upper[0], lambda symbol: symbol.name)
         == "(n + (min(n, m) + 1))"
     )
-
-
-def test_descriptor_minimum_bound_limits_box(tmp_path):
-    analysis = analyze(
-        tmp_path,
-        RANK1,
-        dedent("""\
-            do i=1,min(n,size(a,1))
-            a(i)=b(i)
-            end do"""),
-    )
-    assert enumerate_points(
-        find_footprint(analysis, "a").writes[0], {"n": 8}, {"a": (4,)}
-    ) == {(1,), (2,), (3,), (4,)}
-
-
-def test_unused_loop_axis_still_guards_read_box(tmp_path):
-    declarations = dedent("""\
-        real, intent(inout) :: a(:,:)
-        real, intent(in) :: b(:)
-        integer :: i,j""")
-    analysis = analyze(
-        tmp_path,
-        declarations,
-        dedent("""\
-            do j=1,m
-            do i=1,n
-            a(i,j)=b(i)
-            end do
-            end do"""),
-    )
-    source = find_footprint(analysis, "b")
-
-    # m=0 is an empty unit even though the projected read box has n elements.
-    assert len(enumerate_points(source.reads[0], {"n": 5, "m": 0}, {})) == 5
-
-
-def test_imperfect_sequential_loop_uses_full_footprints(tmp_path):
-    body = dedent("""\
-        do i=1,n
-        t=1
-        do j=1,m
-        a(i,j)=b(i,j)+t
-        end do
-        end do""")
-    analysis = analyze(tmp_path, RANK2, body)
-    assert find_footprint(analysis, "a").full_write
-
-
-def test_repeated_iterator_in_array_axes_is_not_rectangle(tmp_path):
-    analysis = analyze(
-        tmp_path,
-        RANK2,
-        dedent("""\
-            do i=1,n
-            a(i,i)=b(i,i)
-            end do"""),
-    )
-    assert find_footprint(analysis, "a").full_write
-    assert find_footprint(analysis, "b").full_read
 
 
 def test_reads_of_one_section_through_different_loops_are_one_box(tmp_path):

@@ -292,6 +292,31 @@ def test_unit_stride_and_comments_inside_loop(tmp_path: Path) -> None:
     assert len(function.body.statements[0].body.statements) == 1
 
 
+def test_comment_before_if_keeps_original_branch_header(tmp_path: Path) -> None:
+    source = dedent("""\
+        module comment_case
+        contains
+        subroutine step(a,n)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n
+        integer::i
+        do i=1,n
+        ! Original branch explanation.
+        if (a(i)>0) then
+          a(i)=a(i)*2
+        else
+          a(i)=0
+        endif
+        enddo
+        end subroutine
+        end module
+        """)
+    (tmp_path / "comment_case.f90").write_text(source)
+    function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
+    loop = narrow(function.body.statements[0], Loop)
+    assert isinstance(loop.body.statements[0], If)
+
+
 def test_real_literal_precision_is_preserved(tmp_path: Path) -> None:
     path = write_source_file(
         tmp_path,
@@ -390,11 +415,6 @@ UNSUPPORTED = [
     ),
     Unsupported(
         "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-        "a(1)=erf(1.0_knd)",
-        "unsupported intrinsic",
-    ),
-    Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
         "a(1)=2.0_knd**n",
         "INTEGER constant exponent",
     ),
@@ -457,19 +477,30 @@ def test_unsupported_constructs_have_source_locations(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    ("arguments", "message", "intent"),
     [
-        ("a(:),n", "whole variables"),
-        ("a,n+1", "whole variables"),
-        ("a,b=n", "duplicate argument b in call to helper"),
-        ("X=a,n", "unknown keyword X in call to helper"),
-        ("a,n,n,b=a", "too many arguments in call to helper"),
-        ("n,n", "type or rank mismatch"),
-        ("a", "wrong number"),
+        *[
+            pytest.param(arguments, message, "out", id=f"{arguments}-{message}")
+            for arguments, message in [
+                ("a(:),n", "whole variables"),
+                ("a,n+1", "whole variables"),
+                ("a,b=n", "duplicate argument b in call to helper"),
+                ("X=a,n", "unknown keyword X in call to helper"),
+                ("a,n,n,b=a", "too many arguments in call to helper"),
+                ("n,n", "type or rank mismatch"),
+                ("a", "wrong number"),
+            ]
+        ],
+        pytest.param(
+            "a,n",
+            "read-only variable",
+            "in",
+            id="readonly_actual_cannot_be_passed_to_writable_dummy_argument",
+        ),
     ],
 )
 def test_call_argument_contract(
-    tmp_path: Path, arguments: str, message: str
+    tmp_path: Path, arguments: str, message: str, intent: str
 ) -> None:
     path = write_source_file(
         tmp_path,
@@ -481,7 +512,7 @@ def test_call_argument_contract(
             end subroutine
             """)
         + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+            f"real(knd), intent({intent}) :: a(:)\ninteger, intent(in) :: n",
             f"call helper({arguments})",
         ),
     )
@@ -489,73 +520,70 @@ def test_call_argument_contract(
         lower_file(path, "entry")
 
 
-def test_readonly_dummy_argument_cannot_be_written_through_actual(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(b,n)
-            real(knd), intent(in) :: b(:)
-            integer, intent(in) :: n
-            b(1)=1.0_knd
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(inout) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
+@pytest.mark.parametrize(
+    ("intent", "helper", "message"),
+    [
+        pytest.param(
+            "inout",
+            dedent("""\
+                ! kernel
+                subroutine helper(b,n)
+                real(knd), intent(in) :: b(:)
+                integer, intent(in) :: n
+                b(1)=1.0_knd
+                end subroutine"""),
+            "cannot write INTENT",
+            id="readonly_dummy_argument_cannot_be_written_through_actual",
         ),
+        pytest.param(
+            "out",
+            dedent("""\
+                ! kernel
+                subroutine helper(b,n)
+                real(knd), intent(out) :: b(:)
+                integer, intent(in) :: n
+                call entry(b,n)
+                end subroutine helper"""),
+            "recursive kernel call",
+            id="recursive_inline_cycle",
+        ),
+        pytest.param(
+            "out",
+            dedent("""\
+                ! kernel
+                subroutine helper(a,n)
+                real(knd), intent(out) :: a(:)
+                integer, intent(inout) :: n
+                end subroutine"""),
+            "writable scalar",
+            id="unsupported_called_declaration_has_inlined_through_chain",
+        ),
+        pytest.param(
+            "in",
+            dedent("""\
+                ! kernel
+                subroutine helper(b,n)
+                real(knd) :: b(:)
+                integer :: n
+                b(1)=1.0_knd
+                end subroutine"""),
+            "cannot write INTENT",
+            id="helper_without_intent_cannot_write_through_readonly_actual",
+        ),
+    ],
+)
+def test_helper_error_has_inlined_through_chain(
+    tmp_path: Path, intent: str, helper: str, message: str
+) -> None:
+    entry = write_one_routine(
+        f"real(knd), intent({intent}) :: a(:)\ninteger, intent(in) :: n",
+        "call helper(a,n)",
     )
-    with pytest.raises(
-        CompilationError, match="cannot write INTENT"
-    ) as failure:
+    path = write_source_file(tmp_path, helper + "\n" + entry)
+    with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
     assert "helper" in str(failure.value)
-    assert failure.value.location is not None
-    assert failure.value.location.inlined_through_chain
-
-
-def test_readonly_actual_cannot_be_passed_to_writable_dummy_argument(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(b,n)
-            real(knd), intent(out) :: b(:)
-            integer, intent(in) :: n
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(in) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        ),
-    )
-    with pytest.raises(CompilationError, match="read-only variable"):
-        lower_file(path, "entry")
-
-
-def test_recursive_inline_cycle(tmp_path: Path) -> None:
-    path = write_source_file(
-        tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        )
-        + dedent("""
-            ! kernel
-            subroutine helper(b,n)
-            real(knd), intent(out) :: b(:)
-            integer, intent(in) :: n
-            call entry(b,n)
-            end subroutine helper"""),
-    )
-    with pytest.raises(
-        CompilationError, match="recursive kernel call"
-    ) as failure:
-        lower_file(path, "entry")
+    assert "entry at" in str(failure.value)
     assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
 
@@ -579,30 +607,6 @@ def test_unused_unsupported_routine_does_not_change_entry(
     )
     function = lower_file(path, "entry")
     assert len(function.body.statements) == 1
-
-
-def test_unsupported_called_declaration_has_inlined_through_chain(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(a,n)
-            real(knd), intent(out) :: a(:)
-            integer, intent(inout) :: n
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        ),
-    )
-    with pytest.raises(CompilationError, match="writable scalar") as failure:
-        lower_file(path, "entry")
-    assert failure.value.location is not None
-    assert failure.value.location.inlined_through_chain
-    assert "entry at" in str(failure.value)
 
 
 def test_helper_initializer_error_names_declaration_and_call(
@@ -1019,33 +1023,6 @@ def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
     assert isinstance(value.left, ArrayAccess)
     assert value.left.symbol is function.parameters[1]
     assert value.left.symbol.intent == "in"
-
-
-def test_helper_without_intent_cannot_write_through_readonly_actual(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(b,n)
-            real(knd) :: b(:)
-            integer :: n
-            b(1)=1.0_knd
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(in) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        ),
-    )
-    with pytest.raises(
-        CompilationError, match="cannot write INTENT"
-    ) as failure:
-        lower_file(path, "entry")
-    assert "helper" in str(failure.value)
-    assert failure.value.location is not None
-    assert failure.value.location.inlined_through_chain
 
 
 def test_assignment_to_function_reference_is_rejected(

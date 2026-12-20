@@ -71,77 +71,71 @@ def _lower(tmp_path: Path, body: str, name: str = "k"):
 # Section 1: the analysis, the dependence proof and fusion.
 
 
-def test_stale_definitions_do_not_certify_square_waw_race(tmp_path: Path):
-    fn = _lower(
-        tmp_path,
-        dedent("""\
-            module m
-            contains
-              subroutine k(a, b, n)
-                real(8), intent(in) :: a(:)
-                real(8), intent(inout) :: b(:)
-                integer, intent(in) :: n
-                integer :: i, k1, m1
-                do i = 1, n
-                  if (a(i) > 0.0d0) then
-                    k1 = 1
-                  else
-                    k1 = 2
-                  end if
-                  m1 = k1
-                  k1 = i
-                  b(m1 * m1) = 1.0d0
-                end do
-              end subroutine
-            end module
-            """),
-    )
-    with pytest.raises(ParallelizationError):
-        build_execution_plan(fn)
-
-
-def test_guarded_division_is_not_hoisted_into_entry_assumptions(tmp_path: Path):
-    fn = _lower(
-        tmp_path,
-        dedent("""\
-            module m
-            contains
-              subroutine k(a, n, x, d)
-                real(8), intent(inout) :: a(:)
-                integer, intent(in) :: n, x, d
-                integer :: i
-                do i = 1, n
-                  if (d /= 0) then
-                    a(i) = a(x / d) + 1.0d0
-                  end if
-                end do
-              end subroutine
-            end module
-            """),
-    )
-    with pytest.raises(ParallelizationError):
-        build_execution_plan(fn)
-
-
-def test_out_of_range_isl_constraint_does_not_emit_overflowing_literal(
-    tmp_path: Path,
-):
-    fn = _lower(
-        tmp_path,
-        dedent("""\
-            module m
-            contains
-              subroutine k(a, step_k)
-                real(8), intent(inout) :: a(:)
-                integer, intent(in) :: step_k
-                integer :: i
-                do i = -10, 2147483647
-                  a(i + step_k) = a(i)
-                end do
-              end subroutine
-            end module
-            """),
-    )
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine k(a, b, n)
+                    real(8), intent(in) :: a(:)
+                    real(8), intent(inout) :: b(:)
+                    integer, intent(in) :: n
+                    integer :: i, k1, m1
+                    do i = 1, n
+                      if (a(i) > 0.0d0) then
+                        k1 = 1
+                      else
+                        k1 = 2
+                      end if
+                      m1 = k1
+                      k1 = i
+                      b(m1 * m1) = 1.0d0
+                    end do
+                  end subroutine
+                end module
+                """),
+            id="stale_definitions_do_not_certify_square_waw_race",
+        ),
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine k(a, n, x, d)
+                    real(8), intent(inout) :: a(:)
+                    integer, intent(in) :: n, x, d
+                    integer :: i
+                    do i = 1, n
+                      if (d /= 0) then
+                        a(i) = a(x / d) + 1.0d0
+                      end if
+                    end do
+                  end subroutine
+                end module
+                """),
+            id="guarded_division_is_not_hoisted_into_entry_assumptions",
+        ),
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine k(a, step_k)
+                    real(8), intent(inout) :: a(:)
+                    integer, intent(in) :: step_k
+                    integer :: i
+                    do i = -10, 2147483647
+                      a(i + step_k) = a(i)
+                    end do
+                  end subroutine
+                end module
+                """),
+            id="out_of_range_isl_constraint_does_not_emit_overflowing_literal",
+        ),
+    ],
+)
+def test_planning_refuses_unsound_loop(tmp_path: Path, source: str):
+    fn = _lower(tmp_path, source)
     with pytest.raises(ParallelizationError):
         build_execution_plan(fn)
 
@@ -177,31 +171,53 @@ def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(
 # component_bindings.
 
 
-def test_pure_copy_back_goes_to_element_passed_when_call_changes_its_subscript(
-    tmp_path: Path,
-):
-    fn = _lower(
-        tmp_path,
-        dedent("""\
-            module m
-            contains
-              pure subroutine mutate_and_set(x, idx)
-                real(8), intent(out) :: x
-                integer, intent(inout) :: idx(:)
-                idx(1) = 2
-                x = 42.0d0
-              end subroutine
-              subroutine k(a, idx)
-                real(8), intent(inout) :: a(:)
-                integer, intent(inout) :: idx(:)
-                call mutate_and_set(a(idx(1)), idx)
-              end subroutine
-            end module
-            """),
-    )
-
-    # The element is the one idx(1) selected when the call began, as in Fortran.
-    ir = format_ir(fn)
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The element is the one idx(1) selected when the call began.
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  pure subroutine mutate_and_set(x, idx)
+                    real(8), intent(out) :: x
+                    integer, intent(inout) :: idx(:)
+                    idx(1) = 2
+                    x = 42.0d0
+                  end subroutine
+                  subroutine k(a, idx)
+                    real(8), intent(inout) :: a(:)
+                    integer, intent(inout) :: idx(:)
+                    call mutate_and_set(a(idx(1)), idx)
+                  end subroutine
+                end module
+                """),
+            id="pure_copy_back_goes_to_element_passed_when_call_changes_its_subscript",
+        ),
+        # idx(1) goes back first. The call selected a's element before that.
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  pure subroutine set2(j, x)
+                    integer, intent(inout) :: j
+                    real(8), intent(out) :: x
+                    j = 2
+                    x = 42.0d0
+                  end subroutine
+                  subroutine k(a, idx)
+                    real(8), intent(inout) :: a(:)
+                    integer, intent(inout) :: idx(:)
+                    call set2(idx(1), a(idx(1)))
+                  end subroutine
+                end module
+                """),
+            id="copied_element_goes_back_to_element_call_was_given",
+        ),
+    ],
+)
+def test_copy_back_uses_original_subscript(tmp_path: Path, source: str):
+    ir = format_ir(_lower(tmp_path, source))
     taken = re.search(r"(fort_v\d+_fort_idx_\d+) = fort_v\d+_idx\(1\)", ir)
     assert taken
     assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
@@ -232,14 +248,10 @@ def test_lhs_vector_section_snapshots_self_referencing_subscripts(
     assert len(idx_snaps) == 1
 
 
-def test_pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in(
-    tmp_path: Path,
-):
-    with pytest.raises(
-        CompilationError, match="PURE procedure cannot call non-pure"
-    ):
-        _lower(
-            tmp_path,
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        pytest.param(
             dedent("""\
                 module m
                 contains
@@ -260,13 +272,10 @@ def test_pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in(
                   end subroutine
                 end module
                 """),
-        )
-
-
-def test_array_inquiry_rejects_vector_dim(tmp_path: Path):
-    with pytest.raises(CompilationError, match="dimension must be INTEGER"):
-        _lower(
-            tmp_path,
+            "PURE procedure cannot call non-pure",
+            id="pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in",
+        ),
+        pytest.param(
             dedent("""\
                 module m
                 contains
@@ -277,15 +286,10 @@ def test_array_inquiry_rejects_vector_dim(tmp_path: Path):
                   end subroutine
                 end module
                 """),
-        )
-
-
-def test_positional_after_keyword_argument_rejected(tmp_path: Path):
-    with pytest.raises(
-        CompilationError, match="positional argument after keyword in call to h"
-    ):
-        _lower(
-            tmp_path,
+            "dimension must be INTEGER",
+            id="array_inquiry_rejects_vector_dim",
+        ),
+        pytest.param(
             dedent("""\
                 module m
                 contains
@@ -301,7 +305,16 @@ def test_positional_after_keyword_argument_rejected(tmp_path: Path):
                   end subroutine
                 end module
                 """),
-        )
+            "positional argument after keyword in call to h",
+            id="positional_after_keyword_argument_rejected",
+        ),
+    ],
+)
+def test_lowering_refuses_invalid_call(
+    tmp_path: Path, source: str, message: str
+):
+    with pytest.raises(CompilationError, match=message):
+        _lower(tmp_path, source)
 
 
 def test_empty_use_only_is_not_wildcard(tmp_path: Path):
@@ -522,6 +535,15 @@ def test_rank_of_component_is_number_of_its_dimensions(
 # Section 3: the resident passes and the scopes.
 
 
+def _first_scope(src: str):
+    return next(list_procedures(parse_fortran(src)))
+
+
+def _specialize(src, routine="m::s", constants=NO_CONSTANTS, *, original=None):
+    summaries = summarize_changes([original if original is not None else src])
+    return specialize(src, [routine], ("flag == 1",), constants, summaries)
+
+
 def test_specialize_fold_does_not_duplicate_inline_comments_or_semicolons():
     src = dedent("""\
         module m
@@ -536,9 +558,7 @@ def test_specialize_fold_does_not_duplicate_inline_comments_or_semicolons():
           end subroutine
         end module
         """)
-    out = specialize(
-        src, ["m::s"], ("flag == 1",), NO_CONSTANTS, summarize_changes([src])
-    )
+    out = _specialize(src)
     then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
     assert then_part.count("x = x + 2.0; x = x + 3.0") == 1
@@ -565,10 +585,7 @@ def test_specialize_does_not_fold_runtime_dummy_shadowing_global_parameter():
           end subroutine
         end module
         """)
-    constants = collect_integer_constants([src])
-    out = specialize(
-        src, ["m2::step"], ("flag == 1",), constants, summarize_changes([src])
-    )
+    out = _specialize(src, "m2::step", collect_integer_constants([src]))
     then_part = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -586,7 +603,7 @@ def test_read_declarations_preserves_attributes_after_dimension_and_rename_in_li
           end subroutine
         end module
         """)
-    scope = next(list_procedures(parse_fortran(src)))
+    scope = _first_scope(src)
     decls = read_declarations(scope.node)
     assert "allocatable" in decls["a"].attributes
     assert decls["a"].bounds == ":"
@@ -632,21 +649,72 @@ def test_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
     assert "if (nx.gt.0) a(1) = 1.0" in out
 
 
-def test_lower_array_statements_rejects_scalar_element_self_aliasing():
-    src = dedent("""\
-        module m
-        contains
-          subroutine s(a)
-            real, intent(inout) :: a(:)
-            a = a / a(1)
-          end subroutine
-        end module
-        """)
-    out, records = lower_array_statements(src, ["m::s"])
-    assert out == src
+@pytest.mark.parametrize(
+    ("source", "transform", "routine", "reason"),
+    [
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine s(a)
+                    real, intent(inout) :: a(:)
+                    a = a / a(1)
+                  end subroutine
+                end module
+                """),
+            lower_array_statements,
+            "m::s",
+            "scalar elements",
+            id="lower_array_statements_rejects_scalar_element_self_aliasing",
+        ),
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine calc(a, n, s, last_val)
+                    real, intent(in) :: a(:)
+                    integer, intent(in) :: n
+                    real, intent(inout) :: s
+                    real, intent(out) :: last_val
+                    integer :: i
+                    do i = 1, n
+                      last_val = a(i)
+                      s = max(s, last_val)
+                    end do
+                  end subroutine
+                end module
+                """),
+            lower_reductions,
+            "m::calc",
+            "not local to the procedure",
+            id="reductions_do_not_drop_intent_out_dummy",
+        ),
+        pytest.param(
+            dedent("""\
+                module m
+                contains
+                  subroutine s(x, y, c)
+                    real, intent(inout) :: x(:)
+                    real, intent(in) :: y(:), c(:)
+                    x = y * c(nint(x(1)))
+                  end subroutine
+                end module
+                """),
+            lower_array_statements,
+            "m::s",
+            "scalar elements of x",
+            id="lower_array_statements_rejects_element_of_target_inside_subscript",
+        ),
+    ],
+)
+def test_resident_pass_leaves_source_and_reports_reason(
+    source, transform, routine, reason
+):
+    out, records = transform(source, [routine])
+    assert out == source
     assert records
     assert "reason" in records[0]
-    assert "scalar elements" in records[0]["reason"]
+    assert reason in records[0]["reason"]
 
 
 def test_inlining_preserves_real_conversion_and_one_line_if_and_external_callers():
@@ -684,30 +752,6 @@ def test_inlining_preserves_real_conversion_and_one_line_if_and_external_callers
     assert inline_calls(ext, ["$external::ext"], ["m::callee"]) == (ext, [])
 
 
-def test_reductions_do_not_drop_intent_out_dummy():
-    src = dedent("""\
-        module m
-        contains
-          subroutine calc(a, n, s, last_val)
-            real, intent(in) :: a(:)
-            integer, intent(in) :: n
-            real, intent(inout) :: s
-            real, intent(out) :: last_val
-            integer :: i
-            do i = 1, n
-              last_val = a(i)
-              s = max(s, last_val)
-            end do
-          end subroutine
-        end module
-        """)
-    out, records = lower_reductions(src, ["m::calc"])
-    assert out == src
-    assert records
-    assert "reason" in records[0]
-    assert "not local to the procedure" in records[0]["reason"]
-
-
 def test_element_pointer_skips_nested_reuse_and_select_case_deduplicates_semicolons():
     src = dedent("""\
         module m
@@ -737,7 +781,7 @@ def test_element_pointer_skips_nested_reuse_and_select_case_deduplicates_semicol
         end module
         """)
     lines = src.splitlines(keepends=True)
-    scope = next(list_procedures(parse_fortran(src)))
+    scope = _first_scope(src)
     assert _replace_element_pointer(scope, lines) is None
     _first, _last, case_lines = narrow(_rewrite_select_case(scope, lines), Edit)
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
@@ -901,9 +945,7 @@ def test_specialize_writes_each_line_once_and_refuses_decided_if_that_shares_one
           end subroutine
         end module
         """)
-    out = specialize(
-        src, ["m::s"], ("flag == 1",), NO_CONSTANTS, summarize_changes([src])
-    )
+    out = _specialize(src)
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -916,15 +958,12 @@ def test_specialize_writes_each_line_once_and_refuses_decided_if_that_shares_one
     assert version.count("1.0 ! continued") == 1
 
     with pytest.raises(ValueError, match="shares a line"):
-        specialize(
+        _specialize(
             src.replace(
                 "    if (flag == 1) then\n      x = x + 1.0\n",
                 "    if (flag == 1) then; x = x + 1.0\n",
             ),
-            ["m::s"],
-            ("flag == 1",),
-            NO_CONSTANTS,
-            summarize_changes([src]),
+            original=src,
         )
 
 
@@ -947,7 +986,7 @@ def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares
         """)
     _first, _last, out = narrow(
         _rewrite_select_case(
-            next(list_procedures(parse_fortran(src))),
+            _first_scope(src),
             src.splitlines(keepends=True),
         ),
         Edit,
@@ -958,7 +997,7 @@ def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares
     )
     assert (
         _rewrite_select_case(
-            next(list_procedures(parse_fortran(shared))),
+            _first_scope(shared),
             shared.splitlines(keepends=True),
         )
         is None
@@ -988,13 +1027,7 @@ def test_specialize_does_not_fold_host_variable_that_shadows_named_constant():
           end subroutine
         end module
         """)
-    out = specialize(
-        src,
-        ["m2::outer::step"],
-        ("flag == 1",),
-        collect_integer_constants([src]),
-        summarize_changes([src]),
-    )
+    out = _specialize(src, "m2::outer::step", collect_integer_constants([src]))
     assert (
         "if (mode == 1) then"
         in out[out.index("if ((flag == 1)) then") : out.index("\n      else\n")]
@@ -1026,23 +1059,6 @@ def test_inlining_keeps_integer_local_whose_value_assignment_converts():
     assert re.search(r"(\w+) = x \* 2\n\s*a\(1\) = \1 \* 0\.5", out)
 
 
-def test_lower_array_statements_rejects_element_of_target_inside_subscript():
-    src = dedent("""\
-        module m
-        contains
-          subroutine s(x, y, c)
-            real, intent(inout) :: x(:)
-            real, intent(in) :: y(:), c(:)
-            x = y * c(nint(x(1)))
-          end subroutine
-        end module
-        """)
-    out, records = lower_array_statements(src, ["m::s"])
-    assert out == src
-    assert "reason" in records[0]
-    assert "scalar elements of x" in records[0]["reason"]
-
-
 def test_element_pointer_leaves_pointer_that_is_function_result():
     src = dedent("""\
         module m
@@ -1064,7 +1080,7 @@ def test_element_pointer_leaves_pointer_that_is_function_result():
         """)
     assert (
         _replace_element_pointer(
-            next(list_procedures(parse_fortran(src))),
+            _first_scope(src),
             src.splitlines(keepends=True),
         )
         is None
@@ -1105,37 +1121,6 @@ def test_dummy_without_intent_that_only_reads_read_only_private_array_keeps_its_
         """)
     plan = build_execution_plan(_lower(tmp_path, source))
     assert len(plan.regions) == 1
-
-
-def test_copied_element_goes_back_to_element_call_was_given(
-    tmp_path: Path,
-):
-    fn = _lower(
-        tmp_path,
-        dedent("""\
-            module m
-            contains
-              pure subroutine set2(j, x)
-                integer, intent(inout) :: j
-                real(8), intent(out) :: x
-                j = 2
-                x = 42.0d0
-              end subroutine
-              subroutine k(a, idx)
-                real(8), intent(inout) :: a(:)
-                integer, intent(inout) :: idx(:)
-                call set2(idx(1), a(idx(1)))
-              end subroutine
-            end module
-            """),
-    )
-    ir = format_ir(fn)
-
-    # idx(1) goes back first; a's element is the one idx(1) selected before the
-    # call.
-    taken = re.search(r"(fort_v\d+_fort_idx_\d+) = fort_v\d+_idx\(1\)", ir)
-    assert taken
-    assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
 
 
 def test_scoped_footprints_do_not_take_loop_variable_from_before_loop(

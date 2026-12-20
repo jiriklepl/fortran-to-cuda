@@ -220,13 +220,14 @@ def _read_with_lowering(text: str, directory: Path) -> list[str]:
 # Each path that parses a source, as a function of the source's text and of a
 # directory for its file, which gives the intrinsic functions the source calls.
 _Read = Callable[[str, Path], list[str]]
-PATHS = [
-    pytest.param(_read_with_parse_fortran, id="parse_fortran"),
-    pytest.param(_read_with_take_fortran_tree, id="take_fortran_tree"),
-    pytest.param(_read_with_parse_fortran_once, id="parse_fortran_once"),
-    pytest.param(_read_in_fixed_form, id="fixed_form"),
-    pytest.param(_read_with_lowering, id="lowering"),
-]
+READERS: dict[str, _Read] = {
+    "parse_fortran": _read_with_parse_fortran,
+    "take_fortran_tree": _read_with_take_fortran_tree,
+    "parse_fortran_once": _read_with_parse_fortran_once,
+    "fixed_form": _read_in_fixed_form,
+    "lowering": _read_with_lowering,
+}
+PATHS = [pytest.param(read, id=name) for name, read in READERS.items()]
 
 
 @pytest.fixture
@@ -266,14 +267,57 @@ def test_parse_beside_library_reads_as_fresh_process(
         SYMBOL_TABLES.lookup(module)
 
 
-@pytest.mark.parametrize("after_line", ["contains", "end subroutine"])
-@pytest.mark.parametrize("read", PATHS)
-def test_own_function_named_like_intrinsic_is_no_intrinsic(
-    read: _Read, after_line: str, tmp_path: Path
+def _write_declaring_source(declaration: str) -> str:
+    # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
+    # type.
+    return dedent("""\
+        module declaring
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {declaration}
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        end module
+        """).format(declaration=declaration)
+
+
+@pytest.mark.parametrize(
+    ("read", "text"),
+    [
+        # A text that no other path has parsed, so that none keeps its tree.
+        *[
+            pytest.param(
+                read,
+                _write_scaling_source("scaling" + read.__name__, after_line),
+                id=f"own_function_named_like_intrinsic_is_no_intrinsic-{name}-{after_line}",
+            )
+            for name, read in READERS.items()
+            for after_line in ("contains", "end subroutine")
+        ],
+        *[
+            pytest.param(
+                _read_with_parse_fortran,
+                _write_declaring_source(declaration),
+                id=f"declared_routine_named_like_intrinsic_is_no_intrinsic-{name}",
+            )
+            for name, declaration in {
+                "interface_body": dedent("""\
+                    interface
+                    pure real(8) function scale(x)
+                    real(8), intent(in) :: x
+                    end function
+                    end interface"""),
+                "external": "external :: scale",
+                "procedure_pointer": "procedure(unary), pointer :: scale => null()",
+                "procedure_pointer_of_type": "procedure(type(vector(3))), pointer :: scale",
+            }.items()
+        ],
+    ],
+)
+def test_routine_named_like_intrinsic_is_no_intrinsic(
+    read: _Read, text: str, tmp_path: Path
 ):
-    # A text that no other path has parsed, so that none keeps its tree.
-    module = "scaling" + read.__name__
-    text = _write_scaling_source(module, after_line)
     assert read(text, tmp_path) == ["min"]
 
 
@@ -470,47 +514,6 @@ def test_function_inside_routine_hides_intrinsic_there_only():
         end module
         """)
     assert _list_intrinsics(parse_fortran(text)) == ["scale"]
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    [
-        pytest.param(
-            dedent("""\
-                interface
-                pure real(8) function scale(x)
-                real(8), intent(in) :: x
-                end function
-                end interface"""),
-            id="interface_body",
-        ),
-        pytest.param("external :: scale", id="external"),
-        pytest.param(
-            "procedure(unary), pointer :: scale => null()",
-            id="procedure_pointer",
-        ),
-        pytest.param(
-            "procedure(type(vector(3))), pointer :: scale",
-            id="procedure_pointer_of_type",
-        ),
-    ],
-)
-def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
-    declaration: str,
-):
-    # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
-    # type.
-    text = dedent("""\
-        module declaring
-        contains
-        subroutine step(a)
-        real(8), intent(inout) :: a(:)
-        {declaration}
-        a(1) = scale(min(a(1), 1d0))
-        end subroutine
-        end module
-        """).format(declaration=declaration)
-    assert _list_intrinsics(parse_fortran(text)) == ["min"]
 
 
 @pytest.mark.parametrize(
