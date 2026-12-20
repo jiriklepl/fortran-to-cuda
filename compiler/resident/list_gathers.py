@@ -117,7 +117,7 @@ from textwrap import dedent, indent
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import Intrinsic_Type_Spec
-from fparser.two.utils import Base, FortranSyntaxError, walk
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.resolver import Declared, Resolver
@@ -137,14 +137,12 @@ from compiler.frontend.syntax import (
     get_reference_name,
     get_result_name,
     get_routine_name,
-    has_result_clause,
     is_declared_pure,
     is_inside,
     kind_of,
     list_children,
     list_prefix_specs,
     parse_fortran,
-    parse_fortran_once,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -205,7 +203,7 @@ from compiler.resident.versions import (
     check_module_usable,
     declare_public,
     find_reason_against_version,
-    rename_in_copy,
+    write_version,
 )
 
 
@@ -463,13 +461,6 @@ class _HelperPlan(NamedTuple):
 
 # A keyword argument in a call: ``name = expr`` (not ``==`` or ``=>``).
 _KEYWORD_ARG = re.compile(r"\s*[a-z_]\w*\s*=(?![=>])", re.IGNORECASE)
-
-# The header text of a function up to its closing parenthesis.
-_HEADER_PARTS = re.compile(
-    r"(?is)^(?P<prefix>.*?\bfunction\s+)(?P<name>[a-z_]\w*)"
-    r"(?P<open>\s*\()(?P<dummies>.*?)(?P<close>\))"
-)
-
 
 # The statements that may change what a table or its lists hold, besides an
 # assignment: a nest with one of them reads the lists as they are.
@@ -2322,102 +2313,54 @@ def _write_gathered_version(
     statements that bring the Versions it calls of Helpers of other modules.
     """
     callee = helper.callee
-    first, last = read_line_span(callee.node)
-    header = read_header(callee.node)
-    head_first, head_last = read_line_span(header)
-    spec_end = find_declarations_end(callee.node)
-    execution = find_part(callee.node, "Execution_Part")
-    assert execution is not None
-
-    head_code = Code(lines[head_first - 1 : head_last])
-    if ";" in head_code.masked:
-        raise Unchanged(
-            f"{callee.qualified} has a header sharing a line with another "
-            "statement"
-        )
-
-    header_text = "".join(lines[head_first - 1 : head_last])
-    header_match = _HEADER_PARTS.match(header_text)
-    if header_match is None:
-        raise Unchanged(f"cannot rewrite header of {callee.qualified}")
-
     extra_dummies = _list_extra_args(
         helper.needed, copies, caller_is_helper=True
     ).dummies
-    existing = header_match.group("dummies").strip()
-    joined = (
-        f"{existing}, {', '.join(extra_dummies)}"
-        if existing
-        else ", ".join(extra_dummies)
-    )
-    suffix = header_text[header_match.end() :]
-    if get_header_binding(header) is not None:
-        suffix = (
-            f" result({get_result_name(header)})\n"
-            if has_result_clause(header)
-            else "\n"
+
+    def add_dummies(dummies: str) -> str:
+        existing = dummies.strip()
+        return ", ".join(
+            [existing, *extra_dummies] if existing else extra_dummies
         )
-    new_header = (
-        header_match.group("prefix")
-        + version_name
-        + header_match.group("open")
-        + joined
-        + header_match.group("close")
-        + suffix
-    )
-    if not new_header.endswith("\n"):
-        new_header += "\n"
+
+    def write_body(execution: Base, body: list[str]) -> list[str]:
+        if helper.reads:
+            body = _write_reads(
+                body,
+                execution,
+                helper.reads,
+                copies,
+                shifted=True,
+                local_reads=helper.find_local_reads(),
+            )
+        if helper.called_versions:
+            body = _write_helper_calls(
+                body,
+                helper.called_versions,
+                helpers,
+                version_names,
+                copies,
+                caller_is_helper=True,
+            )
+
+        return body
 
     margin = read_header_margin(callee.node, lines)
     extra_declarations = _write_helper_declarations(
         helper.needed, copies, margin
     )
 
-    spec_lines = list(lines[head_last:spec_end])
-    if ";" in Code([*spec_lines, lines[last - 1]]).masked:
-        raise Unchanged(
-            f"{callee.qualified} has a declaration or END statement sharing a "
-            "line with another statement"
-        )
-
-    exec_first, exec_last = read_line_span(execution)
-    body = list(lines[exec_first - 1 : exec_last])
-    if helper.reads:
-        body = _write_reads(
-            body,
-            execution,
-            helper.reads,
-            copies,
-            shifted=True,
-            local_reads=helper.find_local_reads(),
-        )
-    if helper.called_versions:
-        body = _write_helper_calls(
-            body,
-            helper.called_versions,
-            helpers,
-            version_names,
-            copies,
-            caller_is_helper=True,
-        )
-
-    version = [
-        new_header,
-        *(f"{margin}  {use}\n" for use in uses),
-        *spec_lines,
-        *(line + "\n" for line in extra_declarations),
-        *lines[spec_end : exec_first - 1],
-        *body,
-        *lines[exec_last:last],
-    ]
-    version = rename_in_copy(version, callee, version_name)
-    try:
-        parse_fortran_once("".join(version))
-    except FortranSyntaxError:
-        raise Unchanged(
-            f"a version of {callee.qualified} would not parse"
-        ) from None
-
+    version = write_version(
+        callee,
+        lines,
+        version_name,
+        kind="gathered",
+        dummies=add_dummies,
+        uses=[f"{margin}  {use}\n" for use in uses],
+        extra=[line + "\n" for line in extra_declarations],
+        body=write_body,
+    )
+    _first, last = read_line_span(callee.node)
     return Edit.insert_after(last, version)
 
 
