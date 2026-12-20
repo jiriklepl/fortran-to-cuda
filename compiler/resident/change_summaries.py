@@ -56,16 +56,22 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import SHAPING, Declared, Resolver
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     get_actual_value,
+    get_array_specs,
+    get_header_prefix,
     get_parent,
     get_pointer_target,
     get_reference_name,
     kind_of,
     list_children,
     parse_fortran,
+    walk_nodes,
 )
 from compiler.resident.associations import (
     Change,
@@ -82,6 +88,7 @@ from compiler.resident.callees import (
     OUTSIDE,
     Call,
     Callee,
+    Callees,
     IntrinsicRoutine,
     OutsideCall,
     OutsideCode,
@@ -195,11 +202,6 @@ _HOLDING = frozenset({"If_Stmt", "Where_Stmt", "Forall_Stmt"})
 
 # The statements that may run a routine of defined input or output.
 _TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
-
-# The kinds of an **Actual argument** that may designate a variable.
-_DESIGNATING = frozenset(
-    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
-)
 
 # The parts of a scope that hold the routines it writes.
 _ROUTINE_PARTS = frozenset(
@@ -616,6 +618,8 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
+    may_access_external_state: bool = False
+
     # What they hand to **Outside code**.
     handed: Handed = Handed()
 
@@ -625,6 +629,7 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
+        self.may_access_external_state |= other.may_access_external_state
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -807,6 +812,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for routine in routines
         }
 
+        # Specification functions can read IEEE flags even though their
+        # calls cannot change variables visible to the caller.
+        self._specification_calls: dict[str, _Changes] = {}
+
         stateful_intrinsics = {
             INTRINSIC + name
             for name, intrinsic in INTRINSIC_ROUTINES.items()
@@ -815,7 +824,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self._accessing_external_state = {
             routine.qualified
             for routine in routines
-            if any(
+            if routine.own_changes.may_access_external_state
+            or any(
                 call.calls_outside() or call.callee in stateful_intrinsics
                 for call in routine.own_changes.calls
             )
@@ -845,9 +855,23 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def list_called_routines(self, qualified: str) -> frozenset[str]:
         """
-        List the routines of the sources that a routine's body calls by name.
+        List the routines called, including specification functions.
         """
-        return self._called[qualified]
+        return self._called[qualified].union(
+            call.callee
+            for call in self._read_specification_calls(qualified).calls
+            if call.callee in self
+        )
+
+    def _read_specification_calls(self, qualified: str) -> _Changes:
+        """Read calls on entry separately from changes for Specialization."""
+        if qualified not in self._specification_calls:
+            scopes = self._scopes[qualified]
+            calls = _Changes()
+            for part in _list_specifications(scopes.routine.node):
+                _add_calls(part, [part], scopes, self.routines, calls)
+            self._specification_calls[qualified] = calls
+        return self._specification_calls[qualified]
 
     def find_common_block(self, variable: Variable) -> str | None:
         """Find the COMMON block of a variable, empty for blank COMMON."""
@@ -871,21 +895,46 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def may_access_external_state(self, qualified: str) -> bool:
         """
-        Tell whether a routine may stop, do I/O, change external state or
-        read a clock, calls followed.
+        Tell whether a routine may stop, do I/O or access external state,
+        including exposed storage, synchronization, clocks and IEEE flags.
 
-        For a known summary, only **Outside code** has no body to inspect.
+        A specification function can have an unknown summary even when
+        the caller's variable changes are known.
         """
         for routine in walk_closure([qualified], self.list_called_routines):
+            if not self[routine].is_known():
+                return True
+
+            specification = self._read_specification_calls(routine)
+            if specification.reasons or any(
+                call.calls_outside() for call in specification.calls
+            ):
+                return True
+
+            scopes = self._scopes[routine]
+            if any(
+                _may_access_exposed_storage(part, scopes)
+                for part in _list_specifications(scopes.routine.node)
+            ):
+                return True
+
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
-                for statement in list_own_statements(
-                    self._scopes[routine].routine
-                )
+                or _may_access_exposed_storage(statement, scopes)
+                for statement in list_own_statements(scopes.routine)
             ):
                 return True
         return False
+
+    def may_return_pointer(self, selector: Base, scopes: Scopes) -> bool:
+        """Tell whether a selector call may designate a pointer target."""
+        callees = resolve_call(selector, scopes, self.routines)
+        return (
+            callees.reason is not None
+            or bool(callees.outside)
+            or _has_pointer_result(callees, self.routines)
+        )
 
     def list_functions(
         self, expression: Base, scopes: Scopes
@@ -1113,6 +1162,13 @@ def _read_routine(
         for name in names.resolver.find_scope_names(block).named
         if names.modules.read_scope(block).find_one_call_local(name) is None
     }
+
+    # Specialization omits dummy arguments and results from changed variables.
+    # This can hide writes to a saved BLOCK variable with the same name.
+    changes = _collect_own_changes(scopes, routines, compiles_openmp)
+    if blocks & escaping:
+        changes.may_access_external_state = True
+
     return _Routine(
         qualified=scopes.routine.qualified,
         changed_dummies=list_changed_dummies(names.node, names.modules),
@@ -1128,7 +1184,7 @@ def _read_routine(
         )
         - escaping,
         saves_all=names.scopes[0].saves_all,
-        own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
+        own_changes=changes,
     )
 
 
@@ -1172,6 +1228,108 @@ def _collect_own_changes(
                 )
             )
     return direct
+
+
+def _list_specifications(node: Base) -> Iterator[Base]:
+    """Yield parts that can evaluate bounds or lengths on routine entry."""
+    header = find_part(node, "Function_Stmt")
+    if header is not None:
+        prefix = get_header_prefix(header)
+        if prefix is not None:
+            yield prefix
+
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Type_Declaration_Stmt":
+            yield statement
+        elif kind in SHAPING:
+            # fparser's walk skips the list of DIMENSION bounds.
+            for shape in get_array_specs(statement).values():
+                if shape is not None:
+                    yield shape
+
+
+def _may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
+    """Tell whether a reference may see changes from outside the routine."""
+    return any(
+        scopes.names.look_at(ref.at).find_exposure(ref.name) is not None
+        for ref, _ in list_referenced_variables(part, scopes)
+        if isinstance(ref, Change)
+    )
+
+
+class VariableReference(NamedTuple):
+    """The variable a reference stands for and its path in the source."""
+
+    # A variable in its defining scope, or a call that may return a pointer.
+    variable: Change | Base
+    reference: Base
+
+
+def list_referenced_variables(
+    part: Base, scopes: Scopes
+) -> Iterator[VariableReference]:
+    """Yield references to resolve, including arrays parsed as intrinsics."""
+    # A USE inside a BLOCK introduces names without reading their values.
+    if kind_of(part) == "Use_Stmt":
+        return
+
+    for node in walk_nodes(part):
+        if kind_of(node) not in {"Name", "Intrinsic_Name"}:
+            continue
+
+        # In size(work, dim=dim), only the second dim names a variable.
+        if any(
+            find_parent_begun_by(node, kind) is not None
+            for kind in KEYWORD_ARGUMENTS | {"Entity_Decl", "Association"}
+        ):
+            continue
+
+        # In obj%field(i), resolve obj and i in this scope.
+        reference = (
+            find_parent_begun_by(node, "Part_Ref")
+            or find_parent_begun_by(node, "Intrinsic_Function_Reference")
+            or node
+        )
+        path = find_parent_of_kind(reference, "Data_Ref")
+        if (
+            path is not None
+            and find_parent_begun_by(reference, "Data_Ref") is None
+        ):
+            continue
+
+        variable = _find_read_reference(str(node).lower(), part, scopes)
+        if variable is not None:
+            yield VariableReference(variable, path or reference)
+
+
+def _find_read_reference(
+    name: str, at: Base, scopes: Scopes
+) -> Change | Base | None:
+    """Follow a read to a variable or a possible pointer result."""
+    selector = scopes.find_reference(name, at)
+    if isinstance(selector, Change):
+        return selector
+
+    # A separate VOLATILE statement may hide the array binding of size(1).
+    # Look up its exposure where the selector was written.
+    if kind_of(selector) == "Intrinsic_Function_Reference":
+        path = [get_reference_name(selector)]
+    else:
+        path = scopes.read_variable_path(selector, selector)
+    if (
+        path
+        and scopes.names.look_at(selector).find_exposure(path[0]) is not None
+    ):
+        return Change(path[0], selector)
+
+    # A selector expression has a fixed value unless the call itself
+    # designates a pointer target.
+    if kind_of(selector) not in DEFINED_OPERATIONS and calls_function(
+        selector, selector, scopes
+    ):
+        return selector
+    return None
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:
@@ -1413,6 +1571,12 @@ def _read_comment(
             "has an OpenMP directive that the summary does not recognize: "
             + written
         )
+
+    # Executable directives can synchronize threads even when they
+    # change no variables, as with a barrier.
+    changes.may_access_external_state = read.name not in _DECLARING | {
+        "threadprivate"
+    }
 
     named = [(item, comment) for item in read.items]
     if read.kept is not None:
@@ -1749,7 +1913,7 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
 
 def list_explicit_calls(part: Base, scopes: Scopes) -> Iterator[Base]:
     """Yield CALL statements and function references in a syntax tree."""
-    for node in walk(part):
+    for node in walk_nodes(part):
         if kind_of(node) == "Call_Stmt" or calls_function(node, node, scopes):
             yield node
 
@@ -1932,6 +2096,14 @@ def _add_outside_call(
             changes.hand(read, code.described)
 
 
+def _has_pointer_result(callees: Callees, routines: SourceRoutines) -> bool:
+    """Tell whether a known callee returns a pointer."""
+    return any(
+        callee.routine in routines.pointer_results
+        for callee in callees.routines
+    )
+
+
 def _read_actual(
     actual: Base, at: Base, scopes: Scopes, routines: SourceRoutines
 ) -> _Actual:
@@ -1948,14 +2120,11 @@ def _read_actual(
     if calls_function(actual, at, scopes):
         return _Actual(
             None,
-            kind not in DEFINED_OPERATIONS | {"Data_Ref"}
-            and any(
-                callee.routine in routines.pointer_results
-                for callee in resolve_call(actual, scopes, routines).routines
+            kind not in DEFINED_OPERATIONS
+            and _has_pointer_result(
+                resolve_call(actual, scopes, routines), routines
             ),
         )
-    if kind not in _DESIGNATING:
-        return _Actual(None, False)
 
     if kind == "Name":
         callees = resolve_name_at(str(actual).lower(), at, scopes, routines)
@@ -1981,14 +2150,15 @@ def _read_actual(
                 unresolved=unresolved,
             )
 
-    # The variable that the reference starts from comes first:
-    # ``a`` of ``a(i)%b``.
-    # A literal such as ``'abc'(1:2)`` starts from none.
-    named = list_names_in(actual)
-    if not named:
+    path = scopes.read_variable_path(actual, at)
+    if path is None:
         return _Actual(None, False)
 
-    standing = scopes.find_standing_for(named[0], at)
+    standing = scopes.find_reference(path[0], at)
+    if not isinstance(standing, Change):
+        # A selector such as get() may designate a pointer target.
+        return _read_actual(standing, standing, scopes, routines)
+
     variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(
         actual, at

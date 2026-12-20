@@ -4,6 +4,7 @@ it is private to.
 """
 
 import re
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 
@@ -13,6 +14,8 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_execution_plans,
+    require_fortran,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -801,6 +804,7 @@ CALLING = "a bound of a loop around it calls a function"
     ("effect", "expanded"),
     [
         ("", True),
+        ("!$omp declare simd", True),
         ("nmod = 4", False),
         ("call missing()", False),
         ("p = 4", False),
@@ -835,6 +839,529 @@ def test_bound_function_needs_known_summary_without_changes(effect, expanded):
         assert_refused(source, CALLING)
 
 
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+def test_bound_keeps_saved_block_variable_distinct_from_result(bound):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              integer :: count
+              block
+                integer, save :: width = 0
+                width = width + 1
+                count = width
+              end block
+              width = merge(2, 1, count == 1)
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    assert_refused(source, CALLING)
+
+    stable = source.replace(
+        "integer, save :: width = 0",
+        dedent("""\
+            integer :: width
+            width = 0"""),
+    )
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def assert_two_width_calls(tmp_path, text, *flags):
+    """Run the two-column sample and count calls to width."""
+    # Add I/O only after the compiler decides whether to split the loop.
+    counted = text.replace(
+        "width = ",
+        dedent("""\
+            print *, 'width'
+            width = """),
+    )
+    printed = run_fortran_program(
+        tmp_path / "counted",
+        [counted],
+        ["-std=f2018", "-O0", "-fcheck=bounds", *flags],
+        main=RESIDENT / "private_arrays/synchronization.f90",
+        timeout=5,
+    )
+    assert printed.split() == ["width", "width"]
+
+
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+@pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize(
+    ("declaration", "value"),
+    [
+        ("", "{name}(1)"),
+        ("integer :: work({name}(1))", "sum(shape(work))"),
+    ],
+    ids=["value", "extent"],
+)
+def test_bound_reads_volatile_import_once_per_column(
+    tmp_path, bound, name, declaration, value
+):
+    expose = dedent(f"""\
+        module expose
+          integer, volatile :: {name}(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              use expose
+              {declaration.format(name=name)}
+              width = {value.format(name=name)}
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    assert_two_width_calls(tmp_path, text)
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+    stable = source.replace("integer, volatile", "integer")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize("sentinel", ["", "!$ "], ids=["always", "openmp"])
+def test_bound_reads_volatile_actual_argument_once_per_column(
+    tmp_path, name, sentinel
+):
+    expose = dedent(f"""\
+        module expose
+          integer :: {name}(1) = [1]
+          {sentinel}volatile :: {name}
+        end module
+        """)
+    source = expose + write_counted_loop(
+        f"width({name}(1))",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width(k)
+              integer, intent(in) :: k
+              width = k
+            end function
+            """),
+    ).replace(
+        "subroutine smooth(u, n, m)",
+        dedent("""\
+            subroutine smooth(u, n, m)
+            use expose"""),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    assert text == source
+    assert records[0].get("reason") == CALLING
+    flags = ["-fopenmp"] if sentinel else []
+    assert_two_width_calls(tmp_path, text, *flags)
+
+    stable = source.replace(f"{sentinel}volatile :: {name}", "")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize("sentinel", ["", "!$ "], ids=["always", "openmp"])
+def test_associate_bound_reads_host_array_made_volatile_in_routine(
+    tmp_path, name, sentinel
+):
+    expose = dedent(f"""\
+        module expose
+          integer :: {name}(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width(k)",
+        "u(i,j) = line(i) * line(i)",
+        more=f"{sentinel}volatile :: {name}\n",
+        first=dedent(f"""\
+            associate (k => {name}(1))
+            block
+              integer :: {name}
+            """),
+        after=dedent("""\
+            end block
+            end associate
+            """),
+        routine=dedent("""\
+            integer function width(k)
+              integer, intent(in) :: k
+              width = k
+            end function
+            """),
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose
+            implicit none"""),
+    )
+
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert text == source
+    assert records[0].get("reason") == CALLING
+    flags = ["-fopenmp"] if sentinel else []
+    assert_two_width_calls(tmp_path, text, *flags)
+
+    stable = source.replace(f"{sentinel}volatile :: {name}", "")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize(
+    ("opening", "limit", "closing"),
+    [
+        ("", "{name}(1)", ""),
+        ("associate (k => {name}(1))\n", "k", "end associate\n"),
+        ("associate (k => {name})\n", "k(1)", "end associate\n"),
+        ("associate (k => get())\n", "k", "end associate\n"),
+        ("associate (k => get_array())\n", "k(1)", "end associate\n"),
+        (
+            dedent("""\
+                associate (values => get_array())
+                associate (k => values(1))
+                """),
+            "k",
+            dedent("""\
+                end associate
+                end associate
+                """),
+        ),
+        (
+            dedent("""\
+                block
+                use expose, only: k => {name}
+                """),
+            "k(1)",
+            "end block\n",
+        ),
+    ],
+)
+def test_pointer_store_may_change_imported_array_bound(
+    name, opening, limit, closing
+):
+    expose = dedent(f"""\
+        module expose
+          integer, target :: {name}(1) = [1]
+          integer, pointer :: p
+        end module
+        """)
+    source = expose + write_counted_loop(
+        limit.format(name=name),
+        "p = 2",
+        first=opening.format(name=name),
+        after=closing,
+        routine=dedent(f"""\
+            function get() result(r)
+              integer, pointer :: r
+              r => {name}(1)
+            end function
+            function get_array() result(r)
+              integer, pointer :: r(:)
+              r => {name}
+            end function
+            """),
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose
+            implicit none"""),
+    )
+    assert_refused(source, CHANGING)
+
+    stable = source.replace("p = 2", "u(i,j) = line(i)")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize(
+    ("opening", "limit", "closing"),
+    [
+        ("associate (k => 1)\n", "k", "end associate\n"),
+        ("associate (k => size(u, dim=2))\n", "k", "end associate\n"),
+        ("associate (k => get())\n", "k", "end associate\n"),
+        ("associate (k => n - 1)\n", "k", "end associate\n"),
+        ("associate (k => n)\n", "k", "end associate\n"),
+        (
+            dedent("""\
+                block
+                integer :: k
+                k = n
+                """),
+            "k",
+            "end block\n",
+        ),
+        ("", "size(u, dim=2)", ""),
+        ("", "extent%value", ""),
+    ],
+)
+def test_pointer_store_keeps_unrelated_bound_stable(opening, limit, closing):
+    source = write_counted_loop(
+        limit,
+        "p = 2",
+        more=dedent("""\
+            integer, target :: k
+            integer, pointer :: p
+            type length
+              integer :: value = 1
+            end type
+            type(length) :: extent
+            """),
+        first=dedent("""\
+            p => k
+            {opening}""").format(opening=opening),
+        after=closing,
+        routine=dedent("""\
+            integer function get()
+              get = 1
+            end function
+            """),
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_pointer_store_may_change_result_of_unresolved_selector():
+    source = write_counted_loop(
+        "k",
+        "p = 2",
+        first="associate (k => get())\n",
+        after="end associate\n",
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose, only: p, get
+            implicit none"""),
+    )
+    assert_refused(source, CHANGING)
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
+def test_bound_needs_stable_array_element(name):
+    expose = dedent(f"""\
+        module expose
+          integer :: {name}(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        f"{name}(1)", "u(i,j) = line(i)"
+    ).replace(
+        "implicit none",
+        dedent("""\
+            use expose
+            implicit none"""),
+    )
+
+    assert_refused(
+        source.replace("integer ::", "integer, volatile ::", 1), CHANGING
+    )
+    assert_refused(
+        source.replace("u(i,j) = line(i)", f"{name}(1) = 2"), CHANGING
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        dedent("""\
+            integer :: work(1)
+            width = size(work, dim=1)
+            """),
+        dedent("""\
+            associate (sensor => 1)
+              width = sensor
+            end associate
+            """),
+        dedent("""\
+            integer, volatile :: unused
+            width = 1
+            """),
+    ],
+    ids=["keyword", "associate", "declaration"],
+)
+def test_bound_can_repeat_when_helper_leaves_volatile_storage_unused(body):
+    expose = dedent("""\
+        module expose
+          integer, volatile :: dim = 1, sensor = 1
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              {body}
+            end function
+            """).format(body=body),
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize(
+    ("use", "name"),
+    [
+        ("use expose", "sensor"),
+        ("use expose, only: sensor", "sensor"),
+        ("use expose, only: probe => sensor", "probe"),
+    ],
+)
+def test_bound_distinguishes_block_import_from_volatile_read(use, name):
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              block
+                {use}
+                integer :: work(1)
+                width = size(work)
+              end block
+            end function
+            """),
+    )
+
+    assert_refused(source.replace("size(work)", f"{name}(1)"), CALLING)
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_bound_checks_component_subscript_for_volatile_read():
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+          type box
+            integer :: sensor(1) = [1]
+          end type
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              type(box) :: obj
+              width = obj%sensor(1)
+            end function
+            """),
+    )
+
+    assert_refused(
+        source.replace("obj%sensor(1)", "obj%sensor(sensor(1))"), CALLING
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_bound_checks_openmp_only_exposure_of_import():
+    expose = dedent("""\
+        module expose
+          integer :: size(1) = [1]
+          !$ volatile :: size
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              integer :: work(1)
+              width = size(1)
+            end function
+            """),
+    )
+    assert_refused(source, CALLING)
+
+    inquiry = source.replace("use expose", "use expose, only: sensor => size")
+    inquiry = inquiry.replace("width = size(1)", "width = size(work)")
+    _, records = expand_private_arrays(inquiry, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+@pytest.mark.parametrize(
+    ("before", "after", "flag"),
+    [
+        ("!$omp barrier", "", "-fopenmp"),
+        ("", "call co_sum(width)", "-fcoarray=single"),
+    ],
+    ids=["barrier", "collective"],
+)
+def test_bound_synchronizes_once_per_column(
+    tmp_path, bound, before, after, flag
+):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              {before}
+              width = 1
+              {after}
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+    assert_two_width_calls(tmp_path, text, flag)
+
+
+@pytest.mark.parametrize(
+    ("statement", "expanded"),
+    [
+        ("!$ width = width + 1", True),
+        ("!$ call synchronize()", False),
+        ("!$ call co_sum(width)", False),
+    ],
+)
+def test_bound_checks_synchronization_in_openmp_only_lines(statement, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              width = 1
+              {statement}
+            end function
+            subroutine synchronize()
+              !$omp barrier
+            end subroutine
+            """),
+    )
+    if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0].get("expanded")
+    else:
+        assert_refused(source, CALLING)
+
+
 @pytest.mark.parametrize(
     "effect", ["print *, 4", "stop", "error stop", "flush(6)"]
 )
@@ -855,6 +1382,239 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
     assert_refused(source, CALLING)
 
 
+DISPATCH = RESIDENT / "private_arrays/dispatch.f90"
+
+
+def write_imported_bound(bound="width()", use="use expose"):
+    """Write a loop whose bound reaches the imported interface of stable."""
+    return write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              {use}
+              width = stable(1)
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+
+
+@pytest.mark.parametrize(
+    ("bound", "use", "continued"),
+    [
+        ("width()", "use expose", False),
+        ("width()", "use expose, only: stable", False),
+        ("width()", "use expose", True),
+        ("wrapped()", "use expose", False),
+    ],
+    ids=["plain", "only", "continued", "helper"],
+)
+@pytest.mark.parametrize("openmp", [False, True], ids=["serial", "openmp"])
+def test_bound_keeps_call_count_for_imported_openmp_interface(
+    tmp_path, bound, use, continued, openmp
+):
+    interface = DISPATCH.read_text()
+    if continued:
+        interface = interface.replace(
+            "declare variant",
+            dedent("""\
+                declare &
+                !$omp& variant"""),
+        )
+    source = interface + write_imported_bound(bound, use)
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+    flags = ["-fopenmp"] if openmp else []
+
+    def count_calls(directory, program):
+        printed = run_fortran_program(
+            tmp_path / directory,
+            [program],
+            ["-std=f2018", "-O0", "-fcheck=bounds", *flags],
+            main=RESIDENT / "private_arrays/count_calls.f90",
+        )
+        return int(printed)
+
+    if not openmp:
+        assert count_calls("serial", text) == 0
+        return
+
+    version = subprocess.check_output(
+        [require_fortran(), "-dumpversion"], text=True
+    )
+    major = int(version.split(".")[0])
+    if major < 12:
+        pytest.skip("GNU Fortran 11 rejects OpenMP DECLARE VARIANT")
+
+    # GNU Fortran 12–14 accept the directive but can call stable directly.
+    expected = count_calls("original", source) if major < 15 else 2
+    assert expected in (0, 2)
+    assert count_calls("transformed", text) == expected
+
+
+def test_bound_requires_known_dispatch_through_imported_interface():
+    interface = DISPATCH.read_text().replace(
+        "variant(counting)", "variant(missing)"
+    )
+    source = write_imported_bound()
+    text, records = expand_private_arrays(
+        source, ["lines::smooth"], [interface]
+    )
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+    stable = re.sub(r"!\$omp declare variant.*", "", interface)
+    _, records = expand_private_arrays(source, ["lines::smooth"], [stable])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize(
+    "routine",
+    [
+        dedent("""\
+            integer function width()
+              logical :: flag
+              call ieee_get_flag(ieee_overflow, flag)
+              width = merge(2, 1, flag)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            pure integer function calc(m)
+              integer, intent(in) :: m
+              logical :: flag
+              call ieee_get_flag(ieee_overflow, flag)
+              calc = merge(m + 1, m, flag)
+            end function
+            """),
+    ],
+    ids=["direct", "specification"],
+)
+@pytest.mark.parametrize("renamed", [False, True])
+def test_bound_observes_overflow_between_columns(tmp_path, routine, renamed):
+    use = "use, intrinsic :: ieee_exceptions"
+    if renamed:
+        use += ", read_flag => ieee_get_flag"
+        routine = routine.replace("ieee_get_flag", "read_flag")
+
+    source = write_counted_loop(
+        "width()", "u(i,j) = line(i) * line(i)", routine=routine
+    ).replace(
+        "module lines",
+        dedent(f"""\
+            module lines
+            {use}"""),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    printed = run_fortran_program(
+        tmp_path / "overflow",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "private_arrays/overflow.f90",
+    )
+    assert list(map(float, printed.split())) == [3, 9]
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+def test_implied_do_bound_increments_counter_once_per_column(tmp_path, bound):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function wrapped()
+              wrapped = width()
+            end function
+            integer function width()
+              integer :: i, y(1)
+              y = [(i, i=1,counted(1))]
+              width = y(1)
+            end function
+            integer function counted(n)
+              integer, intent(in) :: n
+              nmod = nmod + 1
+              counted = n
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    printed = run_fortran_program(
+        tmp_path / "implied_do",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "private_arrays/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [2, 9, 3]
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+
+@pytest.mark.parametrize("limit", ["stable(1)", "missing(1)"])
+def test_implied_do_control_requires_known_function(limit):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              integer, external :: missing
+              integer :: i, y(1)
+              y = [(i, i=1,{limit})]
+              width = y(1)
+            end function
+            integer function stable(n)
+              integer, intent(in) :: n
+              stable = n
+            end function
+            """),
+    )
+    if limit == "stable(1)":
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0].get("expanded")
+    else:
+        assert_refused(source, CALLING)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expanded"), [("m+1", True), ("read_width(m)", False)]
+)
+def test_bound_requires_known_specification_function(expression, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            pure integer function calc(m)
+              integer, intent(in) :: m
+              interface
+                pure integer function read_width(n)
+                  integer, intent(in) :: n
+                end function
+              end interface
+              calc = {expression}
+            end function
+            """),
+    )
+
+    if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0].get("expanded")
+    else:
+        assert_refused(source, CALLING)
+
+
 @pytest.mark.parametrize("bound", ["width()", "wrapped()"])
 @pytest.mark.parametrize(
     "effect",
@@ -866,6 +1626,12 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
         "call cpu_time(r)",
         "call system_clock(count)",
         "call date_and_time(values=values)",
+        "call ieee_get_flag(ieee_overflow, flag)",
+        "call ieee_get_halting_mode(ieee_invalid, flag)",
+        "call ieee_get_modes(modes)",
+        "call ieee_get_rounding_mode(rounding)",
+        "call ieee_get_status(state)",
+        "call ieee_get_underflow_mode(flag)",
         "call ieee_set_flag(ieee_invalid, .false.)",
         "call ieee_set_halting_mode(ieee_invalid, .false.)",
         dedent("""\
@@ -885,6 +1651,8 @@ def test_bound_cannot_repeat_intrinsic_with_external_state(bound, effect):
         routine=dedent(f"""\
             integer function width()
               use, intrinsic :: ieee_arithmetic
+              logical :: flag
+              type(ieee_round_type) :: rounding
               type(ieee_modes_type) :: modes
               type(ieee_status_type) :: state
               real :: r
@@ -1105,6 +1873,19 @@ def test_loop_changes_implicit_or_block_bound(statement, block):
     if not block:
         source = source.replace("implicit none", "")
 
+    assert_refused(source, CHANGING)
+
+
+def test_bound_cannot_repeat_volatile_read_in_common_block():
+    source = write_counted_loop(
+        "k",
+        "",
+        more=dedent("""\
+            integer, volatile :: k
+            common /state/ k
+            """),
+        first="k = 1\n",
+    )
     assert_refused(source, CHANGING)
 
 

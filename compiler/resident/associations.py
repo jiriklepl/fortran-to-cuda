@@ -1091,13 +1091,22 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
+    def read_variable_path(self, reference: Base, at: Base) -> list[str] | None:
+        """Read a designator path, including arrays parsed as intrinsics."""
+        base = unwrap_substring(reference)
+        if kind_of(base) == "Intrinsic_Function_Reference":
+            path = [get_reference_name(base)]
+            return path if self.is_array(path, at) else None
+
+        return read_path(base)
+
     def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
         """
         Follow a designator reference at ``at`` through any associate names.
 
         Unwraps a character substring to its base reference.
         """
-        path = read_path(unwrap_substring(reference))
+        path = self.read_variable_path(reference, at)
         if path is None:
             return None
 
@@ -1117,7 +1126,7 @@ class Scopes:
         ``read_path``).
         """
         while isinstance(found, _Associated):
-            selected = read_path(found.selector)
+            selected = self.read_variable_path(found.selector, found.construct)
             if selected is None:
                 return None
 
@@ -1137,6 +1146,30 @@ class Scopes:
         """
         found = self._find_around(name, at)
         return found if found is not None else self.names.find_named(name)
+
+    def find_reference(
+        self, name: str, at: Base, within: Base | None = None
+    ) -> Change | Base:
+        """
+        Follow associate names to a variable or a selector expression.
+
+        With ``within``, stop at names given outside that construct.
+        """
+        while isinstance(
+            found := self._find_construct_naming(name, at), _Associated
+        ):
+            if within is not None and not _stands_in(found.construct, within):
+                break
+
+            path = self.read_variable_path(found.selector, found.construct)
+            if path is None or calls_function(
+                found.selector, found.construct, self
+            ):
+                return found.selector
+            name = path[0]
+            at = found.construct
+
+        return Change(name, at)
 
     def find_declaration(self, name: str, at: Base) -> Declared | None:
         """
@@ -1194,15 +1227,11 @@ class Scopes:
         ``c`` at the assignment resolves to ``m``, and ``p`` would resolve to
         ``a``. Any other name resolves to itself.
         """
-        found = self._find_around(name, at)
-        while isinstance(found, _Associated) and _stands_in(
-            found.construct, construct
-        ):
-            name = _read_base(found.selector)
-            found = self._find_around(name, found.construct)
-        return name
+        return self.find_standing_for(name, at, construct).name
 
-    def find_standing_for(self, name: str, at: Base) -> Change:
+    def find_standing_for(
+        self, name: str, at: Base, within: Base | None = None
+    ) -> Change:
         """
         Find the variable that ``name`` at ``at`` stands for.
 
@@ -1216,13 +1245,10 @@ class Scopes:
               p = 1
 
         ``p`` at the assignment stands for ``a`` at the ASSOCIATE construct.
-        Any other name stands for itself at ``at``.
+        Names without a variable path stand for themselves at ``at``.
         """
-        found = self._find_around(name, at)
-        while isinstance(found, _Associated):
-            name, at = _read_base(found.selector), found.construct
-            found = self._find_around(name, at)
-        return Change(name, at)
+        reference = self.find_reference(name, at, within)
+        return reference if isinstance(reference, Change) else Change(name, at)
 
     def list_namelist_objects(
         self, group: str, at: Base
@@ -1356,11 +1382,14 @@ def _read_base(designator: Base) -> str:
 
     For ``points(j)%x(2)`` that is ``points``.
     """
-    return (
-        str(next(iter(walk(designator, Name)))).lower()
-        if kind_of(designator) != "Name"
-        else str(designator).lower()
-    )
+    if kind_of(designator) == "Data_Pointer_Object":
+        # In arr(i)%p => x the holder is itself a designator.
+        return _read_base(list_reference_parts(designator)[0])
+
+    first = list_path_parts(unwrap_substring(designator))[0]
+    if kind_of(first) == "Name":
+        return str(first).lower()
+    return get_reference_name(first)
 
 
 def _collect_changed_nodes(node: Base) -> list[Base] | None:

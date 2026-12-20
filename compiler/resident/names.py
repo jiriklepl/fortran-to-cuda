@@ -34,6 +34,7 @@ from compiler.frontend.resolver import (
     Resolver,
     ScopeNames,
     Unknown,
+    list_brought_from,
     list_listed_names,
 )
 from compiler.frontend.syntax import (
@@ -655,8 +656,12 @@ def _read_exposures(
     for statement in list_children(specification):
         kind = kind_of(statement)
         if kind == "Common_Stmt":
-            names = list(get_array_specs(statement))
-        elif kind == "Equivalence_Stmt":
+            # A COMMON member may also be VOLATILE.
+            for name in get_array_specs(statement):
+                found.setdefault(name, _EXPOSING_STATEMENTS[kind])
+            continue
+
+        if kind == "Equivalence_Stmt":
             names = [
                 _read_object_name(item)
                 for item in list_equivalence_objects(statement)
@@ -797,6 +802,13 @@ class Redefinitions(NamedTuple):
 _ANY_REDEFINITION = Redefinitions(finalizes=True, outside=True)
 
 
+class _ExposedImport(NamedTuple):
+    """An imported variable and the attribute added along a USE path."""
+
+    origin: Declared
+    exposure: str
+
+
 class Modules:
     """
     What the modules of a project declare, read from their sources when a name
@@ -813,6 +825,11 @@ class Modules:
         self._scopes = NodeCache(
             lambda node: _read_scope(node, self.resolver.find_scope_names(node))
         )
+
+        self._exposed_imports = NodeCache(self._read_exposed_imports)
+        self._exposed_exports: dict[
+            tuple[str, str], dict[str, _ExposedImport]
+        ] = {}
 
         # What each routine, by its node, and each module, by its name, the
         # nature of its USE statement and whether it is accessible, may give an
@@ -848,6 +865,106 @@ class Modules:
         name declared.
         """
         return self.read_scope(self.resolver.find_declaring_node(found))
+
+    def find_import_exposure(
+        self, scopes: Sequence[Base], imported_at: int, found: Declared
+    ) -> str | None:
+        """Find attributes added to any visible name of this import."""
+        for index, node in enumerate(scopes):
+            # A host alias must be visible where this name is imported.
+            # From there the name carries the attribute itself.
+            inner = scopes[imported_at:index]
+            imports = self._exposed_imports.read(node)
+            for alias, variable in imports.items():
+                if (
+                    variable.origin == found
+                    and self.resolver.find_meaning(inner, alias) is None
+                ):
+                    return variable.exposure
+
+            # VOLATILE can name a host variable without a local USE.
+            names = self.resolver.find_scope_names(node)
+            for alias in names.undecided:
+                if self.resolver.find_brought(names.imports, alias) is not None:
+                    continue
+
+                hosts = scopes[index + 1 :]
+                origin = self.resolver.find_visible_declaration(hosts, alias)
+                if (
+                    origin == found
+                    and self.resolver.find_meaning(inner, alias) is None
+                ):
+                    return self.read_scope(node).exposures[alias]
+        return None
+
+    def _read_exposed_imports(self, node: Base) -> dict[str, _ExposedImport]:
+        """Collect attributes added to imports here or in a used module."""
+        names = self.resolver.find_scope_names(node)
+        exposed: dict[str, _ExposedImport] = {}
+        for alias in names.undecided:
+            origin = self.resolver.find_brought(names.imports, alias)
+            if isinstance(origin, Declared):
+                exposed[alias] = _ExposedImport(
+                    origin, self.read_scope(node).exposures[alias]
+                )
+
+        sources = {}
+        candidates: set[str] = set()
+        for used in names.imports:
+            exports = self._read_exposed_exports(used)
+            if exports:
+                sources[used.module, used.nature] = exports
+                candidates.update(used.names)
+                if not used.only:
+                    candidates.update(exports)
+
+        # A rename can exclude a name from another USE of the same module.
+        for alias in candidates:
+            for brought in list_brought_from(names.imports, alias):
+                offered = sources.get((brought.module, brought.nature))
+                if offered and brought.original_name in offered:
+                    exposed[alias] = offered[brought.original_name]
+        return exposed
+
+    def _read_exposed_exports(self, used: Import) -> dict[str, _ExposedImport]:
+        """Pass added attributes on under every public name of the import."""
+
+        def read_exports() -> dict[str, _ExposedImport]:
+            node = self.resolver.find_used(used)
+            if node is None:
+                return {}
+
+            exposed = self._exposed_imports.read(node)
+            if not exposed:
+                return {}
+
+            # A second path may bring the same variable by its original
+            # name or by a rename anywhere along that path.
+            origins = {
+                variable.origin: variable for variable in exposed.values()
+            }
+            aliases = self.resolver.list_offered(
+                used.module, local=lambda _: ()
+            )
+            candidates = aliases | {origin.name for origin in origins}
+            exports = {
+                name: variable
+                for name, variable in exposed.items()
+                if self.resolver.is_exported(used.module, name)
+            }
+            for alias in candidates:
+                if self.resolver.is_exported(used.module, alias):
+                    origin = self.resolver.find_within(used.module, alias)
+                    if isinstance(origin, Declared) and origin in origins:
+                        exports[alias] = origins[origin]
+            return exports
+
+        return compute_once(
+            self._exposed_exports,
+            (used.module, used.nature),
+            provisional={},
+            compute=read_exports,
+        )
 
     def may_redefine(self, routine: Procedure) -> bool:
         """
@@ -1149,6 +1266,71 @@ class VisibleNames:
     def find_origins(self, name: str) -> Origins | None:
         """Find each meaning this name may have here."""
         return self.modules.resolver.find_origins(self.list_scopes(), name)
+
+    def find_exposure(
+        self, name: str, *, include_common: bool = True
+    ) -> str | None:
+        """
+        Find what exposes a visible variable, such as VOLATILE or COMMON.
+
+        Pass include_common=False when checking COMMON blocks separately.
+        Returns None where the sources show no exposure.
+        """
+        exposure = self._find_exposure_in(self.list_scopes(), name, set())
+        if (
+            not include_common
+            and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
+        ):
+            return None
+        return exposure
+
+    def _find_exposure_in(
+        self, scopes: Sequence[Base], name: str, seen: set[tuple[str, str]]
+    ) -> str | None:
+        """Find what exposes the variable this name denotes here."""
+        resolver = self.modules.resolver
+        for index, node in enumerate(scopes):
+            found = resolver.find_in_scope(node, name)
+            if found is not None:
+                imported_at = index
+                break
+        else:
+            return None
+
+        # A local declaration hides outer names.
+        # A VOLATILE or ASYNCHRONOUS statement can also expose an import
+        # without declaring it.
+        scope = self.modules.read_scope(node)
+        if name in scope.exposures:
+            return scope.exposures[name]
+
+        if isinstance(found, Declared):
+            if found.module is None:
+                return None
+
+            return self.modules.find_import_exposure(
+                scopes, imported_at, found
+            ) or self.modules.read_declaring(found).exposures.get(found.name)
+
+        # A separate VOLATILE statement may leave resolution undecided.
+        # Follow accessible imports of this name even without a declaration.
+        for brought in list_brought_from(scope.imports, name):
+            original = brought.original_name
+            key = brought.module, original
+            if key in seen:
+                continue
+
+            module = resolver.find_used(brought)
+            if module is None or not resolver.is_exported(
+                brought.module, original
+            ):
+                continue
+
+            seen.add(key)
+            exposure = self._find_exposure_in((module,), original, seen)
+            if exposure is not None:
+                return exposure
+        return None
 
     def find_visible_module_variable(self, name: str) -> Entity | None:
         """Find a visible module variable, including names brought by BLOCKs."""
@@ -1609,20 +1791,6 @@ class Names(VisibleNames):
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def find_exposure(self, name: str) -> str | None:
-        """
-        Find what lets code reach the variable that the lower-case ``name``
-        stands for without naming it, as its declaring scope tells it (see
-        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
-
-        Returns None where nothing does, and where the sources do not show
-        where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).exposures.get(found.name)
 
     def find_include(self, name: str) -> str | None:
         """
