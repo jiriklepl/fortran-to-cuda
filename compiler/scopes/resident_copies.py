@@ -59,6 +59,7 @@ from compiler.frontend.syntax import (
     get_call_receiver,
     get_designator,
     get_item_span,
+    get_keyword,
     get_parent,
     get_pointer_target,
     get_result_name,
@@ -488,7 +489,9 @@ def _cannot_track_component(
     integer_dummy: bool,
 ) -> bool:
     """Tell whether Host access can miss an INTEGER component or alias."""
-    pending = [actual]
+    # A parenthesized array can reach an Entry through a temporary whose
+    # address is reused on the next call.
+    pending = [unwrap_parentheses(actual)]
     seen: set[str] = set()
     while pending:
         value = pending.pop()
@@ -510,7 +513,11 @@ def _cannot_track_component(
             scope, value = alias.scope, alias.reference
 
         if kind_of(value) == "Data_Ref" and _is_untracked_component(
-            analysis, scope, value, integer_dummy=integer_dummy
+            analysis,
+            scope,
+            value,
+            integer_dummy=integer_dummy,
+            temporary=kind_of(actual) == "Parenthesis",
         ):
             return True
 
@@ -528,9 +535,10 @@ def _is_untracked_component(
     value: Base,
     *,
     integer_dummy: bool,
+    temporary: bool,
 ) -> bool:
     """Tell whether Host access cannot name an INTEGER array component."""
-    if find_known_access(analysis, scope, value) is not None:
+    if not temporary and find_known_access(analysis, scope, value) is not None:
         return False
 
     # An array Dummy argument can receive an Element field such as points%i.
@@ -689,7 +697,7 @@ def _find_handing_calls(
                         analysis,
                         routine,
                         targets,
-                        unwrap_parentheses(value),
+                        value,
                         integer_dummy=False,
                     )
                 ]
@@ -705,14 +713,23 @@ def _find_handing_calls(
             handed: dict[int, _Handed] = {}
             untracked: list[str] = []
 
+            # A callback's keywords refer to its interface.
+            # Matching them by name to the implementation can pair the
+            # array with a scalar, as in q(x, a) for writer(a, x).
             opaque = OPAQUE in site.names
-            if opaque:
+            designator = str(get_designator(site.node)).lower()
+            keyword_callback = designator in routine.arguments and any(
+                get_keyword(item) for item in list_actual_arguments(site.node)
+            )
+            if opaque or keyword_callback:
                 for argument in list_actual_arguments(site.node):
                     value = get_actual_value(argument)
                     if _cannot_track_component(
                         analysis, routine, targets, value, integer_dummy=False
                     ):
                         untracked.append(write_text_of(value))
+                if untracked and not opaque:
+                    reached.update(dict.fromkeys(site.names))
 
             for target, associated in _find_reached_procedures(
                 facts, routine, site.node, () if opaque else site.names

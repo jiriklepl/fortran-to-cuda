@@ -3,7 +3,7 @@ An allocatable array that one object of derived type holds is bound like any
 array.
 """
 
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -741,6 +741,46 @@ def test_stay_ends_before_function_receives_component(tmp_path, actual):
     assert "resident%end_epoch()" in caller[: caller.index(statement)]
 
 
+def write_keyword_callback_solver(call, type_spec):
+    """Call write_values(a, x) through a Dummy argument named q(x, a)."""
+    callback = dedent(f"""\
+        subroutine work(q, d)
+          interface
+            subroutine q(x, a)
+              integer, contiguous, intent(inout) :: x(:)
+              integer, intent(in) :: a
+            end subroutine
+          end interface
+          type(solver) :: d
+          {call}
+        end subroutine
+        """)
+    header = dedent("""\
+        subroutine write_values(a, x)
+          integer, intent(in) :: x""")
+    return (
+        write_solver(type_spec)
+        .replace("subroutine write_values(a)", header)
+        .replace("call write_values(d%bcs)", "call work(write_values, d)")
+        .replace("end module", callback + "end module")
+    )
+
+
+@pytest.mark.parametrize(
+    "call", ["call q(d%bcs, 1)", "call q(a=1, x=d%bcs)", "call q(d%bcs, a=1)"]
+)
+@pytest.mark.parametrize("type_spec", ["integer(c_int)", "integer"])
+def test_callback_keywords_follow_interface(tmp_path, call, type_spec):
+    solver = write_keyword_callback_solver(call, type_spec)
+    prepared, text = prepare_sources(
+        tmp_path, {"solver.f90": solver}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+    assert prepared["selection"]["entries"] == 1
+    work = read_routine_text(text, "work")
+    before = work[: work.index(call)]
+    assert ("resident%end_epoch()" in before) == (type_spec == "integer(c_int)")
+
+
 def write_indirect_function_solver(*, block=False):
     """Forward the component to the Entry through a function pointer."""
     indirect = dedent("""\
@@ -957,6 +997,34 @@ def test_identical_calls_retain_opaque_target(tmp_path, pointer_first):
         block""")
     opening = solver.replace("block", enter, 1)
     prepare_solver_init(tmp_path / "opening", opening, entries=0)
+
+
+@pytest.mark.parametrize(
+    "imported", ["use settings", "use settings, only: options"]
+)
+def test_block_import_of_scalar_function_preserves_entry(tmp_path, imported):
+    # The sources hold the function but not the declaration of options.
+    client = dedent("""\
+        module client
+        contains
+          integer function read_value(x)
+            integer, intent(in) :: x
+            read_value = x
+          end function
+        end module
+        """)
+    block = dedent(f"""\
+        !$fort enter
+        call write_values(d%bcs)
+        block
+          use client
+          {imported}
+          v = read_value(options%setting)
+        end block
+        !$fort leave""")
+    solver = write_solver("integer").replace("call write_values(d%bcs)", block)
+
+    prepare_solver_init(tmp_path, client + solver)
 
 
 def test_block_import_hides_same_named_module_routine(tmp_path):
@@ -1375,8 +1443,21 @@ def test_defined_assignment_can_hand_component_to_writer(
     assert ("resident%end_epoch()" in before) is exit_needed
 
 
-def write_reading_solver(statement, type_spec="integer(c_int)"):
+def write_reading_solver(statement, type_spec="integer(c_int)", *, loop=False):
     """Read the same component before and after a host write."""
+    if loop:
+        reads = dedent(f"""\
+            integer i
+            do i = 1, 2
+              d%bcs(1) = i
+              {statement}
+            end do""")
+    else:
+        reads = dedent(f"""\
+            {statement}
+            d%bcs(1) = 2
+            {statement}""")
+
     return dedent(f"""\
         module fft_dp
           use iso_c_binding, only: c_int
@@ -1428,9 +1509,7 @@ def write_reading_solver(statement, type_spec="integer(c_int)"):
             type(solver), intent(inout) :: d
             integer, intent(out) :: v
             type(pair) :: t
-            {statement}
-            d%bcs(1) = 2
-            {statement}
+{indent(reads, "            ")}
             v = t%val
           end subroutine
         end module
@@ -1445,6 +1524,8 @@ def write_reading_solver(statement, type_spec="integer(c_int)"):
         "t = .consume. d%bcs",
         "t = consume(d%bcs)",
         "t = consume(a=d%bcs)",
+        "t = consume(a=(d%bcs))",
+        "t = consume((d%bcs(:)))",
         "t = add(a=d%bcs, offset=pair(0))",
         "t = pair(0) + d%bcs",
         "t = .consume. (d%bcs(:))",

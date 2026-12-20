@@ -35,6 +35,7 @@ from compiler.tests.test_resident_components import (
     write_parent_solver,
     write_pointed_solver,
     write_pure_reader_solver,
+    write_reading_solver,
     write_reentering_solver,
     write_repeated_solver,
     write_separate_pointer_solver,
@@ -386,3 +387,18 @@ def test_component_sum_includes_change_by_unresolved_call(
     )
 
     check_component_sum(binaries, ["7", "4"], launches)
+
+
+@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+def test_parenthesized_component_reader_sees_each_host_write(
+    tmp_path, resident_builder, type_spec
+):
+    solver = write_reading_solver("t = consume((d%bcs))", type_spec, loop=True)
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"solver.f90": solver},
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::*",),
+    )
+    check_component_sum(binaries, ["5", "2"], 0)

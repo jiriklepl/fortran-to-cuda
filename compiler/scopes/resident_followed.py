@@ -714,6 +714,22 @@ def _list_possible_targets(
     name = str(designator).lower()
     scope = find_source_scope(analysis, site.node, routine.scope)
     if scope is not routine.scope:
+        # A specific module Routine imported in a BLOCK has an explicit
+        # interface even where a wildcard USE could also bring its name.
+        # Two distinct specific Routines would make the reference invalid.
+        resolver = analysis.resolver
+        declaration = resolver.find_visible_declaration(
+            list_scope_nodes(scope), name
+        )
+        if (
+            declaration is not None
+            and declaration.module is not None
+            and not resolver.is_generic(declaration)
+        ):
+            target = f"{declaration.module}::{declaration.name}"
+            if find_routine(analysis, target) is not None:
+                return [target]
+
         # The call graph uses the enclosing Routine.
         # A BLOCK can import another target or declare one for which
         # the graph has no candidate.
