@@ -3774,3 +3774,14 @@ def test_names_only_outside_module_brings_are_handed_as_its_own():
     assert Variable("m", "w") in handed.variables
     assert Variable("m::s", "mpi_integer") not in handed.variables
     assert Variable("m::s", "mpi_comm_world") not in handed.variables
+
+
+def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
+    source = (RESIDENT / "change_summaries/saved_locals.f90").read_text()
+    summaries = summarize_changes([source])
+    assert summaries["$program::check"].variables == {
+        Variable("$program::check", "i")
+    }
+    assert summaries["$external::run"].variables == {
+        Variable("$external::run", "state")
+    }

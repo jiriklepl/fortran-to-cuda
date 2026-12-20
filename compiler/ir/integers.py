@@ -147,7 +147,9 @@ def _sum[Term: Hashable](
 
 
 def collect_linear_terms[Term: Hashable](
-    expression: Expr, leaf: Callable[[Expr], LinearTerms[Term] | None]
+    expression: Expr,
+    leaf: Callable[[Expr], LinearTerms[Term] | None],
+    binary_operators: frozenset[str] = ARITHMETIC_OPERATORS,
 ) -> LinearTerms[Term] | None:
     """
     Collect the linear terms of an INTEGER expression, to compare and cancel.
@@ -160,9 +162,14 @@ def collect_linear_terms[Term: Hashable](
     constants combine the terms of their operands; ``leaf`` gives those of every
     other part. This only reasons about values: nothing that runs is
     reassociated.
+
+    Omit an operator from ``binary_operators`` to let ``leaf`` handle it
+    before cancellation in its operands.
     """
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        operand = collect_linear_terms(expression.operand, leaf)
+        operand = collect_linear_terms(
+            expression.operand, leaf, binary_operators
+        )
         return (
             None
             if operand is None
@@ -171,13 +178,13 @@ def collect_linear_terms[Term: Hashable](
 
     if (
         isinstance(expression, Binary)
-        and expression.operator in ARITHMETIC_OPERATORS
+        and expression.operator in binary_operators
     ):
-        left = collect_linear_terms(expression.left, leaf)
+        left = collect_linear_terms(expression.left, leaf, binary_operators)
         right = (
             None
             if left is None
-            else collect_linear_terms(expression.right, leaf)
+            else collect_linear_terms(expression.right, leaf, binary_operators)
         )
         if left is not None and right is not None:
             if expression.operator in {"+", "-"}:

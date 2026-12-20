@@ -19,9 +19,11 @@ from typing import Any, NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    DoCounter,
     Module_Routine_Stmt,
     Separate_Module_Subprogram,
     find_dimension,
+    find_do_counter,
     find_entity_shape,
     find_header,
     find_part,
@@ -43,6 +45,12 @@ from compiler.frontend.syntax import (
 from compiler.frontend.syntax import (
     find_entity_bounds as find_entity_bounds,
 )
+from compiler.frontend.syntax import (
+    find_entity_initializer as find_entity_initializer,
+)
+from compiler.frontend.syntax import (
+    read_entity_name as read_entity_name,
+)
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -51,6 +59,7 @@ from compiler.resident.editing import (
     make_margin,
     wrap_statement,
 )
+from compiler.scopes.resident_syntax import find_do_variable as find_do_variable
 
 
 class Place(TypedDict):
@@ -301,14 +310,17 @@ class Procedure:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
 
+    def list_blocks_at(self, statement: Base) -> Iterator[Base]:
+        """List enclosing BLOCKs up to this routine, innermost first."""
+        for node in walk_ancestors(statement):
+            if node is self.node:
+                break
+            if kind_of(node) == "Block_Construct":
+                yield node
+
     def list_scopes_at(self, statement: Base) -> tuple[Base, ...]:
         """List the scopes at a statement, including enclosing BLOCKs."""
-        blocks = (
-            node
-            for node in walk_ancestors(statement)
-            if kind_of(node) == "Block_Construct"
-        )
-        return (*blocks, *self.chain)
+        return (*self.list_blocks_at(statement), *self.chain)
 
     def is_internal(self) -> bool:
         """
@@ -775,18 +787,17 @@ class Loop:
         return require_part(self.node, "End_Do_Stmt")
 
     @cached_property
-    def counter(self) -> tuple[Base, list[Base]] | None:
+    def counter(self) -> DoCounter | None:
         """
         The variable the loop counts with and its bounds; None for a loop
         without control and for a DO WHILE.
         """
-        control = self.statement.items[1]
-        return control.items[1] if control is not None else None
+        return find_do_counter(self.statement)
 
     @property
     def variable(self) -> str | None:
         """The lower-case name of the variable the loop counts with, or None."""
-        return find_do_variable(self.statement)
+        return self.counter.name if self.counter is not None else None
 
     @property
     def limits(self) -> list[Base]:
@@ -794,13 +805,12 @@ class Loop:
         The lower and upper bound and, where the source gives one, the step;
         empty if the loop does not count.
         """
-        return list(self.counter[1]) if self.counter is not None else []
+        return list(self.counter.limits) if self.counter is not None else []
 
     @property
     def step(self) -> Base | None:
         """The explicit step of a counted loop, or None if omitted."""
-        limits = self.limits
-        return limits[2] if len(limits) == 3 else None
+        return self.counter.step if self.counter is not None else None
 
     def read_counting(self) -> Counting | None:
         """
@@ -812,11 +822,11 @@ class Loop:
         if self.counter is None:
             return None
 
-        limits = self.limits
         return Counting(
-            str(self.counter[0]).lower(),
-            *(str(limit) for limit in limits),
-            *(["1"] if len(limits) == 2 else []),
+            self.counter.name,
+            str(self.counter.lower),
+            str(self.counter.upper),
+            str(self.counter.step) if self.counter.step is not None else "1",
         )
 
     def list_body(self, comments: bool = False) -> list[Base]:
@@ -861,37 +871,11 @@ class Loop:
         return chain
 
 
-def find_do_variable(statement: Base) -> str | None:
-    """
-    Find the lower-case name of the variable a DO statement counts with.
+class SplitEntities(NamedTuple):
+    """Entities outside and inside a set of names, each in source order."""
 
-    For ``do i = 1, n`` it is ``i``. Returns None for a DO without control and
-    for a DO WHILE.
-    """
-    control = statement.items[1]
-    return (
-        str(control.items[1][0]).lower()
-        if control is not None and control.items[1] is not None
-        else None
-    )
-
-
-def read_entity_name(entity: Base) -> str:
-    """
-    Read the lower-case name that an entity of a type declaration declares.
-    """
-    return str(entity.items[0]).lower()
-
-
-def find_entity_initializer(entity: Base) -> Base | None:
-    """
-    Find the value that an entity of a type declaration starts with.
-
-    For ``east`` of ``integer, parameter :: east = west + 1`` it is
-    ``west + 1``. Returns None for an entity without one.
-    """
-    initialization = entity.items[3]
-    return None if initialization is None else initialization.items[1]
+    others: list[Base]
+    selected: list[Base]
 
 
 class TypeDeclaration(NamedTuple):
@@ -904,6 +888,7 @@ class TypeDeclaration(NamedTuple):
     dtype: str
     attributes: list[str]
     entities: list[Base]
+    dimension: Base | None
 
     @classmethod
     def read(cls, statement: Base) -> TypeDeclaration:
@@ -913,27 +898,18 @@ class TypeDeclaration(NamedTuple):
             str(dtype),
             [str(item) for item in list_children(attributes)],
             list(entities.items),
+            find_dimension(attributes),
         )
 
-    def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
-        """
-        Split the entities by whether their names are among ``names``.
-
-        Returns those whose names are not, then those whose names are, each in
-        source order.
-        """
-        return (
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) not in names
-            ],
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) in names
-            ],
-        )
+    def split(self, names: Container[str]) -> SplitEntities:
+        """Split the entities by whether their names are among ``names``."""
+        groups = SplitEntities([], [])
+        for entity in self.entities:
+            if read_entity_name(entity) in names:
+                groups.selected.append(entity)
+            else:
+                groups.others.append(entity)
+        return groups
 
     def write_statement(
         self,
@@ -1007,8 +983,7 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
         *list_type_declarations(node),
         *_list_component_definitions(node),
     ):
-        _, attributes, _ = declaration.statement.items
-        dimension = find_dimension(attributes)
+        dimension = declaration.dimension
         stripped = ", ".join(declaration.attributes).lower()
         if dimension is not None:
             stripped = stripped.replace(str(dimension).lower(), "", 1)

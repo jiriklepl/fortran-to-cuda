@@ -654,6 +654,43 @@ def get_allocation_object(allocation: Base) -> Base:
     return allocation.items[0]
 
 
+class DoCounter(NamedTuple):
+    """The variable and limits of a counted DO."""
+
+    variable: Base
+    lower: Base
+    upper: Base
+    step: Base | None = None
+
+    @property
+    def name(self) -> str:
+        """The lower-case name of the loop variable."""
+        return str(self.variable).lower()
+
+    @property
+    def limits(self) -> tuple[Base, ...]:
+        """The bounds and any explicit step, in source order."""
+        if self.step is None:
+            return self.lower, self.upper
+        return self.lower, self.upper, self.step
+
+
+def find_do_counter(node: Base) -> DoCounter | None:
+    """Find the counter of a DO construct, DO statement or loop control."""
+    if kind_of(node) == "Block_Nonlabel_Do_Construct":
+        statement = find_part(node, "Nonlabel_Do_Stmt")
+        if statement is None:
+            return None
+        node = statement
+
+    control = node if kind_of(node) == "Loop_Control" else node.items[1]
+    if control is None or len(control.items) < 2 or not control.items[1]:
+        return None
+
+    variable, limits = control.items[1]
+    return DoCounter(variable, *limits)
+
+
 def get_counted_variable(control: Base) -> Base:
     """
     Read the loop variable of an implied-DO control or FORALL triplet:
@@ -1069,6 +1106,24 @@ def find_dimension(attributes: NodeOrSequence | None) -> Base | None:
         ),
         None,
     )
+
+
+def read_entity_name(entity: Base) -> str:
+    """
+    Read the lower-case name that an entity of a type declaration declares.
+    """
+    return str(entity.items[0]).lower()
+
+
+def find_entity_initializer(entity: Base) -> Base | None:
+    """
+    Find the value that an entity of a type declaration starts with.
+
+    For ``east`` of ``integer, parameter :: east = west + 1`` it is
+    ``west + 1``. Returns None for an entity without one.
+    """
+    initialization = entity.items[3]
+    return None if initialization is None else initialization.items[1]
 
 
 def find_entity_bounds(entity: Base) -> Base | None:

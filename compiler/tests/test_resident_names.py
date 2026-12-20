@@ -7,16 +7,20 @@ from collections.abc import Sequence
 from textwrap import dedent
 
 import pytest
+from fparser.two.Fortran2003 import Assignment_Stmt
+from fparser.two.utils import walk
 
-from compiler.frontend.resolver import UNKNOWN
+from compiler.frontend.resolver import UNKNOWN, Declared
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.names import (
+    Entity,
     Located,
     Modules,
     Names,
     Reach,
     Unchanged,
     Variable,
+    read_scope_name,
 )
 from compiler.resident.procedures import list_procedures
 from compiler.tests.ir_support import narrow
@@ -426,3 +430,36 @@ def test_variable_is_keyed_by_declaring_scope_and_its_name_there():
     assert inner.find_variable("j") == Variable("config::step::inner", "j")
     assert inner.find_variable("k") == Variable("config::step", "k")
     assert inner.find_variable("other") is UNKNOWN
+
+
+def test_block_local_shadows_renamed_module_variable_only_inside_block():
+    text = RENAMED.replace(
+        "x = h(1) + dx(1)",
+        dedent("""\
+        block
+          real(8) :: h
+          h = dx(1)
+        end block
+        x = h(1)
+        """),
+    )
+    names = _read_names(text, "host::s", [])
+    inside, outside = walk(names.node, Assignment_Stmt)
+    local = names.look_at(inside)
+    assert local.find_visible_module_variable("h") is None
+    assert names.look_at(outside).find_visible_module_variable("h") == Entity(
+        "sizes", "dx"
+    )
+    declared = narrow(local.find_meaning("h"), Declared)
+    with pytest.raises(ValueError, match="Expected h to be named in a routine"):
+        local.read_scope_name(declared)
+    assert (
+        read_scope_name(
+            declared,
+            names.resolver,
+            names.chain,
+            names.qualified,
+            name_block_after_routine=True,
+        )
+        == "host::s"
+    )

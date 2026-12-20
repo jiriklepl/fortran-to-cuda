@@ -3,12 +3,12 @@
 import re
 from itertools import product
 from textwrap import dedent
-from types import SimpleNamespace
 
 import pytest
 
 from compiler.analysis import build_execution_plan
 from compiler.driver.options import CompilerOptions
+from compiler.emission.cuda.entry_analysis import EntryAnalysis
 from compiler.frontend import lower_file
 from compiler.ir import (
     Binary,
@@ -19,7 +19,7 @@ from compiler.ir import (
     Size,
     Unary,
 )
-from compiler.offload.analysis import _build_unit
+from compiler.ir.nodes import format_expr
 
 
 def analyze(tmp_path, declarations, body):
@@ -27,7 +27,7 @@ def analyze(tmp_path, declarations, body):
     Compile a subroutine `work` and build the unit of each region of its plan.
 
     A unit is a region with the footprints of its arrays; the result's `units`
-    hold them in the order of the regions.
+    hold them by region id.
     The subroutine takes the arrays `a` and `b`, and the scalars `n` and `m`
     where `body` names them; `declarations` declares the rest.
     """
@@ -55,10 +55,7 @@ end module
 """)
     function = lower_file(source, "work")
     plan = build_execution_plan(function, options=CompilerOptions(opt_level=0))
-    invariants = frozenset(function.parameters)
-    return SimpleNamespace(
-        units=tuple(_build_unit(region, invariants) for region in plan.regions)
-    )
+    return EntryAnalysis.analyze(function, plan)
 
 
 def evaluate(expression, scalars, dimensions):
@@ -338,6 +335,27 @@ def test_zero_divisor_is_rejected(tmp_path):
                 a(i)=b(i)
                 end do"""),
         )
+
+
+def test_read_box_preserves_invariant_offset_order(tmp_path):
+    analysis = analyze(
+        tmp_path,
+        RANK1,
+        dedent("""\
+            do i=1,n
+            t=i+(min(n,m)+1)
+            a(i)=b(t)
+            end do"""),
+    )
+    (box,) = find_footprint(analysis, "b").reads
+    assert (
+        format_expr(box.lower[0], lambda symbol: symbol.name)
+        == "(1 + (min(n, m) + 1))"
+    )
+    assert (
+        format_expr(box.upper[0], lambda symbol: symbol.name)
+        == "(n + (min(n, m) + 1))"
+    )
 
 
 def test_descriptor_minimum_bound_limits_box(tmp_path):

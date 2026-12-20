@@ -516,7 +516,9 @@ class _ProcedureScan:
             module in self.analysis.modules
             and root.count("::") == 1
             and not self.procedure.startswith(module + "::")
-            and self.analysis._exported(self.analysis.modules[module], variable)
+            and self.analysis._is_exported(
+                self.analysis.modules[module], variable
+            )
         ):
             alias = make_module_alias(module, variable, root.split("%", 1)[0])
             item.update(
@@ -1343,7 +1345,7 @@ class _SelectedProcedure(_ProcedureScan):
 
             if self.procedure.startswith(
                 module + "::"
-            ) or not self.analysis._exported(
+            ) or not self.analysis._is_exported(
                 self.analysis.modules[module], entity
             ):
                 raise CompilationError(

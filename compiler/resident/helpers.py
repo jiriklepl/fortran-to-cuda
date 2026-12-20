@@ -272,10 +272,10 @@ def _copy(
     def declare_kept(
         declared: TypeDeclaration | None, original: Sequence[str]
     ) -> list[str] | None:
-        if declared is None or not declared.split(optional)[1]:
+        if declared is None or not declared.split(optional).selected:
             return None
 
-        entities = declared.split(absent)[0]
+        entities = declared.split(absent).others
         if not entities:
             return []
         return [
@@ -1585,6 +1585,13 @@ def _read_optional_reference(call: Base, callee: Routine) -> _Reference | None:
     )
 
 
+class _StatementReferences(NamedTuple):
+    """References to functions with optional arguments in one statement."""
+
+    statement: Base
+    references: list[_Reference]
+
+
 def _make_optional_versions(
     text: str,
     selected: Selected,
@@ -1612,8 +1619,7 @@ def _make_optional_versions(
         scope = scopes[qualified]
         execution = find_part(scope.node, "Execution_Part")
 
-        # References in each statement to functions with optional arguments.
-        references: dict[int, tuple[Base, list[_Reference]]] = {}
+        references: dict[int, _StatementReferences] = {}
         for call in walk(execution) if execution is not None else ():
             name = read_called_name(call)
             if name is None:
@@ -1635,9 +1641,10 @@ def _make_optional_versions(
                 continue
             if is_function:
                 statement = find_statement_of(call)
-                references.setdefault(id(statement), (statement, []))[1].append(
-                    reference
+                group = references.setdefault(
+                    id(statement), _StatementReferences(statement, [])
                 )
+                group.references.append(reference)
                 continue
             if not reference.absent:
                 continue

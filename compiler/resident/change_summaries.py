@@ -84,10 +84,7 @@ from compiler.resident.callees import (
     IntrinsicRoutine,
     OutsideCode,
     SourceRoutines,
-    find_meaning_at,
-    find_origins_at,
     is_block_local,
-    list_blocks_around,
     list_calls,
     list_changed_dummies,
     list_hidden_calls,
@@ -1100,7 +1097,7 @@ def _read_routine(
         for block in walk(find_part(names.node, "Execution_Part"))
         if kind_of(block) == "Block_Construct"
         for name in names.resolver.find_scope_names(block).named
-        if _keeps_block_value(Declared(None, name, block), names)
+        if names.modules.read_scope(block).find_one_call_local(name) is None
     }
     return _Routine(
         qualified=scopes.routine.qualified,
@@ -1116,7 +1113,7 @@ def _read_routine(
             | blocks
         )
         - escaping,
-        saves_all=names.program or names.saving,
+        saves_all=names.scopes[0].saves_all,
         own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
     )
 
@@ -1389,7 +1386,7 @@ def _read_comment(
 
     written = "!$omp " + collapse_blanks(directive)
     redefinitions = read_redefinitions(
-        scopes, list_blocks_around(comment, scopes), routines
+        scopes, scopes.routine.list_blocks_at(comment), routines
     )
     if _may_run_routine(directive, redefinitions, routines.declares_reductions):
         return add_reason(
@@ -1431,7 +1428,7 @@ def _may_name_variable(name: str, at: Base, scopes: Scopes) -> bool:
     namelist group or an enumerator.
     A procedure pointer counts, as a PRIVATE clause that lists it does.
     """
-    found = find_meaning_at(name, at, scopes)
+    found = scopes.names.look_at(at).find_meaning(name)
     if not isinstance(found, Declared):
         return True
 
@@ -2002,7 +1999,8 @@ def find_variable_at(
     Returns None for a variable of a BLOCK construct that ends with it.
     """
     routine = scopes.routine
-    found = find_meaning_at(name, at, scopes)
+    lookup = scopes.names.look_at(at)
+    found = lookup.find_meaning(name)
     unseen = Reason(
         routine.qualified,
         ReasonKind.UNSEEN_VARIABLE,
@@ -2019,7 +2017,7 @@ def find_variable_at(
         # the sources show one, a module that they do not hold has none.
         # Where they show none, the name is that module's or an implicit
         # variable, which is the routine's own or may be a host's.
-        origins = find_origins_at(name, at, scopes)
+        origins = lookup.find_origins(name)
         if origins is None or len(origins.declared) > 1:
             return unseen
         if not origins.declared:
@@ -2030,7 +2028,8 @@ def find_variable_at(
             )
         found = origins.declared[0]
     if is_block_local(found):
-        if _keeps_block_value(found, scopes.names):
+        block = scopes.names.modules.read_declaring(found)
+        if block.find_one_call_local(found.name) is None:
             return Variable(routine.qualified, name)
         return None
     return Variable(scopes.names.read_scope_name(found), found.name)
@@ -2066,36 +2065,15 @@ def _is_outside_variable(name: str, at: Base, scopes: Scopes) -> bool:
     Tell whether ``name`` at the node ``at`` of a routine is a variable of
     **Outside code**: only modules that no source holds may bring it.
     """
-    if isinstance(find_meaning_at(name, at, scopes), Declared):
+    lookup = scopes.names.look_at(at)
+    if isinstance(lookup.find_meaning(name), Declared):
         return False
 
-    origins = find_origins_at(name, at, scopes)
+    origins = lookup.find_origins(name)
     return (
         origins is not None
         and not origins.declared
         and bool(origins.outside or origins.intrinsic)
-    )
-
-
-def _keeps_block_value(found: Declared, names: Names) -> bool:
-    """
-    Tell whether a variable that a BLOCK construct declares keeps its value
-    from one run of the construct to the next: by SAVE, an initializer, or
-    a statement besides its type declaration.
-    """
-    scope = names.modules.read_declaring(found)
-    declared = scope.variables.get(found.name)
-    return (
-        declared is None
-        or declared.initialized
-        or "save" in declared.attributes
-        or found.name in scope.attributed
-        or any(
-            kind_of(statement) == "Save_Stmt"
-            for statement in list_children(
-                find_part(found.node, "Specification_Part")
-            )
-        )
     )
 
 

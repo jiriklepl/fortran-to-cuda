@@ -28,6 +28,13 @@ class KindImports:
 
     def __init__(self, analysis: SourceEffects):
         self.analysis = analysis
+
+        # A prefix such as c_ does not by itself hide a host kind.
+        self._resolver = analysis.resolver.copy_with_lookup_rules(
+            may_bring_intrinsic=lambda module, name: (
+                name in INTRINSIC_KINDS.get(module, {})
+            )
+        )
         self._exports: dict[str, frozenset[str]] = {}
         self._kinds: dict[tuple[int, str], Binding | int | None] = {}
         self._selectors: dict[int, frozenset[str]] = {}
@@ -73,14 +80,13 @@ class KindImports:
         return self._kinds[key]
 
     def _find_kind(self, scope: Scope, name: str) -> Binding | int | None:
-        resolver = self.analysis.resolver
         while True:
             if name in scope.bindings:
                 return scope.bindings[name]
             if name in scope.ambiguous_imports:
                 return None
 
-            origins = resolver.find_origins((scope.node,), name)
+            origins = self._resolver.find_origins((scope.node,), name)
             if (
                 origins is None
                 or origins.outside_names
@@ -114,7 +120,7 @@ class KindImports:
                 return None
             scope = scope.parent
 
-    def _direct_names(self, scope: Scope) -> frozenset[str]:
+    def _collect_direct_names(self, scope: Scope) -> frozenset[str]:
         """
         Keep the bindings and direct intrinsic kinds before the import
         adds any more names to the scope.
@@ -129,7 +135,7 @@ class KindImports:
         if module not in self._exports:
             self._exports[module] = self.analysis.resolver.list_offered(
                 module,
-                local=lambda name: self._direct_names(
+                local=lambda name: self._collect_direct_names(
                     self.analysis.modules[name]
                 ),
             )
@@ -151,9 +157,9 @@ class KindImports:
         active = active | {id(scope)}
         modules = self.analysis.modules
         resolver = self.analysis.resolver
-        names = set(self.collect_selector_names(scope)) | self._direct_names(
-            scope
-        )
+        names = set(
+            self.collect_selector_names(scope)
+        ) | self._collect_direct_names(scope)
         for item in resolver.find_scope_names(scope.node).imports:
             if item.module not in modules or resolver.means_intrinsic_module(
                 item

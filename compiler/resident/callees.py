@@ -22,9 +22,6 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Declared,
-    Origins,
-    Resolution,
-    Unknown,
 )
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
@@ -64,7 +61,6 @@ from compiler.frontend.syntax import (
     read_specific_binding,
     require_part,
     unwrap_parentheses,
-    walk_ancestors,
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
@@ -77,11 +73,12 @@ from compiler.resident.names import (
     Names,
     Redefinitions,
     Variable,
+    VisibleNames,
+    declaration_keeps_value,
     list_path_parts,
     list_subscripts,
     read_generic_specs,
     read_path,
-    read_scope_name,
 )
 from compiler.resident.procedures import (
     Declaration,
@@ -92,7 +89,6 @@ from compiler.resident.procedures import (
     list_names_in,
     list_unit_chain,
     normalize,
-    read_chain_scope_name,
     read_declarations,
     read_header,
     read_routine_name,
@@ -121,7 +117,6 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 _POINTER = re.compile(r"\bpointer\b")
-_SAVE = re.compile(r"\bsave\b")
 
 # An intrinsic type spec, in normalized text: ``real(8)``, ``character(*)``.
 _INTRINSIC_TYPE = re.compile(
@@ -691,18 +686,18 @@ def read_source_routines(
         known,
         [
             *(
-                _Lookup.look_in_unit(chain, modules)
+                Names.look_in_unit(chain, modules)
                 for unit in units.values()
                 if (chain := list_unit_chain(unit, units)) is not None
             ),
-            *(_Lookup.look_in_routine(scopes.names) for scopes in routines),
+            *(scopes.names for scopes in routines),
         ],
         "class(*)" in "".join(normalize(text) for text in texts),
     )
 
 
 def _read_derived_types(
-    known: SourceRoutines, lookups: Sequence[_Lookup], unlimited: bool
+    known: SourceRoutines, lookups: Sequence[VisibleNames], unlimited: bool
 ) -> SourceRoutines:
     """
     Read what the derived types, the interfaces of operators and assignment,
@@ -723,7 +718,7 @@ def _read_derived_types(
     finalizes = False
 
     for lookup in lookups:
-        part = find_part(lookup.read_scope(), "Specification_Part")
+        part = find_part(lookup.list_scopes()[0], "Specification_Part")
         for item in walk(part) if part is not None else ():
             kind = kind_of(item)
             if kind == "Derived_Type_Def":
@@ -942,98 +937,6 @@ def _list_specific_names(block: Base) -> Iterator[str]:
             yield get_routine_name(header)
 
 
-class _Lookup(NamedTuple):
-    """Where a name is looked up: the scopes around it, innermost first."""
-
-    # The BLOCK constructs around it.
-    blocks: tuple[Base, ...]
-
-    # A routine and its hosts, or a module alone.
-    chain: tuple[Base, ...]
-
-    # The qualified name of the routine of ``chain``, or the module's name.
-    qualified: str
-
-    modules: Modules
-
-    @classmethod
-    def look_in_routine(cls, names: Names) -> _Lookup:
-        """Look names up in a routine."""
-        return cls((), tuple(names.chain), names.qualified, names.modules)
-
-    @classmethod
-    def look_in_unit(cls, chain: Sequence[Base], modules: Modules) -> _Lookup:
-        """
-        Look names up in a module, or in a submodule whose ancestors ``chain``
-        lists after it (see ``procedures.list_unit_chain``).
-        """
-        return cls((), tuple(chain), read_unit_name(chain[0]), modules)
-
-    @classmethod
-    def look_at(cls, at: Base, scopes: Scopes) -> _Lookup:
-        """Look names up at the node ``at`` of a routine."""
-        return cls(
-            tuple(list_blocks_around(at, scopes)),
-            tuple(scopes.routine.chain),
-            scopes.routine.qualified,
-            scopes.names.modules,
-        )
-
-    def list_scopes(self) -> tuple[Base, ...]:
-        """List these scopes, innermost first."""
-        return (*self.blocks, *self.chain)
-
-    def find_meaning(self, name: str) -> Resolution:
-        """Find what ``name`` means here."""
-        return self.modules.resolver.find_meaning(self.list_scopes(), name)
-
-    def find_origins(self, name: str) -> Origins | None:
-        """Find each meaning that ``name`` may have here."""
-        return self.modules.resolver.find_origins(self.list_scopes(), name)
-
-    def find_module_variable(self, name: str) -> Entity | None:
-        """Find the module variable visible by this name in these scopes."""
-        found = self.modules.resolver.find_visible_declaration(
-            self.list_scopes(), name
-        )
-        if found is None:
-            return None
-
-        scope = self.modules.read_declaring(found)
-        module = found.module or scope.module
-        if module is None or scope.variables.get(found.name) is None:
-            return None
-        return Entity(module, found.name)
-
-    def read_scope_name(self, found: Declared) -> str:
-        """Read the name of the scope where a name was found here."""
-        return read_scope_name(
-            found, self.modules.resolver, self.chain, self.qualified
-        )
-
-    def enter_declaring(self, origin: Declared) -> _Lookup:
-        """Look up names in the scope that gives a declaration its meaning."""
-        return self.enter(self.modules.resolver.find_declaring_node(origin))
-
-    def enter(self, node: Base) -> _Lookup:
-        """Look names up in the scope ``node``, one of these or a module."""
-        if node in self.blocks:
-            return self._replace(blocks=self.blocks[self.blocks.index(node) :])
-        if node in self.chain:
-            place = self.chain.index(node)
-            return _Lookup(
-                (),
-                self.chain[place:],
-                read_chain_scope_name(self.chain, self.qualified, place),
-                self.modules,
-            )
-        return _Lookup.look_in_unit((node,), self.modules)
-
-    def read_scope(self) -> Base:
-        """Read the innermost scope of these."""
-        return self.list_scopes()[0]
-
-
 class Call(NamedTuple):
     """One call that a node of a routine's body makes."""
 
@@ -1102,7 +1005,7 @@ def list_calls(
 
     found = _resolve_name(
         str(designator).lower(),
-        _Lookup.look_at(node, scopes),
+        scopes.names.look_at(node),
         routines,
         call=node,
     )
@@ -1177,7 +1080,7 @@ def resolve_name_at(
     routine, or outside code's: both count.
     Returns None where the name is no routine's, such as a variable's.
     """
-    lookup = _Lookup.look_at(at, scopes)
+    lookup = scopes.names.look_at(at)
     found = lookup.find_meaning(name)
     if isinstance(found, Declared):
         meanings: Sequence[Declared] = [found]
@@ -1279,7 +1182,7 @@ def _declares_finalized(scope: Base, names: Names) -> bool:
         if name in dummies:
             if intent is not None and intent[1] == "out":
                 return True
-        elif not (declared.initialized or _SAVE.search(attributes)):
+        elif not declaration_keeps_value(declared, query="finalization"):
             return True
     return False
 
@@ -1300,7 +1203,7 @@ def list_hidden_calls(
     Under ``interface assignment(=)``, ``a = b + c`` calls its routines.
     """
     redefinitions = read_redefinitions(
-        scopes, list_blocks_around(statement, scopes), routines
+        scopes, scopes.routine.list_blocks_at(statement), routines
     )
     if not redefinitions.may_run():
         return []
@@ -1557,14 +1460,15 @@ def _means_intrinsic(name: str, at: Base, scopes: Scopes) -> bool:
     the name: where no scope names it but by an INTRINSIC statement, and no
     module that no source holds may bring it.
     """
-    found = find_meaning_at(name, at, scopes)
+    lookup = scopes.names.look_at(at)
+    found = lookup.find_meaning(name)
     if found is None:
         return True
     if isinstance(found, Declared):
         node = scopes.names.modules.resolver.find_declaring_node(found)
         return found.name == name and _declares_intrinsic(found, node)
 
-    origins = find_origins_at(name, at, scopes)
+    origins = lookup.find_origins(name)
     return origins is not None and origins.is_empty()
 
 
@@ -1656,7 +1560,7 @@ def takes_arguments(
     if types is None or called is None or not matched.keys() <= types.keys():
         return False
 
-    origins = find_origins_at(called, at, scopes)
+    origins = scopes.names.look_at(at).find_origins(called)
     if origins is not None and origins.hidden:
         return False
 
@@ -1713,10 +1617,10 @@ def _read_argument_type(
     if found is None:
         return None
 
-    lookup = _Lookup.look_at(at, scopes)
+    lookup = scopes.names.look_at(at)
     declaring = lookup.enter_declaring(found.origin)
     type_and_kind = _read_type_and_kind(
-        found.declaration.dtype, declaring.find_module_variable
+        found.declaration.dtype, declaring.find_visible_module_variable
     )
     rank = _read_rank(found.declaration.bounds)
     if type_and_kind is None or rank is None:
@@ -1834,7 +1738,7 @@ def _read_type_name(reference: Base, at: Base, scopes: Scopes) -> str | None:
 
 def _resolve_name(
     name: str,
-    lookup: _Lookup,
+    lookup: VisibleNames,
     routines: SourceRoutines,
     *,
     call: Base | None = None,
@@ -1961,7 +1865,7 @@ def _resolve_intrinsic(
 
 def _resolve_declared(
     found: Declared,
-    lookup: _Lookup,
+    lookup: VisibleNames,
     routines: SourceRoutines,
     call: Base | None,
     specific: bool,
@@ -2020,7 +1924,7 @@ def _find_procedure_declaration(node: Base, name: str) -> Base | None:
 
 
 def _resolve_declared_procedure(
-    name: str, declaration: Base, lookup: _Lookup, routines: SourceRoutines
+    name: str, declaration: Base, lookup: VisibleNames, routines: SourceRoutines
 ) -> Callees:
     """
     Resolve the name of an external routine that no source defines, which the
@@ -2099,7 +2003,7 @@ def _resolve_interface(
 
 def _resolve_generic(
     found: Declared,
-    lookup: _Lookup,
+    lookup: VisibleNames,
     routines: SourceRoutines,
     seen: tuple[Declared, ...],
 ) -> Callees:
@@ -2111,7 +2015,7 @@ def _resolve_generic(
     ``lookup`` looks names up in that scope.
     """
     resolver = lookup.modules.resolver
-    node = lookup.read_scope()
+    node = lookup.list_scopes()[0]
     found_here = [
         _resolve_name(name, lookup, routines, specific=True)
         for block in _list_specification_statements(node)
@@ -2168,7 +2072,7 @@ def _declares_intrinsic(found: Declared, node: Base) -> bool:
     )
 
 
-def _read_qualified_name(found: Declared, lookup: _Lookup) -> str | None:
+def _read_qualified_name(found: Declared, lookup: VisibleNames) -> str | None:
     """
     Read the qualified name of the routine that a called name would be.
 
@@ -2293,36 +2197,6 @@ def list_value_dummies(node: Base) -> frozenset[str]:
         for dummy in list_dummy_names(node)
         if dummy in own and _VALUE.search(normalize(own[dummy].attributes))
     )
-
-
-def list_blocks_around(at: Base, scopes: Scopes) -> Iterator[Base]:
-    """
-    List the BLOCK constructs of the routine of ``scopes`` around the node
-    ``at``, innermost first.
-    """
-    for node in walk_ancestors(at):
-        if node is scopes.routine.node:
-            return
-        if kind_of(node) == "Block_Construct":
-            yield node
-
-
-def find_meaning_at(
-    name: str, at: Base, scopes: Scopes
-) -> Declared | Unknown | None:
-    """
-    Find what ``name`` means at the node ``at`` of a routine: what the BLOCK
-    constructs around it make it, else what the routine's scopes make it.
-    """
-    return _Lookup.look_at(at, scopes).find_meaning(name)
-
-
-def find_origins_at(name: str, at: Base, scopes: Scopes) -> Origins | None:
-    """
-    Find each meaning that ``name`` may have at the node ``at`` of a routine
-    (see ``resolver.Resolver.find_origins``).
-    """
-    return _Lookup.look_at(at, scopes).find_origins(name)
 
 
 def is_block_local(found: Declared) -> bool:

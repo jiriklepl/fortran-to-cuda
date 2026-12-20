@@ -22,6 +22,12 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
+from compiler.scopes.resident_syntax import (
+    DO_STATEMENT,
+    collect_assigned_names,
+    collect_assigned_scalars,
+    find_target_base,
+)
 from compiler.tests.resident_application_support import (
     prepare_sources,
 )
@@ -522,3 +528,62 @@ def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
               a(i) = 2 * a(i)
             end do""")
     )
+
+
+def test_assignments_count_loop_variables_and_optionally_call_arguments():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step(y)
+          integer :: i, x, y
+          do i = 1, 4
+            x = i
+            call visit(y)
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {"x", "i"}
+    assert collect_assigned_scalars([tree], passed=True) == {"x", "i", "y"}
+
+
+def test_uncounted_loop_has_no_variable_and_component_write_names_base():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step
+          do while (ready)
+            points(i)%x = 0
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {None}
+    assert collect_assigned_names(
+        [tree], target=find_target_base, loops=DO_STATEMENT
+    ) == {"points"}
+
+
+def test_named_end_across_continuation_precedes_unnamed_end():
+    source = dedent("""\
+        subroutine task()
+        end subroutine &
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert source[start:end] == "end subroutine &\n  & task\n"
+
+
+def test_reformatted_anchor_keeps_continued_literal():
+    source = "call log('a&\n&)!b', n)\n"
+    assert find_unique_span(source, "CALL log('a&\n&)!b', n)\n") == (
+        0,
+        len(source),
+    )
+
+
+@pytest.mark.parametrize("remark", [")", "isn't a directive"])
+def test_inline_omp_comment_does_not_change_call_span(remark):
+    source = f"call log(1,& !$omp {remark}\n & 2)"
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source

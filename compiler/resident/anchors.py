@@ -8,6 +8,7 @@ absent do we try its tokens, ignoring layout and ordinary comments.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Program
@@ -21,10 +22,10 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
+    LITERAL_OR_COMMENT,
     NAME_NUMBER_OR_OPERATOR,
     find_closing_parenthesis,
     mask_source,
-    read_code,
     read_indent,
 )
 
@@ -74,7 +75,7 @@ _TOKEN = re.compile(
     re.IGNORECASE,
 )
 _CONTINUATION = r"&[ \t]*(?:![^\n]*)?\r?\n[ \t]*&?"
-_LINE_END = r"[ \t]*(?:!(?!\$omp)[^\n]*)?\r?\n"
+_LINE_END = r"[ \t]*(?:![^\n]*)?\r?\n"
 
 
 def _write_statement_pattern(code: str) -> str:
@@ -99,32 +100,57 @@ def _write_statement_pattern(code: str) -> str:
     return "".join(parts)
 
 
-def _compile_anchor(anchor: str) -> re.Pattern[str] | None:
-    """Match the anchor's code, ignoring ordinary comments and layout."""
-    code = "\n".join(read_code(line) for line in anchor.split("\n"))
-    code = re.sub(_CONTINUATION, " ", code)
-    statements = [line.strip() for line in code.split("\n") if line.strip()]
-    if not statements:
-        return None
+_LAYOUT = re.compile(
+    LITERAL_OR_COMMENT.pattern + rf"|(?P<join>{_CONTINUATION})|\n",
+    LITERAL_OR_COMMENT.flags,
+)
 
-    between = rf"{_LINE_END}(?:{_LINE_END})*[ \t]*"
+
+def _list_statements(anchor: str) -> Iterator[str]:
+    """Split at line ends outside literals and join continued statements."""
+    parts: list[str] = []
+    offset = 0
+    for found in _LAYOUT.finditer(anchor):
+        parts.append(anchor[offset : found.start()])
+        offset = found.end()
+        if found.lastgroup == "join":
+            parts.append(" ")
+        elif found.group() == "\n":
+            if line := "".join(parts).strip():
+                yield line
+            parts.clear()
+        elif found.lastgroup != "comment":
+            parts.append(found.group())
+
+    parts.append(anchor[offset:])
+    if line := "".join(parts).strip():
+        yield line
+
+
+def _compile_anchors(anchor: str) -> Iterator[re.Pattern[str]]:
+    """Match the anchor's code, ignoring ordinary comments and layout."""
+    statements = list(_list_statements(anchor))
+    if not statements:
+        return
+
+    between = rf"{_LINE_END}(?:(?![ \t]*!\$omp\b){_LINE_END})*[ \t]*"
     body = between.join(_write_statement_pattern(line) for line in statements)
+
+    prefix = r"^[ \t]*" if "\n" in anchor or anchor[0] in " \t" else ""
+    suffix = _LINE_END if anchor.endswith("\n") else ""
+    yield re.compile(prefix + body + suffix, re.IGNORECASE | re.MULTILINE)
 
     # A routine or module may omit its name at END.
     end = re.fullmatch(
         r"(end\s*(?:subroutine|function|module))\s+([a-z_]\w*)",
-        code.strip(),
+        "\n".join(statements),
         re.IGNORECASE,
     )
     if end:
-        body = (
-            _write_statement_pattern(end[1])
-            + rf"(?:[ \t]+{end[2]}\b|(?=[ \t]*(?:!|;|$)))"
+        unnamed = _write_statement_pattern(end[1]) + r"(?=[ \t]*(?:!|;|$))"
+        yield re.compile(
+            prefix + unnamed + suffix, re.IGNORECASE | re.MULTILINE
         )
-
-    prefix = r"^[ \t]*" if "\n" in anchor or anchor[0] in " \t" else ""
-    suffix = _LINE_END if anchor.endswith("\n") else ""
-    return re.compile(prefix + body + suffix, re.IGNORECASE | re.MULTILINE)
 
 
 def _compile_exact(anchor: str) -> re.Pattern[str]:
@@ -165,8 +191,11 @@ def find_unique_span(
         return matches
 
     matches = find_matches(_compile_exact(anchor)) if anchor else []
-    if not matches and (pattern := _compile_anchor(anchor)):
-        matches = find_matches(pattern)
+    if not matches:
+        for pattern in _compile_anchors(anchor):
+            matches = find_matches(pattern)
+            if matches:
+                break
 
     if len(matches) == 1:
         return matches[0]

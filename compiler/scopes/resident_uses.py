@@ -21,7 +21,6 @@ from fparser.two.Fortran2003 import (
     Deallocate_Stmt,
     Function_Reference,
     Name,
-    Nonlabel_Do_Stmt,
     Part_Ref,
     Read_Stmt,
     Structure_Constructor,
@@ -84,12 +83,14 @@ from compiler.scopes.resident_records import (
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     DERIVED_TYPE,
+    DO_STATEMENT,
     EXISTS,
     FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
     UNRESOLVED,
     collect_allocation_shapes,
+    collect_assigned_names,
     collect_inquired_arguments,
     collect_other_names,
     collect_pointer_objects,
@@ -239,25 +240,11 @@ def check_lists_as_bound(
 
     # What the nests may change: the variables of their loops, the names they
     # assign, and every name in a CALL statement.
-    changed = {
-        str(statement.items[1].items[1][0]).lower()
-        for node in nodes
-        for statement in walk(node, Nonlabel_Do_Stmt)
-        if statement.items[1] is not None
-        and statement.items[1].items[1] is not None
-    }
-    changed |= {
-        str(statement.items[0]).lower()
-        for node in nodes
-        for statement in walk(node, Assignment_Stmt)
-        if kind_of(statement.items[0]) == "Name"
-    }
-    changed |= {
-        str(name).lower()
-        for node in nodes
-        for call in walk(node, Call_Stmt)
-        for name in walk(call, Name)
-    }
+    changed = collect_assigned_names(
+        nodes,
+        loops=DO_STATEMENT,
+        passed=lambda call: (str(name).lower() for name in walk(call, Name)),
+    )
 
     for _resource, access in sorted(lists.items()):
         subscripts = {

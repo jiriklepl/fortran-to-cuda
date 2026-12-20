@@ -9,6 +9,7 @@ from compiler.frontend.resolver import UNKNOWN, Declared, Import, Resolver
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import require_part
 from compiler.ir import CompilationError
+from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.source_paths import LANGUAGE
 
 
@@ -45,18 +46,7 @@ def test_outside_call_keeps_original_name_through_rename(tmp_path):
 def test_use_cycle_does_not_cache_partial_result(first, second):
     # Invalid source, but cutting the cycle must leave other imports visible
     # regardless of which module was asked about first.
-    text = dedent("""\
-        module sizes
-          integer, parameter :: n = 3
-        end module
-        module left
-          use right
-          use sizes
-        end module
-        module right
-          use left
-        end module
-        """)
+    text = (LANGUAGE / "resolver/use_cycle.f90").read_text()
     resolver = Resolver.read([text])
     for name in (first, second, first):
         assert resolver.find_brought(
@@ -117,20 +107,7 @@ def test_explicit_imports_of_distinct_routines_stay_ambiguous():
 
 
 def test_reexports_share_declaration_and_keep_constructor_separate():
-    text = dedent("""\
-        module shapes
-          type box
-          end type
-        end module
-        module boxes
-          use shapes
-          interface box
-          end interface
-        end module
-        module more
-          use shapes
-        end module
-        """)
+    text = (LANGUAGE / "resolver/constructor_reexport.f90").read_text()
     resolver = Resolver.read([text])
     boxes = Import("boxes", False, {}, "")
     more = Import("more", False, {}, "")
@@ -163,11 +140,19 @@ def test_private_name_is_indeterminate_only_when_listed():
     assert resolver.find_brought(whole, "n") is None
 
 
-def test_reexported_ieee_observer_keeps_intrinsic_identity(tmp_path):
+@pytest.mark.parametrize(
+    "other",
+    [
+        "",
+        "use ieee_arithmetic, only: read_flags => ieee_get_status",
+    ],
+)
+def test_reexported_ieee_observer_keeps_intrinsic_identity(tmp_path, other):
     path = tmp_path / "host.f90"
     path.write_text(
-        dedent("""\
+        dedent(f"""\
             module flags
+              {other}
               use ieee_exceptions, only: read_flags => ieee_get_status, ieee_status_type
             end module
             module host
@@ -183,3 +168,56 @@ def test_reexported_ieee_observer_keeps_intrinsic_identity(tmp_path):
     assert SourceEffects([path]).exception_observers == (
         "host::step calls $intrinsic::ieee_exceptions::ieee_get_status",
     )
+
+
+def _write_helper(module: str, name: str) -> str:
+    return dedent(f"""\
+        module test
+          implicit none
+          integer, parameter :: {name} = 8
+          real(8), allocatable :: a(:)
+        contains
+          subroutine run()
+            integer :: i
+            do i = 1, size(a)
+              a(i) = twice(a(i))
+            end do
+          end subroutine
+          pure real(8) function twice(x)
+            use {module}
+            real({name}), intent(in) :: x
+            twice = x + x
+          end function
+        end module
+        """)
+
+
+def test_outside_wildcard_preserves_reexported_ieee_observer(tmp_path):
+    inputs = LANGUAGE / "resolver"
+    project, _ = prepare_sources(
+        tmp_path,
+        {
+            "observe.f90": inputs / "observe.f90",
+            "test.f90": _write_helper("iso_c_binding", "wp"),
+        },
+        ("test::run",),
+    )
+    selection = project["selection"]
+    assert selection["entries"] == 0
+    (refusal,) = selection["rejected"]
+    assert "floating-point exception flags" in refusal["reason"]
+    assert (
+        "host::step calls $intrinsic::ieee_exceptions::ieee_get_status"
+        in refusal["reason"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [("iso_c_binding", "c_wp"), ("ieee_arithmetic", "ieee_wp")],
+)
+def test_intrinsic_wildcard_preserves_host_kind(tmp_path, module, name):
+    project, _ = prepare_sources(
+        tmp_path, {"test.f90": _write_helper(module, name)}, ("test::run",)
+    )
+    assert project["selection"]["entries"] == 1

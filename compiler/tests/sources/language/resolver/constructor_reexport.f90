@@ -1,0 +1,12 @@
+module shapes
+  type box
+  end type
+end module
+module boxes
+  use shapes
+  interface box
+  end interface
+end module
+module more
+  use shapes
+end module

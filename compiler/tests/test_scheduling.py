@@ -24,6 +24,7 @@ from compiler.ir import (
     Block,
     ConditionalRegion,
     ExecutionPlan,
+    Expr,
     FileLine,
     FunctionIR,
     Literal,
@@ -180,6 +181,34 @@ def test_writes_have_twice_locality_weight_of_reads() -> None:
     )
     assert _read_axis_order(scheduled.regions[0]) == (0, 1)
     assert "((2, 1), (1, 2))" in scheduled.reports[0]
+
+
+def test_locality_uses_constant_factors_and_signed_unit_divisors() -> None:
+    _, plan = _build_example()
+    region = plan.regions[0]
+    assignment = region.assignments[0]
+    target = narrow(assignment.target, ArrayAccess)
+    i, j = target.indices
+
+    def schedule(first: Expr, second: Expr) -> ExecutionPlan:
+        access = replace(target, indices=(first, second))
+        write = replace(assignment, target=access)
+        example = replace(region, assignments=(write,), body=Block((write,)))
+        return schedule_plan(
+            ExecutionPlan((example,)), options=CompilerOptions()
+        )
+
+    for sign in (1, -1):
+        unit = _make_integer(sign)
+        quotient = Binary("/", i, unit)
+        difference = Binary("-", quotient, Binary("*", unit, i))
+        scheduled = schedule(quotient, difference)
+        assert "locality scores=((2, 0), (0, 0))" in scheduled.reports[0]
+
+    for factor in (Binary("-", j, j), Binary("-", i, i)):
+        scheduled = schedule(i, Binary("*", i, factor))
+        assert "locality scores=((0, 0), (0, 0))" in scheduled.reports[0]
+        assert _read_axis_order(scheduled.regions[0]) == (1, 0)
 
 
 def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (

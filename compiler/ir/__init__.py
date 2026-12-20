@@ -28,6 +28,7 @@ from .nodes import (
     format_ir,
     list_referenced_symbols,
     statement_reads,
+    substitute_reads,
     walk_expr,
 )
 from .plan import (
@@ -79,5 +80,6 @@ __all__ = [
     "format_ir",
     "list_referenced_symbols",
     "statement_reads",
+    "substitute_reads",
     "walk_expr",
 ]

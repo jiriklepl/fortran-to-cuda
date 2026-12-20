@@ -49,22 +49,17 @@ from compiler.resident.editing import (
     read_indent,
     rename_in_lines,
 )
-from compiler.resident.names import Unchanged
+from compiler.resident.names import Unchanged, keeps_values
 from compiler.resident.procedures import (
     Procedure,
     TypeDeclaration,
     find_line_span,
     has_entry_statement,
-    read_declarations,
     read_header,
     read_line_span,
 )
 
 Routine = Procedure
-
-# What the declaration of a pointer at a routine keeps it by: SAVE, or the
-# ``=>`` of ``procedure(step), pointer :: taken => null()``.
-_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
 
 
 def find_reason_against_version(routine: Routine) -> str | None:
@@ -76,7 +71,7 @@ def find_reason_against_version(routine: Routine) -> str | None:
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-    if _keeps_values(routine.node):
+    if keeps_values(routine.node):
         return f"{routine.qualified} keeps values between calls"
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
@@ -103,6 +98,7 @@ def _write_header(
         )
 
     original = get_routine_name(header)
+
     # Element versions can keep a continuation before the opening parenthesis.
     opening = r"[\s&]*\(" if kind == "element" else r"\s*\("
     match = re.search(
@@ -277,34 +273,6 @@ def rename_in_copy(
     if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
         raise Unchanged(f"{routine.qualified} names itself as a keyword")
     return renamed
-
-
-def _keeps_values(node: Base) -> bool:
-    """
-    Tell whether a routine keeps values of its own between calls.
-
-    It does where a variable of its, or of a BLOCK of its, has SAVE or a
-    declaration that gives it a value, and where it holds a SAVE or a DATA
-    statement.
-    A pointer at a routine counts as a variable.
-    """
-    scopes = [node]
-    for item in walk(node):
-        kind = kind_of(item)
-        if kind in {"Save_Stmt", "Data_Stmt"} or (
-            kind == "Procedure_Declaration_Stmt"
-            and _KEPT_POINTER.search(str(item))
-        ):
-            return True
-        if kind == "Block_Construct":
-            scopes.append(item)
-
-    return any(
-        re.search(r"\bsave\b", declared.attributes)
-        or (declared.initialized and "parameter" not in declared.attributes)
-        for scope in scopes
-        for declared in read_declarations(scope).values()
-    )
 
 
 def declare_public(lines: Sequence[str], callee: Routine, version: str) -> Edit:
