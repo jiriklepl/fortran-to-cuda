@@ -8,11 +8,11 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.test_resident_index_reads_cuda import (
+from compiler.tests.resident_application_support import (
     Run,
     build_and_run,
-    list_launches,
+    build_programs,
+    count_launches,
     run_program,
 )
 
@@ -70,34 +70,6 @@ BETWEEN = {
 }
 
 
-def build_calling(tmp_path, resident_builder, programs, *, native=True):
-    """
-    Build the programs of ``CALLING`` named in ``programs``, each with what
-    stands between its calls, with ``m::step`` and ``m::change`` selected.
-
-    Returns the paths of the executables by name.
-    """
-    module = tmp_path / "module.f90"
-    module.write_text(STEPPING)
-    sources = {}
-    for name, between in programs.items():
-        source = tmp_path / f"{name}.f90"
-        source.write_text(CALLING.format(name=name, between=between))
-        sources[name] = source
-    prepared = prepare(
-        ResidentProject((module, *sources.values()), Selection(("m::*",))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
-    )
-    return resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="calling",
-        programs=sources,
-        native=native,
-    )
-
-
 def list_operations(run: Run) -> list[str]:
     """List the runtime's operations in a run's trace, in their order."""
     return [
@@ -122,7 +94,19 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 @pytest.fixture(scope="module")
 def calling(tmp_path_factory, resident_builder):
     tmp_path = tmp_path_factory.mktemp("calling")
-    return build_calling(tmp_path, resident_builder, {**BETWEEN, "nothing": ""})
+    programs = {
+        name: CALLING.format(name=name, between=between)
+        for name, between in {**BETWEEN, "nothing": ""}.items()
+    }
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"module.f90": STEPPING},
+        programs,
+        ("m::*",),
+        name="calling",
+    )
+    return binaries
 
 
 # The native values: the second call adds 4 to the first element.
@@ -202,15 +186,21 @@ THROUGH_DEVICE = dedent("""\
 def test_write_through_device_access_between_calls_is_noticed(
     tmp_path, resident_builder
 ):
-    built = build_calling(
-        tmp_path, resident_builder, {"accessing": THROUGH_DEVICE}, native=False
+    _, built = build_programs(
+        tmp_path,
+        resident_builder,
+        {"module.f90": STEPPING},
+        {"accessing": CALLING.format(name="accessing", between=THROUGH_DEVICE)},
+        ("m::*",),
+        name="calling",
+        native=False,
     )
     device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
 
     # As if host code had named the first element four times: the second call
     # checks again and runs on the host.
     assert device.output == NATIVE, "\n".join(device.trace[-40:])
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace)
+    assert count_launches(device.trace) == 1, "\n".join(device.trace)
 
 
 # Module arrays: each call of ``step`` sets the elements that ``idx`` names
@@ -278,7 +268,7 @@ def test_write_to_read_index_array_between_calls_is_noticed(
 
     # The first call runs on the device; the second checks again, and its
     # reads race the write of the first iteration: it runs on the host.
-    step_launches = len(list_launches(device.trace)) - (
+    step_launches = count_launches(device.trace) - (
         1 if between == "by_entry" else 0
     )
     assert step_launches == 1, "\n".join(device.trace[-40:])

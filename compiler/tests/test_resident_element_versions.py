@@ -4,16 +4,17 @@ version of the routine that takes the element's index.
 """
 
 import json
-import subprocess
 from textwrap import dedent, indent
 
 import pytest
 
 from compiler.resident.helpers import prepare_helpers_across
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.ir_support import narrow
-from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    run_fortran_program,
+)
+from compiler.tests.source_paths import RESIDENT
 
 # A helper reads fields of a point.
 # The nest hands it each point in turn.
@@ -53,24 +54,9 @@ USER_SOURCE = RESIDENT / "element_versions/user.f90"
 USER = USER_SOURCE.read_text()
 
 
-def _prepare(tmp_path, texts, *selected):
-    """
-    Prepare the sources ``texts`` with the selection ``selected``, and list
-    the records of the calls that hand elements.
-
-    The records leave out the source, and the line, which is that of the
-    source as the pass reads it.
-    """
-    sources = [
-        resolve_source(source, tmp_path / name)
-        for name, source in texts.items()
-    ]
-    prepared = prepare(
-        ResidentProject(tuple(sources), Selection(selected)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    records = [
+def _list_handed_calls(prepared):
+    """List calls that hand elements, leaving out source and line numbers."""
+    return [
         {
             key: value
             for key, value in record.items()
@@ -79,15 +65,15 @@ def _prepare(tmp_path, texts, *selected):
         for record in prepared["helpers"]
         if "handed" in record
     ]
-    return prepared, records
 
 
 def test_call_that_hands_element_calls_version_that_takes_its_index(
     tmp_path,
 ):
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": WALLS}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": WALLS}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["nests"],
@@ -106,7 +92,7 @@ def test_call_that_hands_element_calls_version_that_takes_its_index(
 
     # The version reads the element where the routine reads the dummy.
     # Its fields are the element fields that the entry binds.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     version = text[
         text.index("function weighted_fort_1") : text.index(
             "end function", text.index("function weighted_fort_1")
@@ -170,10 +156,12 @@ def test_large_index_survives_both_rewrites(tmp_path, index):
     rewritten, records = prepare_helpers_across(
         {"walls": walls}, ["walls::sample"]
     )
-    _prepare(tmp_path, {"walls.f90": walls}, "walls::sample")
-    prepared = (tmp_path / "prepared/sources/walls.f90").read_text()
+    _, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": walls}, ("walls::sample",)
+    )
+    prepared = prepared_texts["walls.f90"]
     for stage, source in [("helpers", rewritten["walls"]), ("gpu", prepared)]:
-        assert _run(
+        assert run_fortran_program(
             tmp_path / stage, [source, main], ["-fcheck=bounds"]
         ).split() == ["1.0", "2.0", "3.0"]
     assert _list_reasons(records) == [
@@ -230,13 +218,14 @@ def test_default_integer_expression_keeps_version(tmp_path, index):
         "    w(i) = weighted(points(i), u)",
         f"    w(i) = weighted(points({index}), u)",
     )
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": shifted}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": shifted}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert records[0]["version"] == "weighted_fort_1"
     assert (
         f"    w(i) = weighted_fort_1(int({index}), u)\n"
-        in (tmp_path / "prepared/sources/walls.f90").read_text()
+        in prepared_texts["walls.f90"]
     )
     assert prepared["selection"]["entries"] == 1
 
@@ -288,26 +277,6 @@ STEPPED_MAIN = dedent("""\
     """)
 
 
-def _run(directory, texts, flags=()):
-    """
-    Build the texts as one program, with the compiler's ``flags``, run it, and
-    return what it prints.
-    """
-    directory.mkdir()
-    (directory / "all.f90").write_text("".join(texts))
-    built = subprocess.run(
-        [require_fortran(), *flags, "all.f90", "-o", "run"],
-        cwd=directory,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
-    ).stdout
-
-
 def _run_before_and_after(directory, original, rewritten, main, flags=()):
     """
     Build the sources before and after the pass, each with ``main`` as one
@@ -316,8 +285,12 @@ def _run_before_and_after(directory, original, rewritten, main, flags=()):
     ``flags`` go to the compiler.
     """
     return [
-        _run(directory / "before", [*original, main], flags).split(),
-        _run(directory / "after", [*rewritten, main], flags).split(),
+        run_fortran_program(
+            directory / "before", [*original, main], flags
+        ).split(),
+        run_fortran_program(
+            directory / "after", [*rewritten, main], flags
+        ).split(),
     ]
 
 
@@ -383,11 +356,12 @@ def test_call_that_goes_on_over_lines_calls_version(
     tmp_path, statement, written
 ):
     continued = WALLS.replace("    w(i) = weighted(points(i), u)\n", statement)
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": continued}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": continued}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
-    assert written in (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert written in prepared_texts["walls.f90"]
     assert prepared["selection"]["entries"] == 1
 
 
@@ -455,11 +429,12 @@ def test_call_inside_another_call_of_its_routine_calls_version_too(
 def test_version_in_another_source_hands_element_on_to_version_of_its_own(
     tmp_path,
 ):
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": USER_SOURCE},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["nests"],
@@ -477,14 +452,14 @@ def test_version_in_another_source_hands_element_on_to_version_of_its_own(
 
     # The module of the routine declares the version PUBLIC, and the caller
     # names it in a USE statement of its own.
-    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    shapes = prepared_texts["shapes.f90"]
     assert "public :: weighted_fort_1\n" in shapes
     assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
     assert (
         "  sampled_fort_1 = f(points(q)%xi, points(q)%yj, points(q)%zk)\n"
         in shapes
     )
-    user = (tmp_path / "prepared/sources/user.f90").read_text()
+    user = prepared_texts["user.f90"]
     assert "use shapes, only: weighted_fort_1\n" in user
     assert "    w(i) = weighted_fort_1(i, u)\n" in user
 
@@ -507,11 +482,12 @@ def test_version_names_array_by_name_routine_sees_it_by(
         end subroutine
         end module
         """)
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     assert prepared["selection"]["entries"] == 1
     assert {
         "caller": "user::sample",
@@ -519,12 +495,9 @@ def test_version_names_array_by_name_routine_sees_it_by(
         "handed": {"p": "pts"},
         "version": "weighted_fort_1",
     } in records
-    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    shapes = prepared_texts["shapes.f90"]
     assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
-    assert (
-        "    w(i) = weighted_fort_1(i, u)\n"
-        in (tmp_path / "prepared/sources/user.f90").read_text()
-    )
+    assert "    w(i) = weighted_fort_1(i, u)\n" in prepared_texts["user.f90"]
 
 
 @pytest.mark.parametrize(
@@ -679,18 +652,16 @@ def test_call_whose_element_no_version_can_take_stays(
     tmp_path, old, new, reason
 ):
     assert WALLS.count(old) == 1
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": WALLS.replace(old, new)}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": WALLS.replace(old, new)}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     (record,) = (
         item for item in records if item["callee"] == "walls::weighted"
     )
     assert record["reason"].startswith(reason)
     assert "version" not in record
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/walls.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["walls.f90"]
     assert prepared["selection"]["entries"] == 0
 
 
@@ -722,17 +693,15 @@ def test_routine_with_c_name_gets_no_version(tmp_path):
         end subroutine
         end module
         """)
-    _prepared, records = _prepare(
-        tmp_path, {"walls.f90": walls}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": walls}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record["reason"] for record in records] == [
         "the header of walls::weighted gives it a C name that a version "
         "would share"
     ]
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/walls.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["walls.f90"]
 
 
 # Points of another module.
@@ -1928,7 +1897,9 @@ def test_call_in_forall_that_assigns_to_associate_name_stays(tmp_path):
         "forall (i = 1:3) points(i)%dist = half(points(4 - i))"
         in (rewritten["walls"])
     )
-    printed = _run(tmp_path / "after", [*rewritten.values(), SPARE_MAIN])
+    printed = run_fortran_program(
+        tmp_path / "after", [*rewritten.values(), SPARE_MAIN]
+    )
     assert printed.split() == ["1.5", "1.0", "0.5"]
 
 
@@ -2957,27 +2928,26 @@ def test_call_that_stays_leaves_no_version_in_another_source(
         end subroutine
         end module
         """).format(statement=statement)
-    _prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     (record,) = records
     assert record["reason"] == reason
     assert "version" not in record
     for name in ("shapes.f90", "user.f90"):
-        assert (
-            "weighted_fort_"
-            not in (tmp_path / "prepared/sources" / name).read_text()
-        )
+        assert "weighted_fort_" not in prepared_texts[name]
 
 
 def test_call_of_routine_of_another_module_of_same_source_stays(
     tmp_path,
 ):
-    prepared, records = _prepare(
-        tmp_path, {"all.f90": SHAPES + "\n" + USER}, "user::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"all.f90": SHAPES + "\n" + USER}, ("user::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert records == [
         {
             "caller": "user::sample",
@@ -2986,10 +2956,7 @@ def test_call_of_routine_of_another_module_of_same_source_stays(
             "reason": "the routine is of another module of the same source",
         }
     ]
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/all.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["all.f90"]
     assert prepared["selection"]["entries"] == 0
 
 
@@ -3029,10 +2996,12 @@ def test_optional_arguments_get_versions_where_element_stays(tmp_path):
         end subroutine
         end module
         """)
-    _prepare(tmp_path, {"shapes.f90": shapes, "user.f90": user}, "user::sample")
+    _, prepared_texts = prepare_sources(
+        tmp_path, {"shapes.f90": shapes, "user.f90": user}, ("user::sample",)
+    )
     assert (
         "    call scale_fort_1(w(i), weighted(points(i), u) + weighted(q, u))\n"
-        in (tmp_path / "prepared/sources/user.f90").read_text()
+        in prepared_texts["user.f90"]
     )
 
 
@@ -3094,12 +3063,15 @@ FORCES = dedent("""\
 def test_function_of_nest_calls_version_of_routine_of_another_source(
     tmp_path,
 ):
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"gases.f90": GASES, "forces.f90": FORCES},
-        "forces::buoyancy",
-        "forces::buoyancy::apply",
+        (
+            "forces::buoyancy",
+            "forces::buoyancy::apply",
+        ),
     )
+    records = _list_handed_calls(prepared)
     assert records == [
         {
             "caller": "forces::buoyancy::theta",
@@ -3111,7 +3083,7 @@ def test_function_of_nest_calls_version_of_routine_of_another_source(
     assert prepared["selection"]["entries"] == 1
 
     # The function names the version in a USE statement of its own.
-    text = (tmp_path / "prepared/sources/forces.f90").read_text()
+    text = prepared_texts["forces.f90"]
     assert "    use gases, only: fraction_fort_1\n" in text
     assert (
         "      theta = theta + species(n)%eps * fraction_fort_1(n, scalar(i))\n"
@@ -3127,9 +3099,10 @@ integer, parameter :: n = 7
 type(point) :: points(max(n, 1))
 """,
     )
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": bounded}, "walls::sample"
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": bounded}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
     assert prepared["selection"]["entries"] == 1
 
@@ -3184,7 +3157,8 @@ def test_caller_supplies_fields_from_own_module(tmp_path, separate):
         if separate
         else {"both.f90": geometry + walls}
     )
-    prepared, records = _prepare(tmp_path, texts, "walls::sample")
+    prepared, _ = prepare_sources(tmp_path, texts, ("walls::sample",))
+    records = _list_handed_calls(prepared)
     assert prepared["selection"]["entries"] == 1, records
     rewritten, _records = prepare_helpers_across(texts, ["walls::sample"])
     main = dedent("""\

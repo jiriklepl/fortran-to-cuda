@@ -5,19 +5,20 @@ that it calls.
 """
 
 import json
-import os
 import re
-import subprocess
 from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.directives import find_stay_holders
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    require_fortran,
+    build_programs,
+    count_events,
+    count_launches,
+    prepare_sources,
+    run_program,
 )
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.source_paths import RESIDENT
 
 WORK_SOURCE = RESIDENT / "stays/work/work.f90"
 WORK = WORK_SOURCE.read_text()
@@ -60,14 +61,11 @@ def _audit_host_code(tmp_path, work, main, **options):
     The findings are keyed by the text of their statement, such as
     `x(1 : 50) = x(1 : 50) + 1`.
     """
-    module = resolve_source(work, tmp_path / "work.f90")
-    source = resolve_source(main, tmp_path / "main.f90")
-    prepared = prepare(
-        ResidentProject(
-            (module, source), Selection(("work::scale",)), **options
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": work, "main.f90": main},
+        ("work::scale",),
+        project_options=options,
     )
     return {
         item["text"].strip(): _Finding(
@@ -129,52 +127,20 @@ def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
     tmp_path,
     resident_builder,
 ):
-    module, source = WORK_SOURCE, MAIN_SOURCE
-    project = ResidentProject(
-        (module, source), Selection(("work::scale",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (WORK_SOURCE,),
+        {"main": MAIN_SOURCE},
+        ("work::scale",),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        == 3
+    output, trace = run_program(
+        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
     )
+    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    assert count_launches(trace) == 3
 
 
 REACHED = RESIDENT / "stays/grid.f90"
@@ -182,15 +148,11 @@ REACHED = RESIDENT / "stays/grid.f90"
 
 def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
     source = REACHED
-    named = prepare(
-        ResidentProject((source,), Selection(("grid::step",))),
-        tmp_path / "named",
-        fortran=require_fortran(),
+    named, _ = prepare_sources(
+        tmp_path, (source,), ("grid::step",), output="named"
     )
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("step",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, _ = prepare_sources(
+        tmp_path, (source,), (), reach=("step",), output="reached"
     )
 
     # Named alone, step compiles its own nest; relax and smooth are followed,
@@ -209,10 +171,8 @@ def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
 
     # A loop of the root calls relax: relax launches entries once selected, so
     # the loop holds them, and relax and smooth are selected.
-    staged = prepare(
-        ResidentProject((source,), Selection((), reach=("stages",))),
-        tmp_path / "staged",
-        fortran=require_fortran(),
+    staged, _ = prepare_sources(
+        tmp_path, (source,), (), reach=("stages",), output="staged"
     )
     assert (staged["selection"]["entries"], staged["followed"]) == (1, [])
 
@@ -242,13 +202,10 @@ def _find_routine_text(text, name):
 def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
     tmp_path,
 ):
-    source = SUMS
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path, (SUMS,), (), reach=("advance",), output="reached"
     )
-    text = (tmp_path / "reached/sources/sums.f90").read_text()
+    text = prepared_texts["sums.f90"]
 
     # stage is selected, so one thread runs its construct; add, which only stage
     # calls, is selected with it and its loop is an entry.
@@ -258,13 +215,17 @@ def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
 
 
 def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
-    source, other = SUMS, TALLY
-    reached = prepare(
-        ResidentProject((source, other), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path,
+        (
+            SUMS,
+            TALLY,
+        ),
+        (),
+        reach=("advance",),
+        output="reached",
     )
-    text = (tmp_path / "reached/sources/sums.f90").read_text()
+    text = prepared_texts["sums.f90"]
 
     # The threads of count call add too: add keeps its directive, and its loop
     # stays theirs.
@@ -275,13 +236,14 @@ def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
 def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     tmp_path,
 ):
-    source = RESIDENT / "stays/noise.f90"
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "stays/noise.f90",),
+        (),
+        reach=("advance",),
+        output="reached",
     )
-    text = (tmp_path / "reached/sources/noise.f90").read_text()
+    text = prepared_texts["noise.f90"]
 
     # One thread would compute what stir computes with the thread numbers of a
     # team: stir, and mix, whose construct runs it, keep their directives, and
@@ -294,13 +256,14 @@ def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
 def test_component_arguments_select_specific_routine_for_generic_call(
     tmp_path,
 ):
-    source = RESIDENT / "stays/planes.f90"
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "stays/planes.f90",),
+        (),
+        reach=("advance",),
+        output="reached",
     )
-    text = (tmp_path / "reached/sources/planes.f90").read_text()
+    text = prepared_texts["planes.f90"]
 
     # The team of generator_step calls set_2d, which keeps its directive;
     # set_3d, which advance calls, is an entry.
@@ -312,11 +275,12 @@ def test_component_arguments_select_specific_routine_for_generic_call(
 def test_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(
     tmp_path,
 ):
-    source = RESIDENT / "stays/points.f90"
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, _ = prepare_sources(
+        tmp_path,
+        (RESIDENT / "stays/points.f90",),
+        (),
+        reach=("advance",),
+        output="reached",
     )
 
     # advance calls clear where entries may run: clear is selected, and its loop
@@ -330,13 +294,10 @@ FRAMES = RESIDENT / "stays/frames/frames.f90"
 
 
 def test_selection_reaches_what_loop_over_objects_calls_of_each(tmp_path):
-    source = FRAMES
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path, (FRAMES,), (), reach=("advance",), output="reached"
     )
-    text = (tmp_path / "reached/sources/frames.f90").read_text()
+    text = prepared_texts["frames.f90"]
 
     # The loop of save_frames runs as often as there are frames, not as the
     # field is large: frame_save is selected, and asks for the field only where
@@ -358,54 +319,25 @@ FRAMES_MAIN = RESIDENT / "stays/frames/main.f90"
 def test_field_comes_back_only_for_frames_that_are_due(
     tmp_path, resident_builder
 ):
-    module, source = FRAMES, FRAMES_MAIN
-    project = ResidentProject(
-        (module, source), Selection((), reach=("advance",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (FRAMES,),
+        {"main": FRAMES_MAIN},
+        (),
+        reach=("advance",),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
+    output, trace = run_program(
+        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
+    )
+    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
 
     # Of four steps, the second and the fourth save a frame: the field comes
     # back for those alone.
     # When the stay is left, the host holds its newest values already.
-    assert (
-        sum(
-            line.startswith("FORT_SCOPED download ")
-            for line in trace.splitlines()
-        )
-        == 2
-    )
+    assert count_events(trace, "download") == 2
 
 
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
@@ -417,13 +349,10 @@ WRITERS_MAIN = RESIDENT / "stays/writers/main.f90"
 
 
 def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
-    source = WRITERS
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path, (WRITERS,), (), reach=("advance",), output="reached"
     )
-    text = (tmp_path / "reached/sources/writers.f90").read_text()
+    text = prepared_texts["writers.f90"]
 
     # Nothing a writer does ends the stay: the calls it makes come to no entry.
     assert [
@@ -439,13 +368,14 @@ def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
 
 
 def test_selection_leaves_to_host_what_c_may_call(tmp_path):
-    source = RESIDENT / "stays/reports.f90"
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "stays/reports.f90",),
+        (),
+        reach=("advance",),
+        output="reached",
     )
-    text = (tmp_path / "reached/sources/reports.f90").read_text()
+    text = prepared_texts["reports.f90"]
 
     # C may call report on a thread of its own, at any time: it is not selected,
     # and nothing in it asks the domain.
@@ -460,56 +390,35 @@ def test_selection_leaves_to_host_what_c_may_call(tmp_path):
 def test_writers_bring_back_what_they_write_when_they_write_it(
     tmp_path, resident_builder
 ):
-    module, source = WRITERS, WRITERS_MAIN
-    project = ResidentProject(
-        (module, source), Selection((), reach=("advance",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (WRITERS,),
+        {"main": WRITERS_MAIN},
+        (),
+        reach=("advance",),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
-    lines = trace.splitlines()
+    output, trace = run_program(
+        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
+    )
+    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
 
     # The stay is entered once and stays open through every step: its storage
     # has one generation.
     assert (
-        max(int(value) for value in re.findall(r"\bgeneration=(\d+)", trace))
+        max(
+            int(value)
+            for value in re.findall(r"\bgeneration=(\d+)", "\n".join(trace))
+        )
         == 1
     )
 
     # The field comes back for each of the two frames that are due, and an
     # element of the series of times once, after the series grew by a copy on
     # the device.
-    assert sum(line.startswith("FORT_SCOPED download ") for line in lines) == 3
+    assert count_events(trace, "download") == 3
 
 
 @pytest.mark.cuda
@@ -517,54 +426,23 @@ def test_what_threads_of_reached_construct_call_runs_on_device(
     tmp_path,
     resident_builder,
 ):
-    module, source = SUMS, SUMS_MAIN
-    project = ResidentProject(
-        (module, source), Selection((), reach=("advance",), minimum_nests=2)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (SUMS,),
+        {"main": SUMS_MAIN},
+        (),
+        reach=("advance",),
+        minimum_nests=2,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
+    output, trace = run_program(
+        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
+    )
+    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
 
     # Both loops of every step run on the device.
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        == 8
-    )
+    assert count_launches(trace) == 8
 
 
 def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
@@ -572,14 +450,10 @@ def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
     for place in ("one", "elsewhere/two"):
         directory = tmp_path / place
         directory.mkdir(parents=True)
-        source = directory / "grid.f90"
-        source.write_text(REACHED.read_text())
-        prepared = prepare(
-            ResidentProject(
-                (source,), Selection(("grid::step", "grid::relax"))
-            ),
-            directory / "prepared",
-            fortran=require_fortran(),
+        prepared, _ = prepare_sources(
+            directory,
+            {"grid.f90": REACHED.read_text()},
+            ("grid::step", "grid::relax"),
         )
         packages = json.loads(
             (directory / "prepared/packages.json").read_text()
@@ -603,11 +477,8 @@ ADDRESSED = RESIDENT / "stays/addressed/addressed.f90"
 def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     tmp_path,
 ):
-    source = ADDRESSED
-    reached = prepare(
-        ResidentProject((source,), Selection((), reach=("advance",))),
-        tmp_path / "reached",
-        fortran=require_fortran(),
+    reached, _ = prepare_sources(
+        tmp_path, (ADDRESSED,), (), reach=("advance",), output="reached"
     )
 
     # Kept on the device, the buffer would bring every value back wherever
@@ -633,47 +504,26 @@ def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
     tmp_path,
     resident_builder,
 ):
-    module, source = ADDRESSED, ADDRESSED_MAIN
-    project = ResidentProject(
-        (module, source), Selection((), reach=("advance",), minimum_nests=1)
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (ADDRESSED,),
+        {"main": ADDRESSED_MAIN},
+        (),
+        reach=("advance",),
+        minimum_nests=1,
     )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
-    assert outputs[0].stdout == outputs[1].stdout
+    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["main-native"], cwd=tmp_path)
+    assert device.output == native.output
 
     # One stay throughout: nothing brings every value back.
     assert (
         max(
             int(value)
-            for value in re.findall(r"\bgeneration=(\d+)", outputs[0].stderr)
+            for value in re.findall(
+                r"\bgeneration=(\d+)", "\n".join(device.trace)
+            )
         )
         == 1
     )

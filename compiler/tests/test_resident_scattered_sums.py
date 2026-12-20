@@ -9,10 +9,9 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_scattered_sums
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -132,9 +131,6 @@ def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot()
     ) in text
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None, reason="GNU Fortran is required"
-)
 def test_sums_into_copies_give_what_loops_give(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
@@ -205,9 +201,6 @@ GRID = dedent("""\
     """)
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None, reason="GNU Fortran is required"
-)
 def test_slots_take_iterations_of_all_loops_and_leave_loop_variables_as_loops_do(
     tmp_path,
 ):
@@ -379,19 +372,12 @@ def test_copies_are_omitted_when_routine_sees_different_kind():
     ) == (shadowed, [])
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_loops_over_wall_points_become_entries(tmp_path):
-    source = STRESS_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("kernels::stress_profiles",), reorder_sums=("*",)),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (STRESS_SOURCE,),
+        ("kernels::stress_profiles",),
+        reorder_sums=("*",),
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["current_profiles%uwsgs"]
@@ -408,24 +394,15 @@ def test_loops_over_wall_points_become_entries(tmp_path):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_openmp_reduction_into_histogram_becomes_entries(tmp_path):
-    source = tmp_path / "counts.f90"
-    source.write_text(
-        HISTOGRAM.replace(
-            "!$fort reduction(+: hist)",
-            "!$omp parallel do private(c) reduction(+:hist)",
-        ).replace(
-            "!$fort reduction(+: sums)", "!$omp parallel do reduction(+:sums)"
-        )
+    text = HISTOGRAM.replace(
+        "!$fort reduction(+: hist)",
+        "!$omp parallel do private(c) reduction(+:hist)",
+    ).replace(
+        "!$fort reduction(+: sums)", "!$omp parallel do reduction(+:sums)"
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("counts::histogram",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"counts.f90": text}, ("counts::histogram",)
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["hist"],
@@ -699,19 +676,12 @@ do i = 1, last  !$fort private(xi, yj, zk)
     ) == (plain, [])
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_each_nest_of_split_checks_only_its_own_elements(tmp_path):
-    source = tmp_path / "forcing.f90"
-    source.write_text(SOURCES)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("forcing::sources",), reorder_sums=("*",))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"forcing.f90": SOURCES},
+        ("forcing::sources",),
+        reorder_sums=("*",),
     )
     assert prepared["scattered_sums"][0]["split"] == 2
     assert prepared["selection"]["entries"] == 2

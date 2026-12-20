@@ -9,9 +9,9 @@ import pytest
 
 from compiler.resident.inlining import inline_calls
 from compiler.resident.named_constants import collect_integer_constants
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    prepare_sources,
     require_fortran,
     run_before_and_after,
 )
@@ -658,17 +658,12 @@ CONVERTING_MAIN = dedent("""\
 
 def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
     fortran = require_fortran()
-    paths = []
-    for name, text in (("kinds.f90", KINDS), ("config.f90", CONVERTING)):
-        paths.append(tmp_path / name)
-        paths[-1].write_text(text)
 
-    prepared = prepare(
-        ResidentProject(
-            sources=tuple(paths),
-            selection=Selection(("config::run",), inline=("config::step",)),
-        ),
-        tmp_path / "prepared",
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"kinds.f90": KINDS, "config.f90": CONVERTING},
+        ("config::run",),
+        inline=("config::step",),
         fortran=fortran,
     )
     assert [record.get("inlined") for record in prepared["inlined"]] == [True]
@@ -902,11 +897,14 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     source = HALOS_PATH
 
     def prepare_and_summarize(name, **options):
-        project = ResidentProject(
-            sources=(source,),
-            selection=Selection(("halos::both", "halos::edge"), **options),
+        prepared, _ = prepare_sources(
+            tmp_path,
+            (source,),
+            ("halos::both", "halos::edge"),
+            **options,
+            output=name,
+            fortran=fortran,
         )
-        prepared = prepare(project, tmp_path / name, fortran=fortran)
         row = prepared["selection"]
         return prepared, (row["entries"], row["nests"], row["rejected"])
 
@@ -1055,12 +1053,12 @@ def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
-    source = RESIDENT / "inlining/filters.f90"
-    project = ResidentProject(
-        sources=(source,),
-        selection=Selection(("filters::filter5", "filters::gradient")),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "inlining/filters.f90",),
+        ("filters::filter5", "filters::gradient"),
+        fortran=fortran,
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
     # In place of the call, the line's statements work on elements of the
@@ -1079,7 +1077,7 @@ def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
         ("act", True),
         ("tmp", True),
     ]
-    text = (tmp_path / "prepared/sources/filters.f90").read_text()
+    text = prepared_texts["filters.f90"]
     assert "call line(" not in text
     assert "call differences(g, i, j, k)" in text
 
@@ -1118,12 +1116,8 @@ def prepare_step(tmp_path, source, callers, inline):
     assert text == source
     assert "reason" in records[0]
 
-    path = tmp_path / "config.f90"
-    path.write_text(source)
-    prepared = prepare(
-        ResidentProject((path,), Selection(callers, inline=inline)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"config.f90": source}, callers, inline=inline
     )
     assert "reason" in prepared["inlined"][0]
     directory = tmp_path / "prepared"

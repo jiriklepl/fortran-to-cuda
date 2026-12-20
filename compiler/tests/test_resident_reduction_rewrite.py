@@ -14,10 +14,12 @@ import pytest
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
 from compiler.resident.editing import rename_in_lines
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import parse_license, write_license_line
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+)
 from compiler.tests.source_paths import RESIDENT
 
 SOURCE = (RESIDENT / "reduction_rewrite/measures.f90").read_text()
@@ -1546,10 +1548,9 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
         for row in record["sources"][0]["serialized_directives"]
     ] == ["sums::total"] * 3
 
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("sums::*",))
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (source,), ("sums::*",), fortran=fortran
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     compiled, kept = prepared["reductions"]
     assert (
         compiled["procedure"],
@@ -1579,7 +1580,7 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     assert [
         item["entry_nests"]["procedure"] for item in package["entries"]
     ] == ["sums::total"] * 2
-    text = (tmp_path / "prepared/sources/sums.f90").read_text()
+    text = prepared_texts["sums.f90"]
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
     odd = text[text.index("function odd") : text.index("end function odd")]

@@ -3,8 +3,6 @@ In a nest, an array operation of run-time extent becomes the loops it stands
 for.
 """
 
-import os
-import subprocess
 from textwrap import dedent
 
 import pytest
@@ -18,10 +16,12 @@ from compiler.resident.array_statements import (
 )
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
     find_fortran_compiler,
-    require_fortran,
+    prepare_sources,
+    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -406,11 +406,9 @@ def test_maximum_of_dummy_called_with_section_is_reduction_on_device(
     if fortran is None:
         pytest.skip("gfortran is required")
 
-    source = NORMS_SOURCE
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("norms::maxabs",))
+    prepared, _ = prepare_sources(
+        tmp_path, (NORMS_SOURCE,), ("norms::maxabs",), fortran=fortran
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
 
     # The nest of the maximum is rewritten as a reduction whose nests compile.
     # Left on the host is the statement that asks MAXVAL where the loops end on
@@ -436,18 +434,10 @@ PLANE = RESIDENT / "section_operations/plane.f90"
 MAIN = RESIDENT / "section_operations/main.f90"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_flow_rate_through_planes_is_entry(tmp_path):
     module = PLANE
-    prepared = prepare(
-        ResidentProject(
-            (module,), Selection(("plane::flow",), reorder_sums=("*",))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, (module,), ("plane::flow",), reorder_sums=("*",)
     )
     assert prepared["selection"]["rejected"] == []
 
@@ -468,48 +458,21 @@ def test_flow_rate_through_planes_is_entry(tmp_path):
 
 @pytest.mark.cuda
 def test_device_gives_flow_rate_host_gives(tmp_path, resident_builder):
-    module, source = PLANE, MAIN
-    project = ResidentProject(
-        (module, source), Selection(("plane::flow",), reorder_sums=("*",))
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (PLANE,),
+        {"main": MAIN},
+        ("plane::flow",),
+        reorder_sums=("*",),
     )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
+    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["main-native"], cwd=tmp_path)
 
     # Every term is a multiple of an eighth, so that the order of the sum over
     # the planes does not show.
-    assert outputs[0].stdout == outputs[1].stdout
-    assert any(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in outputs[0].stderr.splitlines()
-    )
+    assert device.output == native.output
+    assert count_launches(device.trace)
 
 
 def test_bound_of_kind_and_one_that_names_constant_are_read_as_front_end_reads_them():

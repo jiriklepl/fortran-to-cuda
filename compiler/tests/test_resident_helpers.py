@@ -3,7 +3,6 @@ Routines that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
-import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -13,14 +12,12 @@ import pytest
 from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import (
     PreparedProject,
-    ResidentProject,
-    Selection,
-    prepare,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    prepare_sources,
     read_entry_source,
-    require_fortran,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -155,13 +152,8 @@ def test_helpers_called_by_nest_allow_inlining():
 
 
 def test_point_loop_that_calls_them_is_entry(tmp_path):
-    source = WALLS_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (WALLS_SOURCE,), ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -180,25 +172,20 @@ def test_point_loop_that_calls_them_is_entry(tmp_path):
         ("walls::flat_visc", "returns"),
         ("walls::flat_visc", "version"),
     ]
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
 def test_routine_changing_module_variable_is_not_inlined(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        WALLS.replace(
-            "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
-            """\
+    text = WALLS.replace(
+        "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
+        """\
   call flat_visc(wall, points(i)%ustar, dist, vel)
   call counted(wall)
 """,
-        )
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::viscs",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",)
     )
     (rejection,) = prepared["selection"]["rejected"]
     assert (
@@ -374,14 +361,8 @@ def test_line_of_loop_that_cycle_leaves_is_written_once():
 def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(COUNTED)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": COUNTED}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -404,7 +385,7 @@ def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
 
     # The wall law's own constant is evaluated where the entry is called, by
     # Fortran, and passed by value.
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert (
         "real(5 + EXP(- 0.6931471805599453_8), 8)"
         in text[text.index("fort_device_run(") :]
@@ -462,14 +443,8 @@ assert (
 def test_called_routine_can_change_vector_field_as_two_dimensional_array(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(VECTORS)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": VECTORS}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -477,7 +452,7 @@ def test_called_routine_can_change_vector_field_as_two_dimensional_array(
         1,
         [],
     )
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
 
     # The field is bound with the number of values each point holds, and its own
     # lower bound comes first.
@@ -512,19 +487,12 @@ def test_called_routine_can_change_vector_field_as_two_dimensional_array(
 def test_flag_stands_for_logical_field_that_call_hands_with_dummys_keyword(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        VECTORS.replace(
-            "call relax(points(i)%mean, points(i)%seen, vel)",
-            "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
-        )
+    text = VECTORS.replace(
+        "call relax(points(i)%mean, points(i)%seen, vel)",
+        "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
     )
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -649,20 +617,15 @@ def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
 
     # The nest that calls the routine is an entry with the matrices as
     # scalars.
-    source = tmp_path / "sgs.f90"
-    source.write_text(
-        MATRICES.replace(
-            dedent("""\
+    text = MATRICES.replace(
+        dedent("""\
                 gr = gr * gr(1,1)
                 gr = matmul(gr, gr)
                 """),
-            "",
-        )
+        "",
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"sgs.f90": text}, ("sgs::model",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -839,13 +802,8 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
         < ustar.index("do fort_trip_1 = 2, 30")
     )
 
-    source = ROUGH_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("rough::step",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (ROUGH_SOURCE,), ("rough::step",), minimum_nests=1
     )
     summary = prepared["selection"]
 
@@ -857,7 +815,7 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
         1,
         [],
     )
-    entry = Path(prepared["sources"][0]["resident"]).read_text()
+    entry = prepared_texts["rough.f90"]
     assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
@@ -1089,12 +1047,8 @@ DAMPING = dedent("""\
 def test_elemental_function_that_nest_calls_with_scalars_is_inlined(
     tmp_path,
 ):
-    source = tmp_path / "damping.f90"
-    source.write_text(DAMPING)
-    result = prepare(
-        ResidentProject((source,), Selection(("damping::profile",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path, {"damping.f90": DAMPING}, ("damping::profile",)
     )
 
     # ELEMENTAL is PURE: the nest takes the function in.
@@ -1161,13 +1115,12 @@ def _prepare_scaling_module(
     Prepare the routine `step` of a module as the only selected one, with the
     sources `libraries` before it.
     """
-    source = directory / "scaling.f90"
-    source.write_text(text)
-    return prepare(
-        ResidentProject((*libraries, source), Selection(("scaling::step",))),
-        directory / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        directory,
+        {**{path.name: path for path in libraries}, "scaling.f90": text},
+        ("scaling::step",),
     )
+    return prepared
 
 
 class _Selection(NamedTuple):
@@ -1590,27 +1543,13 @@ def test_call_into_another_source_is_followed_and_calls_version_without_its_abse
         "the routine is selected, in another source: the edits of a description name it there"
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (
-        ("before", (LAW, FORCES)),
-        ("after", (texts["law"], texts["forces"])),
-    ):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text("".join((*sources, FORCES_MAIN)))
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources, FORCES_MAIN])
+        for name, sources in (
+            ("before", (LAW, FORCES)),
+            ("after", (texts["law"], texts["forces"])),
         )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    ]
     assert printed[0] == printed[1]
     assert printed[0].split() == ["13.5000", "5.5000", "17.0000", "318.0000"]
 
@@ -1726,26 +1665,10 @@ def test_version_for_callers_in_other_sources_takes_name_that_no_source_has(
         ("user2::run2", "shapes::flat", "flat_fort_2"),
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (("before", texts), ("after", rewritten)):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text(
-            "".join((*sources.values(), FLAT_MAIN))
-        )
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
-        )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources.values(), FLAT_MAIN])
+        for name, sources in (("before", texts), ("after", rewritten))
+    ]
     assert [item.split() for item in printed] == [
         ["3.0", "5.0", "7.0", "11.0", "21.0", "31.0"]
     ] * 2
@@ -1826,15 +1749,11 @@ def test_point_loop_that_calls_into_another_source_is_entry(tmp_path):
     )
     assert "kappa" in law.split("contains")[0]
     assert "s + kappa" in law
-    for name, text in (("law", law), ("forces", FORCES)):
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            (tmp_path / "law.f90", tmp_path / "forces.f90"),
-            Selection(("forces::force",), minimum_nests=1),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"law.f90": law, "forces.f90": FORCES},
+        ("forces::force",),
+        minimum_nests=1,
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -1891,19 +1810,7 @@ def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
     Build `texts` with the program `main`, run it, and return the words it
     prints.
     """
-    directory.mkdir()
-    (directory / "all.f90").write_text("".join([*texts, main]))
-    built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
-        cwd=directory,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
-    ).stdout.split()
+    return run_fortran_program(directory, [*texts, main]).split()
 
 
 # A function that counts its calls in a local that keeps its value.

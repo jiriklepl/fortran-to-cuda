@@ -6,14 +6,14 @@ own.
 import re
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.resident_parts_support import (
     PROCEDURES,
     TRACERS,
     TRACERS_SOURCE,
 )
-from compiler.tests.source_paths import resolve_source
 
 
 def prepare_tracers(directory, text, procedures=PROCEDURES):
@@ -23,14 +23,11 @@ def prepare_tracers(directory, text, procedures=PROCEDURES):
     Check that no nest is rejected, and return the record of the preparation
     and the prepared source of the module.
     """
-    module = resolve_source(text, directory / "tracers.f90")
-    prepared = prepare(
-        ResidentProject((module,), Selection(procedures)),
-        directory / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        directory, {"tracers.f90": text}, procedures
     )
     assert prepared["selection"]["rejected"] == []
-    return prepared, (directory / "prepared/sources/tracers.f90").read_text()
+    return prepared, prepared_texts["tracers.f90"]
 
 
 def find_routine(text, name):

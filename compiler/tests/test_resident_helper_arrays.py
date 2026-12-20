@@ -5,10 +5,9 @@ it declares for them.
 
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    prepare_sources,
     read_entry_source,
-    require_fortran,
 )
 from compiler.tests.resident_helper_arrays_support import GRADS, POINTS
 
@@ -16,12 +15,7 @@ from compiler.tests.resident_helper_arrays_support import GRADS, POINTS
 def test_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
     tmp_path,
 ):
-    source = GRADS
-    prepared = prepare(
-        ResidentProject((source,), Selection(("grads::sums",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, (GRADS,), ("grads::sums",))
     assert prepared["selection"]["rejected"] == []
     entry_source = read_entry_source(prepared["entries"][0])
 
@@ -50,9 +44,7 @@ def test_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
 
 def test_helper_takes_lower_bounds_from_argument(tmp_path):
     for bound in ("-1", "lb"):
-        source = tmp_path / "ib.f90"
-        source.write_text(
-            dedent(f"""\
+        text = dedent(f"""\
                 module ib
                 implicit none
                 integer, allocatable :: xs(:), ys(:), zs(:)
@@ -78,21 +70,15 @@ def test_helper_takes_lower_bounds_from_argument(tmp_path):
                 end subroutine
                 end module
                 """)
-        )
-        prepared = prepare(
-            ResidentProject((source,), Selection(("ib::stresses",))),
-            tmp_path / bound,
-            fortran=require_fortran(),
+        prepared, _ = prepare_sources(
+            tmp_path, {"ib.f90": text}, ("ib::stresses",), output=bound
         )
         assert prepared["selection"]["entries"] == 1, prepared["selection"]
 
 
 def test_two_callers_share_interpolation_helper_with_different_bounds(tmp_path):
-    source = POINTS
-    prepared = prepare(
-        ResidentProject((source,), Selection(("grads::subgridstresses",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, (POINTS,), ("grads::subgridstresses",)
     )
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1

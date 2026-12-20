@@ -3,19 +3,18 @@ ASSOCIATE constructs in the loops of selected routines are written out as the
 variables they name.
 """
 
-import os
-import subprocess
 from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
 
 from compiler.resident.associations import expand_associations
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_fortran,
+    build_programs,
+    count_launches,
+    prepare_sources,
     run_fortran_program,
+    run_program,
 )
 
 HEAD = """module lists
@@ -1205,29 +1204,20 @@ def test_construct_whose_selector_calls_function_stays(body, selector):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_preparation_keeps_construct_whose_selector_calls_function(
     tmp_path: Path,
 ):
     # Neither this pass nor the rewrites of helpers, which rewrite the selected
     # routines too, write it out.
-    source = tmp_path / "counter.f90"
-    source.write_text(COUNTER + REPEATED_CALLS + COUNTER_TAIL)
-    result = prepare(
-        ResidentProject((source,), Selection(("counter::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path,
+        {"counter.f90": COUNTER + REPEATED_CALLS + COUNTER_TAIL},
+        ("counter::step",),
     )
     assert [record["reason"] for record in result["associations"]] == [
         "the selector of p may call a function: get(i)"
     ]
-    assert (
-        "    associate (p => get(i))\n"
-        in Path(result["sources"][0]["resident"]).read_text()
-    )
+    assert "    associate (p => get(i))\n" in prepared_texts["counter.f90"]
 
 
 def test_element_of_outer_associate_name_is_written_out():
@@ -1315,20 +1305,13 @@ def test_element_of_array_of_another_source_is_written_out():
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_preparation_writes_out_element_of_array_of_another_source(
     tmp_path: Path,
 ):
-    tables, scaled = tmp_path / "tables.f90", tmp_path / "scaled.f90"
-    tables.write_text(TABLES)
-    scaled.write_text(SCALED)
-    result = prepare(
-        ResidentProject((tables, scaled), Selection(("scaled::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path,
+        {"tables.f90": TABLES, "scaled.f90": SCALED},
+        ("scaled::step",),
     )
     assert [
         (record["procedure"], record["names"])
@@ -2356,13 +2339,8 @@ def test_construct_outside_loops_and_other_routines_stay_unchanged():
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
-    source = tmp_path / "lists.f90"
-    source.write_text(
+    text = (
         HEAD
         + """    do j = 1, size(points)
       associate(p => points(j))
@@ -2372,11 +2350,7 @@ def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
 """
         + TAIL
     )
-    result = prepare(
-        ResidentProject((source,), Selection(("lists::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    result, _ = prepare_sources(tmp_path, {"lists.f90": text}, ("lists::step",))
     assert (
         result["selection"]["entries"],
         result["selection"]["rejected"],
@@ -2411,8 +2385,7 @@ def test_loop_over_points_that_associates_each_runs_on_device(
     tmp_path: Path,
     resident_builder,
 ):
-    module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
-    module.write_text(
+    module_text = (
         HEAD
         + """    do j = 1, size(points)
       associate(p => points(j))
@@ -2422,49 +2395,17 @@ def test_loop_over_points_that_associates_each_runs_on_device(
 """
         + TAIL
     )
-    source.write_text(MAIN)
-    project = ResidentProject(
-        (module, source), Selection(("lists::step",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"lists.f90": module_text},
+        {"main": MAIN},
+        ("lists::step",),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        == 1
+    output, trace = run_program(
+        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
     )
+    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    assert count_launches(trace) == 1

@@ -6,25 +6,23 @@ array.
 import re
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import export_resident_entries
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.resident_components_support import (
     PROCEDURES,
     PROFILING,
     PROFILING_SOURCE,
 )
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.source_paths import RESIDENT
 
 
 def prepare_text(directory, text):
-    module = resolve_source(text, directory / "profiling.f90")
-    prepared = prepare(
-        ResidentProject((module,), Selection(PROCEDURES)),
-        directory / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        directory, {"profiling.f90": text}, PROCEDURES
     )
-    return prepared, (directory / "prepared/sources/profiling.f90").read_text()
+    return prepared, prepared_texts["profiling.f90"]
 
 
 def find_routine(text, name):

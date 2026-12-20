@@ -13,9 +13,11 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_scoped_runtime import Status
 
@@ -402,13 +404,8 @@ REGISTRATION = dedent("""\
 def test_stand_in_registration_binds_array_past_default_integer_count(
     reference_domain, tmp_path
 ):
-    module = HEAT
-    prepare(
-        ResidentProject((module,), Selection(PROCEDURES)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = (tmp_path / "prepared/sources/heat.f90").read_text()
+    _, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
+    text = prepared_texts["heat.f90"]
     step = text[text.index("subroutine step") :].split("end subroutine", 1)[0]
     lines = step.splitlines()
 

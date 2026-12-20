@@ -8,8 +8,10 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.array_statements import lower_array_statements
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+)
 
 HEAD = """module work
   implicit none
@@ -554,12 +556,9 @@ def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     if fortran is None:
         pytest.skip("gfortran is required")
 
-    source = tmp_path / "masked.f90"
-    source.write_text(MASKED)
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("masked::solve",))
+    prepared, _ = prepare_sources(
+        tmp_path, {"masked.f90": MASKED}, ("masked::solve",), fortran=fortran
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
     # Both statements are nests that compile, beside the routine's own.

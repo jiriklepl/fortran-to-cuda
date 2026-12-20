@@ -3,20 +3,19 @@ A nest that accumulates into one element of an array, which none of its loops
 chooses, accumulates in a scalar.
 """
 
-import os
-import subprocess
 from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import (
     lower_element_accumulators,
     lower_reductions,
 )
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_fortran,
+    build_programs,
+    count_launches,
+    prepare_sources,
+    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -151,18 +150,9 @@ def test_nest_in_loop_takes_directive_and_array_of_module_stays():
 MAIN = RESIDENT / "element_accumulators/main.f90"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
-    module = FACES_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (module,), Selection(("faces::through",), reorder_sums=("*",))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, (FACES_SOURCE,), ("faces::through",), reorder_sums=("*",)
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -173,49 +163,22 @@ def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
 
 @pytest.mark.cuda
 def test_device_sums_faces_as_host_does(tmp_path, resident_builder):
-    module, source = FACES_SOURCE, MAIN
-    project = ResidentProject(
-        (module, source), Selection(("faces::through",), reorder_sums=("*",))
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (FACES_SOURCE,),
+        {"main": MAIN},
+        ("faces::through",),
+        reorder_sums=("*",),
     )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
+    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["main-native"], cwd=tmp_path)
 
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
-    assert outputs[0].stdout == outputs[1].stdout
+    assert device.output == native.output
 
-    assert any(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in outputs[0].stderr.splitlines()
-    )
+    assert count_launches(device.trace)
 
 
 # The mean of a field over the cells a mask marks, summed as an OpenMP reduction
@@ -325,16 +288,9 @@ def test_nest_that_does_more_with_small_array_stays_as_it_is(old, new):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_openmp_reduction_over_small_array_becomes_entry(tmp_path):
-    source = MEAN_SOURCE
-    prepared = prepare(
-        ResidentProject((source,), Selection(("masked::remove_mean",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, (MEAN_SOURCE,), ("masked::remove_mean",)
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -346,13 +302,12 @@ def test_openmp_reduction_over_small_array_becomes_entry(tmp_path):
 
     # Without the clause the order of the sum is not free: the nest stays on the
     # host.
-    source.write_text(
-        MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)")
-    )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("masked::remove_mean",))),
-        tmp_path / "unordered",
-        fortran=require_fortran(),
+    unordered = MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)")
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {MEAN_SOURCE.name: unordered},
+        ("masked::remove_mean",),
+        output="unordered",
     )
     assert [record["reason"] for record in prepared["reductions"]] == [
         "the sum fort_elt1 depends on the order of its terms; a reduction(+: fort_elt1) directive, an OpenMP "

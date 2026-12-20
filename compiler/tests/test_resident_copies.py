@@ -16,20 +16,13 @@ import subprocess
 from pathlib import Path
 from textwrap import dedent, indent
 
-import pytest
-
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 
 # scale doubles an array with an entry; middle hands its dummy on whole, as
 # PostPoisson hands Phi to the masked velocity correction in ELMM.
@@ -105,16 +98,16 @@ def prepare_work(
     work=WORK,
     **options,
 ):
-    tmp_path.mkdir(exist_ok=True)
-    (tmp_path / "work.f90").write_text(work.format(more=more))
-    (tmp_path / "main.f90").write_text(MAIN.format(calls=calls))
-    project = ResidentProject(
-        (tmp_path / "work.f90", tmp_path / "main.f90"),
-        Selection(procedures),
-        **options,
+    result, prepared_texts = prepare_sources(
+        tmp_path,
+        {
+            "work.f90": work.format(more=more),
+            "main.f90": MAIN.format(calls=calls),
+        },
+        procedures,
+        project_options=options,
     )
-    result = prepare(project, tmp_path / "prepared", fortran=require_fortran())
-    return result, (tmp_path / "prepared/sources/work.f90").read_text()
+    return result, prepared_texts["work.f90"]
 
 
 def find_routine(text, name):

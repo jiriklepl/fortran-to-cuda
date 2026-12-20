@@ -20,7 +20,6 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
     require_fortran,
 )
 
@@ -143,10 +142,6 @@ def test_suite_has_benchmarks_tests_expect(descriptions):
     assert set(COVERAGE) >= ON_DEVICE
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 @pytest.mark.parametrize("name", sorted(COVERAGE))
 def test_every_benchmark_prepares_what_compiler_takes_of_its_kernel(
     name, archive, descriptions, tmp_path

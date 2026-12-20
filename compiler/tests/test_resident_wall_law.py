@@ -3,33 +3,17 @@ A wall law in an application's own style compiles from its source: lists,
 pointers, cases, vectors, privates.
 """
 
-from pathlib import Path
-
-import pytest
-
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_fortran,
+    prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
-
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 
 LAW = RESIDENT / "wall_law/law.f90"
 
 
 def test_flux_loop_of_wall_law_is_entry(tmp_path):
-    source = LAW
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("law::fluxes",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (LAW,), ("law::fluxes",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -49,7 +33,7 @@ def test_flux_loop_of_wall_law_is_entry(tmp_path):
         for item in prepared["helpers"]
     }
     assert {"pointer", "cases", "version"} <= kinds
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["law.f90"]
 
     # The OpenMP directive is gone; what it said of the loop's scalars stays at
     # the DO statement.
@@ -73,13 +57,11 @@ def test_flux_loop_of_wall_law_is_entry(tmp_path):
 def test_loop_that_sets_private_array_at_index_its_point_gives_is_entry(
     tmp_path,
 ):
-    source = RESIDENT / "wall_law/viscous.f90"
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("viscous::stress",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (RESIDENT / "wall_law/viscous.f90",),
+        ("viscous::stress",),
+        minimum_nests=1,
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (

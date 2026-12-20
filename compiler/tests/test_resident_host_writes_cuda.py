@@ -5,7 +5,12 @@ two calls of an entry: the values are the native program's.
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_and_run,
+    build_programs,
+    count_launches,
+    run_program,
+)
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
@@ -23,11 +28,6 @@ from compiler.tests.test_resident_host_writes import (
     WALLS_SOURCE,
     write_host_writes,
     write_single,
-)
-from compiler.tests.test_resident_index_reads_cuda import (
-    build_and_run,
-    list_launches,
-    run_program,
 )
 
 pytestmark = pytest.mark.cuda
@@ -72,7 +72,7 @@ def test_change_of_index_array_reaches_check(tmp_path, host, resident_builder):
 
     # The second check finds that points 4 and 5 add to one cell: that call
     # runs on the host.
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_call_setting_index_array_keeps_its_access(tmp_path, resident_builder):
@@ -85,7 +85,7 @@ def test_call_setting_index_array_keeps_its_access(tmp_path, resident_builder):
     )
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_write_through_pointer_reaches_entry(tmp_path, resident_builder):
@@ -141,23 +141,16 @@ def test_field_read_through_element_version_of_other_module_is_current(
     tmp_path,
     resident_builder,
 ):
-    main = VERSIONED / "main.f90"
-    sources = (
-        VERSIONED / "data.f90",
-        VERSIONED / "shapes.f90",
-        VERSIONED / "user.f90",
-        main,
-    )
-    prepared = prepare(
-        ResidentProject(sources, Selection(("user::scale", "user::sample"))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": main},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (
+            VERSIONED / "data.f90",
+            VERSIONED / "shapes.f90",
+            VERSIONED / "user.f90",
+        ),
+        {"main": VERSIONED / "main.f90"},
+        ("user::scale", "user::sample"),
     )
 
     # Before the nest of ``sample`` the host reads the field the entry wrote.
