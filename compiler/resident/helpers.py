@@ -103,6 +103,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_part,
@@ -114,6 +115,7 @@ from compiler.frontend.syntax import (
     get_routine_name,
     has_result_clause,
     kind_of,
+    list_actual_arguments,
     list_children,
     list_dummy_argument_names,
     list_entity_names,
@@ -149,7 +151,6 @@ from compiler.resident.procedures import (
     has_entry_statement,
     list_procedures,
     list_type_declarations,
-    map_actual_arguments,
     read_called_name,
     read_constant_bounds,
     read_declarations,
@@ -251,45 +252,6 @@ class _Literals(Decider):
             if kind_of(node) == "Logical_Literal_Constant"
             else None
         )
-
-
-def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
-    """
-    List the dummy arguments of a routine, in order, and those of them that are
-    OPTIONAL.
-
-    For ``subroutine s(a, b)`` with ``real, optional :: b``: ``["a", "b"]`` and
-    ``{"b"}``. The names are in lower case.
-    """
-    original_header = read_header(scope.node)
-    dummies = list_dummy_argument_names(original_header)
-    optional = {
-        read_entity_name(entity)
-        for declaration in list_type_declarations(scope.node)
-        if "OPTIONAL" in map(str.upper, declaration.attributes)
-        for entity in declaration.entities
-    }
-    optional |= {
-        name
-        for statement in list_children(
-            find_part(scope.node, "Specification_Part")
-        )
-        if kind_of(statement) == "Optional_Stmt"
-        for name in list_entity_names(statement)
-    }
-    return dummies, optional & set(dummies)
-
-
-def _find_given_dummies(call: Base, dummies: Sequence[str]) -> set[str] | None:
-    """
-    Find the dummy arguments that a call gives an actual argument to, as
-    ``map_actual_arguments`` maps them.
-
-    For ``call s(x, c=z)`` and the dummies ``a``, ``b`` and ``c``:
-    ``{"a", "c"}``.
-    """
-    actuals = map_actual_arguments(call, dummies)
-    return None if actuals is None else set(actuals)
 
 
 def _copy(
@@ -1671,15 +1633,51 @@ class _Versioning:
 
 
 class _Reference(NamedTuple):
-    """
-    A reference to a function of the source: the function, and the optional
-    dummies it leaves out, of all it has.
-    """
+    """Call of a routine with optional dummies, including those left out."""
 
     call: Base
     callee: Procedure
     absent: frozenset[str]
     optional: set[str]
+
+
+def _read_optional_reference(
+    call: Base, callee: Procedure
+) -> _Reference | None:
+    """
+    Find which optional dummies a call leaves out.
+
+    For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` OPTIONAL,
+    only ``b`` is absent. Return None if the arguments do not fit or the
+    routine has no optional dummy.
+    """
+    original_header = read_header(callee.node)
+    dummies = list_dummy_argument_names(original_header)
+    optional = {
+        read_entity_name(entity)
+        for declaration in list_type_declarations(callee.node)
+        if "OPTIONAL" in map(str.upper, declaration.attributes)
+        for entity in declaration.entities
+    }
+    optional |= {
+        name
+        for statement in list_children(
+            find_part(callee.node, "Specification_Part")
+        )
+        if kind_of(statement) == "Optional_Stmt"
+        for name in list_entity_names(statement)
+    }
+    optional &= set(dummies)
+    if not optional:
+        return None
+
+    given = map_actual_arguments(dummies, list_actual_arguments(call))
+    if given is None:
+        return None
+
+    return _Reference(
+        call, callee, frozenset(optional - given.keys()), optional
+    )
 
 
 def _make_optional_versions(
@@ -1709,8 +1707,7 @@ def _make_optional_versions(
         scope = scopes[qualified]
         execution = find_part(scope.node, "Execution_Part")
 
-        # The references of each statement to functions that are given fewer
-        # arguments than they take.
+        # References in each statement to functions with optional arguments.
         references: dict[int, tuple[Base, list[_Reference]]] = {}
         for call in walk(execution) if execution is not None else ():
             name = read_called_name(call)
@@ -1721,29 +1718,26 @@ def _make_optional_versions(
             if callee is None:
                 continue
 
-            if kind_of(call) != "Call_Stmt":
-                if kind_of(read_header(callee.node)) != "Function_Stmt":
-                    continue
-
-                dummies, optional = _list_optional_dummies(callee)
-                given = _find_given_dummies(call, dummies)
-                if optional and given is not None:
-                    statement = find_statement_of(call)
-                    references.setdefault(id(statement), (statement, []))[
-                        1
-                    ].append(
-                        _Reference(
-                            call, callee, frozenset(optional - given), optional
-                        )
-                    )
+            is_function = kind_of(call) != "Call_Stmt"
+            if (
+                is_function
+                and kind_of(read_header(callee.node)) != "Function_Stmt"
+            ):
                 continue
 
-            dummies, optional = _list_optional_dummies(callee)
-            given = _find_given_dummies(call, dummies)
-            if not optional or given is None or optional <= given:
+            reference = _read_optional_reference(call, callee)
+            if reference is None:
+                continue
+            if is_function:
+                statement = find_statement_of(call)
+                references.setdefault(id(statement), (statement, []))[1].append(
+                    reference
+                )
+                continue
+            if not reference.absent:
                 continue
 
-            absent = frozenset(optional - given)
+            absent = reference.absent
 
             # A call in an IF statement stands on the lines of the IF statement.
             first, _last = read_line_span(find_statement_of(call))
@@ -1773,7 +1767,9 @@ def _make_optional_versions(
                 continue
 
             try:
-                version = versioning.ensure_version(callee, absent, optional)
+                version = versioning.ensure_version(
+                    callee, absent, reference.optional
+                )
             except (Unchanged, ValueError) as error:
                 records.append({**record, "reason": str(error)})
                 continue
@@ -3000,12 +2996,11 @@ def prepare_helpers_across[Source: Hashable](
                     if kind_of(call) != "Call_Stmt":
                         continue
 
-                    dummies, optional = _list_optional_dummies(callee)
-                    given = _find_given_dummies(call, dummies)
-                    if not optional or given is None or optional <= given:
+                    reference = _read_optional_reference(call, callee)
+                    if reference is None or not reference.absent:
                         continue
 
-                    absent = frozenset(optional - given)
+                    absent = reference.absent
                     first, _last = read_line_span(find_statement_of(call))
                     record: VersionRecord = {
                         "caller": qualified,
@@ -3039,7 +3034,7 @@ def prepare_helpers_across[Source: Hashable](
                     versioning = _make_versioning_of(texts, versions, other)
                     try:
                         version = versioning.ensure_version(
-                            callee, absent, optional
+                            callee, absent, reference.optional
                         )
                     except (Unchanged, ValueError) as error:
                         keep(source, [{**record, "reason": str(error)}])

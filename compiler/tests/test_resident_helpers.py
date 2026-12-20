@@ -36,6 +36,18 @@ WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
 WALLS = WALLS_SOURCE.read_text()
 
 
+def test_duplicate_argument_gets_no_pruned_copy():
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    call = "call scale(a(i), x=b(i))"
+    text, records = prepare_helpers(
+        source.read_text().replace("call scale(a(i))", call), ["work::run"]
+    )
+
+    assert call in text
+    assert "call scale_fort_1(b(i))" in text
+    assert len(records) == 1
+
+
 def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
     source = RESIDENT / "helpers/repeated_calls/optional.f90"
     prepared = prepare(

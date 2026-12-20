@@ -8,6 +8,8 @@ than the call reaches.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+
 from fparser.two.Fortran2003 import (
     Call_Stmt,
     Function_Reference,
@@ -16,12 +18,14 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import Actual, pair_actuals
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     get_designator,
     kind_of,
+    list_actual_arguments,
     list_children,
     list_prefix_specs,
 )
@@ -90,6 +94,20 @@ def find_procedure(analysis: SourceEffects, name: str | None) -> Routine | None:
         if name is not None
         else None
     )
+
+
+def bind_actuals(
+    callee: Routine | None, actuals: Iterable[Base], first: int = 0
+) -> Iterator[Actual[Binding]]:
+    """Look up each actual argument's dummy binding, including unknown calls."""
+    dummies = callee.arguments if callee is not None else ()
+    for value, name in pair_actuals(dummies, actuals, first):
+        dummy = (
+            callee.scope.bindings.get(name)
+            if callee is not None and name is not None
+            else None
+        )
+        yield Actual(value, dummy)
 
 
 def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
@@ -223,7 +241,6 @@ def list_given_procedures(
         return known[key]
 
     known[key] = ()
-    position = routine.arguments.index(name)
     found: set[str] = set()
     for caller in {**analysis.routines, **analysis.numerical_helpers}.values():
         for call in (
@@ -231,11 +248,7 @@ def list_given_procedures(
             if caller.execution is not None
             else ()
         ):
-            arguments = (
-                list(list_children(call.items[1]))
-                if call.items[1] is not None
-                else []
-            )
+            arguments = list_actual_arguments(call)
             if any(
                 kind_of(item) == "Name"
                 and routine.qualified
@@ -244,35 +257,27 @@ def list_given_procedures(
             ):
                 return ()
 
-            if kind_of(call.items[0]) != "Name":
+            designator = get_designator(call)
+            if kind_of(designator) != "Name":
                 if routine.qualified in list_callees(facts, caller, call):
                     return ()
                 continue
 
-            targets = analysis._list_candidates(caller.scope, call.items[0])
+            targets = analysis._list_candidates(caller.scope, designator)
             if routine.qualified not in targets:
                 continue
             if len(targets) != 1:
                 return ()
 
-            keyword = next(
+            actual = next(
                 (
-                    item.items[1]
-                    for item in arguments
-                    if kind_of(item) == "Actual_Arg_Spec"
-                    and str(item.items[0]).lower() == name
+                    value
+                    for value, dummy in pair_actuals(
+                        routine.arguments, arguments
+                    )
+                    if dummy == name
                 ),
                 None,
-            )
-            plain = [
-                item for item in arguments if kind_of(item) != "Actual_Arg_Spec"
-            ]
-            actual = (
-                keyword
-                if keyword is not None
-                else plain[position]
-                if position < len(plain)
-                else None
             )
             given = (
                 analysis._list_candidates(caller.scope, actual)

@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_parent_of_kind,
     find_parent_past,
+    get_actual_value,
     get_assignment_target,
     get_assignment_value,
     get_designator,
@@ -54,6 +55,7 @@ from compiler.scopes.helper_closure import (
 )
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
+from compiler.scopes.resident_calls import bind_actuals
 from compiler.scopes.resident_records import (
     CheckedTuple,
     EntryNestsRecord,
@@ -1546,23 +1548,11 @@ def _list_names_set_otherwise(
     )
     for call in walk(loop, Call_Stmt):
         callee = _find_callee(analysis, routine, call)
-        for position, argument in enumerate(list_actual_arguments(call)):
-            keyword = get_keyword_argument(argument)
-            value = argument if keyword is None else keyword.value
+        for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
             if kind_of(value) != "Name":
                 continue
-
-            if callee is not None:
-                dummy_name = (
-                    keyword.name
-                    if keyword is not None
-                    else callee.arguments[position]
-                    if position < len(callee.arguments)
-                    else None
-                )
-                dummy = callee.scope.bindings.get(dummy_name or "")
-                if dummy is not None and dummy.intent == "in":
-                    continue
+            if dummy is not None and dummy.intent == "in":
+                continue
 
             found.add(str(value).lower())
     return found
@@ -1604,8 +1594,7 @@ def _list_arrays_set(loop: Base) -> set[str]:
     }
     for call in walk(loop, Call_Stmt):
         for argument in list_actual_arguments(call):
-            keyword = get_keyword_argument(argument)
-            value = argument if keyword is None else keyword.value
+            value = get_actual_value(argument)
             if kind_of(value) == "Part_Ref":
                 found.add(get_reference_name(value))
     return found
@@ -2573,7 +2562,7 @@ def _translate_inquiry(
     translated_args: list[str] = []
     for argument in arguments:
         keyword = get_keyword_argument(argument)
-        value = argument if keyword is None else keyword.value
+        value = get_actual_value(argument)
         text = _translate_expr(
             value, frame, state, facts, in_condition=in_condition
         )
@@ -2890,9 +2879,9 @@ def _refuse_call_arrays(
 ) -> None:
     """Refuse caller numeric arrays reachable through ``call``."""
     for argument in list_actual_arguments(call):
-        keyword = get_keyword_argument(argument)
-        value = argument if keyword is None else keyword.value
-        _collect_actual_array_roots(value, frame, state, refused)
+        _collect_actual_array_roots(
+            get_actual_value(argument), frame, state, refused
+        )
 
     designator = get_designator(call)
     if kind_of(designator) in FUNCTION_NAMES:
@@ -2920,23 +2909,11 @@ def _record_helper_writes(
 
     for call in walk(execution, Call_Stmt):
         callee = _find_callee(state.analysis, frame.routine, call)
-        for position, argument in enumerate(list_actual_arguments(call)):
-            keyword = get_keyword_argument(argument)
-            value = argument if keyword is None else keyword.value
+        for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
             if kind_of(value) not in {"Name", "Part_Ref"}:
                 continue
-
-            if callee is not None:
-                dummy_name = (
-                    keyword.name
-                    if keyword is not None
-                    else callee.arguments[position]
-                    if position < len(callee.arguments)
-                    else None
-                )
-                dummy = callee.scope.bindings.get(dummy_name or "")
-                if dummy is not None and dummy.intent == "in":
-                    continue
+            if dummy is not None and dummy.intent == "in":
+                continue
 
             resolved = _resolve_array_target(value, frame, state)
             if resolved is not None:

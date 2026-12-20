@@ -9,7 +9,7 @@ statements, to say which arrays the host must hold current values of.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import NamedTuple, TypedDict
 
@@ -29,6 +29,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import pair_actuals
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
@@ -50,7 +51,6 @@ from compiler.frontend.syntax import (
     get_argument_list,
     get_assignment_target,
     get_designator,
-    get_keyword_argument,
     get_reference_name,
     kind_of,
     list_actual_arguments,
@@ -65,6 +65,7 @@ from compiler.scopes.associate_names import (
 )
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
+    bind_actuals,
     find_bound_targets,
     find_first_dummy,
     find_object_type,
@@ -507,8 +508,10 @@ class _ArrayUses:
         dummies: one where the object of a type-bound call is passed ahead of
         them.
         """
-        for value, dummy in _associate_arguments(
-            find_procedure(self.analysis, procedure), arguments, first
+        for value, dummy in bind_actuals(
+            find_procedure(self.analysis, procedure),
+            list_children(arguments),
+            first,
         ):
             if dummy is None or dummy.intent != "in":
                 self.written.update(
@@ -530,8 +533,8 @@ class _ArrayUses:
         does, and counts as one.
         """
         analysis = self.analysis
-        for value, dummy in _associate_arguments(
-            find_procedure(analysis, procedure), arguments
+        for value, dummy in bind_actuals(
+            find_procedure(analysis, procedure), list_children(arguments)
         ):
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
@@ -613,12 +616,11 @@ class _ArrayUses:
             return False
 
         given = {
-            (
-                str(item.items[0]).lower()
-                if kind_of(item) == "Actual_Arg_Spec"
-                else ("from", "to")[place]
-            ): (item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
-            for place, item in enumerate(list_actual_arguments(call)[:2])
+            name: value
+            for value, name in pair_actuals(
+                ("from", "to"), list_actual_arguments(call)[:2]
+            )
+            if name is not None
         }
         if not (
             self._is_whole_array(given.get("from"))
@@ -1137,39 +1139,6 @@ def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
             }
         )
     )
-
-
-def _associate_arguments(
-    callee: Routine | None, arguments: Base | None, first: int = 0
-) -> Iterator[tuple[Base, Binding | None]]:
-    """
-    Pair each actual argument with the dummy argument of ``callee`` it is for.
-
-    Yields the actual argument without its keyword, and the dummy where it is
-    known, else None. ``first`` is the position of the first actual argument
-    among the dummies.
-
-    For ``call scale(a, n=m)`` and ``subroutine scale(arr, n)``: ``a`` with
-    ``arr``, and ``m`` with ``n``.
-    """
-    for position, argument in enumerate(list_children(arguments), first):
-        keyword_argument = get_keyword_argument(argument)
-        if keyword_argument is not None:
-            dummy_name, value = keyword_argument.name, keyword_argument.value
-        else:
-            dummy_name = (
-                callee.arguments[position]
-                if callee is not None and position < len(callee.arguments)
-                else None
-            )
-            value = argument
-
-        yield (
-            value,
-            callee.scope.bindings.get(dummy_name)
-            if callee is not None and dummy_name is not None
-            else None,
-        )
 
 
 def collect_array_uses(

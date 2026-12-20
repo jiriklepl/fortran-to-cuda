@@ -100,6 +100,7 @@ from compiler.frontend.syntax import (
     find_index_of,
     find_parent_of_kind,
     find_part,
+    get_actual_value,
     get_allocation_object,
     get_assignment_target,
     get_call_receiver,
@@ -902,19 +903,19 @@ class Scopes:
         if self.find(name, at) is not None:
             return self.is_element([name], arguments, at)
 
-        keywords = [get_keyword_argument(argument) for argument in arguments]
         if name in _INQUIRIES:
             return True
         if name in _REDUCTIONS:
             return len(arguments) == 1
         if name in _BOUNDS:
+            keywords = map(get_keyword_argument, arguments)
             return any(
                 keyword.name == "dim" if keyword else place == 1
                 for place, keyword in enumerate(keywords)
             )
         return name in _ELEMENTAL_INTRINSICS and all(
-            self.is_scalar(argument if keyword is None else keyword.value, at)
-            for argument, keyword in zip(arguments, keywords, strict=True)
+            self.is_scalar(get_actual_value(argument), at)
+            for argument in arguments
         )
 
     def selects_scalar(
@@ -1561,8 +1562,7 @@ def _collect_passed_references(value: Base) -> list[ChangedReference]:
     if kind == "Intrinsic_Function_Reference":
         found: list[ChangedReference] = []
         for argument in list_actual_arguments(unwrapped):
-            keyword = get_keyword_argument(argument)
-            item = argument if keyword is None else keyword.value
+            item = get_actual_value(argument)
             if isinstance(item, Base):
                 found.extend(_collect_passed_references(item))
         return found
@@ -1581,8 +1581,7 @@ def _list_passed_references(call: Base) -> list[ChangedReference]:
         found.extend(_collect_passed_references(receiver))
 
     for argument in list_actual_arguments(call):
-        keyword = get_keyword_argument(argument)
-        value = argument if keyword is None else keyword.value
+        value = get_actual_value(argument)
         if isinstance(value, Base):
             found.extend(_collect_passed_references(value))
     return found

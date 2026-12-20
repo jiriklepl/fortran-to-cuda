@@ -850,6 +850,13 @@ def get_keyword_argument(argument: Base) -> KeywordArgument | None:
     return KeywordArgument(keyword.lower(), argument.items[1])
 
 
+def get_actual_value(argument: Base) -> Base:
+    """Read the value of an actual argument, e.g. ``x`` for ``x`` or ``a=x``."""
+    if kind_of(argument) in KEYWORD_ARGUMENTS:
+        return argument.items[1]
+    return argument
+
+
 def get_module_name(module: Base, *, lower: bool = True) -> str:
     """
     Read the name of a module: ``flow`` for ``module Flow``.

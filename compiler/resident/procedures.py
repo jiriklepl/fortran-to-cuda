@@ -23,7 +23,6 @@ from compiler.frontend.syntax import (
     Separate_Module_Subprogram,
     find_part,
     get_designator,
-    get_keyword_argument,
     get_module_name,
     get_result_name,
     get_routine_name,
@@ -31,7 +30,6 @@ from compiler.frontend.syntax import (
     is_separate_module_procedure,
     join_module_routine,
     kind_of,
-    list_actual_arguments,
     list_children,
     list_dummy_argument_names,
     list_written_in,
@@ -1208,33 +1206,6 @@ def read_called_name(node: Base) -> str | None:
     if kind_of(designator) not in {"Name", "Type_Name"}:
         return None
     return str(designator)
-
-
-def map_actual_arguments(
-    call: Base, dummies: Sequence[str]
-) -> dict[str, Base] | None:
-    """
-    Map each dummy argument to the actual argument a call gives it, if any.
-
-    ``dummies`` are those of the routine called, in order.
-    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
-    and ``c``.
-    None for an association that is not plain: an argument without a keyword
-    after one with a keyword, more arguments than dummies, or a keyword that is
-    no dummy.
-    """
-    actuals: dict[str, Base] = {}
-    keywords = False
-    for position, argument in enumerate(list_actual_arguments(call)):
-        keyword = get_keyword_argument(argument)
-        if keyword is not None:
-            keywords = True
-            actuals[keyword.name] = keyword.value
-        elif keywords or position >= len(dummies):
-            return None
-        else:
-            actuals[dummies[position]] = argument
-    return actuals if set(actuals) <= set(dummies) else None
 
 
 def find_local_candidate[Known](

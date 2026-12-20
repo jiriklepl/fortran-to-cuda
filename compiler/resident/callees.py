@@ -30,6 +30,7 @@ from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
     declares_procedure_pointers,
     find_part,
+    get_actual_value,
     get_argument_list,
     get_assignment_target,
     get_assignment_value,
@@ -40,7 +41,6 @@ from compiler.frontend.syntax import (
     get_generic_name,
     get_header_binding,
     get_initial_target,
-    get_keyword_argument,
     get_literal_kind,
     get_operator,
     get_procedure_interface,
@@ -1715,8 +1715,7 @@ def _read_argument_type(
     Returns None for any other actual argument, and where the sources do
     not show the variable's declaration or its kind.
     """
-    keyword = get_keyword_argument(actual)
-    value = actual if keyword is None else keyword.value
+    value = get_actual_value(actual)
     if kind_of(value) != "Name":
         return None
 

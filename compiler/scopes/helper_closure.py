@@ -16,6 +16,11 @@ from typing import Any, TypeGuard
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import (
+    Misplaced,
+    MisplacedArgument,
+    match_actuals_to_dummies,
+)
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -27,7 +32,6 @@ from compiler.frontend.syntax import (
     find_parent_past,
     find_part,
     get_designator,
-    get_keyword_argument,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
@@ -298,48 +302,36 @@ def resolve_helper_actuals(
     if helper is None:
         return None, ()
 
-    # The actual argument of each dummy argument, by its name.
-    actuals: dict[str, Any] = {}
-
-    # The dummy arguments that the call names by keyword.
-    seen: set[str] = set()
-
-    positional = 0
-    for value in list_actual_arguments(node):
-        keyword_argument = get_keyword_argument(value)
-        if keyword_argument is not None:
-            dummy, value = keyword_argument.name, keyword_argument.value
-        else:
-            if seen or positional >= len(helper.arguments):
-                raise CompilationError(
-                    "inline numerical helper argument association is unsupported"
-                )
-
-            dummy = helper.arguments[positional]
-            positional += 1
-
-        if dummy not in helper.arguments or dummy in actuals:
+    try:
+        actuals = match_actuals_to_dummies(
+            helper.arguments, list_actual_arguments(node)
+        )
+    except MisplacedArgument as error:
+        if error.reason in {
+            Misplaced.TOO_MANY,
+            Misplaced.POSITIONAL_AFTER_KEYWORD,
+        }:
             raise CompilationError(
-                "inline numerical helper argument association is ambiguous"
-            )
+                "inline numerical helper argument association is unsupported"
+            ) from error
+        raise CompilationError(
+            "inline numerical helper argument association is ambiguous"
+        ) from error
 
-        actuals[dummy] = value
-        if keyword_argument is not None:
-            seen.add(dummy)
-
-    missing = set(helper.arguments) - set(actuals)
-    if missing:
-        if not allow_omitted_optional or any(
-            name not in helper.scope.bindings
-            or "optional" not in helper.scope.bindings[name].attributes
-            for name in missing
+    for name in helper.arguments:
+        if name in actuals:
+            continue
+        binding = helper.scope.bindings.get(name)
+        if (
+            not allow_omitted_optional
+            or binding is None
+            or "optional" not in binding.attributes
         ):
             raise CompilationError(
                 "inline numerical helper requires all original arguments"
             )
 
-        actuals.update((name, None) for name in missing)
-    return helper, tuple(actuals[name] for name in helper.arguments)
+    return helper, tuple(actuals.get(name) for name in helper.arguments)
 
 
 def is_same_named(

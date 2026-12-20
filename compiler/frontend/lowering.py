@@ -19,7 +19,6 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.utils import Base, FortranSyntaxError
 
 from compiler.frontend.arguments import (
-    Misplaced,
     MisplacedArgument,
     find_sole_actual,
     match_actuals_to_dummies,
@@ -35,7 +34,6 @@ from compiler.frontend.syntax import (
     get_first_line,
     get_header_binding,
     get_header_prefix,
-    get_keyword,
     get_module_name,
     get_reference_name,
     get_result_name,
@@ -141,15 +139,6 @@ _EXTREMA = frozenset({"min", "max"})
 
 # The subprograms a module or a routine contains.
 _SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
-# What is wrong with a reference to an intrinsic whose argument is not in its
-# place.
-_MISPLACED = {
-    Misplaced.UNKNOWN_KEYWORD: "unknown keyword {name} for intrinsic {intrinsic}",
-    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional argument after keyword for intrinsic {intrinsic}",
-    Misplaced.TOO_MANY: "wrong number of arguments for intrinsic {intrinsic}",
-    Misplaced.DUPLICATE: "duplicate argument {name} for intrinsic {intrinsic}",
-}
 
 
 @dataclass(frozen=True)
@@ -2789,44 +2778,15 @@ class _Lowerer:
         Keyword arguments must come after the positional ones, and every dummy
         argument must get exactly one actual argument.
         """
-        actual_nodes = getattr(argument_list, "items", ())
-        keywords = [
-            keyword
-            for node in actual_nodes
-            if (keyword := get_keyword(node)) is not None
-        ]
-
-        # Keyword arguments, after the positional ones, name the dummies they
-        # are for.
-        if keywords and any(
-            get_keyword(node) is None
-            for node in actual_nodes[len(actual_nodes) - len(keywords) :]
-        ):
-            raise CompilationError(
-                f"positional argument cannot follow keyword argument in call to {callee.name}",
-                location,
-            )
+        actual_nodes = list_children(argument_list)
 
         try:
             ordered = match_actuals_to_dummies(callee.arguments, actual_nodes)
         except MisplacedArgument as error:
-            if not keywords:
-                raise CompilationError(
-                    f"call to {callee.name} has the wrong number of arguments",
-                    location,
-                ) from error
-
-            # More positional arguments than dummies leave the first keyword no
-            # dummy to name.
-            wrong = (
-                keywords[0]
-                if error.reason is Misplaced.TOO_MANY
-                else error.name
-            )
             raise CompilationError(
-                f"call to {callee.name} names argument {wrong.lower()} wrongly",
-                location,
+                error.describe(callee.name), location
             ) from error
+
         if len(ordered) != len(callee.arguments):
             raise CompilationError(
                 f"call to {callee.name} has the wrong number of arguments",
@@ -3879,7 +3839,7 @@ class _Lowerer:
         if signature is None:
             raise CompilationError(f"unsupported intrinsic {name}", location)
 
-        source: tuple[Any, ...] = getattr(argument_list, "items", ())
+        source = list_children(argument_list)
         dummies = signature.keywords
         if name in _EXTREMA:
             dummies = tuple(f"a{index + 1}" for index in range(len(source)))
@@ -3888,10 +3848,7 @@ class _Lowerer:
             given = match_actuals_to_dummies(dummies, source)
         except MisplacedArgument as error:
             raise CompilationError(
-                _MISPLACED[error.reason].format(
-                    name=error.name.lower(), intrinsic=name.upper()
-                ),
-                location,
+                error.describe(name, intrinsic=True), location
             ) from error
 
         arguments: list[Any] = [given.get(dummy) for dummy in dummies]

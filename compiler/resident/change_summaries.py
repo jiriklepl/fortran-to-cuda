@@ -49,10 +49,7 @@ from typing import NamedTuple
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.arguments import (
-    MisplacedArgument,
-    match_actuals_to_dummies,
-)
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.openmp import (
     NAME,
     DirectivePart,
@@ -62,7 +59,7 @@ from compiler.frontend.openmp import (
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
-    get_keyword_argument,
+    get_actual_value,
     get_pointer_target,
     kind_of,
     list_children,
@@ -1861,13 +1858,10 @@ def _match_actuals(
     """
     if dummies is None:
         return {
-            str(place): _read_value(actual)
+            str(place): get_actual_value(actual)
             for place, actual in enumerate(actuals)
         }
-    try:
-        return match_actuals_to_dummies(dummies, actuals)
-    except MisplacedArgument:
-        return None
+    return map_actual_arguments(dummies, actuals)
 
 
 def _add_outside_call(
@@ -1911,12 +1905,6 @@ def _add_outside_call(
             read = read._replace(variable=None)
         if dummy not in copied:
             changes.hand(read, code.described)
-
-
-def _read_value(actual: Base) -> Base:
-    """Read what an **Actual argument** passes: ``a`` of ``x = a``."""
-    keyword = get_keyword_argument(actual)
-    return actual if keyword is None else keyword.value
 
 
 def _read_actual(

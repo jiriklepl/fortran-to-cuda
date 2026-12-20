@@ -6,6 +6,7 @@ pairs, in every call.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from itertools import takewhile
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
@@ -23,12 +24,14 @@ from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
+    get_keyword,
     kind_of,
     list_actual_arguments,
     list_children,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_calls import bind_actuals
 from compiler.scopes.resident_records import Temporary
 from compiler.scopes.resident_syntax import DO_CONSTRUCT
 from compiler.scopes.segments import read_statement_span
@@ -234,18 +237,13 @@ def _list_temporaries(
         try:
             callee = resolve_original_call(analysis, routine.scope, call)
         except CompilationError:
-            callee = None
-        for position, argument in enumerate(list_actual_arguments(call)):
-            dummy = (
-                callee.arguments[position]
-                if callee is not None and position < len(callee.arguments)
-                else None
-            )
-            binding = (
-                callee.scope.bindings.get(dummy)
-                if callee is not None and dummy is not None
-                else None
-            )
+            continue
+
+        # Only an ordinary positional argument permits lent storage.
+        positional = takewhile(
+            lambda item: get_keyword(item) is None, list_actual_arguments(call)
+        )
+        for argument, binding in bind_actuals(callee, positional):
             if (
                 kind_of(argument) == "Name"
                 and binding is not None

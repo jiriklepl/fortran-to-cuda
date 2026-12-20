@@ -115,6 +115,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.Fortran2003 import Comment, Name
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_parent_of_kind,
@@ -160,7 +161,6 @@ from compiler.resident.procedures import (
     find_line_span,
     is_derived_array_of_rank_one,
     list_dummy_names,
-    map_actual_arguments,
     normalize,
     read_called_name,
     read_header,
@@ -396,7 +396,9 @@ def _fits_default_integer(index: Base, caller: _Caller) -> bool:
                 if name in {"size", "lbound", "ubound"}
                 else ("a", "kind")
             )
-            arguments = map_actual_arguments(index, dummies)
+            arguments = map_actual_arguments(
+                dummies, list_actual_arguments(index)
+            )
             return arguments is not None and "kind" not in arguments
 
         return name in {"abs", "max", "min", "mod", "modulo", "sign"} and all(
@@ -985,7 +987,7 @@ def _list_handed_elements(
     Raises ``Unchanged`` where neither an index nor fields can be passed.
     """
     dummies = list_dummy_names(callee.node)
-    actuals = map_actual_arguments(call, dummies)
+    actuals = map_actual_arguments(dummies, list_actual_arguments(call))
     if actuals is None:
         return []
 

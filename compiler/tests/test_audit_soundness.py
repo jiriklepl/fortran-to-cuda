@@ -282,7 +282,7 @@ def test_array_inquiry_rejects_vector_dim(tmp_path: Path):
 
 def test_positional_after_keyword_argument_rejected(tmp_path: Path):
     with pytest.raises(
-        CompilationError, match="positional argument cannot follow keyword"
+        CompilationError, match="positional argument after keyword in call to h"
     ):
         _lower(
             tmp_path,
@@ -1357,15 +1357,16 @@ def test_long_routine_exports_nests_in_either_order(
     assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]
 
 
+@pytest.mark.parametrize("argument", ["touch_b", "f=touch_b"])
 def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
-    tmp_path: Path,
+    tmp_path: Path, argument: str
 ):
     from compiler.scopes.resident_calls import list_given_procedures
     from compiler.scopes.resident_facts import ExportFacts
 
     source = tmp_path / "given.f90"
     source.write_text(
-        dedent("""\
+        dedent(f"""\
             module work
             real(8) :: a(10), b(10)
             contains
@@ -1387,7 +1388,7 @@ def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
             use work, only: run => apply, touch_b
             contains
             subroutine s()
-            call run(touch_b)
+            call run({argument})
             end subroutine
             end module
             """)
