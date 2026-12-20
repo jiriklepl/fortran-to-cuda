@@ -275,6 +275,16 @@ class KindScope:
             else DEFAULT_KIND
         )
 
+    def check_integer_literal_kind(
+        self, selector: KindValue, location: SourceLocation
+    ) -> None:
+        """Check that GNU Fortran provides the INTEGER kind of a literal."""
+        value = self.evaluate_constant(selector, location)
+        if value not in {1, 2, 4, 8, 16}:
+            raise CompilationError(
+                f"unsupported INTEGER kind {value}", location
+            )
+
     def resolve_real_type(
         self, selector: KindValue, location: SourceLocation
     ) -> ScalarType:

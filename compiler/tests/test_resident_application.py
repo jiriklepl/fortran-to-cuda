@@ -1670,6 +1670,67 @@ def test_call_through_component_is_bound_in_type_component_is_declared_with(
     )
 
 
+@pytest.mark.parametrize(
+    ("bound", "comparison"),
+    [
+        ("pick()", ""),
+        ("pick(2)", ""),
+        ("n", " .and. ((n) >= (1))"),
+        ("storage_size(box())", " .and. ((STORAGE_SIZE(box())) >= (1))"),
+    ],
+)
+def test_host_access_does_not_repeat_function_call_in_loop_bound(
+    tmp_path, bound, comparison
+):
+    dummy = "base" if bound == "pick(2)" else ""
+    source = tmp_path / "work.f90"
+    source.write_text(
+        dedent(f"""\
+            module work
+            implicit none
+            type box
+              integer :: value = 0
+            end type
+            contains
+            integer function pick({dummy})
+            integer :: base
+            real(8) :: r
+            call random_number(r)
+            pick = 2 + int(4 * r)
+            end function
+
+            subroutine scale(u, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: u(0:n)
+            integer :: i
+            do i = 1, {bound}
+              u(i) = 2 * u(i-1)
+            end do
+            end subroutine
+            end module
+
+            program main
+            use work
+            real(8) :: u(0:64) = 1
+            !$fort enter
+            call scale(u, 64)
+            !$fort close
+            end program
+            """)
+    )
+    prepared = prepare(
+        ResidentProject((source,), Selection(("work::scale",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    scale = text.split("subroutine scale", 1)[1].split("end subroutine", 1)[0]
+    assert f"fort_host = resident%active{comparison}\n" in scale
+    assert f"do i = 1, {bound}" in scale
+    if bound.startswith("pick("):
+        assert scale.count(bound) == 1
+
+
 def test_nests_left_to_host_together_get_their_arrays_only_where_one_of_them_runs(
     tmp_path,
 ):
