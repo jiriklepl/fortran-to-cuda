@@ -1103,13 +1103,22 @@ class Scopes:
             or self.names.may_be_target(start.named, start.components)
         )
 
+    def read_variable_path(self, reference: Base, at: Base) -> list[str] | None:
+        """Read a designator path, including arrays parsed as intrinsics."""
+        base = unwrap_substring(reference)
+        if kind_of(base) == "Intrinsic_Function_Reference":
+            path = [get_reference_name(base)]
+            return path if self.is_array(path, at) else None
+
+        return read_path(base)
+
     def _follow_reference(self, reference: Base, at: Base) -> _Start | None:
         """
         Follow a designator reference at ``at`` through any associate names.
 
         Unwraps a character substring to its base reference.
         """
-        path = read_path(unwrap_substring(reference))
+        path = self.read_variable_path(reference, at)
         if path is None:
             return None
 
@@ -1129,7 +1138,7 @@ class Scopes:
         ``read_path``).
         """
         while isinstance(found, _Associated):
-            selected = read_path(found.selector)
+            selected = self.read_variable_path(found.selector, found.construct)
             if selected is None:
                 return None
 
@@ -1150,21 +1159,17 @@ class Scopes:
         found = self._find_around(name, at)
         return found if found is not None else self.names.find_named(name)
 
-    def find_referenced_variable(self, name: str, at: Base) -> Change | None:
-        """Follow associate names to a variable, if the selector names one."""
+    def find_reference(self, name: str, at: Base) -> Change | Base:
+        """Follow associate names to a variable or a selector expression."""
         while isinstance(
             found := self._find_construct_naming(name, at), _Associated
         ):
-            selector = unwrap_substring(found.selector)
-            if kind_of(selector) == "Intrinsic_Function_Reference":
-                # The parser can read an imported array as an intrinsic.
-                name = get_reference_name(selector)
-            else:
-                path = read_path(selector)
-                if path is None:
-                    # An expression gives its value on entry to ASSOCIATE.
-                    return None
-                name = path[0]
+            path = self.read_variable_path(found.selector, found.construct)
+            if path is None or calls_function(
+                found.selector, found.construct, self
+            ):
+                return found.selector
+            name = path[0]
             at = found.construct
 
         return Change(name, at)

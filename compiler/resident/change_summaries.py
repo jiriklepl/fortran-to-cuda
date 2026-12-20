@@ -202,11 +202,6 @@ _HOLDING = frozenset({"If_Stmt", "Where_Stmt", "Forall_Stmt"})
 # The statements that may run a routine of defined input or output.
 _TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
 
-# The kinds of an **Actual argument** that may designate a variable.
-_DESIGNATING = frozenset(
-    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
-)
-
 # The parts of a scope that hold the routines it writes.
 _ROUTINE_PARTS = frozenset(
     {"Internal_Subprogram_Part", "Module_Subprogram_Part"}
@@ -1337,8 +1332,8 @@ def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
         ):
             continue
 
-        variable = scopes.find_referenced_variable(str(node).lower(), part)
-        if variable is not None:
+        variable = scopes.find_reference(str(node).lower(), part)
+        if isinstance(variable, Change):
             yield variable
 
 
@@ -2132,14 +2127,12 @@ def _read_actual(
     if calls_function(actual, at, scopes):
         return _Actual(
             None,
-            kind not in DEFINED_OPERATIONS | {"Data_Ref"}
+            kind not in DEFINED_OPERATIONS
             and any(
                 callee.routine in routines.pointer_results
                 for callee in resolve_call(actual, scopes, routines).routines
             ),
         )
-    if kind not in _DESIGNATING:
-        return _Actual(None, False)
 
     if kind == "Name":
         callees = resolve_name_at(str(actual).lower(), at, scopes, routines)
@@ -2165,13 +2158,14 @@ def _read_actual(
                 unresolved=unresolved,
             )
 
-    # The variable that the reference starts from comes first:
-    # ``a`` of ``a(i)%b``.
-    # A literal such as ``'abc'(1:2)`` starts from none.
-    named = list_names_in(actual)
-    standing = scopes.find_referenced_variable(named[0], at) if named else None
-    if standing is None:
+    path = scopes.read_variable_path(actual, at)
+    if path is None:
         return _Actual(None, False)
+
+    standing = scopes.find_reference(path[0], at)
+    if not isinstance(standing, Change):
+        # A selector such as get() may designate a pointer target.
+        return _read_actual(standing, standing, scopes, routines)
 
     variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(
