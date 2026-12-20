@@ -406,6 +406,39 @@ def test_stay_ends_before_forwarding_component_to_entry(tmp_path, solver):
     assert "call resident%end_epoch()" in before_call
 
 
+def write_pure_reader_solver():
+    """Pass the component to a PURE function through a Dummy argument."""
+    readers = dedent("""\
+        pure integer function read_values(a)
+          integer, intent(in) :: a(:)
+          read_values = sum(a(1:2))
+        end function
+        pure integer function read_component(q, d)
+          procedure(read_values) :: q
+          type(solver), intent(in) :: d
+          read_component = q(d%bcs)
+        end function
+        """)
+    return (
+        write_solver("integer(c_int)")
+        .replace("  subroutine init", readers + "  subroutine init")
+        .replace("v = sum(d%bcs(1:2))", "v = read_component(read_values, d)")
+    )
+
+
+def test_stay_ends_before_writer_and_leaves_pure_reader_intact(tmp_path):
+    prepared, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": write_pure_reader_solver()},
+        ("fft_dp::write_values", "fft_dp::init"),
+    ).select_source("solver.f90")
+
+    assert prepared["selection"]["entries"] == 1
+    assert "resident%" not in read_routine_text(text, "read_component")
+    caller = read_routine_text(text, "init")
+    assert "resident%end_epoch()" in caller[: caller.index("call write_values")]
+
+
 def write_callback_solver(*, hidden=False):
     """Call a scalar function while reading an untracked component."""
     use = "v = f(1) + a(1)"
@@ -1052,6 +1085,87 @@ def test_external_function_may_forward_component(tmp_path, declaration):
     work = read_routine_text(text, "work")
 
     assert "call resident%end_epoch()" in work[: work.index("v = q(d%bcs)")]
+
+
+def test_imported_function_outside_module_can_forward_component(tmp_path):
+    api = dedent("""\
+        module api
+          procedure(integer) :: q
+        end module
+        module fft_dp
+          use api, only: update => q""")
+    external = dedent("""\
+        integer function q(a)
+          use fft_dp, only: write_values
+          integer :: a(6)
+          call write_values(a)
+          q = 0
+        end function
+        """)
+    solver = (
+        write_solver("integer(c_int)")
+        .replace("module fft_dp", api)
+        .replace("call write_values(d%bcs)", "v = update(d%bcs)")
+        + external
+    )
+    caller = prepare_solver_init(tmp_path, solver)
+    assert "resident%end_epoch()" in caller[: caller.index("v = update")]
+
+
+def write_host_callback_solver(target, call):
+    """Call a Dummy argument from a Routine inside its host."""
+    work = dedent(f"""\
+        subroutine work(q, d)
+          procedure({target}) :: q
+          type(solver) :: d
+          call inner()
+        contains
+          subroutine inner()
+            integer :: v
+            {call}
+          end subroutine
+        end subroutine
+        end module
+        """)
+    return write_update_solver(f"call work({target}, d)").replace(
+        "end module", work
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "call"),
+    [("update", "v = q(d%bcs)"), ("write_values", "call q(d%bcs)")],
+)
+def test_internal_routine_hands_component_to_host_callback(
+    tmp_path, target, call
+):
+    source = write_host_callback_solver(target, call)
+    _, text = prepare_sources(
+        tmp_path, {"solver.f90": source}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+    inner = read_routine_text(text, "inner")
+    assert "call resident%end_epoch()" in inner[: inner.index(call)]
+
+
+def test_host_callback_passed_to_sibling_can_reach_entry(tmp_path):
+    relay = dedent("""\
+        call relay(q)
+        end subroutine
+        subroutine relay(r)
+          procedure(write_values) :: r
+          call r(d%bcs)""")
+    source = write_host_callback_solver(
+        "write_values", "call q(d%bcs)"
+    ).replace("call q(d%bcs)", relay)
+    _, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": source},
+        ("fft_dp::init", "fft_dp::write_values"),
+    ).select_source("solver.f90")
+    sibling = read_routine_text(text, "relay")
+    assert (
+        "call resident%end_epoch()" in sibling[: sibling.index("call r(d%bcs)")]
+    )
 
 
 def write_pointed_solver(type_spec, argument="p"):

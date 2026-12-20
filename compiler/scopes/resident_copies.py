@@ -590,7 +590,11 @@ def _calls_pure_scalar_function(
 def _list_handing_sites(
     facts: ExportFacts, routine: Routine
 ) -> Iterator[CallSite]:
-    """List possible calls except PURE scalar callbacks."""
+    """List calls that may hand arrays to the resident runtime."""
+    # A PURE Routine can only call other PURE Routines.
+    if is_declared_pure(routine.scope.node):
+        return
+
     for site in list_possible_calls(facts, routine):
         if OPAQUE not in site.names or not _calls_pure_scalar_function(
             facts.analysis, routine, site.node

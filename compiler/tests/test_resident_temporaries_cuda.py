@@ -18,7 +18,9 @@ from compiler.tests.test_resident_temporaries import (
     EXITS,
     SOURCE,
     write_epoch_exit,
+    write_smooth_with_external,
     write_smooth_with_function,
+    write_smooth_with_relay,
 )
 
 pytestmark = pytest.mark.cuda
@@ -114,17 +116,25 @@ def test_nonempty_temporary_survives_epoch_end(
     check_queue_modes(binaries, "smoother", tmp_path, 1, launches=2)
 
 
-def test_function_component_may_end_epoch_before_deallocation(
-    tmp_path, resident_builder
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(write_smooth_with_function(), id="function_component"),
+        pytest.param(write_smooth_with_relay(), id="host"),
+        pytest.param(write_smooth_with_external(), id="external"),
+    ],
+)
+def test_function_may_end_epoch_before_deallocation(
+    tmp_path, resident_builder, source
 ):
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
         {
             "solver.f90": write_solver("integer(c_int)"),
-            SOURCE.name: write_smooth_with_function(),
+            SOURCE.name: source,
         },
         {"smoother": MAIN},
-        ("smooth::twice", "smooth::work", "fft_dp::write_values"),
+        ("smooth::*", "fft_dp::write_values"),
     )
     check_queue_modes(binaries, "smoother", tmp_path, 1, launches=2)

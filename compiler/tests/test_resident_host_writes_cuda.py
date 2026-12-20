@@ -26,6 +26,7 @@ from compiler.tests.test_resident_components import (
     write_forwarding_pointer_solver,
     write_forwarding_solver,
     write_hidden_solver,
+    write_host_callback_solver,
     write_imported_solver,
     write_indirect_function_solver,
     write_indirect_solver,
@@ -33,6 +34,7 @@ from compiler.tests.test_resident_components import (
     write_nested_solver,
     write_parent_solver,
     write_pointed_solver,
+    write_pure_reader_solver,
     write_reentering_solver,
     write_repeated_solver,
     write_separate_pointer_solver,
@@ -303,6 +305,12 @@ def build_solver(tmp_path, resident_builder, solver):
         pytest.param(
             write_external_solver("integer, external :: q"), 0, id="external"
         ),
+        pytest.param(
+            write_host_callback_solver("update", "v = q(d%bcs)"),
+            0,
+            id="host-callback",
+        ),
+        pytest.param(write_pure_reader_solver(), 0, id="pure-reader"),
         pytest.param(write_pointed_solver("integer(c_int)"), 0, id="pointed"),
         pytest.param(write_pointed_solver("integer"), 1, id="pointed-default"),
         pytest.param(write_bound_function_solver(), 0, id="binding"),

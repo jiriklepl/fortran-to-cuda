@@ -13,14 +13,17 @@ from typing import NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import find_source_scope
-from compiler.frontend.source_effects import Binding, Routine, Scope
+from compiler.frontend.resolver import Origins
+from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
+    find_header,
     find_statement_of,
     get_designator,
     get_item_span,
     get_parent,
     kind_of,
     list_children,
+    list_dummy_argument_names,
     list_reference_parts,
     walk_ancestors,
 )
@@ -591,27 +594,32 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
-def _names_routine_pointer(facts: ExportFacts, scope: Scope, name: str) -> bool:
+def _names_indirect_routine(
+    facts: ExportFacts, origins: Origins, *, resolved: bool
+) -> bool:
     """Check each visible declaration, following USE renames and reexports."""
-    if not facts.routine_pointers:
-        return False
-
     resolver = facts.analysis.resolver
-    origins = resolver.find_origins(list_scope_nodes(scope), name)
-    if origins is None:
-        return name in facts.routine_pointers
-
     for declaration in origins.declared:
-        if declaration.name not in facts.routine_pointers:
-            continue
-
+        name = declaration.name
         node = (
             resolver.find_module(declaration.module)
             if declaration.module is not None
             else declaration.node
         )
-        if node is None or declaration.name in list_routine_pointers(
-            facts.analysis, node
+        if name in facts.routine_pointers and (
+            node is None or name in list_routine_pointers(facts.analysis, node)
+        ):
+            return True
+
+        # A Dummy argument can be called from an internal Routine.
+        # An interface body or a separate declaration can make it callable
+        # without giving it a variable binding.
+        if (
+            not resolved
+            and node is not None
+            and name in resolver.find_scope_names(node).not_variables
+            and (header := find_header(node)) is not None
+            and name in list_dummy_argument_names(header)
         ):
             return True
 
@@ -626,35 +634,52 @@ def _is_opaque_call(
     if kind_of(designator) == "Procedure_Designator":
         return not site.names
 
+    # A forwarded Dummy argument may have an unresolved name in the graph.
+    analysis = facts.analysis
+    resolved = bool(site.names) and all(
+        find_routine(analysis, target) is not None for target in site.names
+    )
+
     # A pointer in a BLOCK can hide the routine or array of the same name.
     name = str(designator).lower()
-    scope = find_source_scope(facts.analysis, site.node, routine.scope)
-    if _names_routine_pointer(facts, scope, name):
+    scope = find_source_scope(analysis, site.node, routine.scope)
+    origins = analysis.resolver.find_origins(list_scope_nodes(scope), name)
+    if origins is None:
+        if name in facts.routine_pointers:
+            return True
+    elif _names_indirect_routine(facts, origins, resolved=resolved):
         return True
 
     # The call graph looks up names in the routine. A BLOCK can import
     # a different routine under that name, even at an identical call.
     if scope is not routine.scope and any(
-        target not in site.names
-        and find_routine(facts.analysis, target) is not None
-        for target in facts.analysis._list_candidates(scope, name)
+        target not in site.names and find_routine(analysis, target) is not None
+        for target in analysis._list_candidates(scope, name)
     ):
         return True
 
-    if site.names:
+    if resolved:
         return False
 
     # A typed function reference parses like an array element.
-    # EXTERNAL can appear on the type declaration or separately.
-    binding = facts.analysis._find_binding(scope, designator)
+    binding = analysis._find_binding(scope, designator)
     if kind_of(site.node) != "Call_Stmt" and binding is not None:
-        declared = binding.declaring_scope or scope
-        return binding.root.startswith("argument::") and (
-            "external" in binding.attributes
-            or binding.name in declared.externals
-        )
+        if binding.rank:
+            return False
 
-    return may_be_ours(facts, routine, name)
+        if (
+            binding.root.startswith("argument::")
+            and "external" in binding.attributes
+        ):
+            return True
+    elif may_be_ours(facts, routine, name):
+        return True
+
+    # An external function in the sources is known only by name.
+    names = {item.name for item in origins.declared} if origins else set()
+    return any(
+        f"$external::{item}" in analysis.functions for item in names or {name}
+    )
 
 
 def list_possible_calls(

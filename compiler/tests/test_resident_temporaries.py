@@ -408,21 +408,14 @@ def test_repeated_component_call_can_end_epoch_while_old_is_allocated(tmp_path):
     assert result["temporaries"] == []
 
 
-def write_smooth_with_function():
-    """Call a function through a component before deallocating old."""
+def write_smooth_with_work(call):
+    """Call work through another name before deallocating old."""
     module = dedent("""\
         module smooth
         use fft_dp
         type(solver) :: d
-        type holder
-          procedure(work), pointer, nopass :: q
-          integer :: work(1)
-        end type
         """)
     local = dedent("""\
-        type(holder) :: h
-        h%q => work
-        h%work = 1
         d%bcs = 1
         allocate(old(""")
     function = dedent("""\
@@ -434,22 +427,112 @@ def write_smooth_with_function():
         end module
         """)
     return (
-        write_smooth("i = h%q(1)")
+        write_smooth(call)
         .replace("module smooth", module)
         .replace("allocate(old(", local)
         .replace("end module", function)
     )
 
 
-@pytest.mark.parametrize(("member", "lent"), [("q", False), ("work", True)])
-def test_function_component_can_end_epoch_but_array_element_cannot(
-    tmp_path, member, lent
+def write_smooth_with_function():
+    """Call a function through a component before deallocating old."""
+    holder = dedent("""\
+        type holder
+          procedure(work), pointer, nopass :: q
+          integer :: work(1)
+        end type
+        contains""")
+    local = dedent("""\
+        type(holder) :: h
+        h%q => work
+        h%work = 1
+        d%bcs = 1""")
+    return (
+        write_smooth_with_work("i = h%q(1)")
+        .replace("contains", holder)
+        .replace("d%bcs = 1", local)
+    )
+
+
+def write_smooth_with_relay():
+    """Call work through the host's Dummy argument."""
+    relay = dedent("""\
+        subroutine relay(q)
+          procedure(work) :: q
+          call inner()
+        contains
+          subroutine inner()
+            integer :: v
+            v = q(1)
+          end subroutine
+        end subroutine
+        end module
+        """)
+    return write_smooth_with_work("call relay(work)").replace(
+        "end module", relay
+    )
+
+
+def write_smooth_with_external(declaration="integer, external :: q"):
+    """Reach work through a function outside the module."""
+    local = dedent(f"""\
+        {declaration}
+        d%bcs = 1""")
+    external = dedent("""\
+        integer function q(x)
+          use smooth, only: work
+          integer :: x
+          q = work(x)
+        end function
+        """)
+    return (
+        write_smooth_with_work("i = q(1)").replace("d%bcs = 1", local)
+        + external
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "lent"),
+    [
+        pytest.param(
+            write_smooth_with_function(), False, id="function_component"
+        ),
+        pytest.param(
+            write_smooth_with_function().replace("h%q(1)", "h%work(1)"),
+            True,
+            id="array_component",
+        ),
+        pytest.param(write_smooth_with_relay(), False, id="host"),
+        pytest.param(
+            write_smooth_with_relay().replace(
+                "integer :: v", "integer :: v, q(1) = 0"
+            ),
+            True,
+            id="hidden_host",
+        ),
+        pytest.param(write_smooth_with_external(), False, id="external"),
+        pytest.param(
+            write_smooth_with_external("integer :: q"), False, id="typed"
+        ),
+        pytest.param(
+            write_smooth_with_external("procedure(integer) :: q"),
+            False,
+            id="interface",
+        ),
+        pytest.param(
+            write_smooth_with_external("integer :: q(1) = 0"),
+            True,
+            id="hidden_external",
+        ),
+    ],
+)
+def test_function_can_end_epoch_but_array_element_cannot(
+    tmp_path, source, lent
 ):
-    source = write_smooth_with_function().replace("h%q(1)", f"h%{member}(1)")
     result, text = prepare_sources(
         tmp_path,
         {"solver.f90": write_solver("integer(c_int)"), SOURCE.name: source},
-        ("smooth::twice", "smooth::work", "fft_dp::write_values"),
+        ("smooth::*", "fft_dp::write_values"),
     ).select_source(SOURCE.name)
 
     assert "call resident%end_epoch()" in text
