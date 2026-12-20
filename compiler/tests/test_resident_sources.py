@@ -560,3 +560,30 @@ def test_uncounted_loop_has_no_variable_and_component_write_names_base():
     assert collect_assigned_names(
         [tree], target=find_target_base, loops=DO_STATEMENT
     ) == {"points"}
+
+
+def test_named_end_across_continuation_precedes_unnamed_end():
+    source = dedent("""\
+        subroutine task()
+        end subroutine &
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert source[start:end] == "end subroutine &\n  & task\n"
+
+
+def test_reformatted_anchor_keeps_continued_literal():
+    source = "call log('a&\n&)!b', n)\n"
+    assert find_unique_span(source, "CALL log('a&\n&)!b', n)\n") == (
+        0,
+        len(source),
+    )
+
+
+@pytest.mark.parametrize("remark", [")", "isn't a directive"])
+def test_inline_omp_comment_does_not_change_call_span(remark):
+    source = f"call log(1,& !$omp {remark}\n & 2)"
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source

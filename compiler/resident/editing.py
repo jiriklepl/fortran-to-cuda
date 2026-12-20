@@ -32,10 +32,13 @@ CHARACTER_LITERAL = re.compile(
     r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)"
 )
 
-# Read literals and ordinary comments together. A quote in a comment cannot
-# open a literal, nor an exclamation mark in a literal start a comment.
-_LITERAL_OR_COMMENT = re.compile(
-    CHARACTER_LITERAL.pattern + r"|!(?!\$omp)[^\n]*", re.IGNORECASE
+# Read literals and ordinary comments together.
+# A quote in a comment cannot open a literal, nor can an exclamation mark
+# in a literal start a comment.
+LITERAL_OR_COMMENT = re.compile(
+    CHARACTER_LITERAL.pattern
+    + r"|(?P<directive>^[ \t]*!\$omp\b)|(?P<comment>![^\n]*)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # What code is read as when names are replaced: a dotted operator or logical
@@ -374,8 +377,8 @@ def split_comment(line: str) -> tuple[str, str]:
     line.
     """
     line = line.rstrip("\n")
-    for found in _LITERAL_OR_COMMENT.finditer(line):
-        if line[found.start()] == "!":
+    for found in LITERAL_OR_COMMENT.finditer(line):
+        if found.lastgroup == "comment":
             return line[: found.start()], found.group()
     return line, ""
 
@@ -387,10 +390,13 @@ def mask_source(text: str) -> str:
     Search the whole text so a continued literal stays open. Keeping its
     opening quote lets an anchor begin there, but not inside the literal.
     """
-    return _LITERAL_OR_COMMENT.sub(
-        lambda found: text[found.start()] + " " * (len(found.group()) - 1),
-        text,
-    )
+
+    def mask(found: re.Match[str]) -> str:
+        if found.lastgroup == "directive":
+            return found.group()
+        return text[found.start()] + " " * (len(found.group()) - 1)
+
+    return LITERAL_OR_COMMENT.sub(mask, text)
 
 
 def read_code(line: str) -> str:
