@@ -64,9 +64,7 @@ module fort_resident_domain
     integer(c_int) :: element_type=0
     integer(c_int64_t) :: handle=0
     logical :: written=.false.
-    integer(c_int32_t), pointer :: integers(:)=>null()
-    real(c_float), pointer :: singles(:)=>null()
-    real(c_double), pointer :: doubles(:)=>null()
+    integer(c_int64_t), pointer :: words(:)=>null()
   end type
 
   ! What is to run when the domain closes (see at_close).
@@ -519,7 +517,6 @@ contains
     integer(c_size_t), intent(in) :: element_bytes
     character(*), optional, intent(in) :: origin
     logical, allocatable :: other(:)
-    integer(c_int64_t), allocatable :: handles(:)
     integer(c_int64_t) :: bytes
     integer :: i
     if (.not. allocated(self%storage)) return
@@ -541,12 +538,20 @@ contains
           ' address=',self%storage(i)%identity,' bytes=',kept_bytes(self%storage(i))
       enddo
     endif
-    handles=pack(self%storage%handle,other)
+    call forget_storage(self,other)
+  end subroutine
+
+  subroutine forget_storage(self,marked)
+    class(resident_domain), intent(inout) :: self
+    logical, intent(in) :: marked(:)
+    integer(c_int64_t), allocatable :: handles(:)
+    integer :: i
+    handles=pack(self%storage%handle,marked)
     call self%observe(handles)
     do i=1,size(handles)
       call resident_require(fort_scope_unregister(self%context,handles(i)))
     enddo
-    self%storage=pack(self%storage,.not. other)
+    self%storage=pack(self%storage,.not. marked)
     call indexed(self)
   end subroutine
 
@@ -776,10 +781,9 @@ contains
   ! another way (the field of a part of the array, or of an array that this
   ! is a part of), that copy goes back into its structures and is forgotten,
   ! as make_room does for arrays: two copies of one value would go apart.
-  subroutine forget_fields(self, first, stride, count, bytes, origin)
+  subroutine forget_fields(self, item, origin)
     class(resident_domain), intent(inout) :: self
-    integer(c_intptr_t), intent(in) :: first
-    integer(c_size_t), intent(in) :: stride, count, bytes
+    type(field_mirror), intent(in) :: item
     character(*), optional, intent(in) :: origin
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: apart
@@ -787,12 +791,11 @@ contains
     allocate(shares(size(self%mirrors)))
     do i=1,size(self%mirrors)
       associate (kept => self%mirrors(i))
-        shares(i)=first < kept%first+int((kept%count-1)*kept%stride+kept%bytes,c_intptr_t) &
-                  .and. kept%first < first+int((count-1)*stride+bytes,c_intptr_t)
-        if (shares(i) .and. kept%stride == stride) then
+        shares(i)=item%first < field_end(kept) .and. kept%first < field_end(item)
+        if (shares(i) .and. kept%stride == item%stride) then
           ! Elements of one size: the fields share values where they meet inside an element.
-          apart=modulo(first-kept%first,int(stride,c_intptr_t))
-          shares(i)=apart < int(kept%bytes,c_intptr_t) .or. int(stride,c_intptr_t)-apart < int(bytes,c_intptr_t)
+          apart=modulo(item%first-kept%first,int(item%stride,c_intptr_t))
+          shares(i)=apart < int(kept%bytes,c_intptr_t) .or. int(item%stride,c_intptr_t)-apart < int(item%bytes,c_intptr_t)
         endif
       end associate
     enddo
@@ -805,17 +808,14 @@ contains
     call forget_mirrors(self,shares)
   end subroutine
 
-  function mirror_address(mirror) result(address)
+  integer(c_size_t) function field_span(mirror)
     type(field_mirror), intent(in) :: mirror
-    type(c_ptr) :: address
-    select case(mirror%element_type)
-    case(FORT_SCOPE_INTEGER32)
-      address=c_loc(mirror%integers)
-    case(FORT_SCOPE_REAL32)
-      address=c_loc(mirror%singles)
-    case default
-      address=c_loc(mirror%doubles)
-    end select
+    field_span=(mirror%count-1)*mirror%stride+mirror%bytes
+  end function
+
+  integer(c_intptr_t) function field_end(mirror)
+    type(field_mirror), intent(in) :: mirror
+    field_end=mirror%first+int(field_span(mirror),c_intptr_t)
   end function
 
   subroutine copy_field(mirror, gather)
@@ -823,8 +823,8 @@ contains
     logical, intent(in) :: gather
     integer(c_int8_t), pointer :: fields(:), values(:)
     integer(c_size_t) :: i
-    call c_f_pointer(transfer(mirror%first,c_null_ptr),fields,[(mirror%count-1)*mirror%stride+mirror%bytes])
-    call c_f_pointer(mirror_address(mirror),values,[mirror%count*mirror%bytes])
+    call c_f_pointer(transfer(mirror%first,c_null_ptr),fields,[field_span(mirror)])
+    call c_f_pointer(c_loc(mirror%words),values,[mirror%count*mirror%bytes])
     do i=0,mirror%count-1
       if (gather) then
         values(i*mirror%bytes+1:(i+1)*mirror%bytes)=fields(i*mirror%stride+1:i*mirror%stride+mirror%bytes)
@@ -898,22 +898,15 @@ contains
       handle=self%mirrors(i)%handle
       return
     enddo
-    call forget_fields(self,item%first,stride,count,one*each,origin)
     item%stride=stride; item%count=count; item%element_type=element_type; item%written=writing
     item%bytes=one*each; item%extents=dims
+    call forget_fields(self,item,origin)
     if (stride<item%bytes) error stop 'invalid resident field stride'
     set_aside=0
     do
-      select case(element_type)
-      case(FORT_SCOPE_INTEGER32)
-        allocate(item%integers(count*each))
-      case(FORT_SCOPE_REAL32)
-        allocate(item%singles(count*each))
-      case default
-        allocate(item%doubles(count*each))
-      end select
+      allocate(item%words(1+(count*item%bytes-1)/word_bytes))
       call copy_field(item,.true.)
-      item%handle=self%register_storage(mirror_address(item),dims,[(1_c_int64_t, i=1,size(dims))], &
+      item%handle=self%register_storage(c_loc(item%words),dims,[(1_c_int64_t, i=1,size(dims))], &
                                         element_type,one,.true.,.false.,origin,binding_probe)
       if (item%handle /= 0) exit
       ! The allocator returned memory that is still registered for an array its
@@ -921,11 +914,11 @@ contains
       ! keep this block out of circulation and take another.
       if (.not. allocated(self%avoided)) allocate(self%avoided(0))
       if (size(self%avoided)==0) then
-        call report_overlap(self,transfer(mirror_address(item),0_c_int64_t),count*item%bytes,origin)
+        call report_overlap(self,transfer(c_loc(item%words),0_c_int64_t),count*item%bytes,origin)
         write(error_unit,'(a)') '  The field copy takes other memory; the registration above outlived its array.'
       endif
       self%avoided=[self%avoided,item]
-      nullify(item%integers,item%singles,item%doubles)
+      nullify(item%words)
       set_aside=set_aside+count*item%bytes
       if (set_aside>avoided_limit) error stop 'no host memory free of stale registrations for a resident field'
     enddo
@@ -962,14 +955,10 @@ contains
     integer(c_int64_t), allocatable :: bound(:), forgotten(:)
     type(fort_scope_plan_binding), allocatable, target :: bindings(:)
     logical, allocatable :: copies(:)
-    logical :: writing_copies
     integer :: i
     bound=distinct_handles(handles)
     if (size(bound)==0) return
-    self%stamp=self%stamp+1
-    writing_copies=.false.
-    if (present(gathering)) writing_copies=gathering
-    if (.not. writing_copies) self%list_stamp=self%stamp
+    call advance_stamp(self,gathering)
     if (allocated(self%mirrors)) then
       copies=[(any(bound==self%mirrors(i)%handle), i=1,size(self%mirrors))]
       if (any(copies)) then
@@ -1006,10 +995,7 @@ contains
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: address
     integer :: i
-    if (writing) then
-      self%stamp=self%stamp+1
-      self%list_stamp=self%stamp
-    endif
+    if (writing) call advance_stamp(self)
     if (.not. allocated(self%mirrors)) return
     if (size(self%mirrors)==0) return
     allocate(shares(size(self%mirrors)))
@@ -1019,7 +1005,7 @@ contains
       do i=1,size(self%mirrors)
         associate (kept => self%mirrors(i))
           shares(i)=kept%first < address+int(bytes,c_intptr_t) &
-                    .and. address < kept%first+int((kept%count-1)*kept%stride+kept%bytes,c_intptr_t)
+                    .and. address < field_end(kept)
         end associate
       enddo
     endif
@@ -1037,7 +1023,16 @@ contains
   ! advances, so that gathered copies of those lists are not taken for theirs.
   subroutine host_gives_elements(self)
     class(resident_domain), intent(inout) :: self
+    call advance_stamp(self)
+  end subroutine
+
+  subroutine advance_stamp(self,gathering)
+    class(resident_domain), intent(inout) :: self
+    logical, optional, intent(in) :: gathering
     self%stamp=self%stamp+1
+    if (present(gathering)) then
+      if (gathering) return
+    endif
     self%list_stamp=self%stamp
   end subroutine
 
@@ -1051,7 +1046,7 @@ contains
       if (.not. shares(i)) cycle
       call resident_require(fort_scope_unregister(self%context,self%mirrors(i)%handle))
       self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
-      call free_copy(self%mirrors(i))
+      deallocate(self%mirrors(i)%words)
     enddo
     call indexed(self)
     self%mirrors=pack(self%mirrors,.not. shares)
@@ -1118,13 +1113,7 @@ contains
   subroutine work_done_real32_3(self,values)
     class(resident_domain), intent(inout) :: self
     real(c_float), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: slot
-    slot=0
-    if (associated(values)) then
-      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
-    endif
-    if (slot>0) then
-      call take_back(self,slot)
+    if (returned_to_slot(self,values)) then
       nullify(values)
     else
       deallocate(values)
@@ -1148,13 +1137,7 @@ contains
   subroutine work_done_real64_3(self,values)
     class(resident_domain), intent(inout) :: self
     real(c_double), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: slot
-    slot=0
-    if (associated(values)) then
-      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
-    endif
-    if (slot>0) then
-      call take_back(self,slot)
+    if (returned_to_slot(self,values)) then
       nullify(values)
     else
       deallocate(values)
@@ -1178,13 +1161,7 @@ contains
   subroutine work_done_integer32_3(self,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: slot
-    slot=0
-    if (associated(values)) then
-      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
-    endif
-    if (slot>0) then
-      call take_back(self,slot)
+    if (returned_to_slot(self,values)) then
       nullify(values)
     else
       deallocate(values)
@@ -1294,35 +1271,31 @@ contains
     enddo
   end function
 
-  ! The slot whose storage is at that address with that shape; 0 if the domain lent no such storage.
-  function lent_slot(self, storage, extents) result(slot)
-    class(resident_domain), intent(in) :: self
-    type(c_ptr), intent(in) :: storage
-    integer, intent(in) :: extents(work_rank)
-    integer :: slot
-    if (allocated(self%work_slots)) then
-      do slot=1,size(self%work_slots)
-        if (.not.c_associated(storage,c_loc(self%work_slots(slot)%words))) cycle
-        if (all(self%work_slots(slot)%upper-self%work_slots(slot)%lower+1==extents)) return
-      enddo
-    endif
-    slot=0
+  ! A pointer from an ordinary allocation has no Slot and its caller deallocates it.
+  logical function returned_to_slot(self,values)
+    class(resident_domain), intent(inout) :: self
+    type(*), contiguous, optional, target :: values(:,:,:)
+    type(c_ptr) :: storage
+    integer :: slot, extents(work_rank)
+    returned_to_slot=.false.
+    if (.not. allocated(self%work_slots) .or. .not. present(values)) return
+    if (size(values,kind=c_size_t)==0) return
+    storage=c_loc(values)
+    extents=shape(values)
+    do slot=1,size(self%work_slots)
+      if (.not.c_associated(storage,c_loc(self%work_slots(slot)%words))) cycle
+      if (any(self%work_slots(slot)%upper-self%work_slots(slot)%lower+1/=extents)) cycle
+      call take_back(self,slot)
+      returned_to_slot=.true.
+      return
+    enddo
   end function
 
   subroutine publish(self)
     class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), allocatable :: handles(:)
-    integer :: i
     if (.not. allocated(self%storage)) return
-    self%stamp=self%stamp+1
-    self%list_stamp=self%stamp
-    handles=pack(self%storage%handle,.not. self%storage%persistent)
-    call self%observe(handles)
-    do i=1,size(handles)
-      call resident_require(fort_scope_unregister(self%context,handles(i)))
-    enddo
-    self%storage=pack(self%storage,self%storage%persistent)
-    call indexed(self)
+    call advance_stamp(self)
+    call forget_storage(self,.not. self%storage%persistent)
     if (allocated(self%mirrors)) then
       ! The structures hold the fields again; host code may change them freely.
       call free_mirrors(self%mirrors)
@@ -1334,17 +1307,9 @@ contains
     type(field_mirror), allocatable, intent(inout) :: mirrors(:)
     integer :: i
     do i=1,size(mirrors)
-      call free_copy(mirrors(i))
+      deallocate(mirrors(i)%words)
     enddo
     deallocate(mirrors)
-  end subroutine
-
-  ! The memory of one field copy goes back; the copy is of one of the three types.
-  subroutine free_copy(mirror)
-    type(field_mirror), intent(inout) :: mirror
-    if (associated(mirror%integers)) deallocate(mirror%integers)
-    if (associated(mirror%singles)) deallocate(mirror%singles)
-    if (associated(mirror%doubles)) deallocate(mirror%doubles)
   end subroutine
 
   subroutine end_epoch(self)
