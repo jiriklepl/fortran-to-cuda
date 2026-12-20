@@ -202,11 +202,6 @@ _HOLDING = frozenset({"If_Stmt", "Where_Stmt", "Forall_Stmt"})
 # The statements that may run a routine of defined input or output.
 _TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
 
-# The kinds of an **Actual argument** that may designate a variable.
-_DESIGNATING = frozenset(
-    {"Name", "Part_Ref", "Data_Ref", "Substring", "Array_Section"}
-)
-
 # The parts of a scope that hold the routines it writes.
 _ROUTINE_PARTS = frozenset(
     {"Internal_Subprogram_Part", "Module_Subprogram_Part"}
@@ -2061,8 +2056,6 @@ def _read_actual(
                 for callee in resolve_call(actual, scopes, routines).routines
             ),
         )
-    if kind not in _DESIGNATING:
-        return _Actual(None, False)
 
     if kind == "Name":
         callees = resolve_name_at(str(actual).lower(), at, scopes, routines)
@@ -2088,11 +2081,11 @@ def _read_actual(
                 unresolved=unresolved,
             )
 
-    # The variable that the reference starts from comes first:
-    # ``a`` of ``a(i)%b``.
-    # A literal such as ``'abc'(1:2)`` starts from none.
-    named = list_names_in(actual)
-    standing = scopes.find_referenced_variable(named[0], at) if named else None
+    path = scopes.read_variable_path(actual, at)
+    if path is None:
+        return _Actual(None, False)
+
+    standing = scopes.find_referenced_variable(path[0], at)
     if standing is None:
         return _Actual(None, False)
 

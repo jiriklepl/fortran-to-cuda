@@ -290,6 +290,79 @@ def test_implied_do_call_with_associate_name_changes_counter(selector, exposed):
     assert summaries.may_access_external_state("lines::width") is exposed
 
 
+@pytest.mark.parametrize(
+    ("array", "actual"),
+    [
+        ("size", "size(1)"),
+        ("size", "k"),
+        ("sensor", "sensor(1)"),
+        ("sensor", "k"),
+    ],
+)
+def test_implied_do_call_changes_imported_array_element(array, actual):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module lines
+          implicit none
+        contains
+          integer function width()
+            use expose
+            integer :: i, y(1)
+            associate (k => {array}(1))
+              y = [(i, i=1,counted({actual}))]
+            end associate
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(inout) :: n
+            n = n + 1
+            counted = 1
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        summary = reading["lines::width"]
+        assert summary.variables == {Variable("expose", array)}
+        assert not summary.stores_aliased
+
+
+def test_read_only_call_receives_array_storage_only_for_element():
+    source = dedent("""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module lines
+          implicit none
+          integer :: work(1)
+          interface
+            subroutine observe(n) bind(c)
+              integer, intent(in) :: n
+            end subroutine
+          end interface
+        contains
+          subroutine element()
+            use expose
+            call observe(size(1))
+          end subroutine
+          subroutine inquiry()
+            call observe(size(work))
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries["lines::element"].changes_nothing()
+    assert summaries["lines::inquiry"].changes_nothing()
+    assert summaries["lines::element"].handed.variables == {
+        Variable("expose", "size")
+    }
+    assert not summaries["lines::inquiry"].handed.variables
+
+
 STEP = dedent("""\
     module config
       implicit none
