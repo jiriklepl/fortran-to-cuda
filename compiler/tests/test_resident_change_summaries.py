@@ -110,6 +110,52 @@ def test_synchronization_accesses_external_state_without_changing_variables(
 
 
 @pytest.mark.parametrize(
+    ("selector", "exposed"), [("1", False), ("size(1)", True)]
+)
+def test_bound_reads_volatile_import_in_associate_selector(selector, exposed):
+    source = dedent(f"""\
+        module expose
+          integer, volatile :: size(1) = [1]
+        end module
+        module m
+        contains
+          integer function width()
+            use expose
+            associate (n => {selector})
+              width = n
+            end associate
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::width") is exposed
+
+
+def test_volatile_read_in_block_accesses_state_without_changing_variables():
+    source = dedent("""\
+        module expose
+          integer :: sensor(1) = [1]
+          !$ volatile :: sensor
+        end module
+        module m
+        contains
+          integer function width()
+            block
+              use expose, only: size => sensor
+              integer :: work(size(1))
+              width = sum(shape(work))
+            end block
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+
+
+@pytest.mark.parametrize(
     "routine",
     [
         dedent("""\

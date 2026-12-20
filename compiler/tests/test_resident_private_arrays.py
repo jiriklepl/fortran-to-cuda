@@ -838,6 +838,88 @@ def test_bound_function_needs_known_summary_without_changes(effect, expanded):
 
 
 @pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+@pytest.mark.parametrize("name", ["size", "sensor"])
+@pytest.mark.parametrize(
+    ("declaration", "value"),
+    [
+        ("", "{name}(1)"),
+        ("integer :: work({name}(1))", "sum(shape(work))"),
+    ],
+    ids=["value", "extent"],
+)
+def test_bound_reads_volatile_import_once_per_column(
+    tmp_path, bound, name, declaration, value
+):
+    expose = dedent(f"""\
+        module expose
+          integer, volatile :: {name}(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              use expose
+              {declaration.format(name=name)}
+              width = {value.format(name=name)}
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    # Add I/O only after the compiler decides whether to split the loop.
+    counted = text.replace(
+        "width = ",
+        dedent("""\
+            print *, 'width'
+            width = """),
+    )
+    printed = run_fortran_program(
+        tmp_path / "volatile",
+        [counted],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "private_arrays/synchronization.f90",
+    )
+    assert printed.split() == ["width", "width"]
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+    stable = source.replace("integer, volatile", "integer")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0]["expanded"]
+
+
+def test_bound_checks_openmp_only_exposure_of_import():
+    expose = dedent("""\
+        module expose
+          integer :: size(1) = [1]
+          !$ volatile :: size
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              integer :: work(1)
+              width = size(1)
+            end function
+            """),
+    )
+    assert_refused(source, CALLING)
+
+    inquiry = source.replace("use expose", "use expose, only: sensor => size")
+    inquiry = inquiry.replace("width = size(1)", "width = size(work)")
+    _, records = expand_private_arrays(inquiry, ["lines::smooth"])
+    assert records[0]["expanded"]
+
+
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
 @pytest.mark.parametrize(
     ("before", "after", "flag"),
     [

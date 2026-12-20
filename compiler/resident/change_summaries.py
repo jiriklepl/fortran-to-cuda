@@ -876,7 +876,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     def may_access_external_state(self, qualified: str) -> bool:
         """
         Tell whether a routine may stop, do I/O or access external state,
-        including synchronization, clocks and IEEE flags, calls followed.
+        including exposed storage, synchronization, clocks and IEEE flags.
 
         A specification function can have an unknown summary even when
         the caller's variable changes are known.
@@ -891,12 +891,18 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             ):
                 return True
 
+            scopes = self._scopes[routine]
+            if any(
+                _may_access_exposed_storage(part, scopes)
+                for part in _list_specifications(scopes.routine.node)
+            ):
+                return True
+
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
-                for statement in list_own_statements(
-                    self._scopes[routine].routine
-                )
+                or _may_access_exposed_storage(statement, scopes)
+                for statement in list_own_statements(scopes.routine)
             ):
                 return True
         return False
@@ -1205,6 +1211,23 @@ def _list_specifications(node: Base) -> Iterator[Base]:
             for shape in get_array_specs(statement).values():
                 if shape is not None:
                     yield shape
+
+
+def _may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
+    """Tell whether a reference may see changes from outside the routine."""
+    # The parser can give an imported array such as size(1) an Intrinsic_Name.
+    # Resolve it like any other name before deciding what it accesses.
+    names = set(list_names_in(part))
+    names.update(
+        str(node).lower()
+        for node in walk_nodes(part)
+        if kind_of(node) == "Intrinsic_Name"
+    )
+
+    # The ASSOCIATE statement already checks its selectors.
+    # An associate name need not stand for a variable, as in ASSOCIATE(n=>1).
+    lookup = scopes.names.look_at(part)
+    return any(lookup.find_exposure(name) is not None for name in names)
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:
