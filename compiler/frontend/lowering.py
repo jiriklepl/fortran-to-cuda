@@ -26,9 +26,11 @@ from compiler.frontend.arguments import (
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
     KindScope,
+    ModuleKinds,
     convert_intrinsic_type_spec,
     is_double_literal,
 )
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_entity_shape,
     find_part,
@@ -845,12 +847,17 @@ class _Lowerer:
         Register every routine of the modules of a parsed file, and the INTEGER
         constants of each module.
         """
-        for module in (
+        modules = [
             node for node in list_children(tree) if kind_of(node) == "Module"
-        ):
+        ]
+        resolver = Resolver(
+            {get_module_name(node): node for node in modules}.get
+        )
+        for module in modules:
             module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
-                find_part(module, "Specification_Part")
+                find_part(module, "Specification_Part"),
+                module=ModuleKinds(module, resolver, self.module_kinds),
             )
             for subprogram in list_written_in(module):
                 self.register_routine(subprogram, module_name, None)

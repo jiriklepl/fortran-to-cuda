@@ -5,12 +5,20 @@ ABI model.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import NamedTuple
 
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import find_sole_actual
-from compiler.frontend.syntax import get_intrinsic_type_spec, kind_of
+from compiler.frontend.resolver import Resolver
+from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_initializer,
+    get_intrinsic_type_spec,
+    kind_of,
+    list_children,
+)
 from compiler.frontend.uses import read_use_statement
 from compiler.ir import (
     Binary,
@@ -19,7 +27,12 @@ from compiler.ir import (
     SourceLocation,
     Unary,
 )
-from compiler.ir.integers import evaluate_integer, make_integer
+from compiler.ir.integers import (
+    INTEGER_MAX,
+    evaluate_integer,
+    fits_integer,
+    make_integer,
+)
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND, REAL_OF_KIND
 
 # The kind constants that the intrinsic modules export, by module.
@@ -57,6 +70,17 @@ _LITERALS = frozenset(
 # What a kind or other INTEGER constant expression can be given as: its syntax,
 # a name or a value.
 KindValue = Base | str | int
+
+# Two modules can declare different named constants with the same name.
+type _Active = frozenset[tuple[KindScope, str]]
+
+
+class ModuleKinds(NamedTuple):
+    """Where direct lowering looks for a module's imported named constants."""
+
+    node: Base
+    resolver: Resolver
+    scopes: Mapping[str, KindScope]
 
 
 class IntrinsicKind(NamedTuple):
@@ -133,9 +157,19 @@ class KindScope:
     """
 
     def __init__(
-        self, specification: Base | None = None, parent: KindScope | None = None
+        self,
+        specification: Base | None = None,
+        parent: KindScope | None = None,
+        *,
+        module: ModuleKinds | None = None,
     ):
         self.parent = parent
+        self._module = module
+
+        # A non-default INTEGER can select a kind without becoming a default
+        # INTEGER operand in lower_name.
+        self._selectors: dict[str, Base] = {}
+        scalars: set[str] = set()
 
         # The names a specification imports or declares, each with its value or
         # expression if it is a default INTEGER constant, else None.
@@ -152,21 +186,45 @@ class KindScope:
                     str(item).upper() == "PARAMETER"
                     for item in getattr(attributes, "items", ())
                 )
-                default_integer = kind_of(
-                    dtype
-                ) == "Intrinsic_Type_Spec" and dtype.items == ("INTEGER", None)
+                base, selector = (
+                    dtype.items
+                    if kind_of(dtype) == "Intrinsic_Type_Spec"
+                    else (None, None)
+                )
+                default_integer = base == "INTEGER" and selector is None
+                module_integer = (
+                    module is not None
+                    and base == "INTEGER"
+                    and find_dimension(attributes) is None
+                )
+
                 for entity in entities.items:
-                    name, dimensions, length, initializer = entity.items
-                    value = None
-                    if (
-                        parameter
-                        and default_integer
-                        and dimensions is None
-                        and length is None
-                        and initializer
-                    ):
-                        value = initializer.items[1]
-                    self.values[str(name).lower()] = value
+                    written, dimensions, length, _ = entity.items
+                    name = str(written).lower()
+                    self.values[name] = None
+                    if dimensions is not None or length is not None:
+                        continue
+
+                    if module_integer:
+                        scalars.add(name)
+                    if parameter and (default_integer or module_integer):
+                        initializer = find_entity_initializer(entity)
+                        if default_integer:
+                            self.values[name] = initializer
+                        elif initializer is not None:
+                            self._selectors[name] = initializer
+            elif module is not None and kind_of(node) == "Implicit_Part":
+                for statement in list_children(node):
+                    if kind_of(statement) == "Parameter_Stmt":
+                        self._read_constants(statement, scalars)
+
+    def _read_constants(self, statement: Base, scalars: set[str]) -> None:
+        """Read a PARAMETER statement for declared INTEGER scalars."""
+        _, definitions = statement.items
+        for definition in list_children(definitions):
+            name, value = definition.items
+            if str(name).lower() in scalars:
+                self._selectors[str(name).lower()] = value
 
     def has_constant(self, name: str) -> bool:
         if name in self.values:
@@ -177,16 +235,15 @@ class KindScope:
         self,
         node: KindValue,
         location: SourceLocation,
-        active: frozenset[str] = frozenset(),
+        active: _Active = frozenset(),
     ) -> int:
         """
         Evaluate an INTEGER constant expression, such as ``2 * wp`` or
         ``kind(1.0d0)``.
 
         ``node`` is its syntax, the name of a constant or the value itself.
-        ``active`` holds the names of the constants that are being evaluated, so
-        that one defined by itself is found. An expression that is no supported
-        constant raises ``CompilationError`` at ``location``.
+        ``active`` tracks each name in its defining scope to catch cycles.
+        Unsupported expressions raise ``CompilationError`` at ``location``.
         """
         kind = kind_of(node)
         if isinstance(node, int):
@@ -198,7 +255,7 @@ class KindScope:
         if kind == "Parenthesis":
             return self.evaluate_constant(node.items[1], location, active)
         if kind == "Intrinsic_Function_Reference":
-            value = self._evaluate_literal_kind(node, location, active)
+            value = self._evaluate_intrinsic_kind(node, location, active)
             if value is not None:
                 return value
         items = getattr(node, "items", ())
@@ -209,6 +266,21 @@ class KindScope:
             value = evaluate_integer(Unary(str(items[0]), operand), location)
             if value is not None:
                 return value
+        if self._module is not None and kind == "Mult_Operand":
+            left, operator, right = node.items
+            if operator == "**":
+                base = self.evaluate_constant(left, location, active)
+                exponent = self.evaluate_constant(right, location, active)
+
+                # Larger powers of |base| >= 2 overflow default INTEGER.
+                if (
+                    fits_integer(base)
+                    and 0 <= exponent <= INTEGER_MAX.bit_length()
+                ):
+                    value = base**exponent
+                    if fits_integer(value):
+                        return value
+
         if len(items) == 3 and str(items[1]) in {"+", "-", "*", "/"}:
             left = make_integer(
                 self.evaluate_constant(items[0], location, active)
@@ -226,7 +298,7 @@ class KindScope:
         )
 
     def _evaluate_named(
-        self, name: str, location: SourceLocation, active: frozenset[str]
+        self, name: str, location: SourceLocation, active: _Active
     ) -> int:
         """
         Evaluate a name: digits, or a constant of this scope or of one around
@@ -235,28 +307,49 @@ class KindScope:
         if name.isdigit():
             return int(name)
 
-        if name in active:
+        if (self, name) in active:
             raise CompilationError(f"cyclic kind parameter {name}", location)
 
         if name in self.values:
-            value = self.values[name]
+            value = self._selectors.get(name, self.values[name])
             if value is not None:
-                return self.evaluate_constant(value, location, active | {name})
+                return self.evaluate_constant(
+                    value, location, active | {(self, name)}
+                )
         elif self.parent is not None:
             return self.parent.evaluate_constant(name, location, active)
+        elif self._module is not None:
+            module = self._module
+            declared = module.resolver.find_declared((module.node,), name)
+            if declared is not None and declared.module is not None:
+                owner = module.scopes[declared.module]
+                return owner.evaluate_constant(declared.name, location, active)
         raise CompilationError(
             f"unresolved INTEGER kind parameter {name}", location
         )
 
-    def _evaluate_literal_kind(
-        self, node: Base, location: SourceLocation, active: frozenset[str]
+    def _evaluate_intrinsic_kind(
+        self, node: Base, location: SourceLocation, active: _Active
     ) -> int | None:
         """
-        Evaluate ``KIND(literal)``, such as ``kind(1.0d0)``, which is 8.
+        Evaluate ``KIND(literal)`` or select a REAL kind by decimal precision.
 
         Returns None for any other intrinsic reference.
         """
         name, arguments = node.items
+        if (
+            self._module is not None
+            and str(name).upper() == "SELECTED_REAL_KIND"
+        ):
+            argument = find_sole_actual(arguments, "p")
+            if argument is not None:
+                precision = self.evaluate_constant(argument, location, active)
+                if precision <= 6:
+                    return DEFAULT_KIND
+                if precision <= 15:
+                    return DOUBLE_KIND
+            return None
+
         argument = find_sole_actual(arguments, "x")
         if (
             argument is None
