@@ -1,4 +1,4 @@
-"""Validate emitter options through the CLI and native compiler frontends."""
+"""Validate Entry emission, CLI output and native compilation."""
 
 import shutil
 import subprocess
@@ -8,10 +8,41 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.driver.kernel_entry import emit_entry
+from compiler.driver.options import CompilerOptions
+from compiler.offload.config import OffloadConfig
 from compiler.tests.source_paths import NATIVE
 
 ROOT = Path(__file__).resolve().parents[2]
 FILL = NATIVE / "fill_array.f90"
+
+
+def test_emitted_entry_describes_files_written_without_runtime(
+    tmp_path: Path,
+) -> None:
+    emitted = emit_entry(
+        FILL,
+        "fill_array_module::fill_array",
+        tmp_path / "out" / ".." / "entry",
+        options=CompilerOptions(),
+        offload_config=OffloadConfig(),
+        common_header="runtime.hpp",
+        runtime=False,
+    )
+
+    assert emitted.directory == tmp_path / "entry"
+    assert emitted.compiled.function.name == "fill_array"
+    assert len(emitted.compiled.plan.regions) == 1
+    assert emitted.report["parallel_regions"] == 1
+    assert emitted.report["outputs"] == [
+        "runtime.hpp",
+        "shared_entry.cu",
+        "shared_interface.f90",
+    ]
+    assert list(emitted.outputs) == emitted.report["outputs"]
+    assert emitted.outputs == {
+        path.name: path.read_text() for path in emitted.directory.iterdir()
+    }
 
 
 def _compile_fortran_runtime(executable: str, output: Path) -> None:

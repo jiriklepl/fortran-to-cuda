@@ -7,13 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from compiler.analysis import format_plan
-from compiler.driver.kernel_entry import (
-    build_entry_report,
-    collect_entry_outputs,
-    compile_entry,
-    write_entry_outputs,
-)
+from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.resources import read_scoped_runtime
 from compiler.ir import CompilationError, format_ir
@@ -149,15 +143,13 @@ def main() -> None:
             indexing=args.indexing,
         )
 
-        function, plan, sources = compile_entry(
+        emitted = emit_entry(
             source_file,
             args.kernel,
+            Path(args.output_dir),
             options=options,
             offload_config=_build_offload_config(args),
             common_header=args.common_header,
-        )
-        outputs = collect_entry_outputs(
-            sources, common_header=args.common_header
         )
     except CompilationError as error:
         if args.json:
@@ -177,27 +169,19 @@ def main() -> None:
     if args.verbose:
         stream = sys.stderr if args.json else sys.stdout
         print("Normalized IR:", file=stream)
-        print(format_ir(function), file=stream)
+        print(format_ir(emitted.compiled.function), file=stream)
         print("\nExecution plan and dependence checks:", file=stream)
-        print(format_plan(plan), file=stream)
+        print(emitted.report["execution_plan"], file=stream)
         print(
             "\nMemory ownership: caller domain; shared entries use canonical handles and regional coherence.",
             file=stream,
         )
 
-    # Publish only after every stage has validated and generated successfully.
-    output_dir = write_entry_outputs(outputs, args.output_dir)
-
     if args.json:
-        print(
-            json.dumps(
-                build_entry_report(args.kernel, plan, sources, outputs),
-                indent=2,
-            )
-        )
+        print(json.dumps(emitted.report, indent=2))
     else:
-        print(f"Generated files in {output_dir}/")
-        for filename in outputs:
+        print(f"Generated files in {emitted.directory}/")
+        for filename in emitted.outputs:
             print(f"  {filename}")
 
 

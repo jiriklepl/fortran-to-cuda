@@ -124,6 +124,15 @@ def build_entry_report(
     }
 
 
+class EmittedEntry(NamedTuple):
+    """Compiled Entry, files in write order, resolved directory and report."""
+
+    compiled: CompiledEntry
+    outputs: dict[str, str]
+    directory: Path
+    report: dict[str, object]
+
+
 def emit_entry(
     source_file: Path,
     entry: str,
@@ -133,13 +142,8 @@ def emit_entry(
     offload_config: OffloadConfig,
     common_header: str,
     runtime: bool = True,
-) -> dict[str, object]:
-    """
-    Compile one entry and write its files into ``directory``.
-
-    The files are those that ``collect_entry_outputs`` collects. Returns the
-    report of the entry.
-    """
+) -> EmittedEntry:
+    """Compile one Entry and write its files into ``directory``."""
     compiled = compile_entry(
         source_file,
         entry,
@@ -150,8 +154,9 @@ def emit_entry(
     outputs = collect_entry_outputs(
         compiled.sources, common_header=common_header, runtime=runtime
     )
-    write_entry_outputs(outputs, directory)
-    return build_entry_report(entry, compiled.plan, compiled.sources, outputs)
+    report = build_entry_report(entry, compiled.plan, compiled.sources, outputs)
+    destination = write_entry_outputs(outputs, directory)
+    return EmittedEntry(compiled, outputs, destination, report)
 
 
 def write_entry_outputs(
