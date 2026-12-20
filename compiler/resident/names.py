@@ -874,13 +874,6 @@ class Modules:
             compute=read_redefines,
         )
 
-    def holds(self, imports: Iterable[Import], name: str) -> bool:
-        """
-        Tell whether USE statements bring ``name`` from a module that the
-        sources hold, as anything: a variable, a derived type or a routine.
-        """
-        return self.find_origin(imports, name) is not None
-
     def find_origin(
         self, imports: Iterable[Import], name: str
     ) -> Entity | None:

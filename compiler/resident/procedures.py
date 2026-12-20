@@ -1049,11 +1049,6 @@ def read_header_margin(node: Base, lines: Sequence[str]) -> str:
     return make_margin(lines[read_line_span(read_header(node))[1] - 1])
 
 
-# Keep the original imports working for callers outside the compiler.
-read_heading = read_header
-read_heading_margin = read_header_margin
-
-
 def declare(
     node: Base,
     lines: Sequence[str],

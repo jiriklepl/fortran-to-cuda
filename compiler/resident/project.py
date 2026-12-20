@@ -155,7 +155,7 @@ class SelectionSummary(TypedDict):
 
 
 class AuditFinding(TypedDict):
-    """A host statement that touches an array an entry binds (see ``audit``)."""
+    """A host statement that touches an array an entry binds."""
 
     id: str
     procedure: str
@@ -356,6 +356,14 @@ class HostAudit:
     Those are the ``selected`` routines and the ones the export followed.
     The code is a host statement, or a nest that stays on the host, as the
     export describes them.
+
+    A finding's ``access`` says what happens before the statement:
+    - ``arrays`` gives the host the arrays the statement touches.
+    - ``publish`` brings every value back when some array is unknown or
+      cannot be named here.
+    - ``leave`` ends the stay when a call may deallocate a kept array or
+      both access arrays and reach entries, or when a loop statement reads
+      an array while entries run inside the loop.
     """
 
     def __init__(
@@ -670,51 +678,6 @@ class HostAudit:
                     )
                 )
         return found
-
-
-def audit(
-    extracted: Mapping[str, Any],
-    packages: Sequence[Mapping[str, Any]],
-    selected: Selected,
-) -> list[AuditFinding]:
-    """
-    List the host statements of the selected routines that touch an array an
-    entry binds.
-
-    Compiled entries keep such an array's newest values on the device, so a host
-    statement in the same routine that names it needs them brought back first,
-    and the device needs to hear of what the statement changes. The preparation
-    generates that around each statement listed here (see
-    ``resident_splice.write_host_access_block``). A statement is not listed when
-    a residency directive directly precedes it or sits inside it (the source
-    sees to it), or when all it does with arrays is pass them whole to routines
-    that are selected themselves or that only pass them on to such routines. A
-    call through a type-bound procedure counts as a call of every routine bound
-    under that name in the type family of the object.
-
-    ``access`` is ``arrays`` for access to the arrays the statement touches,
-    ``publish`` where every value comes back first (what the statement reaches
-    is not all known, or cannot be named where it stands), and ``leave`` where
-    no access to arrays can be right and the values stop being kept on the
-    device instead: a call into host code that itself reaches selected
-    routines or that may deallocate a kept array, and a loop statement that
-    reads an array while entries run in the loop.
-
-    A dummy array counts whatever it is called: the array it is associated with
-    may be one that an entry elsewhere binds under another name. So do the
-    arrays that a called host routine, or one it calls, uses without being
-    handed them: module arrays, and variables of the calling routine seen by its
-    internal routines.
-
-    The list is for reading: each finding is a place where arrays may travel.
-    The audit looks inside the selected routines and follows their calls.
-    """
-    return [
-        finding
-        for finding, _statement in HostAudit(
-            extracted, packages, selected
-        ).list_findings(extracted["host_statements"])
-    ]
 
 
 class _Sources:
@@ -1591,7 +1554,7 @@ def prepare(
       added, whose ``original`` is None;
     - ``entries``: the directories of the compiled entries;
     - ``selection``: what the selection compiled;
-    - ``audit``: the host statements that touch bound arrays (see ``audit``);
+    - ``audit``: host statements touching bound arrays (see ``HostAudit``);
     - ``inlined``: the calls the selection asked to replace by the callee's
       statements, each ``inlined`` or with the ``reason`` it stays a call;
     - ``helpers``: the rewrites of the routines the selected ones call (see
