@@ -44,6 +44,12 @@ from compiler.frontend.syntax import (
 from compiler.frontend.syntax import (
     find_entity_bounds as find_entity_bounds,
 )
+from compiler.frontend.syntax import (
+    find_entity_initializer as find_entity_initializer,
+)
+from compiler.frontend.syntax import (
+    read_entity_name as read_entity_name,
+)
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
@@ -865,24 +871,6 @@ class Loop:
         return chain
 
 
-def read_entity_name(entity: Base) -> str:
-    """
-    Read the lower-case name that an entity of a type declaration declares.
-    """
-    return str(entity.items[0]).lower()
-
-
-def find_entity_initializer(entity: Base) -> Base | None:
-    """
-    Find the value that an entity of a type declaration starts with.
-
-    For ``east`` of ``integer, parameter :: east = west + 1`` it is
-    ``west + 1``. Returns None for an entity without one.
-    """
-    initialization = entity.items[3]
-    return None if initialization is None else initialization.items[1]
-
-
 class TypeDeclaration(NamedTuple):
     """
     A type declaration statement: its type, its attributes and its entities, as
@@ -893,6 +881,7 @@ class TypeDeclaration(NamedTuple):
     dtype: str
     attributes: list[str]
     entities: list[Base]
+    dimension: Base | None
 
     @classmethod
     def read(cls, statement: Base) -> TypeDeclaration:
@@ -902,6 +891,7 @@ class TypeDeclaration(NamedTuple):
             str(dtype),
             [str(item) for item in list_children(attributes)],
             list(entities.items),
+            find_dimension(attributes),
         )
 
     def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
@@ -996,8 +986,7 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
         *list_type_declarations(node),
         *_list_component_definitions(node),
     ):
-        _, attributes, _ = declaration.statement.items
-        dimension = find_dimension(attributes)
+        dimension = declaration.dimension
         stripped = ", ".join(declaration.attributes).lower()
         if dimension is not None:
             stripped = stripped.replace(str(dimension).lower(), "", 1)

@@ -1074,6 +1074,24 @@ def find_dimension(attributes: NodeOrSequence | None) -> Base | None:
     )
 
 
+def read_entity_name(entity: Base) -> str:
+    """
+    Read the lower-case name that an entity of a type declaration declares.
+    """
+    return str(entity.items[0]).lower()
+
+
+def find_entity_initializer(entity: Base) -> Base | None:
+    """
+    Find the value that an entity of a type declaration starts with.
+
+    For ``east`` of ``integer, parameter :: east = west + 1`` it is
+    ``west + 1``. Returns None for an entity without one.
+    """
+    initialization = entity.items[3]
+    return None if initialization is None else initialization.items[1]
+
+
 def find_entity_bounds(entity: Base) -> Base | None:
     """
     Find the array bounds that an entity of a type declaration has of its own.

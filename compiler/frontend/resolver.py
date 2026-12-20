@@ -30,6 +30,7 @@ import re
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from enum import Enum
 from fnmatch import fnmatchcase
 from typing import NamedTuple, Protocol
@@ -823,6 +824,28 @@ class Resolver:
         # it may bring names that the sources do not show, once asked.
         self._offered: dict[tuple[str, str, bool], Origins | None] = {}
         self._unknown: dict[str, bool] = {}
+        self._is_local: Callable[[str, str], bool] | None = None
+        self._may_bring_intrinsic = may_bring_intrinsic_name
+
+    def with_lookup_rules(
+        self,
+        *,
+        is_local: Callable[[str, str], bool] | None = None,
+        may_bring_intrinsic: Callable[
+            [str, str], bool
+        ] = may_bring_intrinsic_name,
+    ) -> Resolver:
+        """
+        Apply local and intrinsic lookup rules through re-exports.
+
+        Share what was read of each module, but keep answers for this rule
+        separate from other lookups.
+        """
+        resolver = copy(self)
+        resolver._is_local = is_local
+        resolver._may_bring_intrinsic = may_bring_intrinsic
+        resolver._offered = {}
+        return resolver
 
     @classmethod
     def read(
@@ -1076,7 +1099,7 @@ class Resolver:
             elif self.means_intrinsic_module(brought):
                 found = (
                     Origins(intrinsic_names=frozenset({brought}))
-                    if may_bring_intrinsic_name(module, original)
+                    if self._may_bring_intrinsic(module, original)
                     else _EMPTY
                 )
             else:
@@ -1119,6 +1142,8 @@ class Resolver:
             found = None
         elif not read.access.shows(name):
             found = _EMPTY
+        elif self._is_local and self._is_local(module, name):
+            found = Origins((Declared(module, name),))
         else:
             self._offered[key] = _CYCLE
             found = self._find_within(

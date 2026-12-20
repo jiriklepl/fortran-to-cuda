@@ -42,6 +42,7 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     find_dimension,
+    find_entity_initializer,
     find_entity_shape,
     find_header,
     find_kind_selector,
@@ -55,6 +56,7 @@ from compiler.frontend.syntax import (
     list_children,
     list_dummy_argument_names,
     list_written_in,
+    read_entity_name,
     require_header,
     require_part,
 )
@@ -419,6 +421,14 @@ class SourceEffects:
         self.resolver = Resolver(
             lambda module: (
                 self.modules[module].node if module in self.modules else None
+            )
+        )
+
+        # Apply local call rules in each module before following its imports.
+        self._calls = self.resolver.with_lookup_rules(
+            is_local=lambda module, name: (
+                self._find_local_candidates(self.modules[module], name)
+                is not None
             )
         )
 
@@ -839,8 +849,8 @@ class SourceEffects:
             None,
         )
         for entity in entities.items:
-            variable, _, _, initializer = entity.items
-            variable = str(variable).lower()
+            variable = read_entity_name(entity)
+            initializer = find_entity_initializer(entity)
             shape = find_entity_shape(entity, dimension)
             dimensions = (
                 tuple(list_children(shape.items[0])) + (shape,)
@@ -883,7 +893,7 @@ class SourceEffects:
             if intrinsic and (kind := find_kind_selector(dtype)) is not None:
                 self.kind_expressions.append(KindSelector(binding, scope, kind))
 
-    def _exported(self, scope: Scope, name: str) -> bool:
+    def _is_exported(self, scope: Scope, name: str) -> bool:
         """Tell whether a module makes a name accessible."""
         return self.resolver.is_exported(scope.module, name)
 
@@ -897,7 +907,9 @@ class SourceEffects:
             return resolve_binding(self, scope, name)
         return self.variables.resolve(scope, str(name).lower())
 
-    def _local_candidates(self, scope: Scope, name: str) -> list[str] | None:
+    def _find_local_candidates(
+        self, scope: Scope, name: str
+    ) -> list[str] | None:
         """Find the routines a scope itself names, None to consult imports."""
         if name in scope.bindings or name in scope.hidden:
             return []
@@ -957,7 +969,7 @@ class SourceEffects:
         """
         name = str(name).lower()
         while True:
-            local = self._local_candidates(scope, name)
+            local = self._find_local_candidates(scope, name)
             if local is not None:
                 return local
 
@@ -965,7 +977,7 @@ class SourceEffects:
             if names.mentions(name) or name in scope.ambiguous_imports:
                 return []
 
-            origins = self.resolver.find_brought_origins(names.imports, name)
+            origins = self._calls.find_brought_origins(names.imports, name)
             if origins is None or origins.conflicting_lists:
                 return []
 
@@ -975,19 +987,10 @@ class SourceEffects:
                     return []
                 found.append(item.module + "::" + item.original_name)
 
-            for item in origins.intrinsic_names:
-                if (
-                    item.module in _IEEE_USED
-                    and item.original_name in IEEE_NAMES
-                ):
-                    found.append(
-                        "::".join((_INTRINSIC, item.module, item.original_name))
-                    )
-
             for declared in origins.declared:
                 if declared.module is not None:
                     found.extend(
-                        self._local_candidates(
+                        self._find_local_candidates(
                             self.modules[declared.module], declared.name
                         )
                         or ()
