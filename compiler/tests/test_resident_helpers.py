@@ -1031,29 +1031,6 @@ def test_associate_name_that_statement_assigns_is_written_out_and_keyword_stays(
     )
 
 
-def test_associate_construct_whose_selector_calls_function_stays():
-    # Each use of the name would call the function again.
-    source = dedent("""\
-        module m
-        integer :: hits = 0
-        contains
-        integer function get(i)
-        integer, intent(in) :: i
-        hits = hits + 1
-        get = hits
-        end function
-        subroutine s(a, b)
-        integer, intent(inout) :: a(2), b(2)
-        associate (p => get(1))
-        a(1) = p
-        b(1) = p
-        end associate
-        end subroutine
-        end module
-        """)
-    assert prepare_helpers(source, ["m::s"]) == (source, [])
-
-
 def test_element_of_array_of_another_source_is_written_out():
     tables = dedent("""\
         module tables

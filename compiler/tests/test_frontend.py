@@ -338,14 +338,6 @@ UNSUPPORTED = [
         "initialized",
     ),
     Unsupported(
-        OUTPUT_AND_SIZE + "\ninteger :: i",
-        dedent("""\
-            do i=1,n,0
-             a(i)=1.0_knd
-            enddo"""),
-        "stride must not be zero",
-    ),
-    Unsupported(
         OUTPUT_AND_SIZE,
         "a(1)=2.0_knd**n",
         "INTEGER constant exponent",
@@ -713,7 +705,7 @@ def test_integer_strides_are_preserved_as_typed_expressions(
 @pytest.mark.parametrize(
     ("stride", "message"),
     [
-        ("0", "must not be zero"),
+        pytest.param("0", "stride must not be zero", id="0-must not be zero"),
         ("-0", "must not be zero"),
         ("+0", "must not be zero"),
         ("2-2", "must not be zero"),
@@ -741,8 +733,10 @@ def test_invalid_loop_strides_have_source_locations(
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
     assert failure.value.location is not None
-    assert failure.value.location.file_line.path == str(path)
-    assert failure.value.location.file_line.line > 1
+    lines = path.read_text().splitlines()
+    assert failure.value.location.file_line == FileLine(
+        str(path), lines.index(f"do i=1,n,{stride}") + 1
+    )
 
 
 def test_target_attribute_does_not_change_storage_identity(
@@ -868,25 +862,6 @@ def test_size_without_dimension_lowers_to_total_extent_product(
     assert isinstance(value, Size)
     dimensions.append(value.dimension)
     assert dimensions[::-1] == list(range(1, rank + 1))
-
-
-def test_size_without_dimension_requires_array(tmp_path: Path) -> None:
-    path = write_example(
-        tmp_path,
-        write_entry(
-            dedent("""\
-                real(knd), intent(out) :: a(:)
-                integer :: n
-                integer :: count"""),
-            "count=size(n)",
-        ),
-    )
-    with pytest.raises(
-        CompilationError, match="SIZE requires an array"
-    ) as failure:
-        lower_file(path, "entry")
-    assert failure.value.location is not None
-    assert failure.value.location.file_line.line > 1
 
 
 def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(

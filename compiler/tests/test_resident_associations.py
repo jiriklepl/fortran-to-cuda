@@ -9,6 +9,7 @@ from textwrap import dedent, indent
 import pytest
 
 from compiler.resident.associations import expand_associations
+from compiler.resident.helpers import prepare_helpers
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
@@ -1301,6 +1302,29 @@ def test_construct_whose_selector_calls_function_stays(body, selector):
             }
         ],
     )
+
+
+def test_associate_construct_whose_selector_calls_function_stays():
+    # Each use of the name would call the function again.
+    source = dedent("""\
+        module m
+        integer :: hits = 0
+        contains
+        integer function get(i)
+        integer, intent(in) :: i
+        hits = hits + 1
+        get = hits
+        end function
+        subroutine s(a, b)
+        integer, intent(inout) :: a(2), b(2)
+        associate (p => get(1))
+        a(1) = p
+        b(1) = p
+        end associate
+        end subroutine
+        end module
+        """)
+    assert prepare_helpers(source, ["m::s"]) == (source, [])
 
 
 def test_preparation_keeps_construct_whose_selector_calls_function(

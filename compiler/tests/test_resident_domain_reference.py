@@ -244,7 +244,7 @@ PLANE = 8 * 8 * 4
 def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     reference_domain, tmp_path
 ):
-    intact, after, _ = run(
+    intact, after, next_shape = run(
         reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
     )
     assert intact == "T"
@@ -252,14 +252,6 @@ def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     # Each slot past the limit went as it came back: those of the two outermost
     # calls, which came back last, stay.
     assert int(after) == (1 + 2) * PLANE
-
-
-def test_new_shape_after_recursion_retires_slot_idle_longest(
-    reference_domain, tmp_path
-):
-    *_, next_shape = run(
-        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
-    )
 
     # The outermost call returned its slot last: it and the new one stay.
     assert int(next_shape) == (1 + 20) * PLANE

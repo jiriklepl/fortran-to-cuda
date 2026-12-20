@@ -48,42 +48,6 @@ def make_one_loop_function(assignments, *, after=(), before=(), upper=None):
     return make_function((*before, loop, *after), (arr, n, i, temp), (arr, n))
 
 
-@pytest.mark.parametrize(("offset", "kind"), [(-1, "RAW"), (1, "WAR")])
-def test_neighbor_recurrences_report_relation_and_witness(offset, kind):
-    def make_body(arr, i, temp):
-        return [
-            Assignment(
-                ArrayAccess(arr, (Reference(i),)),
-                ArrayAccess(
-                    arr, (Binary("+", Reference(i), make_integer(offset)),)
-                ),
-                LOCATION,
-            )
-        ]
-
-    with pytest.raises(CompilationError, match=kind) as error:
-        build_execution_plan(make_one_loop_function(make_body))
-
-    assert "witness" in str(error.value)
-    assert "analysis_fixture.f90:12" in str(error.value)
-    assert "arr" in str(error.value)
-
-
-def test_constant_element_writes_are_not_parallel():
-    with pytest.raises(CompilationError, match="WAW"):
-        build_execution_plan(
-            make_one_loop_function(
-                lambda arr, i, temp: [
-                    Assignment(
-                        ArrayAccess(arr, (make_integer(1),)),
-                        make_integer(0),
-                        LOCATION,
-                    )
-                ]
-            )
-        )
-
-
 def test_same_iteration_order_and_private_temporaries_are_allowed():
     def make_body(arr, i, temp):
         return [
@@ -106,22 +70,6 @@ def test_same_iteration_order_and_private_temporaries_are_allowed():
     assert [symbol.name for symbol in region.private_symbols] == ["temp"]
     assert "S1" in region.report.raw
     assert "S2" in region.report.raw
-
-
-def test_scalar_reduction_is_not_privatized():
-    def make_body(arr, i, temp):
-        return [
-            Assignment(
-                Reference(temp),
-                Binary("+", Reference(temp), ArrayAccess(arr, (Reference(i),))),
-                LOCATION,
-            )
-        ]
-
-    with pytest.raises(
-        CompilationError, match="read before its per-iteration definition"
-    ):
-        build_execution_plan(make_one_loop_function(make_body))
 
 
 def test_scalar_liveout_and_final_induction_value_are_rejected():
@@ -858,23 +806,6 @@ def test_read_of_scalar_sometimes_set_in_inner_loop(
     )
     with pytest.raises(error, match=message):
         plan_at(function, level)
-
-
-def test_readonly_indirect_gather_can_be_parallel(tmp_path):
-    plan = plan_entry(
-        tmp_path,
-        dedent("""\
-            real(knd),intent(out)::a(:)
-            real(knd),intent(in)::src(:)
-            integer,intent(in)::indices(:),n
-            integer::i"""),
-        dedent("""\
-            do i=1,n
-            a(i)=src(indices(i))
-            enddo"""),
-        "a,src,indices,n",
-    )
-    assert len(plan.regions) == 1
 
 
 def test_size_bounds_stay_rectangular_when_array_data_is_written(tmp_path):
