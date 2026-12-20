@@ -16,8 +16,6 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
-from compiler.resident.anchors import strip_inline_comment
-
 # What a statement is indented by inside the construct or the routine that holds
 # it.
 INDENT = "  "
@@ -34,10 +32,16 @@ CHARACTER_LITERAL = re.compile(
     r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)"
 )
 
+# Read literals and ordinary comments together. A quote in a comment cannot
+# open a literal, nor an exclamation mark in a literal start a comment.
+_LITERAL_OR_COMMENT = re.compile(
+    CHARACTER_LITERAL.pattern + r"|!(?!\$omp)[^\n]*", re.IGNORECASE
+)
+
 # What code is read as when names are replaced: a dotted operator or logical
 # constant (.and., .eq., .true.), a number (1, 1.5, 1.e3, .5d0, 2_8; the dot of
 # 1.eq.n is the operator's), or a name.
-_TOKENS = re.compile(
+NAME_NUMBER_OR_OPERATOR = re.compile(
     r"\.[a-z]+\.|(?:\d+(?:\.(?![a-z]+\.)\d*)?|\.\d+)(?:[edq][+-]?\d+)?(?:_\w+)?|[a-z_]\w*",
     re.IGNORECASE,
 )
@@ -369,7 +373,24 @@ def split_comment(line: str) -> tuple[str, str]:
     Split a line into its code and the comment after it, without the end of the
     line.
     """
-    return strip_inline_comment(line.rstrip("\n"))
+    line = line.rstrip("\n")
+    for found in _LITERAL_OR_COMMENT.finditer(line):
+        if line[found.start()] == "!":
+            return line[: found.start()], found.group()
+    return line, ""
+
+
+def mask_source(text: str) -> str:
+    """
+    Blank literals and comments after their opening character.
+
+    Search the whole text so a continued literal stays open. Keeping its
+    opening quote lets an anchor begin there, but not inside the literal.
+    """
+    return _LITERAL_OR_COMMENT.sub(
+        lambda found: text[found.start()] + " " * (len(found.group()) - 1),
+        text,
+    )
 
 
 def read_code(line: str) -> str:
@@ -484,7 +505,9 @@ def rename_in_lines(
         return replacement
 
     def rename_in_code(code: str) -> str:
-        return _TOKENS.sub(lambda match: rename(match, code), code)
+        return NAME_NUMBER_OR_OPERATOR.sub(
+            lambda match: rename(match, code), code
+        )
 
     return [change_outside_literals(line, rename_in_code) for line in lines]
 

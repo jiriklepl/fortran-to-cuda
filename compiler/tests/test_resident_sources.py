@@ -10,8 +10,8 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
-    find_call_span,
     find_routine_span,
     find_unique_span,
     parse_fortran,
@@ -84,13 +84,48 @@ def test_anchor_survives_reformatting_and_comments_but_must_be_unique():
     ) == (2, 8)
 
 
+def test_only_exact_anchor_distinguishes_statements_by_comment():
+    text = dedent("""\
+        x = 1 ! first
+        x = 1 ! second
+        """)
+    assert find_unique_span(text, "x = 1 ! second") == (14, 28)
+    with pytest.raises(AmbiguousAnchor, match="which assignment"):
+        find_unique_span(text, "X=1 ! second\n", message="which assignment")
+
+
+def test_layout_changes_keep_directive_continuation_and_unnamed_end():
+    source = dedent("""\
+        !$OMP parallel do
+        do i = 1, n
+          call log(0., & ! first
+            & 'can''t!')
+        end do
+        end subroutine
+        """)
+    anchor = dedent("""\
+        !$omp parallel   do
+        DO i=1,n
+        CALL log(0.,'can''t!')
+        ENDDO
+        """)
+    start, end = find_unique_span(source, anchor)
+    assert source[start:end] == source.removesuffix("end subroutine\n")
+    start, end = find_unique_span(source, "ENDSUBROUTINE run\n")
+    assert source[start:end] == "end subroutine\n"
+
+
+def test_overlapping_anchors_are_ambiguous_even_after_reformatting():
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span("a + a + a", "A+A")
+
+
 def test_parse_locates_routines_and_calls():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
-    call = find_call_span(STEP, "compute_flux")
+    (call,) = find_all_calls(STEP, "compute_flux")
     assert STEP[call.start : call.end] == call.text
-    assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
 
     # A call without arguments ends with its name, whatever follows on the line;
@@ -114,9 +149,28 @@ def test_parse_locates_routines_and_calls():
         "call cells(n)"
     ]
 
-    assert find_call_span(text, "stop").text == "  call stop"
+    (stop,) = find_all_calls(text, "stop")
+    assert stop.text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
+
+
+def test_calls_skip_comments_and_quoted_text_and_keep_continued_literals():
+    text = dedent("""\
+        ! call log(0)
+        print *, ') call log(1)'
+        call log('a&
+        &)!b', n)
+        if (ok) call log & ! )
+          & ("x""!)", & ! )
+             f(g(i), 'a'')!')) ! end
+        """)
+    continued, nested = find_all_calls(text, "log")
+    assert text[continued.start : continued.end] == "call log('a&\n&)!b', n)"
+    assert (
+        text[nested.start : nested.end]
+        == text[text.index(" call log &") : text.index(" ! end")]
+    )
 
 
 def test_routine_is_found_among_preprocessor_lines():

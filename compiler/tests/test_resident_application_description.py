@@ -117,6 +117,33 @@ def test_replacement_keeps_what_it_replaces_where_it_says_original():
     assert "    ! gone\n  end subroutine first" in text
 
 
+def test_between_keeps_source_layout_at_both_ends():
+    source = dedent("""\
+        ! start
+          ELSE IF (ready) THEN ! first
+            call helper( &
+              a, b)
+          ENDIF ! last
+        ! done
+        """)
+    edit = Edit(
+        file="m.f90",
+        action="replace",
+        between=("elseif(ready)then\n", "end if\n"),
+        text="! before\n{original}! after\n",
+    )
+    assert apply_edit(source, edit) == dedent("""\
+        ! start
+        ! before
+          ELSE IF (ready) THEN ! first
+            call helper( &
+              a, b)
+          ENDIF ! last
+        ! after
+        ! done
+        """)
+
+
 def test_edit_adds_routine_before_another_or_at_module_end():
     text = apply_edit_to_source(
         procedure="second",

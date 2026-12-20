@@ -2246,6 +2246,32 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("uses_factor", [False, True])
+def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
+    scaled = dedent(f"""\
+        real(8) & ! function scaled(fake)
+          function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+          scaled = multiply()
+        contains
+          real(8) function multiply()
+            multiply = x * {"factor" if uses_factor else "2"}
+          end function
+        end function scaled
+        """)
+    text = _write_scaled_module("    a(i) = scaled(a(i))", scaled)
+    prepared, (record,) = prepare_helpers(text, ["example::step"])
+    if uses_factor:
+        assert record.get("reason") == "the statements name an absent dummy"
+        assert prepared == text
+    else:
+        assert record.get("version") == "scaled_fort_1"
+        assert "function scaled_fort_1(x)" in prepared
+        assert "scaled_fort_1 = multiply()" in prepared
+        assert prepared.count("function multiply()") == 2
+
+
 def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT)
     prepared, records = prepare_helpers(text, ["example::step"])

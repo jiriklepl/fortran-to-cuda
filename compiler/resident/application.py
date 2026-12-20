@@ -308,7 +308,6 @@ from compiler.resident.anchors import (
     find_all_calls,
     find_routine_span,
     find_unique_span,
-    strip_inline_comment,
 )
 from compiler.resident.build import NATIVE, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
@@ -1537,9 +1536,9 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Replacement:
     indent = rest[: len(rest) - len(rest.lstrip(" \t"))]
     block = "".join(f"{indent}{line}\n" for line in edit.lines)
     if edit.action == "before":
-        if first and strip_inline_comment(
+        if first and read_code(
             text[text.rfind("\n", 0, first - 1) + 1 : first - 1]
-        )[0].rstrip().endswith("&"):
+        ).rstrip().endswith("&"):
             raise ValueError(
                 f"{edit.file or 'The program'}: the place of an edit begins in a statement that "
                 "goes on from the line before"
@@ -1556,9 +1555,7 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Replacement:
         last = len(text) + 1
 
     if (
-        strip_inline_comment(
-            text[text.rfind("\n", 0, last - 1) + 1 : last - 1]
-        )[0]
+        read_code(text[text.rfind("\n", 0, last - 1) + 1 : last - 1])
         .rstrip()
         .endswith("&")
     ):

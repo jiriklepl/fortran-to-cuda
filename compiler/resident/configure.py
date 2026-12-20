@@ -30,8 +30,12 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
-from compiler.resident.anchors import strip_inline_comment
-from compiler.resident.editing import normalize_line_ends, separate_statements
+from compiler.resident.editing import (
+    normalize_line_ends,
+    read_code,
+    separate_statements,
+    split_comment,
+)
 from compiler.resident.files import Identity, make_distinct_name, read_identity
 from compiler.resident.procedures import RoutinePatterns, Selected, read_header
 from compiler.scopes.segments import (
@@ -334,9 +338,7 @@ def _find_construct_privates(
                 for begin, end in zip(loops, ends, strict=True)
             )
         ]
-        code = "\n".join(
-            strip_inline_comment(line.rstrip("\n"))[0] for line in outside
-        ).lower()
+        code = "\n".join(read_code(line) for line in outside).lower()
         kept = {
             name
             for name in private
@@ -403,7 +405,7 @@ def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
             openmp = _OPENMP_LINE.match(line) is not None
             called = [
                 None if found.group(2) else found.group(1).lower()
-                for found in _CALL.finditer(strip_inline_comment(line)[0])
+                for found in _CALL.finditer(read_code(line))
             ]
             for name in opened:
                 holds[name] = holds[name] or openmp
@@ -460,9 +462,7 @@ def _count_independent_loops(
     for line in lines[loop + 1 : ends[loop]]:
         if _OPENMP_LINE.match(line) or any(
             called.group(2) or called.group(1).lower() not in free
-            for called in _CALL.finditer(
-                strip_inline_comment(line.rstrip("\n"))[0]
-            )
+            for called in _CALL.finditer(read_code(line))
         ):
             return None
     return read_collapse(directive)
@@ -563,7 +563,7 @@ def serialize_openmp(
         _, private = parse_license(text)
         private |= constructs.get(index, set())
         if private:
-            code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
+            code, comment = split_comment(lines[loop])
             marker = write_private_marker(private, read_collapse(text))
             lines[loop] = (
                 code.rstrip()
