@@ -15,6 +15,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import (
+    ProgramGroup,
     prepare_sources,
     require_fortran,
 )
@@ -41,6 +42,20 @@ WALLS = WALLS_SOURCE.read_text()
 # nest does not read; then the host gives a point a longer list, and in the
 # same stay on the device changes a coefficient and an index.
 INTERPOLATING = RESIDENT / "list_gathers/interpolating.f90"
+
+
+INTERPOLATIONS = ProgramGroup(
+    WALLS_SOURCE,
+    ("walls::interpolate",),
+    {
+        "interpolating": INTERPOLATING,
+        "repeated": RESIDENT / "list_gathers/repeated_calls.f90",
+    },
+)
+
+
+def test_grouping_interpolations_preserves_preparation(tmp_path):
+    INTERPOLATIONS.check_preparation(tmp_path)
 
 
 def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(

@@ -11,6 +11,7 @@ from typing import NamedTuple
 import pytest
 
 from compiler.tests.resident_application_support import (
+    ProgramGroup,
     prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -397,6 +398,39 @@ def write_host_writes(host: HostStatement) -> str:
         entry=host.entry,
         statements=host.statements,
     )
+
+
+SET_XIS = write_single("call set_xis()", "add_a")
+HOST_PROGRAMS = {
+    host: f"host_writes_{i}"
+    for i, host in enumerate((*CHANGES.values(), SET_XIS))
+}
+HOST_MODULES = {
+    WALLS_SOURCE: "walls",
+    ASSIGNING: "assigning",
+    TARGETS: "targets",
+    POINTING: "pointing",
+}
+HOST_GROUPS = {
+    module: ProgramGroup(
+        module,
+        ENTRIES,
+        {
+            name: write_host_writes(host)
+            for host, name in HOST_PROGRAMS.items()
+            if host.module == module
+        },
+        original_name="host_writes",
+    )
+    for module in HOST_MODULES
+}
+
+
+@pytest.mark.parametrize(
+    "group", HOST_GROUPS.values(), ids=list(HOST_MODULES.values())
+)
+def test_grouping_host_writes_preserves_preparation(tmp_path, group):
+    group.check_preparation(tmp_path)
 
 
 def write_taken(name: str) -> str:

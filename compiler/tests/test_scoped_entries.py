@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.build import fill_cache_entry
 from compiler.tests.scoped_runtime_support import (
     SIZE,
     TOKEN,
@@ -79,18 +80,12 @@ class GeneratedEntries(NamedTuple):
     native: c.CDLL
 
 
-@pytest.fixture(scope="module")
-def generated(tmp_path_factory, scoped_cuda):
-    directory = tmp_path_factory.mktemp("shared_entries")
-    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
-    if not fortran:
-        pytest.skip("CUDA/Fortran toolchain unavailable")
-
+def _build_entries(directory, scoped_cuda, fortran):
     checkout = directory / "independent-compiler"
     shutil.copytree(
         ROOT / "compiler",
         checkout / "compiler",
-        ignore=shutil.ignore_patterns("__pycache__", ".*cache"),
+        ignore=shutil.ignore_patterns("__pycache__", ".*cache", "_local"),
     )
     env = {**os.environ, "PYTHONPATH": str(checkout)}
     objects, reports = [], {}
@@ -124,24 +119,6 @@ def generated(tmp_path_factory, scoped_cuda):
             ).stdout
         )
         reports[name] = report
-        assert report["artifact_schema_version"] == 2
-        assert "offload" not in report
-        assert all(
-            item["role"] in {"common_runtime", "shared_entry"}
-            for item in report["build_sources"]
-        )
-        assert not {
-            "generated_code.cu",
-            "generated_cpp_impl.cpp",
-            "generated_interface.f90",
-        } & set(report["outputs"])
-        assert report["scoped"]["abi_version"] == 1
-        assert report["scoped"]["entry_abi_version"] == 3
-        assert report["scoped"]["runtime"]["link_once"] is True
-        assert (
-            report["scoped"]["runtime"]["runtime_id"]
-            == reports["producer"]["scoped"]["runtime"]["runtime_id"]
-        )
         target = output / "shared.o"
         _run(
             [
@@ -208,8 +185,59 @@ def generated(tmp_path_factory, scoped_cuda):
         ],
         directory=directory,
     )
-    lib = load_scoped_library(library)
-    for report in reports.values():
+    # Native references are compiled from the original source, not generated IR.
+    reference = ENTRIES / "reference.f90"
+    native = directory / "reference.so"
+    _run(
+        [
+            fortran,
+            "-shared",
+            "-fPIC",
+            str(HOST_COHERENCE),
+            str(DEVICE_BOUNDS),
+            str(reference),
+            "-o",
+            str(native),
+        ],
+        directory=directory,
+    )
+
+    (directory / "reports.json").write_text(json.dumps(reports))
+
+
+@pytest.fixture(scope="module")
+def generated(build_cache, scoped_cuda):
+    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
+    if not fortran:
+        pytest.skip("CUDA/Fortran toolchain unavailable")
+
+    directory = fill_cache_entry(
+        build_cache,
+        "scoped-entries",
+        lambda entry: _build_entries(entry, scoped_cuda, fortran),
+    )
+    reports = json.loads((directory / "reports.json").read_text())
+    lib = load_scoped_library(directory / "generated.so")
+    for source in SOURCES:
+        report = reports[source.stem]
+        assert report["artifact_schema_version"] == 2
+        assert "offload" not in report
+        assert all(
+            item["role"] in {"common_runtime", "shared_entry"}
+            for item in report["build_sources"]
+        )
+        assert not {
+            "generated_code.cu",
+            "generated_cpp_impl.cpp",
+            "generated_interface.f90",
+        } & set(report["outputs"])
+        assert report["scoped"]["abi_version"] == 1
+        assert report["scoped"]["entry_abi_version"] == 3
+        assert report["scoped"]["runtime"]["link_once"] is True
+        assert (
+            report["scoped"]["runtime"]["runtime_id"]
+            == reports["producer"]["scoped"]["runtime"]["runtime_id"]
+        )
         shared = report["scoped"]
         function = getattr(lib, shared["entry"])
         dtype = {
@@ -228,23 +256,7 @@ def generated(tmp_path_factory, scoped_cuda):
             ],
         ]
 
-    # Native references are compiled from the original source, not generated IR.
-    reference = ENTRIES / "reference.f90"
     native = directory / "reference.so"
-    _run(
-        [
-            fortran,
-            "-shared",
-            "-fPIC",
-            str(HOST_COHERENCE),
-            str(DEVICE_BOUNDS),
-            str(reference),
-            "-o",
-            str(native),
-        ],
-        directory=directory,
-    )
-
     return GeneratedEntries(directory, lib, reports, c.CDLL(str(native)))
 
 
@@ -456,9 +468,11 @@ def test_native_continuation_after_gpu_work_without_replay(
 
 
 @pytest.mark.cuda
-def test_unavailable_cuda_continues_natively_without_replay(generated):
+def test_unavailable_cuda_continues_natively_without_replay(
+    tmp_path, generated
+):
     directory, _, reports, _ = generated
-    script = directory / "no_device.py"
+    script = tmp_path / "no_device.py"
     producer = reports["producer"]["scoped"]["entry"]
     consumer = reports["consumer"]["scoped"]["entry"]
     script.write_text(f"""import ctypes as c
@@ -490,20 +504,20 @@ assert list(out)==[4*i-2 for i in range(16)]
     # surviving the visibility change.
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(ROOT)},
     )
 
 
 @pytest.mark.cuda
-def test_guarded_reference_abi_never_reads_protected_bound(generated):
+def test_guarded_reference_abi_never_reads_protected_bound(tmp_path, generated):
     directory, _, reports, _ = generated
     entry = reports["guarded"]["scoped"]["entry"]
 
     # A child contains any SIGSEGV to this test process.
     # The inaccessible bound proves non-evaluation, rather than relying on a
     # convenient sentinel value.
-    script = directory / "protected.py"
+    script = tmp_path / "protected.py"
     script.write_text(f"""import ctypes as c
 from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
 lib=load_scoped_library({str(directory / "generated.so")!r})
@@ -526,7 +540,7 @@ for mode in [0,1]:
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(ROOT)},
     )
 
@@ -537,7 +551,7 @@ for mode in [0,1]:
     "entry", ["guarded_value", "guarded_index", "guarded_host"]
 )
 def test_active_worker_keeps_conditional_scalar_protected(
-    generated, mode, entry
+    tmp_path, generated, mode, entry
 ):
     directory, lib, reports, _ = generated
     if mode == 1:
@@ -560,7 +574,7 @@ def test_active_worker_keeps_conditional_scalar_protected(
     # The second worker proves that protecting this input does not disable the
     # whole entry.
     scalar_type = "c_double" if entry == "guarded_value" else "c_int"
-    script = directory / f"protected-{entry}-{mode}.py"
+    script = tmp_path / f"protected-{entry}-{mode}.py"
     script.write_text(f"""import ctypes as c
 from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
 lib=load_scoped_library({str(directory / "generated.so")!r})
@@ -585,7 +599,7 @@ assert libc.munmap(pointer,4096)==0
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
 
@@ -628,13 +642,15 @@ def test_entry_tests_condition_only_where_if_around_nest_holds(
 
 
 @pytest.mark.cuda
-def test_entry_reads_no_scalar_of_condition_behind_if_that_fails(generated):
+def test_entry_reads_no_scalar_of_condition_behind_if_that_fails(
+    tmp_path, generated
+):
     directory, _, reports, _ = generated
     entry = reports["guarded_condition"]["scoped"]["entry"]
 
     # As in the test of the protected bound above, n is on a page that cannot
     # be read, and a child contains any SIGSEGV.
-    script = directory / "unread_condition.py"
+    script = tmp_path / "unread_condition.py"
     script.write_text(f"""import ctypes as c
 from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
 lib=load_scoped_library({str(directory / "generated.so")!r})
@@ -659,7 +675,7 @@ for mode in [0,1]:
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
 
@@ -692,12 +708,14 @@ def test_entry_reads_scalar_that_nonempty_inner_loop_sets(generated, mode):
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("mode", [0, 1])
-def test_fortran_generated_modules_with_changing_shapes(generated, mode):
+def test_fortran_generated_modules_with_changing_shapes(
+    tmp_path, generated, mode
+):
     directory, lib, reports, _ = generated
     if mode:
         require_gpu(lib)
 
-    source = directory / "fortran_caller.f90"
+    source = tmp_path / "fortran_caller.f90"
     source.write_text(
         dedent(f"""\
             program caller
@@ -760,18 +778,20 @@ def test_fortran_generated_modules_with_changing_shapes(generated, mode):
             """)
     )
     fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
-    target = directory / ("fortran-caller-" + str(mode))
+    target = tmp_path / "fortran-caller"
     _run(
         [
             fortran,
             "-std=f2018",
             "-fcheck=all",
+            "-I",
+            str(directory),
             str(source),
             str(directory / "generated.so"),
             "-Wl,-rpath," + str(directory),
             "-o",
             str(target),
         ],
-        directory=directory,
+        directory=tmp_path,
     )
-    _run([str(target), str(mode)], directory=directory)
+    _run([str(target), str(mode)], directory=tmp_path)

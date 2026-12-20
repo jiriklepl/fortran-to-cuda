@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from compiler.resident.build import FORTRAN_OPTIONS, Toolchain
+from compiler.resident.build import FORTRAN_OPTIONS, Toolchain, fill_cache_entry
 from compiler.resident.project import (
     PreparedProject,
     ResidentProject,
@@ -228,6 +228,127 @@ def build_and_run(
         device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
         native=run_program(binaries["program-native"]),
     )
+
+
+def run_twins(binaries, name, directory) -> Runs:
+    """Trace one program and run its native twin in this test's directory."""
+    return Runs(
+        run_program(binaries[name], FORT_RUNTIME_TRACE="1", cwd=directory),
+        run_program(binaries[name + "-native"], cwd=directory),
+    )
+
+
+def _entry_files(prepared: PreparedProject, directory: Path):
+    """Keep Entry hashes and files, normalizing the preparation path."""
+    root = directory / "prepared"
+    return [
+        (
+            Path(entry).relative_to(root),
+            {
+                file.relative_to(entry): file.read_bytes().replace(
+                    bytes(root), b"<prepared>"
+                )
+                for file in Path(entry).rglob("*")
+                if file.is_file()
+            },
+        )
+        for entry in prepared["entries"]
+    ]
+
+
+def _program_audit(prepared: PreparedProject, name: str):
+    """Compare the findings for this program, independent of its name."""
+    return [
+        {
+            key: value
+            for key, value in finding.items()
+            if key not in {"source", "id"}
+        }
+        | {"procedure": "$program"}
+        for finding in prepared["audit"]
+        if finding["procedure"] == f"$program::{name}"
+    ]
+
+
+class ProgramGroup(NamedTuple):
+    """Programs that share one module and selection in a CUDA build."""
+
+    module: Path | str
+    routines: tuple[str, ...]
+    programs: Mapping[str, Path | str]
+    # Generated sources can all start with the same PROGRAM statement.
+    original_name: str | None = None
+
+    def named_programs(self) -> Mapping[str, Path | str]:
+        """Give generated programs distinct names for the shared preparation."""
+        if self.original_name is None:
+            return self.programs
+        return {
+            name: text.replace(
+                f"program {self.original_name}", f"program {name}", 1
+            )
+            if isinstance(text, str)
+            else text
+            for name, text in self.programs.items()
+        }
+
+    def check_preparation(self, directory: Path) -> None:
+        """Check each grouped program against a separate preparation."""
+        sources = {
+            f"{name}.f90": text for name, text in self.named_programs().items()
+        }
+        module = {"module.f90": self.module}
+        grouped, texts = prepare_sources(
+            directory, {**module, **sources}, self.routines
+        )
+        entries = _entry_files(grouped, directory)
+        module_file = (
+            self.module.name if isinstance(self.module, Path) else "module.f90"
+        )
+        for name, program in self.programs.items():
+            alone = directory / name
+            single, original = prepare_sources(
+                alone, {**module, "program.f90": program}, self.routines
+            )
+            assert entries == _entry_files(single, alone), name
+            assert texts[module_file] == original[module_file], name
+            assert grouped["selection"] == single["selection"], name
+            original_name = self.original_name or name
+            if isinstance(program, Path):
+                assert texts[program.name] == original[program.name], name
+            else:
+                restored = (
+                    texts[f"{name}.f90"]
+                    .replace(f"program {name}", f"program {original_name}", 1)
+                    .replace(f"origin='{name}.f90::", "origin='program.f90::")
+                )
+                assert restored == original["program.f90"], name
+            assert _program_audit(grouped, name) == _program_audit(
+                single, original_name
+            ), name
+
+    def build(
+        self, builder, key: str
+    ) -> tuple[PreparedProject, dict[str, Path]]:
+        """Build once for all workers and return the shared binary paths."""
+
+        def fill(directory):
+            _, binaries = build_programs(
+                directory,
+                builder,
+                {"module.f90": self.module},
+                self.named_programs(),
+                self.routines,
+                name=key,
+            )
+            (directory / "binaries.json").write_text(
+                json.dumps(binaries, default=str)
+            )
+
+        entry = fill_cache_entry(builder.cache, key, fill)
+        paths = json.loads((entry / "binaries.json").read_text())
+        prepared = json.loads((entry / "prepared/prepared.json").read_text())
+        return prepared, {name: Path(path) for name, path in paths.items()}
 
 
 def count_events(trace: Sequence[str], *kinds: str) -> int:

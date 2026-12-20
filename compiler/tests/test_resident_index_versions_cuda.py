@@ -9,11 +9,16 @@ from textwrap import dedent
 import pytest
 
 from compiler.tests.resident_application_support import (
+    ProgramGroup,
     Run,
-    build_and_run,
     build_programs,
     count_launches,
     run_program,
+    run_twins,
+)
+from compiler.tests.test_resident_index_versions import (
+    READ_BETWEEN,
+    READ_PROGRAMS,
 )
 
 pytestmark = pytest.mark.cuda
@@ -92,19 +97,13 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
 
 
 @pytest.fixture(scope="module")
-def calling(tmp_path_factory, resident_builder):
-    tmp_path = tmp_path_factory.mktemp("calling")
+def calling(resident_builder):
     programs = {
         name: CALLING.format(name=name, between=between)
         for name, between in {**BETWEEN, "nothing": ""}.items()
     }
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"module.f90": STEPPING},
-        programs,
-        ("m::*",),
-        name="calling",
+    _, binaries = ProgramGroup(STEPPING, ("m::*",), programs).build(
+        resident_builder, "calling"
     )
     return binaries
 
@@ -115,10 +114,15 @@ NATIVE = "     5.0     1.0     1.0     1.0\n   1   1   1   1\n"
 
 @pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])
 @pytest.mark.parametrize("between", list(BETWEEN))
-def test_write_to_index_array_between_calls_is_noticed(calling, between, queue):
-    native = run_program(calling[f"{between}-native"])
+def test_write_to_index_array_between_calls_is_noticed(
+    calling, between, queue, tmp_path
+):
+    native = run_program(calling[f"{between}-native"], cwd=tmp_path)
     device = run_program(
-        calling[between], FORT_RUNTIME_TRACE="1", FORT_SCOPE_GRAPH_QUEUE=queue
+        calling[between],
+        cwd=tmp_path,
+        FORT_RUNTIME_TRACE="1",
+        FORT_SCOPE_GRAPH_QUEUE=queue,
     )
     assert native.output == NATIVE
     assert device.output == native.output, "\n".join(device.trace[-40:])
@@ -132,9 +136,9 @@ def test_write_to_index_array_between_calls_is_noticed(calling, between, queue):
     assert "observe" in parts[-1], "\n".join(device.trace)
 
 
-def test_calls_without_write_between_observe_and_check_once(calling):
-    device = run_program(calling["nothing"], FORT_RUNTIME_TRACE="1")
-    assert device.output == run_program(calling["nothing-native"]).output
+def test_calls_without_write_between_observe_and_check_once(calling, tmp_path):
+    device, native = run_twins(calling, "nothing", tmp_path)
+    assert device.output == native.output
 
     # The first call observes idx for its check.
     # The second keeps the answer, observes nothing, and runs on the device
@@ -203,67 +207,17 @@ def test_write_through_device_access_between_calls_is_noticed(
     assert count_launches(device.trace) == 1, "\n".join(device.trace)
 
 
-# Module arrays: each call of ``step`` sets the elements that ``idx`` names
-# from those that ``jdx`` names, and ``change`` points every read at the
-# first element, which the first iteration writes.
-READING = dedent("""\
-    module m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:), jdx(:)
-    contains
-    subroutine step()
-      integer :: i
-      do i = 1, 4
-        a(idx(i)) = a(jdx(i)) + 1
-      end do
-    end subroutine
-    subroutine change()
-      integer :: i
-      do i = 1, size(jdx)
-        jdx(i) = 1
-      end do
-    end subroutine
-    end module
-    """)
-
-READ_CALLING = """program reading
-use m
-implicit none
-allocate(a(4), idx(4), jdx(4))
-a = 0
-idx = [1, 2, 3, 4]
-jdx = [1, 2, 3, 4]
-!$fort enter
-call step()
-{between}
-call step()
-!$fort leave
-print '(4f8.1)', a
-!$fort close
-end program
-"""
-
-
-# What changes ``jdx`` between the calls.
-READ_BETWEEN = {
-    "by_entry": "call change()",
-    "by_host": "jdx = 1",
-}
+@pytest.fixture(scope="module")
+def reading(resident_builder):
+    _, binaries = READ_PROGRAMS.build(resident_builder, "reading")
+    return binaries
 
 
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
 def test_write_to_read_index_array_between_calls_is_noticed(
-    tmp_path, between, resident_builder
+    tmp_path, between, reading
 ):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        READING,
-        READ_CALLING.format(between=READ_BETWEEN[between]),
-        "m::step",
-        "m::change",
-    )
+    device, native = run_twins(reading, between, tmp_path)
     assert device.output == native.output, "\n".join(device.trace[-40:])
 
     # The first call runs on the device; the second checks again, and its

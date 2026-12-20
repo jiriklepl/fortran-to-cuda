@@ -16,7 +16,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_events,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_list_gathers import (
@@ -25,10 +25,10 @@ from compiler.tests.test_resident_list_gathers import (
     ELEMENT_WALLS_SOURCE,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
+    INTERPOLATIONS,
     WALLS,
     WALLS_HELPER_SOURCE,
     WALLS_RANK_TWO_SOURCE,
-    WALLS_SOURCE,
 )
 
 pytestmark = pytest.mark.cuda
@@ -79,21 +79,23 @@ def _run_interpolating(
         (selected, *also_select),
     )
 
-    traced = run_program(
-        binaries["interpolating"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    return _Run(
-        prepared,
-        traced.output,
-        run_program(binaries["interpolating-native"], cwd=tmp_path).output,
-        traced.trace,
-    )
+    return _run_program(tmp_path, prepared, binaries, "interpolating")
+
+
+def _run_program(tmp_path, prepared, binaries, name):
+    traced, native = run_twins(binaries, name, tmp_path)
+    return _Run(prepared, traced.output, native.output, traced.trace)
+
+
+@pytest.fixture(scope="module")
+def interpolations(resident_builder):
+    return INTERPOLATIONS.build(resident_builder, "interpolations")
 
 
 def test_interpolations_from_gathered_lists_are_native_ones(
-    tmp_path, resident_builder
+    tmp_path, interpolations
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE)
+    run = _run_program(tmp_path, *interpolations, "interpolating")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -236,10 +238,9 @@ def test_element_helper_of_another_source_interpolations_are_native(
 
 
 def test_repeated_calls_without_list_change_upload_copies_once(
-    tmp_path, resident_builder
+    tmp_path, interpolations
 ):
-    program = RESIDENT / "list_gathers/repeated_calls.f90"
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE, program)
+    run = _run_program(tmp_path, *interpolations, "repeated")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert count_launches(run.trace) == 10, "\n".join(run.trace[-40:])

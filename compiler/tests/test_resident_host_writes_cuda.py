@@ -10,6 +10,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
     run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import ASSOCIATING
@@ -17,17 +18,17 @@ from compiler.tests.test_resident_host_writes import (
     BUOYANT,
     BUOYANT_ENTRIES,
     CHANGES,
-    ENTRIES,
     GASES,
     HANDED,
     HANDED_ENTRIES,
     HANDING,
+    HOST_GROUPS,
+    HOST_MODULES,
+    HOST_PROGRAMS,
     POINTED,
+    SET_XIS,
     SHIFTING,
     SHIFTING_ENTRIES,
-    WALLS_SOURCE,
-    write_host_writes,
-    write_single,
 )
 
 pytestmark = pytest.mark.cuda
@@ -41,17 +42,20 @@ FIELD_CHANGES, INDEX_CHANGES = (
 )
 
 
+def run_host_change(tmp_path, resident_builder, host):
+    """Run this change with the other programs for its module built once."""
+    group = HOST_GROUPS[host.module]
+    _, binaries = group.build(
+        resident_builder, "host_" + HOST_MODULES[host.module]
+    )
+    return run_twins(binaries, HOST_PROGRAMS[host], tmp_path)
+
+
 @pytest.mark.parametrize(
     "host", FIELD_CHANGES.values(), ids=list(FIELD_CHANGES)
 )
 def test_change_of_field_reaches_entry(tmp_path, host, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        host.module,
-        write_host_writes(host),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, host)
     assert "w(4), w(5):      9.0     8.0" in native.output
     assert device.output == native.output
 
@@ -60,13 +64,7 @@ def test_change_of_field_reaches_entry(tmp_path, host, resident_builder):
     "host", INDEX_CHANGES.values(), ids=list(INDEX_CHANGES)
 )
 def test_change_of_index_array_reaches_check(tmp_path, host, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        host.module,
-        write_host_writes(host),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, host)
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
 
@@ -76,13 +74,7 @@ def test_change_of_index_array_reaches_check(tmp_path, host, resident_builder):
 
 
 def test_call_setting_index_array_keeps_its_access(tmp_path, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        WALLS_SOURCE,
-        write_host_writes(write_single("call set_xis()", "add_a")),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, SET_XIS)
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
     assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
