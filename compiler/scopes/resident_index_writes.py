@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from itertools import chain, count
 from typing import NamedTuple, TypedDict
 
@@ -49,8 +49,12 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.scopes.helper_closure import (
+    HELPER_CALLS,
+    find_component_selectors,
     find_helper_of,
+    is_named_call,
     is_pure,
+    read_helper_lower,
     resolve_helper_actuals,
 )
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
@@ -115,6 +119,9 @@ class _IndexedTuple(NamedTuple):
     # values from.
     indexed: set[str]
 
+    # Subscripts and the values of any forwarded scalars they read.
+    read: tuple[Base, ...]
+
 
 class _TupleConditions(NamedTuple):
     """
@@ -145,6 +152,96 @@ class _Guard(NamedTuple):
     text: str
 
     condition: Base
+
+
+@dataclass
+class _EntryChecks:
+    """What the checks of all the nests in one entry read and refuse."""
+
+    bound: set[str]
+    spelled: Mapping[str, str]
+    next_iterator: Iterator[int] = field(default_factory=lambda: count(1))
+
+    found: dict[str, list[CheckedTuple]] = field(default_factory=dict)
+    refused: set[str] = field(default_factory=set)
+
+    # The arrays that a nest reads through one of their checked tuples.
+    with_reads: set[str] = field(default_factory=set)
+
+    # The arrays with checked tuples, by the nest.
+    by_nest: list[set[str]] = field(default_factory=list)
+
+    # The arrays that a nest reads through index values without writing them.
+    unchecked: set[str] = field(default_factory=set)
+
+    # The arrays whose check reads a scalar that a nest sets.
+    stale: set[str] = field(default_factory=set)
+
+    # The arrays whose check reads what it does not key.
+    unkeyed: set[str] = field(default_factory=set)
+
+    # The arrays whose bounds the checks ask for, by the array checked.
+    inquired: dict[str, set[str]] = field(default_factory=dict)
+
+    # The arrays and fields that the check of the tuples of an array reads, by
+    # the array.
+    read_by_checks: dict[str, set[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _Nest:
+    """Facts shared by direct references and helper calls of one nest."""
+
+    analysis: SourceEffects
+    routine: Routine
+    checks: _EntryChecks
+    loop: Base
+    promised: bool
+    computed: set[str]
+    forwarded: Mapping[str, Base]
+    unchanged: Mapping[str, Base]
+    set_otherwise: set[str]
+    arrays_set: set[str]
+    accesses: Mapping[str, _Accesses]
+    roots: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _CheckPath:
+    """What the check evaluates on the way to one tuple."""
+
+    loops: list[str] = field(default_factory=list)
+    guards: list[list[str]] = field(default_factory=list)
+    index_resources: set[str] = field(default_factory=set)
+    values: set[str] = field(default_factory=set)
+    there: dict[str, None] = field(default_factory=dict)
+    inquired: set[str] = field(default_factory=set)
+    iterators: dict[str, int | None] = field(default_factory=dict)
+    stale: bool = False
+    unkeyed: bool = False
+
+    # The outermost call in the nest, for translating actual arguments.
+    call: Base | None = None
+
+    # Set at the reference, after following calls into helpers.
+    target_root: str | None = None
+    has_index: bool = False
+
+    def branch(self, target_root: str | None) -> _CheckPath:
+        """Keep enclosing facts local to each branch of the call tree."""
+        return replace(
+            self,
+            loops=self.loops.copy(),
+            guards=[group.copy() for group in self.guards],
+            index_resources=self.index_resources.copy(),
+            values=self.values.copy(),
+            there=self.there.copy(),
+            inquired=self.inquired.copy(),
+            iterators=self.iterators.copy(),
+            target_root=target_root,
+            # An index in the caller's guard alone cannot qualify a read.
+            has_index=False,
+        )
 
 
 def list_indirect_writes(
@@ -229,39 +326,10 @@ def list_indirect_writes(
     (``guards`` and ``ways``), as in a loop over points of which each changes
     the array of its own ``component``.
     """
-    found: dict[str, list[CheckedTuple]] = {}
-    refused: set[str] = set()
-
-    # The arrays that a nest reads through one of their checked tuples.
-    with_reads: set[str] = set()
-
-    # The arrays with checked tuples, by the nest.
-    by_nest: list[set[str]] = []
-
-    # The arrays that a nest reads through index values without writing them.
-    unchecked: set[str] = set()
-
-    # The arrays whose check reads a scalar that a nest sets.
-    stale: set[str] = set()
-
-    # The arrays whose check reads what it does not key.
-    unkeyed: set[str] = set()
-
-    # The arrays whose bounds the checks ask for, by the array checked.
-    inquired: dict[str, set[str]] = {}
-
-    # The arrays and fields that the check of the tuples of an array reads, by
-    # the array.
-    read_by_checks: dict[str, set[str]] = {}
-
-    # The arrays and fields that the entry binds.
-    bound = {record["resource"] for record in entry["resources"]}
-
-    # Caller names for module variables imported for helpers.
-    caller_spelled: Mapping[str, str] = spelled or {}
-
-    # Sequence for generated loop variables of helper loops.
-    next_iterator = count(1)
+    checks = _EntryChecks(
+        bound={record["resource"] for record in entry["resources"]},
+        spelled=spelled or {},
+    )
 
     # Whether the nests stand in a loop of their own routine, which the host
     # runs around them.
@@ -272,333 +340,41 @@ def list_indirect_writes(
     )
 
     for loop in loops:
-        promised = read_promise(loop) is not None
-        computed = {
-            str(statement.items[0]).lower()
-            for statement in walk(loop, Assignment_Stmt)
-            if kind_of(statement.items[0]) == "Name"
-        }
-        forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
-        set_otherwise = _list_names_set_otherwise(analysis, routine, loop)
-        arrays_set = _list_arrays_set(loop)
+        nest = _read_nest(analysis, routine, checks, loop)
+        _collect_direct_references(nest)
+        _collect_helper_reads(nest)
+        checks.by_nest.append(nest.roots)
 
-        # The forwarded scalars that a condition may stand for: those that no
-        # CALL statement may change after their assignment.
-        unchanged = {
-            name: assignment
-            for name, assignment in forwarded.items()
-            if name not in set_otherwise
-        }
-
-        by_nest.append(set())
-        accesses: dict[str, _Accesses] = {}
-        for reference in walk(loop, Part_Ref):
-            binding = _find_numeric_array(analysis, routine, reference)
-            if binding is None:
-                continue
-
-            item = accesses.setdefault(
-                binding.root,
-                {
-                    "name": binding.name,
-                    "tuples": {},
-                    "written": set(),
-                    "passed": set(),
-                    "references": [],
-                },
-            )
-            text = _write_tuple_text(reference)
-            item["tuples"].setdefault(text, []).append(reference)
-            item["references"].append(reference)
-            if _is_passed_to_call(reference):
-                item["passed"].add(text)
-
-        for statement in walk(loop, Assignment_Stmt):
-            target = statement.items[0]
-            binding = (
-                analysis._find_binding(routine.scope, target.items[0])
-                if kind_of(target) == "Part_Ref"
-                else None
-            )
-            if binding is not None and binding.root in accesses:
-                accesses[binding.root]["written"].add(_write_tuple_text(target))
-
-        for root, item in accesses.items():
-            uses_computed = False
-            by_tuple: list[_IndexedTuple] = []
-            for text, references in item["tuples"].items():
-                reference = references[0]
-                subscripts = list_subscripts_of(reference)
-                named = {
-                    str(name).lower()
-                    for part in subscripts
-                    for name in walk(part, Name)
-                } & computed
-
-                # A scalar set from index values at the top of the iteration
-                # stands for those values.
-                uses_computed |= any(
-                    name not in forwarded
-                    or not _is_after(forwarded[name], reference)
-                    for name in named
-                )
-
-                indexed = _collect_index_resources(
-                    analysis,
-                    routine,
-                    (
-                        *subscripts,
-                        *(
-                            forwarded[name].items[2]
-                            for name in named
-                            if name in forwarded
-                        ),
-                    ),
-                )
-                by_tuple.append(_IndexedTuple(text, references, indexed))
-
-            if (
-                not any(indexed_tuple.indexed for indexed_tuple in by_tuple)
-                and not uses_computed
-            ):
-                # Subscripts of loop variables only: the ordinary dependence
-                # proof decides.
-                continue
-
-            if item["passed"] - item["written"]:
-                refused.add(root)
-                continue
-
-            if not item["written"]:
-                unchecked.add(root)
-                continue
-
-            if (
-                uses_computed
-                or not all(indexed_tuple.indexed for indexed_tuple in by_tuple)
-                or (promised and set(item["tuples"]) != item["written"])
-            ):
-                refused.add(root)
-                continue
-
-            for text, references, indexed in by_tuple:
-                read_only = text not in item["written"]
-                tuple_conditions = _find_tuple_conditions(
-                    analysis, routine, references, loop, unchanged
-                )
-                if tuple_conditions is None:
-                    refused.add(root)
-                    continue
-
-                reference = references[0]
-                around = _list_enclosing_loops(reference, loop)
-                enclosing = [read_do_statement(node) for node in around]
-                subscripts = list_subscripts_of(reference)
-
-                # Each checked tuple must name just one element.
-                if any(
-                    kind_of(part) in {"Subscript_Triplet", "Array_Constructor"}
-                    for part in subscripts
-                ):
-                    refused.add(root)
-                    continue
-
-                read = (
-                    *enclosing,
-                    *subscripts,
-                    *(
-                        forwarded[name].items[2]
-                        for name in forwarded
-                        if any(
-                            str(item).lower() == name
-                            for part in subscripts
-                            for item in walk(part, Name)
-                        )
-                    ),
-                )
-                scalars = _list_integer_scalars(analysis, routine, read, around)
-
-                # The conditions, with the values of the forwarded scalars that
-                # the check writes out in them, and the integer scalars that
-                # they read otherwise.
-                conditions: list[Base] = []
-                condition_scalars: set[str] = set()
-                for condition in tuple_conditions.conditions:
-                    before = _list_forwarded_before(
-                        analysis, routine, unchanged, condition
-                    )
-                    evaluated_condition = (
-                        condition,
-                        *(
-                            get_assignment_value(assignment)
-                            for assignment in before.values()
-                        ),
-                    )
-                    conditions += evaluated_condition
-                    condition_scalars.update(
-                        name
-                        for name in _list_integer_scalars(
-                            analysis, routine, evaluated_condition, around
-                        )
-                        if name.lower() not in before
-                    )
-
-                # What the conditions read besides integer scalars and index
-                # values.
-                beside = _collect_index_resources(
-                    analysis, routine, (*enclosing, *conditions)
-                )
-                condition_keys = _write_condition_keys(
-                    analysis, routine, conditions, {root, *indexed, *beside}
-                )
-
-                # The nest may set the scalars only by the assignment of a
-                # forwarded scalar, which the check writes out in the
-                # subscripts and in the conditions after it, but not in the DO
-                # statements.
-                as_written = _list_integer_scalars(
-                    analysis, routine, enclosing, around
-                )
-                set_scalars = {
-                    name.lower()
-                    for name in (
-                        *scalars,
-                        *condition_scalars,
-                        *condition_keys.variables,
-                    )
-                } & set_otherwise
-                set_as_written = {
-                    name.lower()
-                    for name in (
-                        *as_written,
-                        *condition_scalars,
-                        *condition_keys.variables,
-                    )
-                } & computed
-                if set_scalars or set_as_written:
-                    stale.add(root)
-
-                evaluated = (*read, *conditions)
-                passed = _list_passed_elements(
-                    analysis, routine, evaluated, around, bound, arrays_set
-                )
-                if (
-                    passed is None
-                    or not _reads_only_keyed_values(
-                        analysis, routine, evaluated, condition_keys.names
-                    )
-                    or any(
-                        _is_declared_by_construct(analysis, routine, name)
-                        for node in (*references, *evaluated)
-                        for name in walk(node, (Name, Intrinsic_Name))
-                    )
-                ):
-                    unkeyed.add(root)
-
-                inquired.setdefault(root, set()).update(
-                    _collect_inquired_arrays(
-                        analysis, routine, evaluated, condition_keys.names
-                    )
-                )
-
-                read_by_checks.setdefault(root, set()).update(
-                    {*indexed, *beside}
-                )
-
-                loops_text = [
-                    write_text_of(statement) for statement in enclosing
-                ]
-                if read_only:
-                    with_reads.add(root)
-
-                checked_tuple: CheckedTuple = {
-                    "resource": root,
-                    "array": item["name"],
-                    "loops": loops_text,
-                    "indices": [
-                        _substitute_forwarded(part, forwarded)
-                        for part in subscripts
-                    ],
-                    "index_resources": sorted({*indexed, *beside}),
-                    "values": sorted(
-                        {
-                            *(
-                                name
-                                for name in scalars
-                                if name.lower() not in forwarded
-                            ),
-                            *condition_scalars,
-                            *condition_keys.values,
-                            *(passed or ()),
-                        }
-                    ),
-                }
-                if any(tuple_conditions.guards):
-                    checked_tuple["guards"] = tuple_conditions.guards
-                if tuple_conditions.ways:
-                    checked_tuple["ways"] = tuple_conditions.ways
-                if read_only:
-                    checked_tuple["read_only"] = True
-                if condition_keys.there:
-                    checked_tuple["there"] = list(condition_keys.there)
-                if checked_tuple not in found.setdefault(root, []):
-                    found[root].append(checked_tuple)
-
-                by_nest[-1].add(root)
-
-        _collect_helper_reads(
-            _CallerState(
-                analysis,
-                routine,
-                loop,
-                promised,
-                computed,
-                forwarded,
-                unchanged,
-                set_otherwise,
-                arrays_set,
-                bound,
-                caller_spelled,
-                accesses,
-                next_iterator,
-            ),
-            _HelperOutput(
-                found,
-                refused,
-                with_reads,
-                unchecked,
-                stale,
-                unkeyed,
-                inquired,
-                read_by_checks,
-                by_nest[-1],
-            ),
-        )
+    found = checks.found
+    refused = checks.refused
+    with_reads = checks.with_reads
 
     def list_sharing_a_nest(arrays: Collection[str]) -> set[str]:
         """List the arrays of the nests that have one of ``arrays``."""
         return {
             root
-            for roots in by_nest
+            for roots in checks.by_nest
             if not roots.isdisjoint(arrays)
             for root in roots
         }
 
-    refused |= _find_changed_checks(read_by_checks, entry)
+    refused |= _find_changed_checks(checks.read_by_checks, entry)
 
     # Where the check of an array fails the rules, the array loses its checked
     # tuples, and so do the arrays that its nest also reads.
     # That takes their keys from the others: those are looked at again.
-    refused |= with_reads & unchecked
+    refused |= with_reads & checks.unchecked
     while True:
         checked = set(found) - refused
         key = [item for root in checked for item in found[root]]
         failed = {
             root
             for root in checked
-            if root in stale
-            or root in unkeyed
-            or not _is_keyed_by_bounds(checked, key, inquired.get(root, ()))
+            if root in checks.stale
+            or root in checks.unkeyed
+            or not _is_keyed_by_bounds(
+                checked, key, checks.inquired.get(root, ())
+            )
             or (
                 in_loop
                 and _has_non_constant_value(analysis, routine, found[root])
@@ -639,13 +415,350 @@ def list_indirect_writes(
         for item in found[root]
     ]
     if any(
-        resource in bound
+        resource in checks.bound
         and _read_storage(resource, entry["resources"]).pointed
         for item in kept
         for resource in item["index_resources"]
     ):
         return [item for item in kept if item["resource"] not in with_reads]
     return kept
+
+
+def _read_written_name(target: Base) -> str | None:
+    """Count a write to cfg%limit against cfg, as condition keys do."""
+    if kind_of(target) == "Data_Ref":
+        parts = list_reference_parts(target)
+        if any(kind_of(part) != "Name" for part in parts):
+            return None
+        target = parts[0]
+    return str(target).lower() if kind_of(target) == "Name" else None
+
+
+def _read_nest(
+    analysis: SourceEffects, routine: Routine, checks: _EntryChecks, loop: Base
+) -> _Nest:
+    """Collect scalar assignments and direct array accesses of a nest."""
+    promised = read_promise(loop) is not None
+    computed = {
+        name
+        for statement in walk(loop, Assignment_Stmt)
+        if (name := _read_written_name(get_assignment_target(statement)))
+        is not None
+    }
+    forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
+    set_otherwise = _list_names_set_otherwise(analysis, routine, loop)
+    arrays_set = _list_arrays_set(loop)
+
+    # The forwarded scalars that a condition may stand for: those that no
+    # CALL statement may change after their assignment.
+    unchanged = {
+        name: assignment
+        for name, assignment in forwarded.items()
+        if name not in set_otherwise
+    }
+
+    accesses: dict[str, _Accesses] = {}
+    for reference in walk(loop, Part_Ref):
+        binding = _find_numeric_array(analysis, routine, reference)
+        if binding is None:
+            continue
+
+        item = accesses.setdefault(
+            binding.root,
+            {
+                "name": binding.name,
+                "tuples": {},
+                "written": set(),
+                "passed": set(),
+                "references": [],
+            },
+        )
+        text = _write_tuple_text(reference)
+        item["tuples"].setdefault(text, []).append(reference)
+        item["references"].append(reference)
+        if _is_passed_to_call(reference):
+            item["passed"].add(text)
+
+    for statement in walk(loop, Assignment_Stmt):
+        target = get_assignment_target(statement)
+        binding = (
+            analysis._find_binding(routine.scope, get_designator(target))
+            if kind_of(target) == "Part_Ref"
+            else None
+        )
+        if binding is not None and binding.root in accesses:
+            accesses[binding.root]["written"].add(_write_tuple_text(target))
+
+    return _Nest(
+        analysis=analysis,
+        routine=routine,
+        checks=checks,
+        loop=loop,
+        promised=promised,
+        computed=computed,
+        forwarded=forwarded,
+        unchanged=unchanged,
+        set_otherwise=set_otherwise,
+        arrays_set=arrays_set,
+        accesses=accesses,
+    )
+
+
+def _expand_forwarded(
+    nest: _Nest, nodes: Sequence[Base], reference: Base
+) -> tuple[Base, ...] | None:
+    """Include values assigned before a reference to scalars it reads."""
+    named = {
+        str(name).lower() for node in nodes for name in walk(node, Name)
+    } & nest.computed
+    if any(
+        name not in nest.forwarded
+        or not _is_after(nest.forwarded[name], reference)
+        for name in named
+    ):
+        return None
+
+    return (
+        *nodes,
+        *(
+            get_assignment_value(assignment)
+            for name, assignment in nest.forwarded.items()
+            if name in named
+        ),
+    )
+
+
+def _collect_direct_references(nest: _Nest) -> None:
+    """Collect checked tuples of numeric arrays addressed in the nest."""
+    analysis, routine = nest.analysis, nest.routine
+    for root, item in nest.accesses.items():
+        uses_computed = False
+        by_tuple: list[_IndexedTuple] = []
+        for text, references in item["tuples"].items():
+            reference = references[0]
+            subscripts = list_subscripts_of(reference)
+            read = _expand_forwarded(nest, subscripts, reference)
+            if read is None:
+                uses_computed = True
+                break
+            indexed = _collect_index_resources(analysis, routine, read)
+            by_tuple.append(_IndexedTuple(text, references, indexed, read))
+
+        if (
+            not any(indexed_tuple.indexed for indexed_tuple in by_tuple)
+            and not uses_computed
+        ):
+            # Subscripts of loop variables only: the ordinary dependence
+            # proof decides.
+            continue
+
+        if item["passed"] - item["written"]:
+            nest.checks.refused.add(root)
+            continue
+
+        if not item["written"]:
+            nest.checks.unchecked.add(root)
+            continue
+
+        if (
+            uses_computed
+            or not all(indexed_tuple.indexed for indexed_tuple in by_tuple)
+            or (nest.promised and set(item["tuples"]) != item["written"])
+        ):
+            nest.checks.refused.add(root)
+            continue
+
+        for text, references, indexed, read in by_tuple:
+            read_only = text not in item["written"]
+            tuple_conditions = _find_tuple_conditions(
+                analysis, routine, references, nest.loop, nest.unchanged
+            )
+            if tuple_conditions is None:
+                nest.checks.refused.add(root)
+                continue
+
+            reference = references[0]
+            around = _list_enclosing_loops(reference, nest.loop)
+            enclosing = [read_do_statement(node) for node in around]
+            subscripts = list_subscripts_of(reference)
+
+            # Each checked tuple must name just one element.
+            if any(
+                kind_of(part) in {"Subscript_Triplet", "Array_Constructor"}
+                for part in subscripts
+            ):
+                nest.checks.refused.add(root)
+                continue
+
+            path = _CheckPath(
+                loops=[write_text_of(statement) for statement in enclosing],
+                guards=tuple_conditions.guards,
+                target_root=root,
+            )
+            _vet(
+                nest,
+                path,
+                read,
+                tuple_conditions.conditions,
+                around,
+                indexed,
+                enclosing=enclosing,
+                references=references,
+            )
+            _record_tuple(
+                nest,
+                path,
+                [
+                    _substitute_forwarded(part, nest.forwarded)
+                    for part in subscripts
+                ],
+                read_only=read_only,
+                ways=tuple_conditions.ways,
+            )
+
+
+def _vet(
+    nest: _Nest,
+    path: _CheckPath,
+    nodes: Sequence[Base],
+    conditions: Sequence[Base],
+    around: Sequence[Base],
+    indexed: set[str],
+    *,
+    enclosing: Sequence[Base] = (),
+    references: Sequence[Base] = (),
+) -> None:
+    """Key what one tuple or translated caller expression evaluates."""
+    analysis, routine = nest.analysis, nest.routine
+    read = (*enclosing, *nodes)
+    scalars = _list_integer_scalars(analysis, routine, read, around)
+    evaluated_conditions: list[Base] = []
+    condition_scalars: set[str] = set()
+    for condition in conditions:
+        before = _list_forwarded_before(
+            analysis, routine, nest.unchanged, condition
+        )
+        evaluated = (
+            condition,
+            *(
+                get_assignment_value(assignment)
+                for assignment in before.values()
+            ),
+        )
+        evaluated_conditions.extend(evaluated)
+        condition_scalars.update(
+            name
+            for name in _list_integer_scalars(
+                analysis, routine, evaluated, around
+            )
+            if name.lower() not in before
+        )
+
+    # Direct references key all their conditions together with the DOs.
+    # A translated condition is itself the expression in nodes and keys
+    # only its own index resources and, where known, the target array.
+    bounded = indexed.copy()
+    if references:
+        bounded.update(
+            _collect_index_resources(
+                analysis, routine, (*enclosing, *evaluated_conditions)
+            )
+        )
+        read = (*read, *evaluated_conditions)
+    path.index_resources.update(bounded)
+    if indexed:
+        path.has_index = True
+    if path.target_root is not None:
+        bounded.add(path.target_root)
+    keys = _write_condition_keys(
+        analysis, routine, evaluated_conditions, bounded
+    )
+
+    # DO statements use scalars as written, even forwarded ones.
+    as_written = _list_integer_scalars(analysis, routine, enclosing, around)
+    guarded = {name.lower() for name in (*condition_scalars, *keys.variables)}
+    if (
+        guarded & (nest.set_otherwise | nest.computed)
+        or any(name.lower() in nest.set_otherwise for name in scalars)
+        or any(name.lower() in nest.computed for name in as_written)
+    ):
+        path.stale = True
+
+    passed = _list_passed_elements(
+        analysis, routine, read, around, nest.checks.bound, nest.arrays_set
+    )
+    if (
+        passed is None
+        or not _reads_only_keyed_values(analysis, routine, read, keys.names)
+        or any(
+            _is_declared_by_construct(analysis, routine, name)
+            for node in (*references, *read)
+            for name in walk(node, (Name, Intrinsic_Name))
+        )
+    ):
+        path.unkeyed = True
+
+    path.values.update(
+        name for name in scalars if name.lower() not in nest.forwarded
+    )
+    path.values.update(condition_scalars, keys.values, passed or ())
+    path.there.update(keys.there)
+    path.inquired.update(
+        _collect_inquired_arrays(analysis, routine, read, keys.names)
+    )
+
+
+def _record_tuple(
+    nest: _Nest,
+    path: _CheckPath,
+    indices: list[str],
+    *,
+    read_only: bool,
+    ways: list[list[str]] | None = None,
+) -> None:
+    """Record a checked tuple once, retaining all nests that use it."""
+    checks = nest.checks
+    root = path.target_root
+    assert root is not None
+    if path.stale:
+        checks.stale.add(root)
+    if path.unkeyed:
+        checks.unkeyed.add(root)
+    checks.inquired.setdefault(root, set()).update(path.inquired)
+    checks.read_by_checks.setdefault(root, set()).update(path.index_resources)
+    nest.roots.add(root)
+
+    item: CheckedTuple = {
+        "resource": root,
+        "array": nest.accesses[root]["name"],
+        "loops": path.loops,
+        "indices": indices,
+        "index_resources": sorted(path.index_resources),
+        "values": sorted(path.values),
+    }
+
+    # Keep the order of fields in exported records.
+    # Helper reads put read_only before guards, direct reads after ways.
+    if path.call is not None:
+        item["read_only"] = True
+    if any(path.guards):
+        item["guards"] = path.guards
+    if ways:
+        item["ways"] = ways
+    if read_only:
+        checks.with_reads.add(root)
+        item.setdefault("read_only", True)
+    if path.there:
+        item["there"] = list(path.there)
+    if path.iterators:
+        item["iterators"] = [
+            {"name": name, "kind": kind} if kind is not None else {"name": name}
+            for name, kind in sorted(path.iterators.items())
+        ]
+
+    found = checks.found.setdefault(root, [])
+    if item not in found:
+        found.append(item)
 
 
 class _Storage(NamedTuple):
@@ -1202,6 +1315,15 @@ class _ConditionKeys(NamedTuple):
     there: dict[str, None]
 
 
+def _write_scalar_key(binding: Binding, name: str) -> str | None:
+    """Write the key of a LOGICAL or REAL condition value in caller terms."""
+    if binding.dtype == "logical":
+        return f"merge(1_c_int64_t, 0_c_int64_t, {name})"
+    if binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
+        return f"transfer({name}, 0_{_BITS_OF_REAL[binding.kind]})"
+    return None
+
+
 def _write_condition_keys(
     analysis: SourceEffects,
     routine: Routine,
@@ -1247,18 +1369,9 @@ def _write_condition_keys(
             ):
                 continue
 
-            if binding.dtype == "logical":
-                add(
-                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})",
-                    binding,
-                    name,
-                )
-            elif binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
-                add(
-                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})",
-                    binding,
-                    name,
-                )
+            key = _write_scalar_key(binding, binding.name)
+            if key is not None:
+                add(key, binding, name)
 
         for reference in walk(condition, Data_Ref):
             component = _find_integer_component(analysis, routine, reference)
@@ -1549,12 +1662,11 @@ def _list_names_set_otherwise(
     for call in walk(loop, Call_Stmt):
         callee = _find_callee(analysis, routine, call)
         for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
-            if kind_of(value) != "Name":
-                continue
             if dummy is not None and dummy.intent == "in":
                 continue
-
-            found.add(str(value).lower())
+            name = _read_written_name(value)
+            if name is not None:
+                found.add(name)
     return found
 
 
@@ -1797,11 +1909,6 @@ def _substitute_forwarded(part: Base, forwarded: Mapping[str, Base]) -> str:
     )
 
 
-# Nodes that may call a helper routine in source text.
-_HELPER_CALLS = frozenset(
-    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
-)
-
 # Literal constant expression nodes.
 _LITERAL_NODES = frozenset(
     {
@@ -1873,9 +1980,6 @@ class _HelperFrame:
     # Lower-case names of scalar dummy arguments that the helper may modify.
     modified_scalars: frozenset[str]
 
-    # Call node in the parent frame that entered this helper.
-    call: Base | None
-
     parent: _HelperFrame | None
 
 
@@ -1895,151 +1999,6 @@ class _BoundArray(NamedTuple):
     dummy: Binding | None
 
 
-class _CallerState(NamedTuple):
-    """Caller-side facts of one nest for translating helper expressions."""
-
-    analysis: SourceEffects
-
-    routine: Routine
-
-    loop: Base
-
-    # Whether an OpenMP directive promised the nest's iterations independent.
-    promised: bool
-
-    # Lower-case names of scalars assigned inside ``loop``.
-    computed: Collection[str]
-
-    # Forwarded scalar assignments inside ``loop``, by lower-case name.
-    forwarded: Mapping[str, Base]
-
-    # Forwarded scalar assignments unchanged by CALLs, by lower-case name.
-    unchanged: Mapping[str, Base]
-
-    # Lower-case names set by loop variables or non-INTENT(IN) CALLs.
-    set_otherwise: Collection[str]
-
-    # Lower-case names of arrays whose elements ``loop`` may modify.
-    arrays_set: Collection[str]
-
-    # Resource roots of arrays and fields that the entry binds.
-    bound: Collection[str]
-
-    # Caller names for module variables imported for helpers, by resource.
-    spelled: Mapping[str, str]
-
-    # Direct numeric array accesses in ``loop``, by resource root.
-    accesses: Mapping[str, _Accesses]
-
-    # Monotonic counter for generated helper loop variable names.
-    next_iterator: Iterator[int]
-
-
-class _HelperOutput(NamedTuple):
-    """Mutable result accumulators updated while scanning helper calls."""
-
-    found: dict[str, list[CheckedTuple]]
-
-    refused: set[str]
-
-    with_reads: set[str]
-
-    unchecked: set[str]
-
-    stale: set[str]
-
-    unkeyed: set[str]
-
-    inquired: dict[str, set[str]]
-
-    read_by_checks: dict[str, set[str]]
-
-    nest_roots: set[str]
-
-
-@dataclass(frozen=True)
-class _PathPrefix:
-    """Loops, guards, and gathered check facts enclosing a helper call."""
-
-    # Translated DO statements from outermost caller loop inward.
-    loops: tuple[str, ...]
-
-    # Guard condition texts grouped by 0-based loop level.
-    guards: tuple[tuple[str, ...], ...]
-
-    index_resources: frozenset[str] = frozenset()
-
-    values: frozenset[str] = frozenset()
-
-    # Ordered unique existence inquiries such as ``allocated(jdx)``.
-    there: tuple[str, ...] = ()
-
-    inquired: frozenset[str] = frozenset()
-
-    # Generated loop iterators referenced by ``loops`` or ``guards``.
-    iterators: tuple[_LoopIterator, ...] = ()
-
-    stale: bool = False
-
-    unkeyed: bool = False
-
-    def extend(
-        self,
-        new_loops: Sequence[str],
-        new_guards: Mapping[int, Sequence[str]],
-        facts: _TranslationFacts,
-    ) -> _PathPrefix:
-        """Build prefix after entering additional loops and guards."""
-        guards = [
-            *(list(group) for group in self.guards),
-            *([] for _ in new_loops),
-        ]
-        for level, conditions in new_guards.items():
-            guards[level].extend(conditions)
-
-        iterators = {item.name: item.kind for item in self.iterators}
-        iterators.update(facts.iterators)
-        return _PathPrefix(
-            loops=(*self.loops, *new_loops),
-            guards=tuple(tuple(group) for group in guards),
-            index_resources=self.index_resources | facts.index_resources,
-            values=self.values | facts.values,
-            there=tuple(dict.fromkeys((*self.there, *facts.there))),
-            inquired=self.inquired | facts.inquired,
-            iterators=tuple(
-                _LoopIterator(name, kind) for name, kind in iterators.items()
-            ),
-            stale=self.stale or facts.stale,
-            unkeyed=self.unkeyed or facts.unkeyed,
-        )
-
-    def apply_to(self, facts: _TranslationFacts) -> None:
-        """Merge prefix facts into ``facts``."""
-        facts.index_resources.update(self.index_resources)
-        facts.values.update(self.values)
-        facts.there.update(dict.fromkeys(self.there))
-        facts.inquired.update(self.inquired)
-        for item in self.iterators:
-            facts.iterators.setdefault(item.name, item.kind)
-        facts.stale = facts.stale or self.stale
-        facts.unkeyed = facts.unkeyed or self.unkeyed
-
-
-class _TranslationFacts:
-    """Values and checks gathered while translating one helper read."""
-
-    def __init__(self, target_root: str | None = None) -> None:
-        self.target_root = target_root
-        self.index_resources: set[str] = set()
-        self.values: set[str] = set()
-        self.there: dict[str, None] = {}
-        self.inquired: set[str] = set()
-        self.iterators: dict[str, int | None] = {}
-        self.stale = False
-        self.unkeyed = False
-        self.has_index = False
-
-
 def _parenthesize(node: Base, text: str) -> str:
     """Wrap ``text`` in parentheses unless ``node`` is already atomic."""
     if kind_of(node) in _ATOMIC_NODES:
@@ -2047,20 +2006,12 @@ def _parenthesize(node: Base, text: str) -> str:
     return f"({text})"
 
 
-def _find_caller_name(state: _CallerState, binding: Binding) -> str | None:
+def _find_caller_name(nest: _Nest, binding: Binding) -> str | None:
     """Find Fortran name of ``binding`` in caller's scope."""
-    for name, candidate in state.routine.scope.bindings.items():
+    for name, candidate in nest.routine.scope.bindings.items():
         if candidate.root == binding.root:
             return name
-    return state.spelled.get(binding.root)
-
-
-def _find_root_call(frame: _HelperFrame) -> Base | None:
-    """Find call node in the nest's own routine leading to ``frame``."""
-    current = frame
-    while current.parent is not None and current.parent.parent is not None:
-        current = current.parent
-    return current.call
+    return nest.checks.spelled.get(binding.root)
 
 
 def _is_owned_by(binding: Binding, routine: Routine) -> bool:
@@ -2076,7 +2027,7 @@ def _is_derived_type(binding: Binding) -> bool:
 def _resolve_array_target(
     reference: Base,
     frame: _HelperFrame,
-    state: _CallerState,
+    nest: _Nest,
 ) -> _BoundArray | None:
     """
     Resolve ``Part_Ref`` or ``Name`` in ``frame`` to a caller numeric array.
@@ -2095,7 +2046,7 @@ def _resolve_array_target(
     ):
         return None
 
-    binding = state.analysis._find_binding(frame.routine.scope, name_node)
+    binding = nest.analysis._find_binding(frame.routine.scope, name_node)
     if binding is None or not binding.rank or _is_derived_type(binding):
         return None
 
@@ -2108,7 +2059,7 @@ def _resolve_array_target(
         if actual.node is None or kind_of(actual.node) != "Name":
             return None
 
-        resolved = _resolve_array_target(actual.node, actual.frame, state)
+        resolved = _resolve_array_target(actual.node, actual.frame, nest)
         if resolved is None or resolved.binding.rank != binding.rank:
             return None
         return _BoundArray(
@@ -2118,7 +2069,7 @@ def _resolve_array_target(
     if _is_owned_by(binding, frame.routine):
         return None
 
-    caller_name = _find_caller_name(state, binding)
+    caller_name = _find_caller_name(nest, binding)
     if caller_name is None:
         return None
     return _BoundArray(binding.root, caller_name, binding, None)
@@ -2127,7 +2078,7 @@ def _resolve_array_target(
 def _collect_actual_array_roots(
     node: Base,
     frame: _HelperFrame,
-    state: _CallerState,
+    nest: _Nest,
     refused: set[str],
 ) -> None:
     """Refuse caller numeric arrays referenced inside ``node``."""
@@ -2144,20 +2095,9 @@ def _collect_actual_array_roots(
         ):
             continue
 
-        resolved = _resolve_array_target(item, frame, state)
+        resolved = _resolve_array_target(item, frame, nest)
         if resolved is not None:
             refused.add(resolved.root)
-
-
-def _find_component_selectors(body: Base | None) -> set[int]:
-    """Find ids of ``Data_Ref`` parts so component names are not calls."""
-    if body is None:
-        return set()
-    return {
-        id(part)
-        for reference in walk(body, Data_Ref)
-        for part in list_reference_parts(reference)[1:]
-    }
 
 
 def _find_helper_forwarded(
@@ -2259,141 +2199,12 @@ def _has_unsupported_enclosure(node: Base, top: Base) -> bool:
     return False
 
 
-def _translate_root_node(
-    node: Base,
-    root_call: Base,
-    state: _CallerState,
-    facts: _TranslationFacts,
-    *,
-    in_condition: bool,
-) -> str | None:
-    """
-    Translate a caller expression node and record what the check reads.
-    """
-    analysis, routine, loop = state.analysis, state.routine, state.loop
-    around = _list_enclosing_loops(root_call, loop)
-    named = {str(name).lower() for name in walk(node, Name)} & set(
-        state.computed
-    )
-
-    if any(
-        name not in state.forwarded
-        or not _is_after(state.forwarded[name], root_call)
-        for name in named
-    ):
-        return None
-
-    forwarded_values = tuple(
-        get_assignment_value(state.forwarded[name]) for name in named
-    )
-    read = (node, *forwarded_values)
-    indexed = _collect_index_resources(analysis, routine, read)
-    facts.index_resources.update(indexed)
-    if indexed:
-        facts.has_index = True
-
-    scalars = _list_integer_scalars(analysis, routine, read, around)
-    condition_scalars: set[str] = set()
-    condition_names: set[int] = set()
-    if in_condition:
-        before = _list_forwarded_before(
-            analysis, routine, state.unchanged, node
-        )
-        evaluated_condition = (
-            node,
-            *(
-                get_assignment_value(assignment)
-                for assignment in before.values()
-            ),
-        )
-        condition_scalars.update(
-            name
-            for name in _list_integer_scalars(
-                analysis, routine, evaluated_condition, around
-            )
-            if name.lower() not in before
-        )
-        bounded = (
-            {facts.target_root, *indexed}
-            if facts.target_root is not None
-            else set(indexed)
-        )
-        keys = _write_condition_keys(
-            analysis, routine, evaluated_condition, bounded
-        )
-        facts.values.update(keys.values)
-        facts.there.update(keys.there)
-        condition_names.update(keys.names)
-        if {name.lower() for name in (*condition_scalars, *keys.variables)} & (
-            set(state.set_otherwise) | set(state.computed)
-        ):
-            facts.stale = True
-
-    if {name.lower() for name in scalars} & set(state.set_otherwise):
-        facts.stale = True
-
-    passed = _list_passed_elements(
-        analysis, routine, read, around, state.bound, state.arrays_set
-    )
-    if (
-        passed is None
-        or not _reads_only_keyed_values(
-            analysis, routine, read, condition_names
-        )
-        or any(
-            _is_declared_by_construct(analysis, routine, name)
-            for part in read
-            for name in walk(part, (Name, Intrinsic_Name))
-        )
-    ):
-        facts.unkeyed = True
-    else:
-        facts.values.update(passed)
-
-    facts.values.update(
-        name for name in scalars if name.lower() not in state.forwarded
-    )
-    facts.values.update(condition_scalars)
-    facts.inquired.update(
-        _collect_inquired_arrays(analysis, routine, read, condition_names)
-    )
-
-    if in_condition:
-        return _write_condition(analysis, routine, state.unchanged, node)
-    return _substitute_forwarded(node, state.forwarded)
-
-
-def _translate_in_caller(
-    actual: _BoundActual,
-    current_frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
-    *,
-    in_condition: bool,
-) -> str | None:
-    """Translate ``actual`` in its frame, returning None if omitted."""
-    if actual.node is None:
-        return None
-
-    if actual.frame.parent is None:
-        root_call = _find_root_call(current_frame)
-        if root_call is None:
-            return None
-        return _translate_root_node(
-            actual.node, root_call, state, facts, in_condition=in_condition
-        )
-
-    return _translate_expr(
-        actual.node, actual.frame, state, facts, in_condition=in_condition
-    )
-
-
 def _format_lower_bound(
     dummy: Binding,
     dimension: int,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
 ) -> str | None:
     """
     Compute lower bound expression of ``dummy`` on 1-based ``dimension``.
@@ -2404,26 +2215,15 @@ def _format_lower_bound(
         return "1"
 
     node = dummy.lower_bound_nodes[dimension - 1]
-    if node is None:
-        return "1"
-
-    if kind_of(node) == "Name":
-        name = str(node).lower()
-        bound = frame.routine.scope.bindings.get(name)
-        if (
-            bound is None
-            or bound.intent != "in"
-            or bound.rank
-            or bound.dtype != "integer"
-            or "pointer" in bound.attributes
-        ):
-            return None
-        return _translate_expr(node, frame, state, facts, in_condition=False)
-
     try:
-        return str(frame.routine.scope.evaluate_constant(node))
+        lower = read_helper_lower(frame.routine, node, for_index_check=True)
     except CompilationError:
         return None
+
+    if isinstance(lower, int):
+        return str(lower)
+    assert node is not None
+    return _translate_expr(node, frame, nest, facts, in_condition=False)
 
 
 def _shift_helper_subscript(
@@ -2432,8 +2232,8 @@ def _shift_helper_subscript(
     dimension: int,
     caller_array: _BoundArray,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
 ) -> str | None:
     """
     Shift a helper subscript onto the caller array's bounds.
@@ -2444,7 +2244,7 @@ def _shift_helper_subscript(
     if dummy is None:
         return text
 
-    dummy_lb = _format_lower_bound(dummy, dimension, frame, state, facts)
+    dummy_lb = _format_lower_bound(dummy, dimension, frame, nest, facts)
     if dummy_lb is None:
         return None
 
@@ -2469,8 +2269,8 @@ def _translate_subscripts(
     reference: Base,
     target: _BoundArray,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
     *,
     in_condition: bool,
 ) -> list[str] | None:
@@ -2480,13 +2280,13 @@ def _translate_subscripts(
     subscripts: list[str] = []
     for dimension, part in enumerate(list_subscripts_of(reference), 1):
         text = _translate_expr(
-            part, frame, state, facts, in_condition=in_condition
+            part, frame, nest, facts, in_condition=in_condition
         )
         if text is None:
             return None
 
         shifted = _shift_helper_subscript(
-            text, target.dummy, dimension, target, frame, state, facts
+            text, target.dummy, dimension, target, frame, nest, facts
         )
         if shifted is None:
             return None
@@ -2497,8 +2297,8 @@ def _translate_subscripts(
 def _translate_array_ref(
     node: Base,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
     *,
     in_condition: bool,
 ) -> str | None:
@@ -2508,12 +2308,12 @@ def _translate_array_ref(
     For ``f(k)`` inside ``near(v, points(i)%left)``:
     ``v((points(i) % left) - 1 + lbound(v, 1))``.
     """
-    target = _resolve_array_target(node, frame, state)
+    target = _resolve_array_target(node, frame, nest)
     if target is None:
         return None
 
     subscripts = _translate_subscripts(
-        node, target, frame, state, facts, in_condition=in_condition
+        node, target, frame, nest, facts, in_condition=in_condition
     )
     if subscripts is None:
         return None
@@ -2526,8 +2326,8 @@ def _translate_array_ref(
 def _translate_inquiry(
     node: Base,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
     *,
     in_condition: bool,
 ) -> str | None:
@@ -2538,7 +2338,7 @@ def _translate_inquiry(
         if not arguments or kind_of(arguments[0]) != "Name":
             return None
 
-        array_target = _resolve_array_target(arguments[0], frame, state)
+        array_target = _resolve_array_target(arguments[0], frame, nest)
         if array_target is None:
             return None
 
@@ -2549,7 +2349,7 @@ def _translate_inquiry(
         rest: list[str] = []
         for argument in arguments[1:]:
             text = _translate_expr(
-                argument, frame, state, facts, in_condition=False
+                argument, frame, nest, facts, in_condition=False
             )
             if text is None:
                 return None
@@ -2564,7 +2364,7 @@ def _translate_inquiry(
         keyword = get_keyword_argument(argument)
         value = get_actual_value(argument)
         text = _translate_expr(
-            value, frame, state, facts, in_condition=in_condition
+            value, frame, nest, facts, in_condition=in_condition
         )
         if text is None:
             return None
@@ -2577,8 +2377,8 @@ def _translate_inquiry(
 def _translate_expr(
     node: Base,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
     *,
     in_condition: bool,
 ) -> str | None:
@@ -2589,6 +2389,25 @@ def _translate_expr(
     Records referenced resources, scalars, and iterators in ``facts``.
     Returns None when any subexpression cannot be translated safely.
     """
+    if frame.parent is None:
+        assert facts.call is not None
+        read = _expand_forwarded(nest, (node,), facts.call)
+        if read is None:
+            return None
+
+        analysis, routine = nest.analysis, nest.routine
+        _vet(
+            nest,
+            facts,
+            read,
+            (node,) if in_condition else (),
+            _list_enclosing_loops(facts.call, nest.loop),
+            _collect_index_resources(analysis, routine, read),
+        )
+        if in_condition:
+            return _write_condition(analysis, routine, nest.unchanged, node)
+        return _substitute_forwarded(node, nest.forwarded)
+
     kind = kind_of(node)
     if kind in _LITERAL_NODES:
         return write_text_of(node)
@@ -2602,14 +2421,14 @@ def _translate_expr(
 
         if name in frame.forwarded and _is_after(frame.forwarded[name], node):
             assignment = frame.forwarded[name]
-            binding = state.analysis._find_binding(frame.routine.scope, name)
+            binding = nest.analysis._find_binding(frame.routine.scope, name)
             if binding is None or binding.dtype != "integer":
                 return None
 
             rhs = _translate_expr(
                 get_assignment_value(assignment),
                 frame,
-                state,
+                nest,
                 facts,
                 in_condition=False,
             )
@@ -2625,19 +2444,26 @@ def _translate_expr(
                 return None
 
             actual = frame.actuals[name]
-            text = _translate_in_caller(
-                actual, frame, state, facts, in_condition=in_condition
+            if actual.node is None:
+                return None
+
+            text = _translate_expr(
+                actual.node,
+                actual.frame,
+                nest,
+                facts,
+                in_condition=in_condition,
             )
-            if text is None or actual.node is None:
+            if text is None:
                 return None
             return _parenthesize(actual.node, text)
 
-        binding = state.analysis._find_binding(frame.routine.scope, node)
+        binding = nest.analysis._find_binding(frame.routine.scope, node)
         if binding is None:
             return None
 
         if "parameter" in binding.attributes:
-            caller_name = _find_caller_name(state, binding)
+            caller_name = _find_caller_name(nest, binding)
             if caller_name is not None:
                 return caller_name
             try:
@@ -2648,31 +2474,23 @@ def _translate_expr(
         if _is_owned_by(binding, frame.routine) or binding.rank:
             return None
 
-        caller_name = _find_caller_name(state, binding)
+        caller_name = _find_caller_name(nest, binding)
         if caller_name is None:
             return None
 
         lowered = caller_name.lower()
-        if lowered in state.computed or lowered in state.set_otherwise:
+        if lowered in nest.computed or lowered in nest.set_otherwise:
             facts.stale = True
 
         if binding.dtype == "integer":
             facts.values.add(caller_name)
             return caller_name
 
-        if in_condition and binding.dtype == "logical":
-            facts.values.add(f"merge(1_c_int64_t, 0_c_int64_t, {caller_name})")
-            return caller_name
-
-        if (
-            in_condition
-            and binding.dtype == "real"
-            and binding.kind in _BITS_OF_REAL
-        ):
-            facts.values.add(
-                f"transfer({caller_name}, 0_{_BITS_OF_REAL[binding.kind]})"
-            )
-            return caller_name
+        if in_condition:
+            key = _write_scalar_key(binding, caller_name)
+            if key is not None:
+                facts.values.add(key)
+                return caller_name
 
         facts.unkeyed = True
         return caller_name
@@ -2682,18 +2500,18 @@ def _translate_expr(
         if len(inner) != 1:
             return None
         text = _translate_expr(
-            inner[0], frame, state, facts, in_condition=in_condition
+            inner[0], frame, nest, facts, in_condition=in_condition
         )
         return None if text is None else f"({text})"
 
     if kind == "Part_Ref":
         return _translate_array_ref(
-            node, frame, state, facts, in_condition=in_condition
+            node, frame, nest, facts, in_condition=in_condition
         )
 
     if kind == "Intrinsic_Function_Reference":
         return _translate_inquiry(
-            node, frame, state, facts, in_condition=in_condition
+            node, frame, nest, facts, in_condition=in_condition
         )
 
     if kind not in {
@@ -2712,7 +2530,7 @@ def _translate_expr(
     operands: list[str] = []
     for operand in list_operands(node):
         text = _translate_expr(
-            operand, frame, state, facts, in_condition=in_condition
+            operand, frame, nest, facts, in_condition=in_condition
         )
         if text is None:
             return None
@@ -2726,8 +2544,8 @@ def _translate_expr(
 def _translate_do_statement(
     loop_node: Base,
     frame: _HelperFrame,
-    state: _CallerState,
-    facts: _TranslationFacts,
+    nest: _Nest,
+    facts: _CheckPath,
 ) -> str | None:
     """
     Translate a counted helper DO statement into caller terms.
@@ -2735,6 +2553,9 @@ def _translate_do_statement(
     For ``do j = 1, n`` with ``j`` mapped to ``fort_iter_1``:
     ``DO fort_iter_1 = 1, n``.
     """
+    if frame.parent is None:
+        return write_text_of(read_do_statement(loop_node))
+
     variable, bounds = read_counted_loop(loop_node)
     if variable is None or not bounds or variable not in frame.iterators:
         return None
@@ -2743,7 +2564,7 @@ def _translate_do_statement(
     facts.iterators[iterator.name] = iterator.kind
     translated_bounds: list[str] = []
     for bound in bounds:
-        text = _translate_expr(bound, frame, state, facts, in_condition=False)
+        text = _translate_expr(bound, frame, nest, facts, in_condition=False)
         if text is None:
             return None
         translated_bounds.append(text)
@@ -2754,38 +2575,37 @@ def _translate_path(
     target_node: Base,
     frame: _HelperFrame,
     body: Base,
-    prefix: _PathPrefix,
-    state: _CallerState,
-    facts: _TranslationFacts,
-) -> tuple[list[str], dict[int, list[str]]] | None:
-    """Translate enclosing helper loops and reach conditions to ``node``."""
-    new_loops: list[str] = []
-    for helper_loop in _list_enclosing_loops(target_node, body):
-        loop_text = _translate_do_statement(helper_loop, frame, state, facts)
-        if loop_text is None:
-            return None
-        new_loops.append(loop_text)
+    prefix: _CheckPath,
+    nest: _Nest,
+    target_root: str | None = None,
+) -> _CheckPath | None:
+    """Extend the caller path through enclosing loops and guards."""
+    path = prefix.branch(target_root)
+    if frame.parent is None:
+        path.call = target_node
 
-    new_guards: dict[int, list[str]] = {}
+    for loop in _list_enclosing_loops(target_node, body):
+        text = _translate_do_statement(loop, frame, nest, path)
+        if text is None:
+            return None
+        path.loops.append(text)
+        path.guards.append([])
+
     for condition, holds in _list_reach_conditions(target_node, body):
         level = (
             len(prefix.loops) + len(_list_enclosing_loops(condition, body)) - 1
         )
-        cond_text = _translate_expr(
-            condition, frame, state, facts, in_condition=True
-        )
-        if cond_text is None:
+        text = _translate_expr(condition, frame, nest, path, in_condition=True)
+        if text is None:
             return None
-        new_guards.setdefault(level, []).append(
-            cond_text if holds else f".not. ({cond_text})"
-        )
-    return new_loops, new_guards
+        path.guards[level].append(text if holds else f".not. ({text})")
+    return path
 
 
 def _build_helper_frame(
     call: Base,
     caller_frame: _HelperFrame,
-    state: _CallerState,
+    nest: _Nest,
     visiting: Collection[str],
     refused: set[str],
 ) -> _HelperFrame | None:
@@ -2797,7 +2617,7 @@ def _build_helper_frame(
     Returns None when ``call`` is not a followable pure helper call.
     """
     helper, actuals = resolve_helper_actuals(
-        state.analysis,
+        nest.analysis,
         caller_frame.routine,
         call,
         allow_omitted_optional=True,
@@ -2805,9 +2625,9 @@ def _build_helper_frame(
     if (
         helper is None
         or helper.execution is None
-        or not is_pure(state.analysis, helper)
+        or not is_pure(nest.analysis, helper)
         or helper.qualified in visiting
-        or len(visiting) >= state.analysis.depth_limit
+        or len(visiting) >= nest.analysis.depth_limit
     ):
         return None
 
@@ -2819,26 +2639,25 @@ def _build_helper_frame(
             continue
 
         if kind_of(actual) != "Name":
-            _collect_actual_array_roots(actual, caller_frame, state, refused)
+            _collect_actual_array_roots(actual, caller_frame, nest, refused)
         else:
-            resolved = _resolve_array_target(actual, caller_frame, state)
+            resolved = _resolve_array_target(actual, caller_frame, nest)
             if resolved is not None and resolved.binding.rank != dummy.rank:
                 refused.add(resolved.root)
 
     return _HelperFrame(
         routine=helper,
         actuals=bound_actuals,
-        iterators=_collect_helper_loop_vars(helper, state.next_iterator),
-        forwarded=_find_helper_forwarded(state.analysis, helper),
-        modified_scalars=_collect_modified_scalars(state.analysis, helper),
-        call=call,
+        iterators=_collect_helper_loop_vars(helper, nest.checks.next_iterator),
+        forwarded=_find_helper_forwarded(nest.analysis, helper),
+        modified_scalars=_collect_modified_scalars(nest.analysis, helper),
         parent=caller_frame,
     )
 
 
 def _refuse_module_arrays(
     routine: Routine,
-    state: _CallerState,
+    nest: _Nest,
     refused: set[str],
     seen: set[str],
 ) -> None:
@@ -2848,51 +2667,47 @@ def _refuse_module_arrays(
     seen.add(routine.qualified)
 
     for name in walk(routine.execution, Name):
-        binding = state.analysis._find_binding(routine.scope, name)
+        binding = nest.analysis._find_binding(routine.scope, name)
         if (
             binding is not None
             and binding.rank
             and not _is_derived_type(binding)
             and not _is_owned_by(binding, routine)
-            and binding.root in state.accesses
+            and binding.root in nest.accesses
         ):
             refused.add(binding.root)
 
     for node in walk(routine.execution):
-        if kind_of(node) not in _HELPER_CALLS:
+        if not is_named_call(node):
             continue
 
-        designator = get_designator(node)
-        if kind_of(designator) not in FUNCTION_NAMES:
-            continue
-
-        callee = find_helper_of(state.analysis, routine, designator)
+        callee = find_helper_of(nest.analysis, routine, get_designator(node))
         if callee is not None:
-            _refuse_module_arrays(callee, state, refused, seen)
+            _refuse_module_arrays(callee, nest, refused, seen)
 
 
 def _refuse_call_arrays(
     call: Base,
     frame: _HelperFrame,
-    state: _CallerState,
+    nest: _Nest,
     refused: set[str],
 ) -> None:
     """Refuse caller numeric arrays reachable through ``call``."""
     for argument in list_actual_arguments(call):
         _collect_actual_array_roots(
-            get_actual_value(argument), frame, state, refused
+            get_actual_value(argument), frame, nest, refused
         )
 
     designator = get_designator(call)
     if kind_of(designator) in FUNCTION_NAMES:
-        helper = find_helper_of(state.analysis, frame.routine, designator)
+        helper = find_helper_of(nest.analysis, frame.routine, designator)
         if helper is not None:
-            _refuse_module_arrays(helper, state, refused, set())
+            _refuse_module_arrays(helper, nest, refused, set())
 
 
 def _record_helper_writes(
     frame: _HelperFrame,
-    state: _CallerState,
+    nest: _Nest,
     refused: set[str],
 ) -> None:
     """Refuse any caller numeric array that ``frame.routine`` writes to."""
@@ -2903,19 +2718,19 @@ def _record_helper_writes(
     for statement in walk(execution, Assignment_Stmt):
         target = get_assignment_target(statement)
         if kind_of(target) in {"Part_Ref", "Name"}:
-            resolved = _resolve_array_target(target, frame, state)
+            resolved = _resolve_array_target(target, frame, nest)
             if resolved is not None:
                 refused.add(resolved.root)
 
     for call in walk(execution, Call_Stmt):
-        callee = _find_callee(state.analysis, frame.routine, call)
+        callee = _find_callee(nest.analysis, frame.routine, call)
         for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
             if kind_of(value) not in {"Name", "Part_Ref"}:
                 continue
             if dummy is not None and dummy.intent == "in":
                 continue
 
-            resolved = _resolve_array_target(value, frame, state)
+            resolved = _resolve_array_target(value, frame, nest)
             if resolved is not None:
                 refused.add(resolved.root)
 
@@ -2924,13 +2739,12 @@ def _record_helper_reference(
     reference: Base,
     frame: _HelperFrame,
     body: Base,
-    prefix: _PathPrefix,
+    prefix: _CheckPath,
     has_return: bool,
-    state: _CallerState,
-    output: _HelperOutput,
+    nest: _Nest,
 ) -> None:
     """Translate one helper array read and record its checked tuple."""
-    target = _resolve_array_target(reference, frame, state)
+    target = _resolve_array_target(reference, frame, nest)
     if target is None:
         return
 
@@ -2940,101 +2754,58 @@ def _record_helper_reference(
         return
 
     if has_return or _has_unsupported_enclosure(reference, body):
-        output.refused.add(target.root)
+        nest.checks.refused.add(target.root)
         return
 
-    facts = _TranslationFacts(target.root)
-    prefix.apply_to(facts)
-
-    path = _translate_path(reference, frame, body, prefix, state, facts)
-    if path is None:
-        output.refused.add(target.root)
+    facts = _translate_path(reference, frame, body, prefix, nest, target.root)
+    if facts is None:
+        nest.checks.refused.add(target.root)
         return
-
-    new_loops, new_guards = path
-    translated_loops = [*prefix.loops, *new_loops]
-    guards = [
-        *(list(group) for group in prefix.guards),
-        *([] for _ in new_loops),
-    ]
-    for level, conditions in new_guards.items():
-        guards[level].extend(conditions)
 
     subscripts = _translate_subscripts(
-        reference, target, frame, state, facts, in_condition=False
+        reference, target, frame, nest, facts, in_condition=False
     )
     if subscripts is None:
-        output.refused.add(target.root)
+        nest.checks.refused.add(target.root)
         return
 
     if (
-        target.root not in state.accesses
-        or not state.accesses[target.root]["written"]
+        target.root not in nest.accesses
+        or not nest.accesses[target.root]["written"]
     ):
         if facts.has_index:
-            output.unchecked.add(target.root)
+            nest.checks.unchecked.add(target.root)
         return
 
-    if state.promised or not facts.has_index:
-        output.refused.add(target.root)
+    if nest.promised or not facts.has_index:
+        nest.checks.refused.add(target.root)
         return
 
-    if facts.stale:
-        output.stale.add(target.root)
-    if facts.unkeyed:
-        output.unkeyed.add(target.root)
-    output.inquired.setdefault(target.root, set()).update(facts.inquired)
-    output.read_by_checks.setdefault(target.root, set()).update(
-        facts.index_resources
-    )
-    output.with_reads.add(target.root)
-
-    checked_tuple: CheckedTuple = {
-        "resource": target.root,
-        "array": state.accesses[target.root]["name"],
-        "loops": translated_loops,
-        "indices": subscripts,
-        "index_resources": sorted(facts.index_resources),
-        "values": sorted(facts.values),
-        "read_only": True,
-    }
-    if any(guards):
-        checked_tuple["guards"] = guards
-    if facts.there:
-        checked_tuple["there"] = list(facts.there)
-    if facts.iterators:
-        checked_tuple["iterators"] = [
-            {"name": name, "kind": kind} if kind is not None else {"name": name}
-            for name, kind in sorted(facts.iterators.items())
-        ]
-
-    if checked_tuple not in output.found.setdefault(target.root, []):
-        output.found[target.root].append(checked_tuple)
-    output.nest_roots.add(target.root)
+    _record_tuple(nest, facts, subscripts, read_only=True)
 
 
-def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
+def _collect_helper_reads(nest: _Nest) -> None:
     """
-    Follow pure helper calls inside ``state.loop`` and record checked tuples
+    Follow pure helper calls inside ``nest.loop`` and record checked tuples
     for numeric array reads found inside them.
     """
     root_frame = _HelperFrame(
-        state.routine, {}, {}, state.forwarded, frozenset(), None, None
+        nest.routine, {}, {}, nest.forwarded, frozenset(), None
     )
 
     def scan_body(
         frame: _HelperFrame,
         body: Base,
         visiting: tuple[str, ...],
-        prefix: _PathPrefix,
+        prefix: _CheckPath,
     ) -> None:
-        selectors = _find_component_selectors(body)
+        selectors = find_component_selectors(body, include_first=False)
         has_return = frame.parent is not None and bool(
             list(walk(body, Return_Stmt))
         )
 
         if frame.parent is not None:
-            _record_helper_writes(frame, state, output.refused)
+            _record_helper_writes(frame, nest, nest.checks.refused)
 
             for reference in walk(body, Part_Ref):
                 if id(reference) in selectors or _is_inside_call_designator(
@@ -3047,82 +2818,37 @@ def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
                     body,
                     prefix,
                     has_return,
-                    state,
-                    output,
+                    nest,
                 )
 
         for node in walk(body):
-            if id(node) in selectors or kind_of(node) not in _HELPER_CALLS:
+            if id(node) in selectors or not is_named_call(node):
                 continue
 
             designator = get_designator(node)
-            if kind_of(designator) not in FUNCTION_NAMES:
-                continue
-
-            if (
-                find_helper_of(state.analysis, frame.routine, designator)
-                is None
-            ):
+            if find_helper_of(nest.analysis, frame.routine, designator) is None:
                 continue
 
             if has_return or _has_unsupported_enclosure(node, body):
-                _refuse_call_arrays(node, frame, state, output.refused)
+                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
                 continue
 
             try:
                 child_frame = _build_helper_frame(
-                    node, frame, state, visiting, output.refused
+                    node, frame, nest, visiting, nest.checks.refused
                 )
             except CompilationError:
                 child_frame = None
 
             if child_frame is None:
-                _refuse_call_arrays(node, frame, state, output.refused)
+                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
                 continue
 
             assert child_frame.routine.execution is not None
-            call_facts = _TranslationFacts()
-            if frame.parent is None:
-                enclosing = _list_enclosing_loops(node, state.loop)
-                new_loops = [
-                    write_text_of(read_do_statement(item)) for item in enclosing
-                ]
-                new_guards: dict[int, list[str]] = {}
-                failed = False
-                for condition, holds in _list_reach_conditions(
-                    node, state.loop
-                ):
-                    level = (
-                        len(_list_enclosing_loops(condition, state.loop)) - 1
-                    )
-                    cond_text = _translate_root_node(
-                        condition,
-                        node,
-                        state,
-                        call_facts,
-                        in_condition=True,
-                    )
-                    if cond_text is None:
-                        failed = True
-                        break
-                    new_guards.setdefault(level, []).append(
-                        cond_text if holds else f".not. ({cond_text})"
-                    )
-                if failed:
-                    _refuse_call_arrays(node, frame, state, output.refused)
-                    continue
-                next_prefix = _PathPrefix((), ()).extend(
-                    new_loops, new_guards, call_facts
-                )
-            else:
-                path = _translate_path(
-                    node, frame, body, prefix, state, call_facts
-                )
-                if path is None:
-                    _refuse_call_arrays(node, frame, state, output.refused)
-                    continue
-                new_loops, new_guards = path
-                next_prefix = prefix.extend(new_loops, new_guards, call_facts)
+            next_prefix = _translate_path(node, frame, body, prefix, nest)
+            if next_prefix is None:
+                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
+                continue
 
             scan_body(
                 child_frame,
@@ -3131,12 +2857,12 @@ def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
                 next_prefix,
             )
 
-    scan_body(root_frame, state.loop, (), _PathPrefix((), ()))
+    scan_body(root_frame, nest.loop, (), _CheckPath())
 
 
 def _is_inside_call_designator(reference: Base) -> bool:
     """Tell whether ``reference`` is the callee designator itself."""
     parent = get_parent(reference)
     return (
-        kind_of(parent) in _HELPER_CALLS and get_designator(parent) is reference
+        kind_of(parent) in HELPER_CALLS and get_designator(parent) is reference
     )

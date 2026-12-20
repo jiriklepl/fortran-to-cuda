@@ -54,6 +54,7 @@ from compiler.scopes.helper_closure import (
     is_handed_on,
     is_host_only,
     is_intrinsic_shadowed,
+    read_helper_lower,
     resolve_helper_actuals,
 )
 from compiler.scopes.liveness import collect_upward_reads, write_loop_control
@@ -1913,38 +1914,6 @@ def _name_captures(interface: Interface) -> None:
             interface.lowers[name, axis] = lower
 
 
-def _read_helper_lower(helper: Routine, node: Base | None) -> int | str:
-    """
-    Read a constant lower bound or the name of a read-only scalar dummy.
-
-    For ``u(lb:)``, keep ``lb`` in the shifted subscript so inlining gives it
-    the actual argument at each call. A bound is fixed on entry, so reading
-    a variable that can change later in the helper would be wrong.
-    """
-    if node is None:
-        return 1
-
-    name = str(node).lower()
-    if kind_of(node) == "Name" and name in helper.arguments:
-        bound = helper.scope.bindings.get(name)
-        if (
-            bound is not None
-            and bound.intent == "in"
-            and bound.rank == 0
-            and (bound.dtype, bound.kind) == DEFAULT_INTEGER
-            and "pointer" not in bound.attributes
-        ):
-            return name
-
-    try:
-        return helper.scope.evaluate_constant(node)
-    except CompilationError as error:
-        raise CompilationError(
-            "inline helper array lower bounds must be constant or "
-            "read-only scalar INTEGER dummy arguments"
-        ) from error
-
-
 def _name_helpers(
     analysis: SourceEffects,
     interface: Interface,
@@ -1981,7 +1950,7 @@ def _name_helpers(
                 continue
 
             interface.helper_lowers[id(binding)] = tuple(
-                _read_helper_lower(helper, node)
+                read_helper_lower(helper, node)
                 for node in binding.lower_bound_nodes
             )
 
