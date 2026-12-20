@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from typing import Any, Self, overload
 
 from fparser.common.readfortran import Comment, FortranReaderBase, Line
+from typing_extensions import deprecated
 
 class FparserException(Exception): ...
 class NoMatchError(FparserException): ...
@@ -15,13 +16,20 @@ class Base:
     items: tuple[Any, ...]
     # The statements of a block construct; other nodes have no content.
     content: list[Base]
-    parent: Base | None
     # The source line of a statement read from a reader; None for nodes made from strings.
     item: Line | Comment | None
     string: str | FortranReaderBase
     def __new__(
         cls, string: str | FortranReaderBase, parent_cls: Any = None
     ) -> Self: ...
+    @property
+    @deprecated(
+        "use a syntax parent reader (get_parent, find_parent_of_kind, "
+        "find_parent_past, find_parent_begun_by, walk_ancestors, walk_parent_pairs)"
+    )
+    def parent(self) -> Base | None: ...
+    @parent.setter
+    def parent(self, value: Base | None) -> None: ...
     @property
     def children(self) -> Sequence[Any]: ...
     def tofortran(self, tab: str = "", isfix: bool | None = None) -> str: ...

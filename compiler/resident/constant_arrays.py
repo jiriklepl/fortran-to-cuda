@@ -226,11 +226,7 @@ def _mark_emptied(
     A construct whose own statement calls a function stays.
     """
     for node in list(gone.values()):
-        while True:
-            parent = node.parent
-            if parent is None:
-                break
-
+        for parent in walk_ancestors(node):
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
@@ -247,7 +243,6 @@ def _mark_emptied(
                 break
 
             _mark_gone(parent, gone, lines)
-            node = parent
 
 
 def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:

@@ -52,6 +52,7 @@ include = ["compiler"]
 exclude = ["compiler/_legacy", "compiler/_local", "**/__pycache__"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+reportDeprecated = "error"
 stubPath = "typings"
 
 [tool.ruff]

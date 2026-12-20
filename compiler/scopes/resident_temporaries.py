@@ -25,6 +25,7 @@ from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
     get_keyword,
+    get_parent,
     kind_of,
     list_actual_arguments,
     list_children,
@@ -105,14 +106,15 @@ def _are_paired(
         key=lambda item: read_statement_span(item)[0],
     )
     for first, second in zip(ordered[::2], ordered[1::2], strict=True):
+        parent = get_parent(first)
         if (
             kind_of(first) != "Allocate_Stmt"
             or kind_of(second) != "Deallocate_Stmt"
-            or first.parent is not second.parent
+            or parent is not get_parent(second)
         ):
             return False
 
-        siblings = list_children(first.parent)
+        siblings = list_children(parent)
         between = siblings[
             find_index_of(siblings, first) + 1 : find_index_of(siblings, second)
         ]

@@ -60,6 +60,7 @@ from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
     get_actual_value,
+    get_parent,
     get_pointer_target,
     kind_of,
     list_children,
@@ -1586,7 +1587,7 @@ def _list_construct_statements(
             return None
         return [
             node
-            for node in walk(loop.parent)
+            for node in walk(get_parent(loop))
             if kind_of(node).endswith("_Stmt")
         ]
 
