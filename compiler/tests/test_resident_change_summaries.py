@@ -2563,6 +2563,11 @@ ARRAYS_WITH_SET = dedent("""\
             id="uncertain rank for generic resolution",
         ),
         pytest.param(
+            "real(rp) :: field(merge(4,3,.true..and..false.)), value = 1",
+            True,
+            id="adjacent dots in logical expression",
+        ),
+        pytest.param(
             "real(rp) :: field(len(')..'),4), value = 1",
             True,
             id="parenthesis in character literal",
