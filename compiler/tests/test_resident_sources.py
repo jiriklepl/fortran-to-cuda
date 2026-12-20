@@ -617,6 +617,19 @@ def test_comment_between_literal_lines_keeps_both_calls_visible(quote):
         find_unique_span(source, "call update()\n")
 
 
+def test_apostrophe_in_preprocessor_message_keeps_both_calls_visible():
+    source = dedent("""\
+        call update()
+        #ifdef INVALID
+        #error don't compile
+        #endif
+        call update()
+        """)
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+    assert len(find_all_calls(source, "update")) == 2
+
+
 @pytest.mark.parametrize("remark", [")", "isn't a directive"])
 def test_inline_omp_comment_does_not_change_call_span(remark):
     source = dedent(f"""\
