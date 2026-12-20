@@ -25,6 +25,8 @@ Give a value a name where the reader would have to know what its position means:
 - Read an fparser node's parent through a syntax parent reader (`get_parent`, `find_parent_of_kind`, `find_parent_past`,
   `find_parent_begun_by`, `walk_ancestors`, `walk_parent_pairs`) instead of `.parent` or `getattr(..., "parent", ...)`
   outside `compiler/frontend/syntax.py`.
+  [Pyright](docs/verification.md#types) checks typed reads of `.parent`.
+  Use these readers for dynamic or untyped access too, where Pyright can miss a read.
 
 Why: a name says what a value is, while a position has to be looked up every time the value is read.
 

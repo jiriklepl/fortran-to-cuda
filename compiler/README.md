@@ -161,6 +161,20 @@ for argument order, buffer lifetime and native fallback.
 | `--host-threads N` | Set total host thread budget, including GPU coordination |
 | `--verbose` | Inspect transformations, dependence proofs, schedules and addressing choices |
 
+### Entry report schema 2
+
+Read `scoped.schema_version` in CLI JSON and each resident `compiler-report.json`.
+In `packages.json`, each `entries[].entry` holds the same scoped report.
+Schema 2 removes these keys from schema 1.
+
+| Object | Removed keys |
+| --- | --- |
+| Scoped report | `fortran_procedure`, `cuda_source`, `fortran_source`, `numerical_environment`, `host_threads`, `definition_changes` |
+| Each `region_execution[]` | `parallel_loops` |
+
+Use `build_sources` in the compiler report for source paths and numerical options.
+The outer `artifact_schema_version` stays at 2. Entry and runtime ABI versions remain independent.
+
 ## Shared residency runtime
 
 ```bash
