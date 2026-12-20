@@ -968,7 +968,7 @@ def test_head_before_shared_reader_uses_its_own_yield_comparison(
         "better: list[str] = []",
         'better: list[str] = ["comparison from pinned head"]',
     )
-    head = repository.commit("Compare without the shared reporting module")
+    head = repository.commit_all("Compare without the shared reporting module")
     repository.run_git("revert", "--no-edit", "HEAD")
 
     out = check_application(
