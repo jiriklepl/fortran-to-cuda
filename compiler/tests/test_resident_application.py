@@ -26,6 +26,7 @@ from compiler.tests.resident_application_support import (
     read_compiler_report,
     read_entry_source,
     read_execution_plans,
+    read_routine_text,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -159,11 +160,7 @@ def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
 ):
     directory, _prepared = box
     stepper = (directory / "sources/stepper.f90").read_text()
-    store = stepper[
-        stepper.index("subroutine store(a, b)") : stepper.index(
-            "end subroutine store"
-        )
-    ]
+    store = read_routine_text(stepper, "store")
 
     # Where the nest has no iteration, the original statements have nothing to
     # do either.
@@ -244,11 +241,7 @@ def test_directives_in_source_place_epoch_and_host_reads(box):
 
     # The energy loop was not selected: it stays host code and keeps no entry
     # call.
-    report = diagnostics[
-        diagnostics.index("subroutine report") : diagnostics.index(
-            "end subroutine report"
-        )
-    ]
+    report = read_routine_text(diagnostics, "report")
     assert "fort_device_run" not in report
 
 
@@ -284,11 +277,7 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
     # folds those of a long one.
     # Either way only the folded values come back to the host.
     diagnostics = (directory / "sources/diagnostics.f90").read_text()
-    summary = diagnostics[
-        diagnostics.index("subroutine summary") : diagnostics.index(
-            "end subroutine summary"
-        )
-    ]
+    summary = read_routine_text(diagnostics, "summary")
     assert summary.count("call resident_require(fort_device_run(") == 2
     call = summary.rindex("call resident_require(fort_device_run(")
     observe = summary.index("call resident%observe(fort_observed)")
@@ -312,11 +301,7 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
 
     # A function's loop is rewritten the same way, with its result as the
     # accumulated scalar.
-    peak = diagnostics[
-        diagnostics.index("function peak") : diagnostics.index(
-            "end function peak"
-        )
-    ]
+    peak = read_routine_text(diagnostics, "peak")
     assert "peak = max(peak, fort_red2_q1(fort_red2_slot))" in peak
     assert (
         "fort_red2_i1 = fort_red_ieee_value(peak, fort_red_negative_inf)"
@@ -895,9 +880,7 @@ def test_array_assignment_that_stays_on_host_changes_array_its_dummy_is_associat
 def test_fields_of_array_of_derived_type_are_bound_through_domain(box):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
-    sense = text[
-        text.index("subroutine sense(a)") : text.index("end subroutine sense")
-    ]
+    sense = read_routine_text(text, "sense")
 
     # Each field the nest uses is one resource; the one it writes is marked so,
     # and the array needs TARGET.
@@ -933,9 +916,7 @@ def test_write_through_indices_is_checked_per_write_version_and_falls_back(
 ):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
-    inject = text[
-        text.index("subroutine inject(a)") : text.index("end subroutine inject")
-    ]
+    inject = read_routine_text(text, "inject")
     check = inject.index(
         "if (any(fort_checked /= [resident%generation, resident%written(["
     )
@@ -1672,7 +1653,7 @@ def test_host_access_does_not_repeat_function_call_in_loop_bound(
         ("work::scale",),
     )
     text = texts["work.f90"]
-    scale = text.split("subroutine scale", 1)[1].split("end subroutine", 1)[0]
+    scale = read_routine_text(text, "scale")
     assert f"fort_host = resident%active{comparison}\n" in scale
     assert f"do i = 1, {bound}" in scale
     if bound.startswith(("pick(", "draw(")):

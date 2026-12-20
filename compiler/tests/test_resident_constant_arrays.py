@@ -9,6 +9,7 @@ from textwrap import dedent
 from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -261,8 +262,8 @@ def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     )
 
     # The version with the argument keeps its mask; the one without names none.
-    before, _header, version = text.partition("subroutine " + name)
-    version = version[: version.index("end subroutine")]
+    version = read_routine_text(text, name)
+    before = text[: text.index(version)]
     assert "el(" in before
     assert "el(" not in version
     assert "tmp(" in version

@@ -6,8 +6,11 @@ own.
 import re
 from textwrap import dedent
 
+import pytest
+
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.resident_parts_support import (
     PROCEDURES,
@@ -28,20 +31,10 @@ def prepare_tracers(directory, text, procedures=PROCEDURES):
     return sources.select_source("tracers.f90")
 
 
-def find_routine(text, name):
-    """
-    Find the subroutine `name`, as its header writes it, such as
-    `record(weight)`, up to its `end subroutine`.
-    """
-    return text[text.index("subroutine " + name + "\n") :].split(
-        "end subroutine", 1
-    )[0]
-
-
 def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
     prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     assert prepared["selection"]["nests"] == 9
-    sources = find_routine(text, "sources")
+    sources = read_routine_text(text, "sources")
 
     # The part, with the lower bounds of the array, where the array is there and
     # has it.
@@ -79,11 +72,12 @@ def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
 
     # The routines that are handed the parts bind their dummies, and a nest
     # over all parts the array.
-    assert "resident%bind_real64(c,lbound(c),.true." in find_routine(
-        text, "tendency(c, t)"
+    assert "resident%bind_real64(c,lbound(c),.true." in read_routine_text(
+        text, "tendency"
     )
-    assert "resident%bind_real64(tracer,lbound(tracer),.true." in find_routine(
-        text, "average"
+    assert (
+        "resident%bind_real64(tracer,lbound(tracer),.true."
+        in read_routine_text(text, "average")
     )
 
 
@@ -91,7 +85,7 @@ def test_host_goes_from_part_to_part_where_parts_are_handed_on(
     tmp_path,
 ):
     _prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
-    record = find_routine(text, "record(weight)")
+    record = read_routine_text(text, "record")
 
     # A function is handed each tracer: the loop is the host's, and nothing in
     # it asks for the array.
@@ -124,11 +118,8 @@ def test_host_goes_from_part_to_part_where_parts_are_handed_on(
 """
         in record
     )
-    assert (
-        "resident%bind_real64(t,lbound(t),.true."
-        in text[
-            text.index("function volume") : text.index("subroutine tendency")
-        ]
+    assert "resident%bind_real64(t,lbound(t),.true." in read_routine_text(
+        text, "volume"
     )
 
 
@@ -141,32 +132,31 @@ def test_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
     _prepared, text = prepare_tracers(
         tmp_path, alone, ("tracers::advance", "tracers::advance::sources")
     )
-    sources = find_routine(text, "sources")
+    sources = read_routine_text(text, "sources")
     assert "resident%bind_real64(change,lbound(change),.true." in sources
     assert "fort_part" not in sources
 
 
-def test_array_is_bound_whole_where_nests_name_more_than_part(
-    tmp_path,
-):
-    # An element of another part, and the array's size: the entry needs the
-    # array.
-    for line in (
+# An element of another part, and the array's size: the entry needs the array.
+@pytest.mark.parametrize(
+    "line",
+    [
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s - tracer(i,j,1)",
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s / size(tracer, 3)",
-    ):
-        directory = tmp_path / str(len(line))
-        directory.mkdir()
-        _prepared, text = prepare_tracers(
-            directory,
-            TRACERS.replace(
-                "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s",
-                line,
-            ),
-        )
-        sources = find_routine(text, "sources")
-        assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
-        assert "resident%bind_real64(change(:,:,s), &" in sources
+    ],
+    ids=["another part", "array size"],
+)
+def test_array_is_bound_whole_where_nests_name_more_than_part(tmp_path, line):
+    _prepared, text = prepare_tracers(
+        tmp_path,
+        TRACERS.replace(
+            "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s",
+            line,
+        ),
+    )
+    sources = read_routine_text(text, "sources")
+    assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
+    assert "resident%bind_real64(change(:,:,s), &" in sources
 
 
 def test_array_is_bound_whole_where_function_of_nests_names_it(
@@ -188,7 +178,7 @@ def test_array_is_bound_whole_where_function_of_nests_names_it(
             subroutine tendency(c, t)"""),
     )
     _prepared, text = prepare_tracers(tmp_path, text)
-    sources = find_routine(text, "sources")
+    sources = read_routine_text(text, "sources")
     assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
     assert "fort_part" not in sources
 

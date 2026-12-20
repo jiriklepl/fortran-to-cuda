@@ -19,6 +19,7 @@ from compiler.scopes.segments import parse_license, write_license_line
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -91,9 +92,7 @@ def test_nest_that_only_accumulates_gets_partial_results_fold_and_its_original()
     )
     assert limits["tag"] == "fort_red1_"
     assert total["tag"] == "fort_red2_"
-    body = text[
-        text.index("subroutine limits") : text.index("end subroutine limits")
-    ]
+    body = read_routine_text(text, "limits")
 
     # The routine declares what the rewritten nests need after its own
     # declarations, and asks a directive whether the values are on the device:
@@ -206,7 +205,7 @@ def test_single_loop_and_function_result_take_short_form():
         "measures::total",
         ["amount"],
     )
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
     assert (
         "fort_red1_v_q = fort_red1_l1 + (fort_red1_t - 1) * fort_red1_s1\n"
         in body
@@ -217,17 +216,8 @@ def test_single_loop_and_function_result_take_short_form():
     # The line that stated the order is used up, and other routines are left
     # alone.
     assert "!$fort reduction" not in text
-    assert (
-        text[
-            text.index("subroutine limits") : text.index(
-                "end subroutine limits"
-            )
-        ]
-        == LICENSED[
-            LICENSED.index("subroutine limits") : LICENSED.index(
-                "end subroutine limits"
-            )
-        ]
+    assert read_routine_text(text, "limits") == read_routine_text(
+        LICENSED, "limits"
     )
 
     # What is left expands like any source with residency directives.
@@ -257,9 +247,7 @@ def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
         ("walls::through", ["total"], True),
         ("walls::whole", ["total"], False),
     ]
-    through = text[
-        text.index("function through") : text.index("end function through")
-    ]
+    through = read_routine_text(text, "through")
 
     # Each element of faces has a list of its own: the host goes from list to
     # list, and the sum over one list is what the device takes, once for each.
@@ -324,9 +312,7 @@ def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
 
     # The loops over one array of two dimensions are one nest, as before.
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
-    whole = text[
-        text.index("function whole") : text.index("end function whole")
-    ]
+    whole = read_routine_text(text, "whole")
     assert (
         "do i = 1, size(plain, 2)"
         not in whole[
@@ -360,7 +346,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         "fort_red1_",
         "fort_red2_",
     ]
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
 
     # Both nests are started before the host asks for either result, and it asks
     # once.
@@ -422,7 +408,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         == 1
     )
     text, _records = lower_reductions(bounded, ["measures::total"])
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
     assert body.count("!$fort observe(") == 2
     assert body.index("    q = fort_red1_") < body.index("fort_red2_l1 = q - 1")
 
@@ -671,9 +657,7 @@ def test_private_clause_supplies_information_missing_from_routine():
 
     # The internal routine declares the copies with the types its host gave
     # the variables.
-    search = text[
-        text.index("subroutine search") : text.index("end subroutine search")
-    ]
+    search = read_routine_text(text, "search")
     assert "REAL(KIND = knd) :: fort_red1_v_p\n" in search
 
     # A clause that names another operator than the nest uses is a mistake to
@@ -1637,7 +1621,7 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     text = prepared_texts["sums.f90"]
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
-    odd = text[text.index("function odd") : text.index("end function odd")]
+    odd = read_routine_text(text, "odd")
 
     # Its rewritten nests are left as plain text behind the switch; the original
     # asks for the array it reads.
