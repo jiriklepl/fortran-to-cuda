@@ -15,17 +15,12 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import (
-    ArrayAccess,
     Assignment,
-    Binary,
-    Literal,
     Loop,
     Reference,
-    Size,
-    Unary,
 )
 from compiler.tests.cli_support import run_compiler
-from compiler.tests.ir_support import narrow
+from compiler.tests.ir_support import evaluate, narrow
 from compiler.tests.source_paths import NATIVE
 
 OUTPUT_FILES = (
@@ -83,51 +78,24 @@ def test_invalid_optimization_options_preserve_outputs(
     assert actual == expected
 
 
-def _evaluate(expression, scalars, arrays, extents):
-    if isinstance(expression, Literal):
-        return (
-            int(expression.value)
-            if expression.dtype.value == "integer"
-            else float(expression.value)
-        )
-    if isinstance(expression, Reference):
-        return scalars[expression.symbol.name]
-    if isinstance(expression, Size):
-        return extents[expression.symbol.name][expression.dimension - 1]
-    if isinstance(expression, ArrayAccess):
-        coordinates = tuple(
-            _evaluate(index, scalars, arrays, extents)
-            for index in expression.indices
-        )
-        return arrays[expression.symbol.name][coordinates]
-    if isinstance(expression, Unary):
-        value = _evaluate(expression.operand, scalars, arrays, extents)
-        return value if expression.operator == "+" else -value
-    if isinstance(expression, Binary):
-        left = _evaluate(expression.left, scalars, arrays, extents)
-        right = _evaluate(expression.right, scalars, arrays, extents)
-        return {
-            "+": lambda: left + right,
-            "-": lambda: left - right,
-            "*": lambda: left * right,
-        }[expression.operator]()
-    raise AssertionError(type(expression))
-
-
 def _evaluate_integer(expression, scalars, arrays, extents) -> int:
     """Evaluate a loop bound or step, which is an integer."""
-    return narrow(_evaluate(expression, scalars, arrays, extents), int)
+    return narrow(
+        evaluate(expression, scalars, arrays=arrays, extents=extents), int
+    )
 
 
 def _interpret(block, scalars, arrays, extents):
     for statement in block.statements:
         if isinstance(statement, Assignment):
-            value = _evaluate(statement.value, scalars, arrays, extents)
+            value = evaluate(
+                statement.value, scalars, arrays=arrays, extents=extents
+            )
             if isinstance(statement.target, Reference):
                 scalars[statement.target.symbol.name] = value
             else:
                 coordinates = tuple(
-                    _evaluate(index, scalars, arrays, extents)
+                    evaluate(index, scalars, arrays=arrays, extents=extents)
                     for index in statement.target.indices
                 )
                 arrays[statement.target.symbol.name][coordinates] = value
@@ -233,8 +201,8 @@ def test_fusion_and_schedule_match_brute_force_source_execution(
             scalars: dict[str, int | float] = {"n": n}
             for statement in optimized.body.statements:
                 if isinstance(statement, Assignment):
-                    scalars[statement.target.symbol.name] = _evaluate(
-                        statement.value, scalars, actual, shape
+                    scalars[statement.target.symbol.name] = evaluate(
+                        statement.value, scalars, arrays=actual, extents=shape
                     )
             region = plan.regions[0]
             points = _list_ordered_points(region, scalars, actual, shape)

@@ -19,10 +19,8 @@ from compiler.ir import (
     ArrayAccess,
     Assignment,
     Binary,
-    Block,
     CompilationError,
     FileLine,
-    FunctionIR,
     IntegerRange,
     IntrinsicCall,
     Literal,
@@ -38,6 +36,7 @@ from compiler.ir.integers import (
     evaluate_integer,
     truncate_quotient,
 )
+from compiler.tests.ir_support import make_function, make_integer
 from compiler.tests.native_support import compile_cpp
 
 INTEGER = ScalarType.INTEGER
@@ -45,10 +44,6 @@ LOCATION = SourceLocation(FileLine("integer_case.f90", 17), ())
 N = Symbol(0, "n", INTEGER, intent="in", parameter=True)
 T = Symbol(1, "t", INTEGER)
 A = Symbol(2, "a", INTEGER, intent="inout", rank=1, parameter=True)
-
-
-def make_literal(value):
-    return Literal(str(value), INTEGER)
 
 
 def write_source(tmp_path, body):
@@ -72,13 +67,12 @@ def write_source(tmp_path, body):
 
 def build_function(expression):
     """Build the IR of an entry whose one statement is `t = expression`."""
-    return FunctionIR(
-        "entry",
-        "integer_case",
-        (A, N),
+    return make_function(
+        (Assignment(Reference(T), expression, LOCATION),),
         (A, N, T),
-        Block((Assignment(Reference(T), expression, LOCATION),)),
-        LOCATION.file_line.path,
+        (A, N),
+        name="entry",
+        module="integer_case",
     )
 
 
@@ -150,24 +144,24 @@ def test_invalid_constant_subexpressions_are_rejected(tmp_path, expression):
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
-        (make_literal(INTEGER_MIN), INTEGER_MIN),
-        (make_literal(INTEGER_MAX), INTEGER_MAX),
-        (make_literal("0008"), 8),
+        (make_integer(INTEGER_MIN), INTEGER_MIN),
+        (make_integer(INTEGER_MAX), INTEGER_MAX),
+        (make_integer("0008"), 8),
         (
-            Binary("-", Unary("-", make_literal(INTEGER_MAX)), make_literal(1)),
+            Binary("-", Unary("-", make_integer(INTEGER_MAX)), make_integer(1)),
             INTEGER_MIN,
         ),
-        (Binary("/", make_literal(-7), make_literal(3)), -2),
-        (Binary("/", make_literal(7), make_literal(-3)), -2),
-        (Binary("/", make_literal(-7), make_literal(-3)), 2),
-        (Binary("/", make_literal(INTEGER_MIN), make_literal(1)), INTEGER_MIN),
+        (Binary("/", make_integer(-7), make_integer(3)), -2),
+        (Binary("/", make_integer(7), make_integer(-3)), -2),
+        (Binary("/", make_integer(-7), make_integer(-3)), 2),
+        (Binary("/", make_integer(INTEGER_MIN), make_integer(1)), INTEGER_MIN),
         (
             IntrinsicCall(
                 "min",
                 (
-                    make_literal(INTEGER_MAX),
-                    make_literal(INTEGER_MIN),
-                    make_literal(0),
+                    make_integer(INTEGER_MAX),
+                    make_integer(INTEGER_MIN),
+                    make_integer(0),
                 ),
                 INTEGER,
             ),
@@ -177,27 +171,27 @@ def test_invalid_constant_subexpressions_are_rejected(tmp_path, expression):
             IntrinsicCall(
                 "max",
                 (
-                    make_literal(INTEGER_MIN),
-                    make_literal(0),
-                    make_literal(INTEGER_MAX),
+                    make_integer(INTEGER_MIN),
+                    make_integer(0),
+                    make_integer(INTEGER_MAX),
                 ),
                 INTEGER,
             ),
             INTEGER_MAX,
         ),
         (
-            IntrinsicCall("abs", (make_literal(-INTEGER_MAX),), INTEGER),
+            IntrinsicCall("abs", (make_integer(-INTEGER_MAX),), INTEGER),
             INTEGER_MAX,
         ),
         (Reference(N), None),
-        (Binary("/", Reference(N), make_literal(-1)), None),
+        (Binary("/", Reference(N), make_integer(-1)), None),
         (
             IntrinsicCall(
-                "min", (Reference(N), make_literal(INTEGER_MIN)), INTEGER
+                "min", (Reference(N), make_integer(INTEGER_MIN)), INTEGER
             ),
             None,
         ),
-        (Binary("/", Literal("1.0", ScalarType.REAL32), make_literal(0)), None),
+        (Binary("/", Literal("1.0", ScalarType.REAL32), make_integer(0)), None),
     ],
 )
 def test_checked_evaluation_keeps_valid_values_and_unknown_runtime_values(
@@ -222,7 +216,7 @@ def test_checked_evaluation_keeps_valid_values_and_unknown_runtime_values(
 def test_constant_integer_division_truncates_toward_zero_in_every_stage(
     left, right, quotient
 ):
-    expression = Binary("/", make_literal(left), make_literal(right))
+    expression = Binary("/", make_integer(left), make_integer(right))
     assert truncate_quotient(left, right) == quotient
     assert evaluate_integer(expression) == quotient
     assert convert_to_affine(expression, {}, {}) == Affine(quotient)
@@ -234,31 +228,31 @@ def test_constant_integer_division_truncates_toward_zero_in_every_stage(
 @pytest.mark.parametrize(
     "expression",
     [
-        make_literal(INTEGER_MAX + 1),
-        make_literal(INTEGER_MIN - 1),
-        Unary("-", make_literal(INTEGER_MIN)),
-        Binary("*", make_literal(INTEGER_MAX), make_literal(2)),
-        Binary("/", make_literal(INTEGER_MIN), make_literal(-1)),
-        Binary("/", Reference(N), make_literal(0)),
-        IntrinsicCall("abs", (make_literal(INTEGER_MIN),), INTEGER),
+        make_integer(INTEGER_MAX + 1),
+        make_integer(INTEGER_MIN - 1),
+        Unary("-", make_integer(INTEGER_MIN)),
+        Binary("*", make_integer(INTEGER_MAX), make_integer(2)),
+        Binary("/", make_integer(INTEGER_MIN), make_integer(-1)),
+        Binary("/", Reference(N), make_integer(0)),
+        IntrinsicCall("abs", (make_integer(INTEGER_MIN),), INTEGER),
         IntrinsicCall(
             "min",
             (
                 Reference(N),
-                Binary("+", make_literal(INTEGER_MAX), make_literal(1)),
+                Binary("+", make_integer(INTEGER_MAX), make_integer(1)),
             ),
             INTEGER,
         ),
         Binary(
-            "+", Reference(N), Binary("/", make_literal(1), make_literal(0))
+            "+", Reference(N), Binary("/", make_integer(1), make_integer(0))
         ),
         Binary(
             "+",
             Literal("1.0", ScalarType.REAL32),
-            Binary("+", make_literal(INTEGER_MAX), make_literal(1)),
+            Binary("+", make_integer(INTEGER_MAX), make_integer(1)),
         ),
         ArrayAccess(
-            A, (Binary("+", Reference(N), make_literal(INTEGER_MAX + 1)),)
+            A, (Binary("+", Reference(N), make_integer(INTEGER_MAX + 1)),)
         ),
     ],
 )
@@ -272,7 +266,7 @@ def test_manually_constructed_ir_has_identical_integer_validation(expression):
 
 @pytest.mark.native
 def test_manually_constructed_int_min_has_cpp_int_type(tmp_path):
-    rendered = render_expression(make_literal(INTEGER_MIN))
+    rendered = render_expression(make_integer(INTEGER_MIN))
     source = f"""\
 #include <type_traits>
 #include <limits>

@@ -34,12 +34,12 @@ from compiler.ir import (
     ScalarType,
     Symbol,
 )
-from compiler.tests.native_support import compile_cpp, require_nvcc
-from compiler.tests.test_scheduling import (
+from compiler.tests.ir_support import (
     LOCATION,
-    _build_example,
-    _make_integer,
+    build_example,
+    make_integer,
 )
+from compiler.tests.native_support import compile_cpp, require_nvcc
 
 
 class LoopBounds(NamedTuple):
@@ -113,7 +113,7 @@ def _build_case(rank, order, reverse, identifier):
         LoopBounds(lower, lower + (count - 1) * step, step)
         for lower, count, step in zip(LOWERS[:rank], counts, steps, strict=True)
     )
-    _function, plan = _build_example(rank, bounds)
+    _function, plan = build_example(rank, bounds)
     original = plan.regions[0]
     assignment = original.assignments[0]
 
@@ -125,10 +125,10 @@ def _build_case(rank, order, reverse, identifier):
             "+",
             Binary(
                 "/",
-                Binary("-", Reference(loop.iterator), _make_integer(lower)),
-                _make_integer(step),
+                Binary("-", Reference(loop.iterator), make_integer(lower)),
+                make_integer(step),
             ),
-            _make_integer(1),
+            make_integer(1),
         )
         for loop, (lower, _upper, step) in zip(
             original.loops, bounds, strict=True
@@ -139,9 +139,7 @@ def _build_case(rank, order, reverse, identifier):
     )
     visits = Symbol(100, "visits", ScalarType.INTEGER, rank, "inout", True)
     cell = ArrayAccess(visits, indices)
-    count_visit = Assignment(
-        cell, Binary("+", cell, _make_integer(1)), LOCATION
-    )
+    count_visit = Assignment(cell, Binary("+", cell, make_integer(1)), LOCATION)
     region = replace(
         original,
         id=identifier,

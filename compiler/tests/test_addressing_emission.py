@@ -23,11 +23,9 @@ from compiler.ir import (
     If,
     IntegerRange,
     IntrinsicCall,
-    Literal,
     Loop,
     Reference,
     RegionAddressing,
-    RegionReport,
     ScalarType,
     Size,
     SourceLocation,
@@ -36,6 +34,7 @@ from compiler.ir import (
     Unary,
 )
 from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN
+from compiler.tests.ir_support import make_integer
 from compiler.tests.native_support import compile_cpp
 
 ITERATOR = Symbol(0, "i", ScalarType.INTEGER)
@@ -46,11 +45,6 @@ INDICES = Symbol(
     4, "indices", ScalarType.INTEGER, rank=1, intent="in", parameter=True
 )
 LOCATION = SourceLocation(FileLine("addressing.f90", 10), ())
-REPORT = RegionReport("", "", "", "", "", "", "")
-
-
-def make_integer(value):
-    return Literal(str(value), ScalarType.INTEGER)
 
 
 def make_address_plan(*wide, source=(), iterators=(ITERATOR,)):

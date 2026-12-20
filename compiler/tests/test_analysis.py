@@ -24,32 +24,15 @@ from compiler.ir import (
     Block,
     CompilationError,
     FileLine,
-    FunctionIR,
-    Literal,
     Loop,
     Reference,
     ScalarType,
     SourceLocation,
     Symbol,
 )
-from compiler.tests.ir_support import narrow
+from compiler.tests.ir_support import make_function, make_integer, narrow
 
 LOCATION = SourceLocation(FileLine("analysis_fixture.f90", 12), ())
-
-
-def make_integer(value):
-    return Literal(str(value), ScalarType.INTEGER)
-
-
-def make_function(body, symbols, dummy_arguments):
-    return FunctionIR(
-        "kernel",
-        "kernel_module",
-        tuple(dummy_arguments),
-        tuple(symbols),
-        Block(tuple(body)),
-        LOCATION.file_line.path,
-    )
 
 
 def make_one_loop_function(assignments, *, after=(), before=(), upper=None):

@@ -11,15 +11,10 @@ from compiler.driver.options import CompilerOptions
 from compiler.emission.cuda.entry_analysis import EntryAnalysis
 from compiler.frontend import lower_file
 from compiler.ir import (
-    Binary,
     CompilationError,
-    IntrinsicCall,
-    Literal,
-    Reference,
-    Size,
-    Unary,
 )
 from compiler.ir.nodes import format_expr
+from compiler.tests.ir_support import evaluate, narrow
 
 
 def analyze(tmp_path, declarations, body) -> EntryAnalysis:
@@ -58,41 +53,13 @@ end module
     return EntryAnalysis.analyze(function, plan)
 
 
-def evaluate(expression, scalars, dimensions):
-    if isinstance(expression, Literal):
-        return int(expression.value)
-    if isinstance(expression, Reference):
-        return scalars[expression.symbol.name.lower()]
-    if isinstance(expression, Size):
-        return dimensions[expression.symbol.name.lower()][
-            expression.dimension - 1
-        ]
-    if isinstance(expression, Unary):
-        result = evaluate(expression.operand, scalars, dimensions)
-        return -result if expression.operator == "-" else result
-    if isinstance(expression, IntrinsicCall):
-        values = [
-            evaluate(argument, scalars, dimensions)
-            for argument in expression.arguments
-        ]
-        return {"min": min, "max": max}[expression.name](*values)
-    assert isinstance(expression, Binary)
-    left = evaluate(expression.left, scalars, dimensions)
-    right = evaluate(expression.right, scalars, dimensions)
-    return {
-        "+": lambda: left + right,
-        "-": lambda: left - right,
-        "*": lambda: left * right,
-    }[expression.operator]()
-
-
 def enumerate_points(box, scalars, dimensions):
     return set(
         product(
             *(
                 range(
-                    evaluate(lo, scalars, dimensions),
-                    evaluate(hi, scalars, dimensions) + 1,
+                    narrow(evaluate(lo, scalars, extents=dimensions), int),
+                    narrow(evaluate(hi, scalars, extents=dimensions), int) + 1,
                 )
                 for lo, hi in zip(box.lower, box.upper, strict=True)
             )
@@ -402,7 +369,7 @@ def test_private_affine_index_substitution_uses_current_definition(tmp_path):
     source = find_footprint(analysis, "b")
     assert not source.full_read
     assert len(source.reads) == 2
-    assert {evaluate(box.lower[0], {}, {}) for box in source.reads} == {2, 3}
+    assert {evaluate(box.lower[0], {}) for box in source.reads} == {2, 3}
 
 
 def test_conditional_writes_preserve_holes_and_mark_upper_bounds(tmp_path):

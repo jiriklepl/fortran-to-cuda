@@ -20,7 +20,6 @@ from compiler.ir import (
     Block,
     CompilationError,
     FileLine,
-    FunctionIR,
     If,
     Literal,
     Loop,
@@ -29,7 +28,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
 )
-from compiler.tests.ir_support import narrow
+from compiler.tests.ir_support import make_function, narrow
 
 LOCATION = SourceLocation(FileLine("proof_fixture.f90", 12), ())
 A = Symbol(0, "a", ScalarType.INTEGER, rank=1, intent="inout", parameter=True)
@@ -58,13 +57,12 @@ def build_function_with_assignment(target, value):
     """
     assignment = Assignment(target, value, LOCATION)
     loop = Loop(ITERATOR, ONE, Reference(N), Block((assignment,)), LOCATION)
-    return FunctionIR(
-        "entry",
-        "proof_case",
-        (A, SOURCE, INDICES, N),
+    return make_function(
+        (loop,),
         (A, SOURCE, INDICES, N, ITERATOR, TEMP),
-        Block((loop,)),
-        LOCATION.file_line.path,
+        (A, SOURCE, INDICES, N),
+        name="entry",
+        module="proof_case",
     )
 
 
