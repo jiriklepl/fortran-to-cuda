@@ -1041,34 +1041,22 @@ class _Lowerer:
 
         A header with an unsupported suffix is rejected.
         """
-        if kind_of(statement) != "Function_Stmt":
-            self.check_subroutine_suffix(statement)
-            return None
+        self.check_header_suffix(statement)
+        return (
+            get_result_name(statement)
+            if kind_of(statement) == "Function_Stmt"
+            else None
+        )
 
-        self.check_function_suffix(statement)
-        return get_result_name(statement)
-
-    def check_subroutine_suffix(self, statement: Base) -> None:
-        """
-        Reject a subroutine's BIND clause, its only suffix: `bind(c)` in
-        `subroutine scale(x) bind(c)`.
-        """
+    def check_header_suffix(self, statement: Base) -> None:
+        """Reject BIND in a routine header, including `result(y) bind(c)`."""
         if get_header_binding(statement) is not None:
-            raise self.make_error(
-                "BIND and other subroutine suffixes are unsupported", statement
+            message = (
+                "BIND function suffixes are unsupported"
+                if kind_of(statement) == "Function_Stmt"
+                else "BIND and other subroutine suffixes are unsupported"
             )
-
-    def check_function_suffix(self, statement: Base) -> None:
-        """
-        Reject a function's BIND clause, such as `bind(c)` in
-        `function twice(x) bind(c)`.
-
-        `result(y)` is accepted, but not `result(y) bind(c)`.
-        """
-        if get_header_binding(statement) is not None:
-            raise self.make_error(
-                "BIND function suffixes are unsupported", statement
-            )
+            raise self.make_error(message, statement)
 
     def read_prefix(self, statement: Base) -> _RoutinePrefix:
         """
