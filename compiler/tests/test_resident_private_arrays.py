@@ -972,14 +972,37 @@ def test_bound_reads_volatile_actual_argument_once_per_column(
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])
-def test_pointer_store_may_change_imported_array_bound(name):
+@pytest.mark.parametrize(
+    ("opening", "limit", "closing"),
+    [
+        ("", "{name}(1)", ""),
+        ("associate (k => {name}(1))\n", "k", "end associate\n"),
+        ("associate (k => {name})\n", "k(1)", "end associate\n"),
+        (
+            dedent("""\
+                block
+                use expose, only: k => {name}
+                """),
+            "k(1)",
+            "end block\n",
+        ),
+    ],
+)
+def test_pointer_store_may_change_imported_array_bound(
+    name, opening, limit, closing
+):
     expose = dedent(f"""\
         module expose
           integer, target :: {name}(1) = [1]
           integer, pointer :: p
         end module
         """)
-    source = expose + write_counted_loop(f"{name}(1)", "p = 2").replace(
+    source = expose + write_counted_loop(
+        limit.format(name=name),
+        "p = 2",
+        first=opening.format(name=name),
+        after=closing,
+    ).replace(
         "implicit none",
         dedent("""\
             use expose
@@ -989,6 +1012,45 @@ def test_pointer_store_may_change_imported_array_bound(name):
 
     stable = source.replace("p = 2", "u(i,j) = line(i)")
     _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize(
+    ("opening", "limit", "closing"),
+    [
+        ("associate (k => n - 1)\n", "k", "end associate\n"),
+        ("associate (k => n)\n", "k", "end associate\n"),
+        (
+            dedent("""\
+                block
+                integer :: k
+                k = n
+                """),
+            "k",
+            "end block\n",
+        ),
+        ("", "size(u, dim=2)", ""),
+        ("", "extent%value", ""),
+    ],
+)
+def test_pointer_store_keeps_unrelated_bound_stable(opening, limit, closing):
+    source = write_counted_loop(
+        limit,
+        "p = 2",
+        more=dedent("""\
+            integer, target :: k
+            integer, pointer :: p
+            type length
+              integer :: value = 1
+            end type
+            type(length) :: extent
+            """),
+        first=dedent("""\
+            p => k
+            {opening}""").format(opening=opening),
+        after=closing,
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
     assert records[0].get("expanded")
 
 
