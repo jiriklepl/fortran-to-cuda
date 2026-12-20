@@ -49,8 +49,12 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.scopes.helper_closure import (
+    HELPER_CALLS,
+    find_component_selectors,
     find_helper_of,
+    is_named_call,
     is_pure,
+    read_helper_lower,
     resolve_helper_actuals,
 )
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
@@ -1202,6 +1206,15 @@ class _ConditionKeys(NamedTuple):
     there: dict[str, None]
 
 
+def _write_scalar_key(binding: Binding, name: str) -> str | None:
+    """Write the key of a LOGICAL or REAL condition value in caller terms."""
+    if binding.dtype == "logical":
+        return f"merge(1_c_int64_t, 0_c_int64_t, {name})"
+    if binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
+        return f"transfer({name}, 0_{_BITS_OF_REAL[binding.kind]})"
+    return None
+
+
 def _write_condition_keys(
     analysis: SourceEffects,
     routine: Routine,
@@ -1247,18 +1260,9 @@ def _write_condition_keys(
             ):
                 continue
 
-            if binding.dtype == "logical":
-                add(
-                    f"merge(1_c_int64_t, 0_c_int64_t, {binding.name})",
-                    binding,
-                    name,
-                )
-            elif binding.dtype == "real" and binding.kind in _BITS_OF_REAL:
-                add(
-                    f"transfer({binding.name}, 0_{_BITS_OF_REAL[binding.kind]})",
-                    binding,
-                    name,
-                )
+            key = _write_scalar_key(binding, binding.name)
+            if key is not None:
+                add(key, binding, name)
 
         for reference in walk(condition, Data_Ref):
             component = _find_integer_component(analysis, routine, reference)
@@ -1797,11 +1801,6 @@ def _substitute_forwarded(part: Base, forwarded: Mapping[str, Base]) -> str:
     )
 
 
-# Nodes that may call a helper routine in source text.
-_HELPER_CALLS = frozenset(
-    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
-)
-
 # Literal constant expression nodes.
 _LITERAL_NODES = frozenset(
     {
@@ -2149,17 +2148,6 @@ def _collect_actual_array_roots(
             refused.add(resolved.root)
 
 
-def _find_component_selectors(body: Base | None) -> set[int]:
-    """Find ids of ``Data_Ref`` parts so component names are not calls."""
-    if body is None:
-        return set()
-    return {
-        id(part)
-        for reference in walk(body, Data_Ref)
-        for part in list_reference_parts(reference)[1:]
-    }
-
-
 def _find_helper_forwarded(
     analysis: SourceEffects, helper: Routine
 ) -> dict[str, Base]:
@@ -2404,26 +2392,15 @@ def _format_lower_bound(
         return "1"
 
     node = dummy.lower_bound_nodes[dimension - 1]
-    if node is None:
-        return "1"
-
-    if kind_of(node) == "Name":
-        name = str(node).lower()
-        bound = frame.routine.scope.bindings.get(name)
-        if (
-            bound is None
-            or bound.intent != "in"
-            or bound.rank
-            or bound.dtype != "integer"
-            or "pointer" in bound.attributes
-        ):
-            return None
-        return _translate_expr(node, frame, state, facts, in_condition=False)
-
     try:
-        return str(frame.routine.scope.evaluate_constant(node))
+        lower = read_helper_lower(frame.routine, node, for_index_check=True)
     except CompilationError:
         return None
+
+    if isinstance(lower, int):
+        return str(lower)
+    assert node is not None
+    return _translate_expr(node, frame, state, facts, in_condition=False)
 
 
 def _shift_helper_subscript(
@@ -2660,19 +2637,11 @@ def _translate_expr(
             facts.values.add(caller_name)
             return caller_name
 
-        if in_condition and binding.dtype == "logical":
-            facts.values.add(f"merge(1_c_int64_t, 0_c_int64_t, {caller_name})")
-            return caller_name
-
-        if (
-            in_condition
-            and binding.dtype == "real"
-            and binding.kind in _BITS_OF_REAL
-        ):
-            facts.values.add(
-                f"transfer({caller_name}, 0_{_BITS_OF_REAL[binding.kind]})"
-            )
-            return caller_name
+        if in_condition:
+            key = _write_scalar_key(binding, caller_name)
+            if key is not None:
+                facts.values.add(key)
+                return caller_name
 
         facts.unkeyed = True
         return caller_name
@@ -2859,14 +2828,10 @@ def _refuse_module_arrays(
             refused.add(binding.root)
 
     for node in walk(routine.execution):
-        if kind_of(node) not in _HELPER_CALLS:
+        if not is_named_call(node):
             continue
 
-        designator = get_designator(node)
-        if kind_of(designator) not in FUNCTION_NAMES:
-            continue
-
-        callee = find_helper_of(state.analysis, routine, designator)
+        callee = find_helper_of(state.analysis, routine, get_designator(node))
         if callee is not None:
             _refuse_module_arrays(callee, state, refused, seen)
 
@@ -3028,7 +2993,7 @@ def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
         visiting: tuple[str, ...],
         prefix: _PathPrefix,
     ) -> None:
-        selectors = _find_component_selectors(body)
+        selectors = find_component_selectors(body, include_first=False)
         has_return = frame.parent is not None and bool(
             list(walk(body, Return_Stmt))
         )
@@ -3052,13 +3017,10 @@ def _collect_helper_reads(state: _CallerState, output: _HelperOutput) -> None:
                 )
 
         for node in walk(body):
-            if id(node) in selectors or kind_of(node) not in _HELPER_CALLS:
+            if id(node) in selectors or not is_named_call(node):
                 continue
 
             designator = get_designator(node)
-            if kind_of(designator) not in FUNCTION_NAMES:
-                continue
-
             if (
                 find_helper_of(state.analysis, frame.routine, designator)
                 is None
@@ -3138,5 +3100,5 @@ def _is_inside_call_designator(reference: Base) -> bool:
     """Tell whether ``reference`` is the callee designator itself."""
     parent = get_parent(reference)
     return (
-        kind_of(parent) in _HELPER_CALLS and get_designator(parent) is reference
+        kind_of(parent) in HELPER_CALLS and get_designator(parent) is reference
     )
