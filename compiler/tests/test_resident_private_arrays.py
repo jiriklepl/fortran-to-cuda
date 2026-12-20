@@ -849,6 +849,78 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
     assert_refused(source, CALLING)
 
 
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "call random_number(r)",
+        "call random_seed()",
+        "call random_init(.true., .false.)",
+        'call execute_command_line("true")',
+        "call cpu_time(r)",
+        "call system_clock(count)",
+        "call date_and_time(values=values)",
+        "call ieee_set_flag(ieee_invalid, .false.)",
+        "call ieee_set_halting_mode(ieee_invalid, .false.)",
+        dedent("""\
+            call ieee_get_modes(modes)
+            call ieee_set_modes(modes)"""),
+        "call ieee_set_rounding_mode(ieee_nearest)",
+        dedent("""\
+            call ieee_get_status(state)
+            call ieee_set_status(state)"""),
+        "call ieee_set_underflow_mode(.true.)",
+    ],
+)
+def test_bound_cannot_repeat_intrinsic_with_external_state(bound, effect):
+    source = write_counted_loop(
+        bound,
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              use, intrinsic :: ieee_arithmetic
+              type(ieee_modes_type) :: modes
+              type(ieee_status_type) :: state
+              real :: r
+              integer :: count, values(8)
+              {effect}
+              width = 4
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    assert_refused(source, CALLING)
+
+
+def test_preparation_reports_why_random_bound_stays_in_original_loop(tmp_path):
+    source = tmp_path / "lines.f90"
+    source.write_text(
+        write_line_source(loop="1, pick(2)").replace(
+            "end module",
+            dedent("""\
+                integer function pick(lo)
+                  integer, intent(in) :: lo
+                  real :: r
+                  call random_number(r)
+                  pick = lo + int(4 * r)
+                end function
+                end module"""),
+        )
+    )
+    result = prepare(
+        ResidentProject((source,), Selection(("lines::smooth",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    (record,) = result["private_arrays"]
+    assert record["reason"] == CALLING
+    text = Path(result["sources"][0]["resident"]).read_text()
+    assert text.count("pick(2)") == 1
+    assert "do j = 1, pick(2)  !$fort private(i, j, line)" in text
+
+
 def test_bound_cannot_repeat_internal_function():
     source = write_counted_loop(
         "width()",

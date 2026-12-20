@@ -234,6 +234,51 @@ def test_failed_batch_whose_wait_fails_fails_context(acquisition, monkeypatch):
 
 
 @pytest.mark.native
+@pytest.mark.parametrize("fail_wait", [False, True])
+def test_failed_eviction_reports_wait_failure_first(
+    acquisition, monkeypatch, fail_wait
+):
+    scope = Scope(acquisition)
+    scope.check(acquisition.fort_scope_set_device_budget(scope.handle, 128))
+
+    # Two dirty 64-byte buffers must both move to make room for the third.
+    for identity in (1, 2):
+        _, handle = register(scope, identity)
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
+        pointer[0] += 100
+        scope.gpu_end(handle)
+    scope.check(acquisition.fort_scope_wait(scope.handle))
+    _, big = register(scope, 3, count=16)
+    bindings = pack((big, make_access(flags=1)))
+    outputs = (c.c_void_p * 1)()
+
+    before = scope.stats()
+    with monkeypatch.context() as faults:
+        faults.setenv(
+            "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+            str(before.uploads + before.downloads + 1),
+        )
+        if fail_wait:
+            faults.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
+        status = begin(scope, bindings, device=True, outputs=outputs)
+
+    if fail_wait:
+        assert status == Status.EXECUTION
+        assert (
+            begin(scope, bindings, device=True, outputs=outputs)
+            == Status.EXECUTION
+        )
+        assert acquisition.fort_scope_close(scope.handle) == Status.EXECUTION
+        scope.check(acquisition.fort_scope_dispose_v1(scope.handle))
+    else:
+        assert status == Status.RESOURCE
+        after = scope.stats()
+        assert after.downloads - before.downloads == 1
+        assert after.waits - before.waits == 1
+        scope.close()
+
+
+@pytest.mark.native
 def test_failed_batch_waits_for_part_of_download_it_queued(
     acquisition, monkeypatch
 ):

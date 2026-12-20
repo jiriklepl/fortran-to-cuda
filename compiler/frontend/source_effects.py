@@ -363,13 +363,10 @@ def _register_interface(scope: Scope, node: Base) -> bool:
     return True
 
 
-def _register_procedure_declaration(
-    scope: Scope, node: Base, arguments: Sequence[str]
-) -> bool:
+def _register_procedure_declaration(scope: Scope, node: Base) -> bool:
     """
     Register the names of a procedure declaration statement in a scope.
 
-    ``arguments`` are the names of the dummy arguments of the scope's routine.
     Returns False where the statement does more than name routines.
     """
     interface, attributes, entities = node.items
@@ -383,9 +380,9 @@ def _register_procedure_declaration(
     # Merely declaring an ordinary dummy procedure executes nothing.
     # An invocation still needs its own resolved source target; never infer its
     # effects from this type.
-    names = {str(item).lower() for item in list_children(entities)}
-    scope.procedure_arguments.update(names.intersection(arguments))
-    scope.externals.update(names)
+    scope.externals.update(
+        str(item).lower() for item in list_children(entities)
+    )
     return True
 
 
@@ -781,16 +778,14 @@ class SourceEffects:
                 if not _register_interface(scope, node):
                     issues.append("non-module generic interface is unavailable")
             elif name == "Procedure_Declaration_Stmt":
-                if not _register_procedure_declaration(scope, node, arguments):
+                if not _register_procedure_declaration(scope, node):
                     issues.append(
                         "procedure association or initialization requires source proof"
                     )
             elif name == "External_Stmt":
-                names = {
+                scope.externals.update(
                     str(item).lower() for item in list_children(node.items[-1])
-                }
-                scope.externals.update(names)
-                scope.procedure_arguments.update(names.intersection(arguments))
+                )
             elif name == "Type_Declaration_Stmt":
                 self._declare(scope, node, arguments, qualified)
             elif name not in {
@@ -801,6 +796,10 @@ class SourceEffects:
             }:
                 issues.append(f"specification effect unavailable: {name}")
 
+        # An interface body can declare a dummy argument just as EXTERNAL can.
+        scope.procedure_arguments.update(
+            scope.externals.intersection(arguments)
+        )
         register_types(scope, spec)
         return issues
 

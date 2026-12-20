@@ -36,6 +36,54 @@ WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
 WALLS = WALLS_SOURCE.read_text()
 
 
+def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    prepared = prepare(
+        ResidentProject((source,), Selection(("work::run",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+
+    (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
+    lines = configured.read_text().splitlines()
+    assert [
+        (lines[item["line"] - 1].strip(), item["absent"], item["version"])
+        for item in prepared["helpers"]
+        if item.get("caller") == "work::run" and item["callee"] == "work::scale"
+    ] == [
+        ("call scale(a(i))", ["f"], "scale_fort_1"),
+        ("call scale(b(i))", ["f"], "scale_fort_1"),
+    ]
+
+
+def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
+    directory = RESIDENT / "helpers/repeated_calls"
+    work = (directory / "work.f90").read_text()
+    other = (directory / "other.f90").read_text()
+
+    # The local pruned copy moves both calls of move once.
+    # Adding a USE for the other module's pruned copy moves both again.
+    texts, records = prepare_helpers_across(
+        {"work": work, "other": other}, ["work::run"]
+    )
+
+    assert "subroutine scale_fort_1(x)" in texts["work"]
+    assert "use other, only: add_fort_1" in texts["work"]
+    refused = [
+        item for _, item in records if item.get("callee") == "work::move"
+    ]
+    assert [item.get("line") for item in refused] == [26, 31]
+    assert all(
+        item.get("reason", "").startswith("p of work::move is not only read")
+        for item in refused
+    )
+    assert [
+        item.get("line")
+        for _, item in records
+        if item.get("callee") == "other::add"
+    ] == [28, 32]
+
+
 def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():
     guarded = WALLS.replace(
         "call flat_stress(ustar, distvect, uvect, vel, dist)",
@@ -889,6 +937,34 @@ FUNCTIONS = dedent("""\
     end function
     end module
     """)
+
+
+def test_two_references_in_one_statement_share_pruned_copy():
+    source = FUNCTIONS.replace("steep(a(i))", "steep(a(i)) + steep(a(i+1))")
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    assert "steep_fort_1(a(i)) + steep_fort_1(a(i+1))" in text
+    assert [item.get("version") for item in records if "version" in item] == [
+        "steep_fort_1",
+        "steep_fort_1",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "steep(a(i)) + "])
+def test_continued_function_reference_reports_one_refusal(prefix):
+    continued = dedent("""\
+        steep &
+         &(a(i+1))""")
+    source = FUNCTIONS.replace("steep(a(i))", prefix + continued)
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    calls = [item for item in records if item.get("callee") == "slopes::steep"]
+    assert continued in text
+    assert len(calls) == (2 if prefix else 1)
+    (kept,) = (item for item in calls if "reason" in item)
+    assert "continuation" in kept["reason"]
+    assert "version" not in kept
+    if prefix:
+        assert "steep_fort_1(a(i))" in text
+        assert calls[0].get("version") == "steep_fort_1"
 
 
 def test_function_that_statement_gives_fewer_arguments_gets_version_without_them():

@@ -429,6 +429,10 @@ def _find_exact_matches(text: str, anchor: str) -> list[tuple[int, int]]:
     return found
 
 
+class AmbiguousAnchor(ValueError):
+    """More than one place in a source matches an edit."""
+
+
 def find_unique_span(
     text: str, anchor: str, *, message: str | None = None
 ) -> tuple[int, int]:
@@ -451,7 +455,7 @@ def find_unique_span(
         return exact[0]
 
     if len(exact) > 1:
-        raise ValueError(
+        raise AmbiguousAnchor(
             message
             or f"Expected exactly one occurrence of the anchor: {anchor!r}"
         )
@@ -488,7 +492,8 @@ def find_unique_span(
         if len(matches) == 1:
             return matches[0]
 
-    raise ValueError(
+    error = AmbiguousAnchor if matches else ValueError
+    raise error(
         message or f"Expected exactly one occurrence of the anchor: {anchor!r}"
     )
 
@@ -577,7 +582,9 @@ def find_routine_span(
             return chosen[0]
 
         if len(chosen) > 1:
-            raise ValueError(f"Expected one complete original {name} procedure")
+            raise AmbiguousAnchor(
+                f"Expected one complete original {name} procedure"
+            )
 
     # Fallback line scanner if raw syntax contains unsupported preprocessor
     # blocks.
@@ -597,7 +604,8 @@ def find_routine_span(
         if end is not None:
             return starts[0].start(), starts[0].end() + end.end()
 
-    raise ValueError(f"Expected one complete original {name} procedure")
+    error = AmbiguousAnchor if len(starts) > 1 else ValueError
+    raise error(f"Expected one complete original {name} procedure")
 
 
 def split_top_level_args(arg_str: str) -> list[str]:

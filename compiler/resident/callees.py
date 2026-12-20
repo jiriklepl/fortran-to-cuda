@@ -268,9 +268,16 @@ class IntrinsicRoutine(NamedTuple):
     # ``c_loc(x)`` hands it ``x``.
     handed: frozenset[str] = frozenset()
 
+    # Whether it changes state outside its arguments or reads a clock.
+    external_state: bool = False
+
 
 def _declare_intrinsic(
-    dummies: str, changed: str, handed: str = ""
+    dummies: str,
+    changed: str,
+    handed: str = "",
+    *,
+    external_state: bool = False,
 ) -> IntrinsicRoutine:
     """
     Declare an intrinsic routine by its dummy arguments, each list in one
@@ -281,6 +288,7 @@ def _declare_intrinsic(
         tuple(dummies.split()),
         frozenset(changed.split()),
         frozenset(handed.split()),
+        external_state,
     )
 
 
@@ -312,13 +320,15 @@ _STANDARD_SUBROUTINES = {
         "a operation result_image stat errmsg", "a stat errmsg"
     ),
     "co_sum": _COLLECTIVE,
-    "cpu_time": _declare_intrinsic("time", "time"),
+    "cpu_time": _declare_intrinsic("time", "time", external_state=True),
     "date_and_time": _declare_intrinsic(
-        "date time zone values", "date time zone values"
+        "date time zone values", "date time zone values", external_state=True
     ),
     "event_query": _declare_intrinsic("event count stat", "count stat"),
     "execute_command_line": _declare_intrinsic(
-        "command wait exitstat cmdstat cmdmsg", "exitstat cmdstat cmdmsg"
+        "command wait exitstat cmdstat cmdmsg",
+        "exitstat cmdstat cmdmsg",
+        external_state=True,
     ),
     "fail_image": _declare_intrinsic("", ""),
     "get_command": _declare_intrinsic(
@@ -335,12 +345,20 @@ _STANDARD_SUBROUTINES = {
         "from to stat errmsg", "from to stat errmsg"
     ),
     "mvbits": _declare_intrinsic("from frompos len to topos", "to"),
-    "random_init": _declare_intrinsic("repeatable image_distinct", ""),
-    "random_number": _declare_intrinsic("harvest", "harvest"),
-    "random_seed": _declare_intrinsic("size put get", "size get"),
+    "random_init": _declare_intrinsic(
+        "repeatable image_distinct", "", external_state=True
+    ),
+    "random_number": _declare_intrinsic(
+        "harvest", "harvest", external_state=True
+    ),
+    "random_seed": _declare_intrinsic(
+        "size put get", "size get", external_state=True
+    ),
     "split": _declare_intrinsic("string set pos back", "pos"),
     "system_clock": _declare_intrinsic(
-        "count count_rate count_max", "count count_rate count_max"
+        "count count_rate count_max",
+        "count count_rate count_max",
+        external_state=True,
     ),
     # Both forms: ``tokens`` and ``separator``, or ``first`` and ``last``.
     "tokenize": _declare_intrinsic(
@@ -369,12 +387,22 @@ _IEEE_SUBROUTINES = {
     ),
     "ieee_get_status": _declare_intrinsic("status_value", "status_value"),
     "ieee_get_underflow_mode": _declare_intrinsic("gradual", "gradual"),
-    "ieee_set_flag": _declare_intrinsic("flag flag_value", ""),
-    "ieee_set_halting_mode": _declare_intrinsic("flag halting", ""),
-    "ieee_set_modes": _declare_intrinsic("modes", ""),
-    "ieee_set_rounding_mode": _declare_intrinsic("round_value radix", ""),
-    "ieee_set_status": _declare_intrinsic("status_value", ""),
-    "ieee_set_underflow_mode": _declare_intrinsic("gradual", ""),
+    "ieee_set_flag": _declare_intrinsic(
+        "flag flag_value", "", external_state=True
+    ),
+    "ieee_set_halting_mode": _declare_intrinsic(
+        "flag halting", "", external_state=True
+    ),
+    "ieee_set_modes": _declare_intrinsic("modes", "", external_state=True),
+    "ieee_set_rounding_mode": _declare_intrinsic(
+        "round_value radix", "", external_state=True
+    ),
+    "ieee_set_status": _declare_intrinsic(
+        "status_value", "", external_state=True
+    ),
+    "ieee_set_underflow_mode": _declare_intrinsic(
+        "gradual", "", external_state=True
+    ),
 }
 
 # The intrinsic routines that change their arguments or hand them to
