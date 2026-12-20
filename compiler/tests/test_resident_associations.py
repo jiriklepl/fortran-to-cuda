@@ -1490,9 +1490,17 @@ PRIVATE_V = dedent("""\
     """)
 
 
+SELECTOR_MODULE = dedent("""\
+    use arrays
+    implicit none""")
+SELECTOR_DECLARATIONS = dedent("""\
+    integer, intent(inout) :: a(2)
+    integer :: i""")
+
+
 def write_selector(
-    module_line="use arrays\nimplicit none",
-    routine_line="integer, intent(inout) :: a(2)\ninteger :: i",
+    module_line=SELECTOR_MODULE,
+    routine_line=SELECTOR_DECLARATIONS,
     *,
     arguments="a",
     internal="",

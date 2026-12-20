@@ -192,7 +192,8 @@ def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(
                 """),
             id="pure_copy_back_goes_to_element_passed_when_call_changes_its_subscript",
         ),
-        # idx(1) goes back first. The call selected a's element before that.
+        # idx(1) goes back first.
+        # The call selected a's element before that.
         pytest.param(
             dedent("""\
                 module m
@@ -533,7 +534,7 @@ def test_rank_of_component_is_number_of_its_dimensions(
 # Section 3: the resident passes and the scopes.
 
 
-def _first_scope(src: str):
+def _read_first_scope(src: str):
     return next(list_procedures(parse_fortran(src)))
 
 
@@ -601,7 +602,7 @@ def test_read_declarations_preserves_attributes_after_dimension_and_rename_in_li
           end subroutine
         end module
         """)
-    scope = _first_scope(src)
+    scope = _read_first_scope(src)
     decls = read_declarations(scope.node)
     assert "allocatable" in decls["a"].attributes
     assert decls["a"].bounds == ":"
@@ -779,7 +780,7 @@ def test_element_pointer_skips_nested_reuse_and_select_case_deduplicates_semicol
         end module
         """)
     lines = src.splitlines(keepends=True)
-    scope = _first_scope(src)
+    scope = _read_first_scope(src)
     assert _replace_element_pointer(scope, lines) is None
     _first, _last, case_lines = narrow(_rewrite_select_case(scope, lines), Edit)
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
@@ -984,7 +985,7 @@ def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares
         """)
     _first, _last, out = narrow(
         _rewrite_select_case(
-            _first_scope(src),
+            _read_first_scope(src),
             src.splitlines(keepends=True),
         ),
         Edit,
@@ -995,7 +996,7 @@ def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares
     )
     assert (
         _rewrite_select_case(
-            _first_scope(shared),
+            _read_first_scope(shared),
             shared.splitlines(keepends=True),
         )
         is None
@@ -1078,7 +1079,7 @@ def test_element_pointer_leaves_pointer_that_is_function_result():
         """)
     assert (
         _replace_element_pointer(
-            _first_scope(src),
+            _read_first_scope(src),
             src.splitlines(keepends=True),
         )
         is None

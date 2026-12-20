@@ -38,16 +38,19 @@ def test_invalid_optimization_level_is_rejected(opt_level: int) -> None:
     "existing_outputs", [False, True], ids=["new-directory", "existing-outputs"]
 )
 @pytest.mark.parametrize(
-    ("option", "value"),
+    "arguments",
     [
-        ("--opt-level", "-1"),
-        ("--opt-level", "2"),
-        ("--opt-level", "x"),
-        ("--indexing", "unchecked"),
+        pytest.param(("--opt-level=-1",), id="--opt-level--1"),
+        pytest.param(("--opt-level=2",), id="--opt-level-2"),
+        pytest.param(("--opt-level=x",), id="--opt-level-x"),
+        pytest.param(("--indexing=unchecked",), id="--indexing-unchecked"),
+        pytest.param(
+            ("--indexing", "unchecked"), id="--indexing-unchecked-split"
+        ),
     ],
 )
 def test_invalid_cli_options_preserve_outputs(
-    tmp_path: Path, option: str, value: str, *, existing_outputs: bool
+    tmp_path: Path, arguments: tuple[str, ...], *, existing_outputs: bool
 ) -> None:
     output = tmp_path / "generated"
     with preserved_outputs(output, existing=existing_outputs):
@@ -58,10 +61,11 @@ def test_invalid_cli_options_preserve_outputs(
             "fill_array",
             "--output-dir",
             output,
-            f"{option}={value}",
+            *arguments,
             timeout=30,
         )
     assert result.returncode != 0
+    option = arguments[0].partition("=")[0]
     assert option in result.stderr
 
 

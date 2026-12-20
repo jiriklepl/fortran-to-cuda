@@ -14,7 +14,7 @@ from compiler.ir import (
     CompilationError,
 )
 from compiler.ir.nodes import format_expr
-from compiler.tests.ir_support import evaluate, narrow
+from compiler.tests.ir_support import evaluate, lower_name, narrow
 
 
 def analyze(tmp_path, declarations, body) -> EntryAnalysis:
@@ -54,13 +54,16 @@ end module
 
 
 def enumerate_points(box, scalars, dimensions):
+    def evaluate_bound(expression):
+        value = evaluate(
+            expression, scalars, key=lower_name, extents=dimensions
+        )
+        return narrow(value, int)
+
     return set(
         product(
             *(
-                range(
-                    narrow(evaluate(lo, scalars, extents=dimensions), int),
-                    narrow(evaluate(hi, scalars, extents=dimensions), int) + 1,
-                )
+                range(evaluate_bound(lo), evaluate_bound(hi) + 1)
                 for lo, hi in zip(box.lower, box.upper, strict=True)
             )
         )
@@ -285,7 +288,8 @@ def test_footprint_box_points(
             True,
             id="nonunit_stride_is_full_array_footprint_not_legality_rejection",
         ),
-        # A REAL may round `i+1`. No iteration box bounds what `b(t)` reads.
+        # A REAL may round `i+1`.
+        # No iteration box bounds what `b(t)` reads.
         *[
             pytest.param(
                 dedent("""\
@@ -369,7 +373,9 @@ def test_private_affine_index_substitution_uses_current_definition(tmp_path):
     source = find_footprint(analysis, "b")
     assert not source.full_read
     assert len(source.reads) == 2
-    assert {evaluate(box.lower[0], {}) for box in source.reads} == {2, 3}
+    assert {
+        evaluate(box.lower[0], {}, key=lower_name) for box in source.reads
+    } == {2, 3}
 
 
 def test_conditional_writes_preserve_holes_and_mark_upper_bounds(tmp_path):

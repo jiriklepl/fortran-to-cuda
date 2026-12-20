@@ -48,7 +48,10 @@ def write_walls(
         arrays=arrays,
         declarations=declarations,
         helpers=helpers,
-        body=body,
+        # A placeholder already includes its following statement's indent.
+        body=indent(
+            body, "  ", predicate=lambda line: not line.startswith("{")
+        ),
     )
 
 
@@ -188,15 +191,15 @@ def test_nest_that_only_reads_array_is_not_joined_to_one_that_writes_it(
 # index values.
 FILL_AND_READ = write_walls(
     arrays="real(8), allocatable :: v(:), w(:)",
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left)
-  end do
-  do i = 1, size(points)
-    w(i) = v(points(i)%right)
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = v(points(i)%left)
+        end do
+        do i = 1, size(points)
+          w(i) = v(points(i)%right)
+        end do
+        """),
 )
 
 
@@ -235,13 +238,13 @@ PUT = write_walls(
           x = value
         end subroutine
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = 1.0d0
-    call put(v(points(i)%yi), dble(i))
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = 1.0d0
+          call put(v(points(i)%yi), dble(i))
+        end do
+        """),
 )
 
 
@@ -285,13 +288,13 @@ SCATTER = write_walls(
           f(k) = value
         end subroutine
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = 1.0d0
-    call scatter(v, points(i)%yi, dble(i))
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = 1.0d0
+          call scatter(v, points(i)%yi, dble(i))
+        end do
+        """),
 )
 
 
@@ -330,11 +333,11 @@ CHANGING = write_walls(
           flag_of = points(i)%flag
         end function
         """),
-    body="""\
-  integer :: i, j, k
-  do i = 1, size(points)
-{body}  end do
-""",
+    body=dedent("""\
+        integer :: i, j, k
+        do i = 1, size(points)
+        {body}  end do
+        """),
 )
 
 # What the nest changes before the read, and how: then it reads 3 cells on from
@@ -407,11 +410,11 @@ def test_nest_that_changes_what_its_check_reads_stays_on_host(tmp_path, body):
 NAMESAKE = write_walls(
     fields="xi, left",
     arrays="real(8), allocatable :: v(:), w(:)",
-    body="""\
-  integer :: i, left, xi
-  do i = 1, size(points)
-{body}  end do
-""",
+    body=dedent("""\
+        integer :: i, left, xi
+        do i = 1, size(points)
+        {body}  end do
+        """),
 )
 
 # The statements of the point, and a tuple of their check that names the field.
@@ -466,15 +469,15 @@ def test_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
 PRIVATE_INDEX = write_walls(
     fields="xi, left, flag",
     arrays="real(8), allocatable :: v(:), w(:)",
-    body="""\
-  integer :: i
-  integer :: idx(1)
-  idx = 1
-  do i = 1, size(points)
-    idx(1) = points(i)%left + 3
-    v(points(i)%xi) = v(idx(1)) + 1.0d0
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        integer :: idx(1)
+        idx = 1
+        do i = 1, size(points)
+          idx(1) = points(i)%left + 3
+          v(points(i)%xi) = v(idx(1)) + 1.0d0
+        end do
+        """),
 )
 
 
@@ -506,12 +509,12 @@ OFFSET = write_walls(
           offset_of = offs(i)
         end function
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left + {value}) + 1.0d0
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = v(points(i)%left + {value}) + 1.0d0
+        end do
+        """),
 )
 
 # Each point writes as many cells after its own as a bound says, and reads as
@@ -528,14 +531,14 @@ REACH = write_walls(
           reach_of = reaches(i)
         end function
         """),
-    body="""\
-  integer :: i, j
-  do i = 1, size(points)
-    do j = 1, {value}
-      v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
-    end do
-  end do
-""",
+    body=dedent("""\
+        integer :: i, j
+        do i = 1, size(points)
+          do j = 1, {value}
+            v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
+          end do
+        end do
+        """),
 )
 
 
@@ -619,14 +622,14 @@ FLAGGED = write_walls(
     declarations=dedent("""\
         {declaration}
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%flags({value}) == 1) then
-      v(points(i)%xi) = v(points(i)%left) + 1.0d0
-    end if
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          if (points(i)%flags({value}) == 1) then
+            v(points(i)%xi) = v(points(i)%left) + 1.0d0
+          end if
+        end do
+        """),
 )
 
 # Choices of the flag that the program makes 1, then 2, and that no check keys.
@@ -796,15 +799,15 @@ BESIDE = write_walls(
     declarations=dedent("""\
         {declaration}
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%flags({value}) == 1) then
-      w(points(i)%wi) = w(points(i)%wi) + 1.0d0
-    end if
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          if (points(i)%flags({value}) == 1) then
+            w(points(i)%wi) = w(points(i)%wi) + 1.0d0
+          end if
+          v(points(i)%xi) = v(points(i)%left) + 1.0d0
+        end do
+        """),
 )
 
 # What the check of the other array keys for each choice of ``KEYED_FLAGS``.
@@ -876,16 +879,16 @@ SHADOWED = write_walls(
         integer, allocatable :: offs(:)
         real(8) :: moved
         {in_module}"""),
-    body="""\
-  integer :: i
-{in_routine}  block
-    real(8) :: k
-    k = moved
-    do i = 1, size(points)
-      v(points(i)%xi) = v(points(i)%left + nint(k)) + 1.0d0
-    end do
-  end block
-""",
+    body=dedent("""\
+        integer :: i
+        {in_routine}  block
+          real(8) :: k
+          k = moved
+          do i = 1, size(points)
+            v(points(i)%xi) = v(points(i)%left + nint(k)) + 1.0d0
+          end do
+        end block
+        """),
 )
 
 # Where the integer of the same name is declared.
@@ -926,12 +929,12 @@ CHANGED_ELSEWHERE = write_walls(
           end do
         end subroutine
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = v(points(i)%left) + 1.0d0
+        end do
+        """),
 )
 
 
@@ -1443,13 +1446,13 @@ CALLER_LOOP_NO_SCALAR = write_walls(
           end do
         end subroutine
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(cnt)
-    k = cnt(i)
-    call inner()
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(cnt)
+          k = cnt(i)
+          call inner()
+        end do
+        """),
 )
 
 # A caller's loop sets the scalar read by a write-only check in `inner`.
@@ -1533,19 +1536,19 @@ DEEPER_READ_GUARDED = write_walls(
     arrays=dedent("""\
         integer, allocatable :: nb(:,:)
         real(8), allocatable :: v(:)"""),
-    body="""\
-  integer :: i, j
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    if (points(i)%flag > 0) then
-      do j = 1, 2
-        s = s + v(nb(j, i))
-      end do
-    end if
-    v(points(i)%xi) = 0.5d0 * s
-  end do
-""",
+    body=dedent("""\
+        integer :: i, j
+        real(8) :: s
+        do i = 1, size(points)
+          s = 0
+          if (points(i)%flag > 0) then
+            do j = 1, 2
+              s = s + v(nb(j, i))
+            end do
+          end if
+          v(points(i)%xi) = 0.5d0 * s
+        end do
+        """),
 )
 
 # The read stands two loops deeper than the write.
@@ -1554,19 +1557,19 @@ TWO_LOOPS_DEEPER_READ = write_walls(
     arrays=dedent("""\
         integer, allocatable :: nb(:,:,:)
         real(8), allocatable :: v(:)"""),
-    body="""\
-  integer :: i, j, k
-  real(8) :: s
-  do i = 1, size(points)
-    s = 0
-    do j = 1, 2
-      do k = 1, 2
-        s = s + v(nb(k, j, i))
-      end do
-    end do
-    v(points(i)%xi) = 0.25d0 * s
-  end do
-""",
+    body=dedent("""\
+        integer :: i, j, k
+        real(8) :: s
+        do i = 1, size(points)
+          s = 0
+          do j = 1, 2
+            do k = 1, 2
+              s = s + v(nb(k, j, i))
+            end do
+          end do
+          v(points(i)%xi) = 0.25d0 * s
+        end do
+        """),
 )
 
 
@@ -1643,12 +1646,12 @@ HELPER_NESTED_LOWER = write_walls(
           val = read_at(f, k, -1)
         end function
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = near(v, points(i)%left) + 1.0d0
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          v(points(i)%xi) = near(v, points(i)%left) + 1.0d0
+        end do
+        """),
 )
 
 # Helper read under both a caller IF guard and a helper IF guard.
@@ -1664,16 +1667,16 @@ HELPER_GUARDED = write_walls(
           end if
         end function
         """),
-    body="""\
-  integer :: i
-  do i = 1, size(points)
-    if (points(i)%flag > 0) then
-      v(points(i)%xi) = maybe_read(v, points(i)%left)
-    else
-      v(points(i)%xi) = 0.0d0
-    end if
-  end do
-""",
+    body=dedent("""\
+        integer :: i
+        do i = 1, size(points)
+          if (points(i)%flag > 0) then
+            v(points(i)%xi) = maybe_read(v, points(i)%left)
+          else
+            v(points(i)%xi) = 0.0d0
+          end if
+        end do
+        """),
 )
 
 
@@ -1696,7 +1699,7 @@ def write_helper_read(read):
         fields=read.fields,
         declarations=read.declarations,
         helpers=read.helper,
-        body=indent(body, "  "),
+        body=body,
     )
 
 

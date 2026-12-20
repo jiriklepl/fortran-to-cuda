@@ -11,8 +11,8 @@ from scripts.tests.git_support import ROOT, Repository
 MODULE = "compiler/tests/example.py"
 
 
-@pytest.fixture
-def repository(tmp_path: Path) -> Repository:
+@pytest.fixture(name="repository")
+def create_repository(tmp_path: Path) -> Repository:
     """Set up the hook with the same Python and settings as this suite."""
     repo = Repository(tmp_path)
     repo.init()

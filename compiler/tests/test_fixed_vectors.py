@@ -37,7 +37,9 @@ def write_source(tmp_path, declarations, body, *, helpers="", precision=8):
     )
     entry = write_entry(
         specification,
-        body + "\n" + helpers,
+        dedent("""\
+            {body}
+            {helpers}""").format(body=body, helpers=helpers),
         "a,b,n,origin",
         name="evaluate",
     )
@@ -326,7 +328,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         *[
             pytest.param(
                 "integer::g(3)",
-                f"g=[1,2,3]\nb(1)={expression}",
+                dedent(f"""\
+                    g=[1,2,3]
+                    b(1)={expression}"""),
                 "",
                 8,
                 False,
@@ -336,7 +340,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         ],
         pytest.param(
             "real(8)::g(3)",
-            "g=a(1:3)+1.d0\nb(1:3)=g",
+            dedent("""\
+                g=a(1:3)+1.d0
+                b(1:3)=g"""),
             "",
             8,
             True,
@@ -345,7 +351,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         *[
             pytest.param(
                 "integer::g(3)",
-                f"g={expression}\nb(1)=g(1)",
+                dedent(f"""\
+                    g={expression}
+                    b(1)=g(1)"""),
                 "",
                 8,
                 True,
@@ -355,7 +363,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         ],
         pytest.param(
             "integer::g(3)",
-            "g=[1,2,3]+size(a)\nb(1)=g(1)",
+            dedent("""\
+                g=[1,2,3]+size(a)
+                b(1)=g(1)"""),
             "",
             8,
             False,
@@ -364,7 +374,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         *[
             pytest.param(
                 "integer::g(3)",
-                f"g={expression}\nb(1)=g(1)",
+                dedent(f"""\
+                    g={expression}
+                    b(1)=g(1)"""),
                 dedent("""\
                     contains
                     pure function convert_value(x) result(value)
@@ -384,7 +396,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         *[
             pytest.param(
                 "integer::g(3)",
-                "g=[1,2,3]+count_values(a,n)\nb(1)=g(1)",
+                dedent("""\
+                    g=[1,2,3]+count_values(a,n)
+                    b(1)=g(1)"""),
                 dedent(f"""\
                     contains
                     pure function count_values(x,m) result(value)
@@ -408,7 +422,9 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
         *[
             pytest.param(
                 "real(8)::g(3)",
-                f"g={intrinsic}(a(1:3),a(2:4))\nb(1:3)=g",
+                dedent(f"""\
+                    g={intrinsic}(a(1:3),a(2:4))
+                    b(1:3)=g"""),
                 "",
                 8,
                 True,
@@ -454,7 +470,9 @@ def test_real_vector_varargs_require_proven_native_nan_ordering(
             write_source(
                 tmp_path,
                 f"real({precision})::g(3)",
-                f"g={intrinsic}(a(1:3),a(2:4),a(3:5))\nb(1:3)=g",
+                dedent(f"""\
+                    g={intrinsic}(a(1:3),a(2:4),a(3:5))
+                    b(1:3)=g"""),
                 precision=precision,
             ),
             "evaluate",
@@ -534,7 +552,9 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
         write_source(
             tmp_path,
             "real(8)::g(-2:1)",
-            "g=[1.d0,2.d0,3.d0,4.d0]\nb(1)=sum(g(:-2:-1))+sum(g(1::-1))",
+            dedent("""\
+                g=[1.d0,2.d0,3.d0,4.d0]
+                b(1)=sum(g(:-2:-1))+sum(g(1::-1))"""),
         ),
         "evaluate",
     )
@@ -550,7 +570,9 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
 def test_loop_around_point_of_loop_it_stands_in_is_written_out_iteration_by_iteration(
     tmp_path,
 ):
-    weights = "real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]\ninteger::ii"
+    weights = dedent("""\
+        real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]
+        integer::ii""")
     function = lower_file(
         write_source(
             tmp_path,

@@ -61,12 +61,18 @@ def require_nvcc() -> list[str]:
     if not arch:
         if not shutil.which("nvidia-smi"):
             pytest.skip("nvidia-smi required to detect CUDA architecture")
-        probe = subprocess.run(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode or not probe.stdout.strip():
-            pytest.skip("CUDA device unavailable")
-        arch = "sm_" + probe.stdout.splitlines()[0].strip().replace(".", "")
+        arch = "sm_" + detect_compute_capability()
     return [nvcc, "-ccbin", host, "-arch=" + arch]
+
+
+def detect_compute_capability() -> str:
+    """Return the first device's compute capability as digits, e.g. 86."""
+    probe = subprocess.run(
+        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode or not probe.stdout.strip():
+        pytest.skip("CUDA device unavailable")
+
+    return probe.stdout.splitlines()[0].strip().replace(".", "")

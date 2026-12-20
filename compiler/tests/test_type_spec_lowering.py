@@ -415,7 +415,7 @@ def test_rejected_type_raises_expected_message(
             "wp",
             ScalarType.REAL32,
         ),
-        # An ONLY list may bring one constant under two names.
+        # An ONLY list may bring one named constant under two names.
         (
             "use, intrinsic::iso_fortran_env, only: real64, wp=>real64",
             "real64",
@@ -468,7 +468,7 @@ def test_real_precision_comes_from_declarations(
         ),
         ("integer,parameter::wp=other,other=wp", "wp", "cyclic kind parameter"),
         ("real::wp", "wp", "unresolved INTEGER kind parameter wp"),
-        # Without ONLY, a renamed constant is not there under its own name.
+        # Renaming without ONLY hides the named constant’s original name.
         (
             "use, intrinsic::iso_fortran_env, wp=>real64",
             "real64",
@@ -496,6 +496,22 @@ def test_unresolved_or_unsupported_kind_is_never_assumed_double(
         lower_file(path, "entry")
 
 
+def write_selector_source(
+    tmp_path: Path, specification: str, declaration: str
+) -> Path:
+    return write_ordinary_module(
+        tmp_path,
+        dedent(f"""
+            subroutine entry(a,x)
+            real(8),intent(out)::a(:)
+            {declaration},intent(in)::x
+            a(1)=0.25d0
+            end subroutine
+            """),
+        specification,
+    )
+
+
 @pytest.mark.parametrize(
     ("specification", "declaration", "expected"),
     [
@@ -515,17 +531,7 @@ def test_unresolved_or_unsupported_kind_is_never_assumed_double(
 def test_integer_and_logical_selectors_of_default_kind_are_accepted(
     tmp_path, specification, declaration, expected
 ):
-    source = write_ordinary_module(
-        tmp_path,
-        dedent("""
-            subroutine entry(a,x)
-            real(8),intent(out)::a(:)
-            {declaration},intent(in)::x
-            a(1)=0.25d0
-            end subroutine
-            """).format(declaration=declaration),
-        specification,
-    )
+    source = write_selector_source(tmp_path, specification, declaration)
     assert lower_file(source, "entry").parameters[1].dtype is expected
 
 
@@ -549,17 +555,7 @@ def test_integer_and_logical_selectors_of_default_kind_are_accepted(
 def test_integer_and_logical_of_other_kinds_are_refused(
     tmp_path, specification, declaration, message
 ):
-    source = write_ordinary_module(
-        tmp_path,
-        dedent("""
-            subroutine entry(a,x)
-            real(8),intent(out)::a(:)
-            {declaration},intent(in)::x
-            a(1)=0.25d0
-            end subroutine
-            """).format(declaration=declaration),
-        specification,
-    )
+    source = write_selector_source(tmp_path, specification, declaration)
     with pytest.raises(CompilationError, match=message):
         lower_file(source, "entry")
 

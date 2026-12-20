@@ -52,7 +52,7 @@ def assert_standalone_outputs(output: Path, names: list[str]) -> None:
 
 
 @cache
-def _output_names() -> tuple[str, ...]:
+def _collect_output_names() -> tuple[str, ...]:
     """Collect every standalone output once per test worker."""
     with TemporaryDirectory() as directory:
         output = Path(directory)
@@ -75,7 +75,7 @@ def _output_names() -> tuple[str, ...]:
 def preserved_outputs(
     output: Path, *, existing: bool = True
 ) -> Generator[None, None, None]:
-    """Check that a refusal leaves the output directory unchanged."""
+    """A refusal must preserve every file or leave the directory absent."""
     if not existing:
         assert not output.exists()
         yield
@@ -83,7 +83,9 @@ def preserved_outputs(
         return
 
     output.mkdir()
-    before = {name: f"original {name}\n".encode() for name in _output_names()}
+    before = {
+        name: f"original {name}\n".encode() for name in _collect_output_names()
+    }
     for name, data in before.items():
         (output / name).write_bytes(data)
     yield
