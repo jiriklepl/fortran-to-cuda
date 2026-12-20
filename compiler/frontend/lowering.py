@@ -4065,28 +4065,18 @@ class _Lowerer:
                 and node.items[1] is not None
             )
 
-        if has_kind(left_node) != has_kind(right_node):
+        left_has_kind = has_kind(left_node)
+        if left_has_kind != has_kind(right_node):
             other = self.lower_expression(
-                right_node if has_kind(left_node) else left_node,
-                bindings,
-                location,
+                right_node if left_has_kind else left_node, bindings, location
             )
             dtype = self.infer_dtype(other)
             if dtype in REAL_TYPES:
-                value = Literal(
-                    str(
-                        int(
-                            str(
-                                left_node.items[0]
-                                if has_kind(left_node)
-                                else right_node.items[0]
-                            )
-                        )
-                    )
-                    + ".0",
-                    dtype,
-                )
-                return (value, other) if has_kind(left_node) else (other, value)
+                literal = left_node if left_has_kind else right_node
+                digits, selector = literal.items
+                self.active_kinds.check_integer_literal_kind(selector, location)
+                value = Literal(f"{int(digits)}.0", dtype)
+                return (value, other) if left_has_kind else (other, value)
 
         return (
             self.lower_expression(left_node, bindings, location),

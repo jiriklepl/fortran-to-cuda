@@ -332,6 +332,60 @@ def test_real_literal_precision_is_preserved(tmp_path: Path) -> None:
     assert narrow(expression.right, Literal).dtype == ScalarType.REAL
 
 
+@pytest.mark.parametrize("expression", ["a(1) + 1_{}", "1_{} + a(1)"])
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("ik", "unresolved INTEGER kind parameter ik"),
+        ("67", "unsupported INTEGER kind 67"),
+        ("bad", "unsupported INTEGER kind 67"),
+    ],
+)
+def test_real_operand_requires_valid_integer_literal_kind(
+    tmp_path: Path, expression: str, kind: str, message: str
+) -> None:
+    path = write_source_file(
+        tmp_path,
+        write_one_routine(
+            dedent("""\
+                real(8), intent(inout) :: a(:)
+                integer, parameter :: bad = 67"""),
+            f"a(1) = {expression.format(kind)}",
+            "a",
+        ),
+    )
+    with pytest.raises(CompilationError, match=message):
+        lower_file(path, "entry")
+
+
+@pytest.mark.parametrize("kind", ["1", "2", "4", "8", "16", "ik"])
+@pytest.mark.parametrize(
+    ("precision", "dtype"), [(4, ScalarType.REAL32), (8, ScalarType.REAL)]
+)
+def test_integer_literal_converts_to_kind_of_real_operand(
+    tmp_path: Path, kind: str, precision: int, dtype: ScalarType
+) -> None:
+    path = write_source_file(
+        tmp_path,
+        write_one_routine(
+            dedent(f"""\
+                real({precision}), intent(inout) :: a(:)
+                integer, parameter :: ik = 8"""),
+            dedent(f"""\
+                a(1) = a(1) + 1_{kind}
+                a(2) = 1_{kind} + a(2)"""),
+            "a",
+        ),
+    )
+    first, second = lower_file(path, "entry").body.statements
+    assert narrow(narrow(first, Assignment).value, Binary).right == Literal(
+        "1.0", dtype
+    )
+    assert narrow(narrow(second, Assignment).value, Binary).left == Literal(
+        "1.0", dtype
+    )
+
+
 class Unsupported(NamedTuple):
     """The lines of an entry that lowering rejects, and its diagnostic."""
 
@@ -409,6 +463,13 @@ UNSUPPORTED = [
     Unsupported(
         "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
         "a(1)=2_knd",
+        "integer literal kinds",
+    ),
+    Unsupported(
+        dedent("""\
+            real(knd), intent(out) :: a(:)
+            integer, intent(in) :: n"""),
+        "a(1)=2.0_knd**3_8",
         "integer literal kinds",
     ),
     Unsupported(
