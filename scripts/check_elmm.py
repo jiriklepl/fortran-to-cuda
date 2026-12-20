@@ -62,7 +62,7 @@ from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
-    from compiler.resident.yields import Preparation
+    from compiler.resident.comparison import Preparation
 
 DESCRIPTION = Path("benchmarks/elmm/master.toml")
 VARIANT = "dp"
@@ -134,13 +134,24 @@ def read_inputs(items: Sequence[str]) -> dict[str, Path]:
     return given
 
 
-def use_compiler_of(side: Side) -> None:
+def use_compiler_of(root: Path, side: Side) -> None:
     """
     Make the compiler of the side's export the one that this process imports.
 
     Only committed files count, as in the pre-push hook.
     """
     sys.path.insert(0, str(side.export))
+
+    # Older heads have the yield calculations but no shared reader and
+    # printer. Supply only that module from the checker's commit. All
+    # compiler imports still resolve to the requested head.
+    reporting = Path("compiler/resident/comparison.py")
+    if not (side.export / reporting).is_file():
+        import compiler.resident
+
+        folder = side.folder / "reporting"
+        export_commit(root, "HEAD", folder, path=str(reporting))
+        compiler.resident.__path__.append(str(folder / reporting.parent))
 
 
 def check_description(
@@ -226,7 +237,7 @@ def prepare(side: Side, options: PreparationOptions) -> None:
 
 def read_preparation(side: Side) -> Preparation:
     """Name the revision and report if a preparation is incomplete."""
-    from compiler.resident.yields import read_preparation as read_folder
+    from compiler.resident.comparison import read_preparation as read_folder
 
     try:
         return read_folder(side.preparation)
@@ -423,7 +434,7 @@ def compare_preparations(
     Print how the preparation `found` of `head` differs from `before`, that of
     `base`; return the exit status.
     """
-    from compiler.resident.yields import print_comparison
+    from compiler.resident.comparison import print_comparison
 
     comparison = print_comparison(base, before, head, found)
     if comparison.worse:
@@ -462,9 +473,9 @@ def check(arguments: argparse.Namespace) -> int:
     base = Side(f"base {arguments.base}", base_commit, report / "base")
     head = Side(label, head_commit, report / "head")
     export_commit(root, head.commit, head.export)
-    use_compiler_of(head)
 
     try:
+        use_compiler_of(root, head)
         inputs = check_description(head, description, arguments.variant, given)
         export_commit(root, base.commit, base.export)
 
