@@ -22,10 +22,39 @@ from compiler.ir import (
 from compiler.ir.integers import evaluate_integer, make_integer
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND, REAL_OF_KIND
 
-# The kind constants that the intrinsic modules export, by module.
+# Kinds exported by the intrinsic modules on the GNU Fortran LP64 ABI.
 INTRINSIC_KINDS = {
-    "iso_fortran_env": {"int32": 4, "int64": 8, "real32": 4, "real64": 8},
-    "iso_c_binding": {"c_float": 4, "c_double": 8},
+    "iso_fortran_env": {
+        "int8": 1,
+        "int16": 2,
+        "int32": 4,
+        "int64": 8,
+        "real32": 4,
+        "real64": 8,
+    },
+    "iso_c_binding": {
+        "c_float": 4,
+        "c_double": 8,
+        "c_signed_char": 1,
+        "c_short": 2,
+        "c_int": 4,
+        "c_long": 8,
+        "c_long_long": 8,
+        "c_size_t": 8,
+        "c_intmax_t": 8,
+        "c_intptr_t": 8,
+        "c_ptrdiff_t": 8,
+        "c_int_fast8_t": 1,
+        "c_int_fast16_t": 8,
+        "c_int_fast32_t": 8,
+        "c_int_fast64_t": 8,
+        "c_int_fast128_t": 16,
+        **{
+            f"c_int{prefix}{bits}_t": bits // 8
+            for prefix in ("", "_least")
+            for bits in (8, 16, 32, 64, 128)
+        },
+    },
 }
 
 # The scalar types of INTEGER and LOGICAL declarations, by type and kind: those
@@ -278,7 +307,7 @@ class KindScope:
     def check_integer_literal_kind(
         self, selector: KindValue, location: SourceLocation
     ) -> None:
-        """Check that GNU Fortran provides the INTEGER kind of a literal."""
+        """Reject INTEGER literal kinds unavailable in GNU Fortran."""
         value = self.evaluate_constant(selector, location)
         if value not in {1, 2, 4, 8, 16}:
             raise CompilationError(

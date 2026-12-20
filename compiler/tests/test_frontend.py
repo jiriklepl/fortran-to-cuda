@@ -358,7 +358,22 @@ def test_real_operand_requires_valid_integer_literal_kind(
         lower_file(path, "entry")
 
 
-@pytest.mark.parametrize("kind", ["1", "2", "4", "8", "16", "ik"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "1",
+        "2",
+        "4",
+        "8",
+        "16",
+        "ik",
+        "int8",
+        "int16",
+        "c_int",
+        "c_int64_t",
+        "byte",
+    ],
+)
 @pytest.mark.parametrize(
     ("precision", "dtype"), [(4, ScalarType.REAL32), (8, ScalarType.REAL)]
 )
@@ -369,6 +384,8 @@ def test_integer_literal_converts_to_kind_of_real_operand(
         tmp_path,
         write_one_routine(
             dedent(f"""\
+                use iso_fortran_env, only: int8, int16
+                use iso_c_binding, only: c_int, c_int64_t, byte => c_int8_t
                 real({precision}), intent(inout) :: a(:)
                 integer, parameter :: ik = 8"""),
             dedent(f"""\

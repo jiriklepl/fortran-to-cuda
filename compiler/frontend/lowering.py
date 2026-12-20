@@ -36,6 +36,8 @@ from compiler.frontend.syntax import (
     get_header_binding,
     get_header_prefix,
     get_keyword,
+    get_literal_kind,
+    get_literal_value,
     get_module_name,
     get_reference_name,
     get_result_name,
@@ -4062,7 +4064,7 @@ class _Lowerer:
             """Tell whether a node is an integer literal with a kind."""
             return (
                 kind_of(node) == "Int_Literal_Constant"
-                and node.items[1] is not None
+                and get_literal_kind(node) is not None
             )
 
         left_has_kind = has_kind(left_node)
@@ -4073,7 +4075,9 @@ class _Lowerer:
             dtype = self.infer_dtype(other)
             if dtype in REAL_TYPES:
                 literal = left_node if left_has_kind else right_node
-                digits, selector = literal.items
+                digits = get_literal_value(literal)
+                selector = get_literal_kind(literal)
+                assert selector is not None
                 self.active_kinds.check_integer_literal_kind(selector, location)
                 value = Literal(f"{int(digits)}.0", dtype)
                 return (value, other) if left_has_kind else (other, value)
