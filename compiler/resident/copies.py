@@ -79,6 +79,8 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import (
     Edit,
+    Numbered,
+    Prefix,
     apply_edits,
     read_indent,
     shares_lines,
@@ -96,10 +98,6 @@ from compiler.scopes.resident_syntax import normalize_text_of, write_text_of
 
 if TYPE_CHECKING:
     from compiler.resident.project import AuditFinding
-
-# What the names of the temporaries and of the pointers begin with, before their
-# number.
-_TEMPORARY, _POINTER = "fort_copy", "fort_contig"
 
 # The statements that stand inside a construct after its first: what goes before
 # them goes before the construct.
@@ -320,20 +318,8 @@ class _Names:
     """
 
     def __init__(self, text: str) -> None:
-        self.taken = {
-            prefix: max(
-                (
-                    int(number)
-                    for number in re.findall(rf"(?i)\b{prefix}(\d+)\b", text)
-                ),
-                default=0,
-            )
-            for prefix in (_TEMPORARY, _POINTER)
-        }
-
-    def make_fresh_name(self, prefix: str) -> str:
-        self.taken[prefix] += 1
-        return f"{prefix}{self.taken[prefix]}"
+        self.temporaries = Numbered.after(Prefix.COPY, text)
+        self.pointers = Numbered.after(Prefix.CONTIGUOUS, text)
 
 
 class _Rewriting(NamedTuple):
@@ -661,9 +647,7 @@ def _declare_pointers(
     replaced: dict[int, str] = {}
     for argument in arguments:
         if argument["whole"]:
-            name = replaced[argument["position"]] = names.make_fresh_name(
-                _POINTER
-            )
+            name = replaced[argument["position"]] = names.pointers.take_name()
             declared.append(
                 f"{argument['type']}(kind({argument['array']})), pointer, contiguous :: "
                 f"{name}({', '.join(':' * argument['rank'])})"
@@ -706,9 +690,7 @@ def _write_call_block(
         if argument["position"] in replaced:
             continue
 
-        name = replaced[argument["position"]] = names.make_fresh_name(
-            _TEMPORARY
-        )
+        name = replaced[argument["position"]] = names.temporaries.take_name()
         actual, shape = argument["actual"], ", ".join(":" * argument["rank"])
         declared.append(
             f"{argument['type']}(kind({argument['array']})), allocatable :: {name}({shape})"

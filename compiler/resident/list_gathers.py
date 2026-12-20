@@ -159,6 +159,7 @@ from compiler.resident.editing import (
     apply_edits,
     compile_name_pattern,
     find_closing_parenthesis,
+    find_free_name,
     find_top_level_parts,
     read_indent,
 )
@@ -880,14 +881,8 @@ def _name_version(
         [f"{name}_{gathering.routine}", fallback],
         (f"{fallback}_{number}" for number in count(2)),
     )
-    return next(
-        candidate
-        for candidate in candidates
-        if len(candidate) <= 63
-        and candidate not in taken
-        and not any(
-            compile_name_pattern(candidate).search(text) for text in texts
-        )
+    return find_free_name(
+        (name for name in candidates if len(name) <= 63), texts, taken
     )
 
 

@@ -96,6 +96,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -120,10 +121,12 @@ from compiler.frontend.syntax import (
 from compiler.resident.editing import (
     INDENT,
     Edit,
+    Numbered,
     Prefix,
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
+    find_free_name,
     read_code,
     read_comment,
     read_indent,
@@ -192,14 +195,6 @@ _INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a routine has few of them.
 _ROUNDS = 64
-
-# How the numbers are found in a text that the flags and counters of rewritten
-# loops carry, and those of the flags that say a RETURN was reached: a rewrite
-# takes the number after the greatest.
-_LOOP_NAMES = re.compile(
-    rf"(?i)\b(?:{Prefix.LOOP_GOES}|{Prefix.ITERATION_GOES}|{Prefix.LOOP_TRIP})(\d+)\b"
-)
-_LEFT_NAMES = re.compile(rf"(?i)\b{Prefix.RETURNED}(\d+)\b")
 
 # How much of the name of a routine a version of it keeps: a name is no longer
 # than 63 characters.
@@ -1469,16 +1464,8 @@ class _Versioning:
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
         texts = ["".join(self.lines), *self.others]
 
-        def is_taken(name: str) -> bool:
-            pattern = compile_name_pattern(name)
-            return name in self.versions.values() or any(
-                pattern.search(text) for text in texts
-            )
-
-        number = 1
-        while is_taken(f"{base}{Prefix.VERSION}{number}"):
-            number += 1
-        return f"{base}{Prefix.VERSION}{number}"
+        candidates = (f"{base}{Prefix.VERSION}{number}" for number in count(1))
+        return find_free_name(candidates, texts, self.versions.values())
 
     def _add(
         self,
@@ -2151,17 +2138,11 @@ class _Step:
     def execution(self) -> Base | None:
         return find_part(self.scope.node, "Execution_Part")
 
-    def find_free_number(self, numbered: re.Pattern[str]) -> int:
-        """
-        Find the number after the greatest that the names ``numbered`` finds in
-        the text carry.
-
-        For the names of the loops' flags and counters, it is 3 where the text
-        has ``fort_go_1`` and ``fort_trip_2``, and 1 where it has none.
-        """
-        return 1 + max(
-            (int(found) for found in numbered.findall(self.text)), default=0
-        )
+    def find_loop_number(self) -> int:
+        """Find the next number shared by loop flags and counters."""
+        return Numbered.after(
+            Prefix.LOOP_GOES, self.text, Prefix.ITERATION_GOES, Prefix.LOOP_TRIP
+        ).next
 
 
 class _Rewrite(NamedTuple):
@@ -2217,7 +2198,7 @@ def _try_left_rule(step: _Step) -> _Rewrite | None:
             step.scope.node,
             list(execution.content),
             step.lines,
-            step.find_free_number(_LOOP_NAMES),
+            step.find_loop_number(),
         )
         if execution is not None
         else None
@@ -2269,7 +2250,7 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
 
     # Where the statements after a RETURN cannot simply become a branch, a flag
     # says it was reached.
-    flag = f"{Prefix.RETURNED}{step.find_free_number(_LEFT_NAMES)}"
+    flag = Numbered.after(Prefix.RETURNED, step.text).take_name()
     flagged = _flag_returns(list(execution.content), step.lines, flag)
     if flagged is None:
         return _Rewrite(
@@ -2301,7 +2282,7 @@ def _try_capped_rule(step: _Step) -> _Rewrite | None:
         _write_counted_loop(
             list(execution.content),
             step.lines,
-            step.find_free_number(_LOOP_NAMES),
+            step.find_loop_number(),
         )
         if execution is not None
         else None
