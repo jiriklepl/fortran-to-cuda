@@ -34,6 +34,7 @@ from compiler.frontend.resolver import (
     Resolver,
     ScopeNames,
     Unknown,
+    list_brought_from,
     list_listed_names,
 )
 from compiler.frontend.syntax import (
@@ -1163,28 +1164,60 @@ class VisibleNames:
         Pass include_common=False when checking COMMON blocks separately.
         Returns None where the sources show no exposure.
         """
-        for node in self.list_scopes():
-            found = self.modules.resolver.find_in_scope(node, name)
-            if found is None:
-                continue
-
-            if isinstance(found, Declared):
-                scope = self.modules.read_declaring(found)
-                exposure = scope.exposures.get(found.name)
-            else:
-                # A VOLATILE or ASYNCHRONOUS statement exposes a name even
-                # where the resolver leaves its declaration undecided.
-                exposure = self.modules.read_scope(node).exposures.get(name)
-            break
-        else:
-            return None
-
+        exposure = self._find_exposure_in(self.list_scopes(), name, set())
         if (
             not include_common
             and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
         ):
             return None
         return exposure
+
+    def _find_exposure_in(
+        self, scopes: Sequence[Base], name: str, seen: set[tuple[str, str]]
+    ) -> str | None:
+        """Find exposure in the first scope giving this name a meaning."""
+        resolver = self.modules.resolver
+        for node in scopes:
+            found = resolver.find_in_scope(node, name)
+            if found is not None:
+                break
+        else:
+            return None
+
+        # A local declaration hides outer names. A VOLATILE or ASYNCHRONOUS
+        # statement can also expose an import without declaring it.
+        scope = self.modules.read_scope(node)
+        if name in scope.exposures:
+            return scope.exposures[name]
+
+        if isinstance(found, Declared):
+            if found.module is None:
+                return None
+
+            # Two local names can designate the same imported variable.
+            # In USE m, ONLY: x => a, y => a, VOLATILE :: x exposes y too.
+            for alias in resolver.find_scope_names(node).undecided:
+                if resolver.find_brought(scope.imports, alias) == found:
+                    return scope.exposures.get(alias)
+
+        # A re-export can add attributes under either name along a USE path.
+        for brought in list_brought_from(scope.imports, name):
+            original = brought.original_name
+            key = brought.module, original
+            if key in seen:
+                continue
+
+            module = resolver.find_used(brought)
+            if module is None or not resolver.is_exported(
+                brought.module, original
+            ):
+                continue
+
+            seen.add(key)
+            exposure = self._find_exposure_in((module,), original, seen)
+            if exposure is not None:
+                return exposure
+        return None
 
     def find_visible_module_variable(self, name: str) -> Entity | None:
         """Find a visible module variable, including names brought by BLOCKs."""
