@@ -627,6 +627,14 @@ class _Changes:
     # What they hand to **Outside code**.
     handed: Handed = Handed()
 
+    def has_unknown_or_external_effects(self) -> bool:
+        """Tell whether calls may reach outside code or have unknown effects."""
+        return (
+            bool(self.reasons)
+            or self.may_access_external_state
+            or any(call.calls_outside() for call in self.calls)
+        )
+
     def add(self, other: _Changes) -> None:
         """Add what ``other`` changes."""
         self.variables |= other.variables
@@ -765,6 +773,9 @@ class FunctionSummaries:
     def list_called_routines(self, qualified: str) -> frozenset[str]:
         """
         List the routines called, including specification functions.
+
+        For lazy summaries, pass a name from ``list_repeatable_functions``
+        or a routine reached from one of those functions.
         """
         return self._called[qualified].union(
             call.callee
@@ -811,6 +822,9 @@ class FunctionSummaries:
         Tell whether a routine may stop, do I/O or access external state,
         including exposed storage, synchronization, clocks and IEEE flags.
 
+        For lazy summaries, pass a name from ``list_repeatable_functions``
+        or a routine reached from one of those functions.
+
         A specification function can have an unknown summary even when
         the caller's variable changes are known.
         """
@@ -819,11 +833,7 @@ class FunctionSummaries:
                 return True
 
             specification = self._read_specification_calls(routine)
-            if (
-                specification.reasons
-                or specification.may_access_external_state
-                or any(call.calls_outside() for call in specification.calls)
-            ):
+            if specification.has_unknown_or_external_effects():
                 return True
 
             scopes = self._scopes[routine]
@@ -852,11 +862,7 @@ class FunctionSummaries:
         """
         found = _Changes()
         _add_calls(expression, [expression], scopes, self.routines, found)
-        if (
-            found.reasons
-            or found.may_access_external_state
-            or any(call.calls_outside() for call in found.calls)
-        ):
+        if found.has_unknown_or_external_effects():
             return None
         return frozenset(
             call.callee
@@ -886,7 +892,11 @@ class FunctionSummaries:
         return functions
 
     def walk_called_scopes(self, functions: Iterable[str]) -> Iterator[Scopes]:
-        """Yield the scopes of these functions and each routine they reach."""
+        """
+        Yield the scopes of these functions and each routine they reach.
+
+        For lazy summaries, pass names from ``list_repeatable_functions``.
+        """
         for called in walk_closure(functions, self.list_called_routines):
             yield self._scopes[called]
 
@@ -2453,15 +2463,16 @@ def _follow_calls(
             handed = Handed(routines=called_from_outside)
             for routine in routines:
                 handed = handed.join(summaries[routine.qualified].handed)
+            unrestricted = _model_outside_routine(
+                OUTSIDE, handed.routines | handed.described_routines
+            )
+            unrestricted.own_changes.variables.update(bound_variables)
             outside = [
-                _model_outside_routine(
-                    OUTSIDE, handed.routines | handed.described_routines
-                ),
+                unrestricted,
                 _model_outside_routine(
                     DESCRIBED_OUTSIDE, handed.described_routines
                 ),
             ]
-            outside[0].own_changes.variables.update(bound_variables)
             for model in outside:
                 model.own_changes.reasons.update(handed.reasons)
                 summaries.setdefault(
