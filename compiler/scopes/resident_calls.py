@@ -83,7 +83,7 @@ def find_bound_targets(
     }
 
 
-def find_procedure(analysis: SourceEffects, name: str | None) -> Routine | None:
+def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
     """
     Find the routine of the sources that a qualified name names.
 
@@ -125,7 +125,7 @@ def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
 
     None where the routine has none, or is not known.
     """
-    callee = find_procedure(analysis, name)
+    callee = find_routine(analysis, name)
     return (
         callee.scope.bindings.get(callee.arguments[0])
         if callee is not None and callee.arguments
@@ -225,7 +225,7 @@ def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     )
 
 
-def list_given_procedures(
+def list_given_routines(
     facts: ExportFacts, routine: Routine, name: str
 ) -> tuple[str, ...]:
     """
@@ -432,7 +432,7 @@ def _resolve_callees(
             ]
         except CompilationError:
             pass
-        given = list_given_procedures(facts, routine, str(designator).lower())
+        given = list_given_routines(facts, routine, str(designator).lower())
         if given:
             return list(given)
     elif analysis._find_binding(routine.scope, designator) is not None:

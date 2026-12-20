@@ -1341,6 +1341,7 @@ class _Rewrites(NamedTuple):
     inlined: list[InlineRecord]
     passes: dict[str, _Outcome]
     selection: Selection
+    outside_calls: dict[str, bool]
 
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
@@ -1500,7 +1501,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag",),
         ),
     )
-    return _Rewrites(inlined, passes, selection)
+    return _Rewrites(inlined, passes, selection, summaries.outside_calls)
 
 
 def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
@@ -1604,7 +1605,9 @@ def prepare(
     # or the edit opens it.
     stays = find_stay_holders({**sources.texts, **edited}.values())
 
-    inlined, passes, selection = rewrite_sources(sources, project.selection)
+    inlined, passes, selection, outside_calls = rewrite_sources(
+        sources, project.selection
+    )
     selected = selection.selected
     lowered = [
         record for record in passes["reductions"].records if "tag" in record
@@ -1618,6 +1621,7 @@ def prepare(
         selected.patterns,
         directory / EXTRACTED,
         stays=stays,
+        outside_calls=outside_calls,
     )
     followed: list[str] = extracted["followed"]
 

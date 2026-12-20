@@ -1345,7 +1345,7 @@ def test_long_routine_exports_nests_in_either_order(
 def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     tmp_path: Path, argument: str
 ):
-    from compiler.scopes.resident_calls import list_given_procedures
+    from compiler.scopes.resident_calls import list_given_routines
     from compiler.scopes.resident_facts import ExportFacts
 
     source = tmp_path / "given.f90"
@@ -1380,7 +1380,7 @@ def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     analysis = SourceEffects([source])
 
     # The call under the name a USE gives the routine hands it touch_b.
-    assert list_given_procedures(
+    assert list_given_routines(
         ExportFacts(analysis), analysis.routines["work::apply"], "f"
     ) == (
         "work::touch_a",

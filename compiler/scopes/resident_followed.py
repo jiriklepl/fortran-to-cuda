@@ -24,9 +24,7 @@ from compiler.frontend.syntax import (
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
-    find_procedure as find_routine,
-)
-from compiler.scopes.resident_calls import (
+    find_routine,
     is_followable,
     list_call_sites,
     list_called,

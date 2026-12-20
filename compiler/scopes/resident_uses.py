@@ -68,9 +68,9 @@ from compiler.scopes.resident_calls import (
     find_bound_targets,
     find_first_dummy,
     find_object_type,
-    find_procedure,
+    find_routine,
     list_assigning_routines,
-    list_given_procedures,
+    list_given_routines,
     list_writable_actuals,
     may_be_ours,
 )
@@ -497,7 +497,7 @@ class _ArrayUses:
         them.
         """
         for value in list_writable_actuals(
-            find_procedure(self.analysis, procedure),
+            find_routine(self.analysis, procedure),
             list_children(arguments),
             first,
         ):
@@ -521,7 +521,7 @@ class _ArrayUses:
         """
         analysis = self.analysis
         for value, dummy in bind_actuals(
-            find_procedure(analysis, procedure), list_children(arguments)
+            find_routine(analysis, procedure), list_children(arguments)
         ):
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
@@ -661,7 +661,7 @@ class _ArrayUses:
         if procedure is None:
             candidates = analysis._list_candidates(routine.scope, designator)
             name = str(designator).lower()
-            given = list_given_procedures(self.facts, routine, name)
+            given = list_given_routines(self.facts, routine, name)
             if given:
                 # Through a dummy procedure: each routine that a call of this
                 # one gives it.
@@ -737,6 +737,7 @@ class _ArrayUses:
         """
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
+            self.calls.update(self.facts.callbacks.get(id(call), ()))
             self._note_call(call)
 
         for reference in walk(node, Function_Reference):
@@ -749,6 +750,7 @@ class _ArrayUses:
         for reference in walk(
             node, (Part_Ref, Function_Reference, Structure_Constructor)
         ):
+            self.calls.update(self.facts.callbacks.get(id(reference), ()))
             if kind_of(reference.items[0]) not in FUNCTION_NAMES:
                 continue
 
