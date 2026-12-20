@@ -173,6 +173,7 @@ from compiler.resident.procedures import (
     find_do_variable,
     list_names_in,
     list_procedures,
+    list_referenced_names,
     list_type_declarations,
     normalize,
     read_constant_bounds,
@@ -2058,9 +2059,9 @@ class SplitSources:
             for scope in routine.chain
             if (header := find_header(scope)) is not None
         )
-        return self._conditional_names(parts) is None
+        return self._collect_conditional_names(parts) is None
 
-    def _conditional_names(
+    def _collect_conditional_names(
         self, parts: Sequence[Base]
     ) -> frozenset[str] | None:
         """
@@ -2102,10 +2103,10 @@ class SplitSources:
 
         if names:
             for part in parts:
-                if kind_of(part) != "Use_Stmt":
-                    text = str(part).lower()
-                    if any(name in text for name in names):
-                        return None
+                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
+                    list_referenced_names(part)
+                ):
+                    return None
         return frozenset(names)
 
     def _read_conditional_names(self, module: Base) -> frozenset[str] | None:
@@ -2113,7 +2114,7 @@ class SplitSources:
             self._conditional_modules,
             id(module),
             provisional=None,
-            compute=lambda: self._conditional_names(
+            compute=lambda: self._collect_conditional_names(
                 list_children(find_part(module, "Specification_Part"))
             ),
         )

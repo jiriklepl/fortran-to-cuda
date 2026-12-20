@@ -1221,8 +1221,9 @@ def test_split_requires_safe_generic_specifics():
     assert _is_split(text, [safe])
 
 
-def test_split_can_repeat_type_bound_function():
-    text = (
+def _write_type_bound_call() -> str:
+    """Call a binding that computes only its result."""
+    return (
         _call_from_residual(
             "o%scaled(t)",
             dedent("""\
@@ -1248,15 +1249,150 @@ def test_split_can_repeat_type_bound_function():
         )
         .replace(
             "    real(8) :: t",
-            dedent("""\
-                real(8) :: t
-                type(scaler) :: o"""),
+            indent(
+                dedent("""\
+                    real(8) :: t
+                    type(scaler) :: o"""),
+                "    ",
+            ),
         )
     )
+
+
+def test_split_can_repeat_type_bound_function():
+    text = _write_type_bound_call()
     assert _is_split(text)
     assert not _is_split(
         _edit(text, [("o%scaled(t)", "o%scaled(counted(1)*t)")])
     )
+
+
+def _write_polymorphic_call() -> str:
+    """Pass the object to residual so a caller can supply an extension."""
+    return _edit(
+        _write_type_bound_call(),
+        [
+            ("    type(scaler) :: o", ""),
+            (
+                "  subroutine residual(bnorm, r)",
+                indent(
+                    dedent("""\
+                        subroutine residual(bnorm, r, o)
+                          class(scaler), intent(in) :: o"""),
+                    "  ",
+                ),
+            ),
+            ("o%scaled(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = o%scaled(abs(b(i,j,k)))"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
+    text = _write_polymorphic_call()
+    if indirect:
+        text = _edit(
+            text,
+            [
+                ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+                ("half = x / 2", "half = o%scaled(x)"),
+            ],
+        )
+
+    override = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            !$ procedure :: scaled => counting
+          end type
+        contains
+          real(8) function counting(self, x)
+            class(child), intent(in) :: self
+            real(8), intent(in) :: x
+            calls = calls + 1
+            counting = x / 2
+          end function
+        end module
+        """)
+    assert not _is_split(text, [override])
+    assert not _is_split(text, [override.replace("!$ ", "")])
+    assert not _is_split(text)
+    assert _is_split(
+        text.replace(
+            "procedure :: scaled", "procedure, non_overridable :: scaled"
+        )
+    )
+
+
+def test_split_keeps_deferred_binding_without_implementation():
+    text = _write_polymorphic_call()
+    abstract = _edit(
+        text,
+        [
+            ("type scaler", "type, abstract :: scaler"),
+            ("procedure :: scaled", "procedure(scaling), deferred :: scaled"),
+            (
+                "  end type",
+                indent(
+                    dedent("""\
+                        end type
+                        abstract interface
+                          real(8) function scaling(self, x)
+                            import scaler
+                            class(scaler), intent(in) :: self
+                            real(8), intent(in) :: x
+                          end function
+                        end interface"""),
+                    "  ",
+                ),
+            ),
+        ],
+    )
+    assert not _is_split(abstract)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "assignment"),
+    [
+        ("type(c_funptr) :: p", "p = c_funloc(cb)"),
+        ("procedure(), pointer :: p", "p => cb"),
+    ],
+)
+def test_split_can_take_address_without_calling_routine(
+    declaration, assignment
+):
+    text = (
+        INNER.replace(
+            "  implicit none",
+            indent(
+                dedent("""\
+                    use iso_c_binding
+                    implicit none"""),
+                "  ",
+            ),
+        )
+        .replace(
+            "      half = x / 2",
+            indent(
+                dedent(f"""\
+                    {declaration}
+                    {assignment}
+                    half = x / 2"""),
+                "      ",
+            ),
+        )
+        .replace(
+            "end module solve",
+            dedent("""\
+                subroutine cb() bind(c)
+                  calls = calls + 1
+                end subroutine
+                end module solve"""),
+        )
+    )
+    assert _is_split(text)
 
 
 def test_split_follows_subroutine_calls_on_locals():
@@ -1328,11 +1464,36 @@ def test_split_rejects_conditional_import_hiding_intrinsic():
             implicit none"""),
     )
     assert not _is_split(text, [sources])
-    assert _is_split(
-        text.replace("use settings", "use settings, only: limit"), [sources]
-    )
+    for unused in ("limit", "norm"):
+        assert _is_split(
+            text.replace("use settings", f"use settings, only: {unused}"),
+            [sources.replace("limit", unused)],
+        )
     renamed = text.replace("use settings", "use settings, only: abs => probe")
     assert not _is_split(renamed, [sources.replace("abs =>", "probe =>")])
+
+
+@pytest.mark.parametrize("used", ["abs", "rk"])
+def test_split_checks_intrinsic_and_literal_kind_in_conditional_import(used):
+    sources = dedent("""\
+        module settings
+          intrinsic :: abs
+          integer, parameter :: rk = 8
+          !$ integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        indent(
+            dedent(f"""\
+                use settings, only: {used}
+                implicit none"""),
+            "  ",
+        ),
+    )
+    if used == "rk":
+        text = text.replace("x / 2", "x / 2_rk")
+    assert not _is_split(text, [sources])
 
 
 def test_split_preserves_calls_in_openmp_only_lines():

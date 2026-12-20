@@ -955,6 +955,7 @@ class Call(NamedTuple):
 
     # The object that a type-bound call passes (see ``Callee.passed``).
     receiver: Base | None = None
+    binding: str | None = None
 
 
 def list_calls(
@@ -990,10 +991,11 @@ def list_calls(
     designator = get_designator(node)
     if kind_of(designator) == "Procedure_Designator":
         receiver = get_call_receiver(designator)
+        binding = get_bound_name(designator)
         return [
             Call(
                 _resolve_binding(
-                    get_bound_name(designator),
+                    binding,
                     receiver,
                     node,
                     scopes,
@@ -1001,6 +1003,7 @@ def list_calls(
                 ),
                 actuals,
                 receiver,
+                binding,
             )
         ]
     if kind_of(designator) not in {"Name", "Type_Name", "Intrinsic_Name"}:
@@ -1059,6 +1062,7 @@ def _list_part_calls(
                 ),
                 list_actual_arguments(part),
                 receiver,
+                path[place],
             )
         )
     return calls

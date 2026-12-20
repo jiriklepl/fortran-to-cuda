@@ -609,6 +609,9 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
+    # Repeating a call needs to exclude overrides outside the sources.
+    may_dispatch_outside: bool = False
+
     # What they hand to **Outside code**.
     handed: Handed = Handed()
 
@@ -618,6 +621,7 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
+        self.may_dispatch_outside |= other.may_dispatch_outside
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -746,7 +750,7 @@ class FunctionSummaries:
         self._called[qualified] = frozenset(
             call.callee for call in calls if call.callee in self._scopes
         )
-        if any(
+        if routine.own_changes.may_dispatch_outside or any(
             call.calls_outside() or call.callee in _STATEFUL_INTRINSICS
             for call in calls
         ):
@@ -780,7 +784,7 @@ class FunctionSummaries:
                 return False
             bodies.append(body)
 
-        followed = _follow_calls(frozenset(), bodies, frozenset())
+        followed = _follow_calls(frozenset(), bodies, None)
         for body in bodies:
             self._summaries[body.qualified] = followed[body.qualified]
         return True
@@ -815,7 +819,11 @@ class FunctionSummaries:
         """
         found = _Changes()
         _add_calls(expression, [expression], scopes, self.routines, found)
-        if found.reasons or any(call.calls_outside() for call in found.calls):
+        if (
+            found.may_dispatch_outside
+            or found.reasons
+            or any(call.calls_outside() for call in found.calls)
+        ):
             return None
         return frozenset(
             call.callee
@@ -1840,6 +1848,13 @@ def _add_call(
     """
     qualified = scopes.routine.qualified
     callees = call.callees
+    if call.binding is not None and (
+        call.receiver is None
+        or not callees.routines
+        or not scopes.has_fixed_binding(call.receiver, call.binding, at)
+    ):
+        changes.may_dispatch_outside = True
+
     if callees.reason is not None:
         changes.reasons.add(
             Reason(qualified, ReasonKind.UNRESOLVED_CALL, callees.reason)
@@ -2279,7 +2294,7 @@ def _model_outside_routine(qualified: str, routines: Iterable[str]) -> _Routine:
 def _follow_calls(
     bound_variables: frozenset[Variable],
     routines: Iterable[_Routine],
-    called_from_outside: frozenset[str],
+    called_from_outside: frozenset[str] | None,
 ) -> dict[str, ChangeSummary]:
     """
     Summarize each routine, following its calls, and the intrinsic routines
@@ -2290,6 +2305,9 @@ def _follow_calls(
     by their names; that which the description names runs only the routines
     handed to it.
     A routine that the sources do not show, handed to it, gives each a reason.
+    With None, no call can reach outside code. Taking the address of a
+    routine, as in ``c_funloc(cb)``, does not require its body.
+
     Routines that call each other are summarized together: each summary
     grows from what the routine changes by itself until no summary grows.
     """
@@ -2305,21 +2323,25 @@ def _follow_calls(
     growing = True
     while growing:
         growing = False
-        handed = Handed(routines=called_from_outside)
-        for routine in routines:
-            handed = handed.join(summaries[routine.qualified].handed)
-        outside = [
-            _model_outside_routine(
-                OUTSIDE, handed.routines | handed.described_routines
-            ),
-            _model_outside_routine(
-                DESCRIBED_OUTSIDE, handed.described_routines
-            ),
-        ]
-        outside[0].own_changes.variables.update(bound_variables)
-        for model in outside:
-            model.own_changes.reasons.update(handed.reasons)
-            summaries.setdefault(model.qualified, _summarize(_Changes(), model))
+        outside = []
+        if called_from_outside is not None:
+            handed = Handed(routines=called_from_outside)
+            for routine in routines:
+                handed = handed.join(summaries[routine.qualified].handed)
+            outside = [
+                _model_outside_routine(
+                    OUTSIDE, handed.routines | handed.described_routines
+                ),
+                _model_outside_routine(
+                    DESCRIBED_OUTSIDE, handed.described_routines
+                ),
+            ]
+            outside[0].own_changes.variables.update(bound_variables)
+            for model in outside:
+                model.own_changes.reasons.update(handed.reasons)
+                summaries.setdefault(
+                    model.qualified, _summarize(_Changes(), model)
+                )
         for routine in [*routines, *intrinsic, *outside]:
             summary = _summarize(
                 _apply_calls(routine.own_changes, summaries), routine
