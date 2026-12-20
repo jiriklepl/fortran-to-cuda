@@ -1,12 +1,7 @@
 
-#include "scoped_runtime.h"
-#include <cuda_runtime.h>
+#include "client.cuh"
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-void check(int s) { if(s) { std::fprintf(stderr,"%d: %s\n",s,fort_scope_error()); std::abort(); } }
-void cuda(cudaError_t s) { if(s!=cudaSuccess) { std::fprintf(stderr,"CUDA: %s\n",cudaGetErrorString(s)); std::abort(); } }
 __global__ void delayed(double *out,double value,unsigned long long cycles) {
     const auto start=clock64(); while(clock64()-start<cycles) {}
     out[0]=value;
@@ -15,15 +10,13 @@ __global__ void delayed_read(const double *input,double *out,unsigned long long 
     const auto start=clock64(); while(clock64()-start<cycles) {}
     out[0]=input[0];
 }
-fort_scope_access read_all() { fort_scope_access a{}; a.flags=FORT_SCOPE_READ_ALL; return a; }
-fort_scope_access overwrite_all() { fort_scope_access a{}; a.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL; return a; }
 struct Fixture {
     fort_scope_t context=0; fort_buffer_t a=0,x=0;
     double host_a[8]{},*host_x=nullptr,*pa=nullptr,*px=nullptr;
     cudaStream_t stream=nullptr; cudaEvent_t marker=nullptr; int previous=0;
     unsigned long long cycles=0;
     Fixture() {
-        cuda(cudaHostAlloc(reinterpret_cast<void **>(&host_x),8*sizeof(double),cudaHostAllocDefault));
+        check_cuda(cudaHostAlloc(reinterpret_cast<void **>(&host_x),8*sizeof(double),cudaHostAllocDefault));
         for(int i=0;i<8;++i) host_x[i]=10+i;
         check(fort_scope_create(0,&context));
         size_t extents[1]={8}; int64_t bounds[1]={-4};
@@ -31,24 +24,24 @@ struct Fixture {
         check(fort_scope_register(context,1,1,&layout,1,&a));
         layout.host=host_x; check(fort_scope_register(context,2,1,&layout,1,&x));
         void *raw=nullptr; check(fort_scope_gpu_enter(context,&previous,&raw)); stream=static_cast<cudaStream_t>(raw);
-        int khz=0; cuda(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0)); cycles=static_cast<unsigned long long>(khz)*40;
-        cuda(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming));
+        int khz=0; check_cuda(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0)); cycles=static_cast<unsigned long long>(khz)*40;
+        check_cuda(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming));
     }
-    fort_scope_stats stats() { fort_scope_stats s{}; check(fort_scope_stats_get(context,&s)); return s; }
+    fort_scope_stats stats() { return read_stats(context); }
     int observe_all() { const fort_buffer_t handles[2]={a,x}; return fort_scope_observe_v1(context,handles,2); }
     fort_scope_completion_stats_v1 completions() {
         fort_scope_completion_stats_v1 s{}; check(fort_scope_completion_stats_get_v1(context,&s)); return s;
     }
     void start_delay() {
         auto write=overwrite_all(); check(fort_scope_device_begin(context,a,&write,reinterpret_cast<void **>(&pa)));
-        delayed<<<1,1,0,stream>>>(pa,1,cycles); cuda(cudaGetLastError());
+        delayed<<<1,1,0,stream>>>(pa,1,cycles); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(context)); check(fort_scope_device_end(context,a));
     }
-    void mark() { cuda(cudaEventRecord(marker,stream)); }
+    void mark() { check_cuda(cudaEventRecord(marker,stream)); }
     void pending() { assert(cudaEventQuery(marker)==cudaErrorNotReady); }
     void close() {
         check(fort_scope_gpu_leave(context,previous)); check(fort_scope_close(context));
-        cuda(cudaEventDestroy(marker)); cuda(cudaFreeHost(host_x));
+        check_cuda(cudaEventDestroy(marker)); check_cuda(cudaFreeHost(host_x));
     }
 };
 int main(int argc,char **argv) {
@@ -62,7 +55,7 @@ int main(int argc,char **argv) {
         assert(!s.created_events && !s.event_records && !s.event_waits && !s.stream_waits && s.independent_host_tasks==5);
         check(fort_scope_close(c)); return 0;
     }
-    int devices=0; if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    if (!has_device()) return 77;
     Fixture f;
     if(!std::strcmp(mode,"independent")) {
         f.start_delay(); f.mark(); const auto before=f.stats().waits;
@@ -76,7 +69,7 @@ int main(int argc,char **argv) {
         auto read=read_all(),write=overwrite_all();
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_begin(f.context,f.a,&write,reinterpret_cast<void **>(&f.pa)));
-        delayed_read<<<1,1,0,f.stream>>>(f.px,f.pa,2*f.cycles); cuda(cudaGetLastError());
+        delayed_read<<<1,1,0,f.stream>>>(f.px,f.pa,2*f.cycles); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_device_end(f.context,f.a));
         f.mark(); const auto before=f.stats().waits;
@@ -87,7 +80,7 @@ int main(int argc,char **argv) {
         assert(f.host_a[0]==10); // The host edit followed the pending DMA read.
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
-        double copied=0; cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
+        double copied=0; check_cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
     } else if(!std::strcmp(mode,"disjoint") || !std::strcmp(mode,"read_mirror")) {
         f.start_delay();
         size_t lo[1]={2},hi[1]={6}; fort_scope_section middle{lo,hi};
@@ -106,13 +99,13 @@ int main(int argc,char **argv) {
         check(fort_scope_wait(f.context));
         check(fort_scope_device_begin(f.context,f.x,&reads,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); assert(f.stats().uploads==before.uploads);
-        double copied=0; cuda(cudaMemcpy(&copied,f.px+2,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==12);
+        double copied=0; check_cuda(cudaMemcpy(&copied,f.px+2,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==12);
     } else if(!std::strcmp(mode,"downloads")) {
         auto write=overwrite_all();
         fort_scope_plan_binding bindings[2]={{f.a,write},{f.x,write}}; void *pointers[2]{};
         check(fort_scope_access_begin_v1(f.context,bindings,2,1,pointers));
         delayed<<<1,1,0,f.stream>>>(static_cast<double *>(pointers[0]),11,f.cycles);
-        delayed<<<1,1,0,f.stream>>>(static_cast<double *>(pointers[1]),22,0); cuda(cudaGetLastError());
+        delayed<<<1,1,0,f.stream>>>(static_cast<double *>(pointers[1]),22,0); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context)); check(fort_scope_note_launch(f.context));
         check(fort_scope_device_end(f.context,f.a)); check(fort_scope_device_end(f.context,f.x));
         const auto before=f.completions();
@@ -131,7 +124,7 @@ int main(int argc,char **argv) {
         f.start_delay();
         auto read=read_all(),write=overwrite_all();
         check(fort_scope_device_begin(f.context,f.x,&write,reinterpret_cast<void **>(&f.px)));
-        delayed<<<1,1,0,f.stream>>>(f.px,22,0); cuda(cudaGetLastError());
+        delayed<<<1,1,0,f.stream>>>(f.px,22,0); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context)); check(fort_scope_device_end(f.context,f.x));
         f.mark(); const auto before=f.stats();
         char copies[32]; std::snprintf(copies,sizeof copies,"%llu",
@@ -149,7 +142,7 @@ int main(int argc,char **argv) {
         check(fort_scope_wait(f.context)); assert(f.host_x[0]==99);
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
-        double copied=0; cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
+        double copied=0; check_cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
     } else if(!std::strcmp(mode,"observe_all")) {
         auto read=read_all();
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));

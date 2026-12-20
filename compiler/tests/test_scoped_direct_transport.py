@@ -1,14 +1,12 @@
 """DIRECT copies exact sparse sections without transient transport storage."""
 
-# ruff: noqa: F811 - imported pytest fixtures.
 import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import (  # noqa: F401
+from compiler.tests.scoped_runtime_support import (
     Scope,
     make_access,
-    runtime,
 )
 
 
@@ -25,8 +23,7 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
             runtime.fort_scope_set_device_budget(scope.handle, count * 8)
         )
     host = (c.c_double * count)(*([-7.0] * count))
-    status, buffer = scope.register(host, [x, y, z], lower=[-10, 2, -100])
-    scope.check(status)
+    buffer = scope.register(host, [x, y, z], lower=[-10, 2, -100])
     device = scope.gpu_begin(buffer, make_access(flags=6))
     for i in range(count):
         device[i] = 1000000.0 + i

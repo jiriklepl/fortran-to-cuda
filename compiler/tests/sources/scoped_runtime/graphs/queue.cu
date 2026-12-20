@@ -26,7 +26,7 @@ void enqueue(Fixture &f,size_t i) {
 void chain(Fixture &f) { enqueue(f,0); enqueue(f,1); }
 int main(int argc,char **argv) {
     assert(argc==2); const std::string mode=argv[1];
-    int devices=0; if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    if (!has_device()) return 77;
     if(mode=="queue_off") setenv("FORT_SCOPE_GRAPH_QUEUE","0",1);
     if(mode=="graphs_off") setenv("FORT_SCOPE_CUDA_GRAPHS","0",1);
     if(mode=="work_unlimited") setenv("FORT_SCOPE_GRAPH_QUEUE_WORK","0",1);
@@ -135,7 +135,7 @@ int main(int argc,char **argv) {
         assert(f.stats().upload_bytes==192 && f.stats().download_bytes==192);
     } else if(mode=="long_mirrors") {
         const auto allocations=f.stats().allocations;
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+        auto read = read_all();
         for(int round=0;round<16;++round) {
             check(fort_scope_host_begin(f.context,f.a,&read)); check(fort_scope_host_end(f.context,f.a));
             enqueue(f,0); check(fort_scope_graph_flush_v1(f.context));
@@ -220,7 +220,7 @@ int main(int argc,char **argv) {
         auto task=f.tasks[0]; task.kernel.function=reinterpret_cast<const void *>(delayed_copy);
         task.kernel.arguments=args; task.kernel.argument_count=3;
         check(fort_scope_graph_enqueue_v1(f.context,300,&task,sizes));
-        fort_scope_access overwrite{}; overwrite.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL;
+        auto overwrite = overwrite_all();
         check(fort_scope_host_begin(f.context,f.a,&overwrite));
         cudaEvent_t marker=nullptr; assert(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming)==cudaSuccess);
         assert(cudaEventRecord(marker,static_cast<cudaStream_t>(raw))==cudaSuccess);
@@ -269,7 +269,7 @@ int main(int argc,char **argv) {
         assert(!queued(f).pending_tasks && f.stats().launches==2);
         for(int i=0;i<8;++i) assert(f.host_b[i]==i+2 && f.host_out[i]==3*(i+2));
         assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL; void *pointer=nullptr;
+        auto read = read_all(); void *pointer=nullptr;
         check(fort_scope_device_begin(f.context,f.b,&read,&pointer));
         check(fort_scope_device_end(f.context,f.b)); assert(pointer==f.pb);
         check(f.observe_all());
@@ -291,7 +291,7 @@ int main(int argc,char **argv) {
         double host_x[8]{}; size_t extent[1]={8}; int64_t lower[1]={0}; fort_buffer_t x=0;
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_x,extent,lower,1};
         check(fort_scope_register(f.context,99,1,&layout,1,&x));
-        fort_scope_access native{}; native.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL;
+        auto native = overwrite_all();
         check(fort_scope_host_begin(f.context,x,&native)); host_x[0]=77; check(fort_scope_host_end(f.context,x));
         if(mode!="queue_off") assert(queued(f).pending_tasks==2u*repetitions);
         if(mode=="resource_fallback") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);

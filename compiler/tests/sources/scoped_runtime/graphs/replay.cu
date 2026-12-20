@@ -18,7 +18,7 @@ int main(int argc,char **argv) {
         fort_scope_graph_stats_v1 stats{}; check(fort_scope_graph_stats_get_v1(c,&stats));
         assert(!stats.creations && !stats.submissions); check(fort_scope_close(c)); return 0;
     }
-    int devices=0; if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    if (!has_device()) return 77;
     const bool partial=!std::strcmp(mode,"partial");
     Fixture f(partial);
     if(!std::strcmp(mode,"long_group")) {
@@ -76,7 +76,7 @@ int main(int argc,char **argv) {
         const auto before=f.stats();
         check(fort_scope_forget_definition(f.context,f.b));
         assert(f.stats().download_bytes==before.download_bytes && f.stats().waits==before.waits);
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+        auto read = read_all();
         assert(fort_scope_host_begin(f.context,f.b,&read)==FORT_SCOPE_UNINITIALIZED);
         check(fort_scope_close(f.context));
         for(int i=0;i<8;++i) {
@@ -181,7 +181,7 @@ int main(int argc,char **argv) {
     if(!std::strcmp(mode,"topology")) assert(graph.creations==2 && graph.rebuilds==1 && graph.destructions==1);
     else assert(graph.creations==1 && graph.replays==1 && graph.parameter_updates==2);
     if(partial) {
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+        auto read = read_all();
         assert(fort_scope_host_begin(f.context,f.out,&read)==FORT_SCOPE_UNINITIALIZED);
     }
     // Dead intermediate and old output need no publication at retirement.

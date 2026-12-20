@@ -18,54 +18,37 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
     require_fortran,
 )
+from compiler.tests.scoped_runtime_support import (
+    RUNTIME,
+    Status,
+)
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_scoped_runtime import Status
-
-RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
 pytestmark = pytest.mark.native
 
 
 @pytest.fixture(scope="module")
-def reference_domain(tmp_path_factory):
-    """Compile the domain and the reference backend once; return both."""
-    compiler = shutil.which("g++")
-    if not compiler:
-        pytest.skip("g++ unavailable")
+def reference_domain(tmp_path_factory, reference_runtime):
+    """Compile the domain for use with the shared reference object."""
     fortran = require_fortran()
     directory = tmp_path_factory.mktemp("reference_domain")
-    for command in (
-        [
-            compiler,
-            "-std=c++17",
-            "-DFORT_SCOPE_CPU_TEST",
-            "-x",
-            "c++",
+    for source in ("scoped_memory.f90", "resident_domain.f90"):
+        command = [
+            fortran,
             "-c",
-            str(RUNTIME / "scoped_runtime.cu"),
+            str(RUNTIME / source),
+            "-J",
+            str(directory),
             "-o",
-            str(directory / "runtime.o"),
-        ],
-        *(
-            [
-                fortran,
-                "-c",
-                str(RUNTIME / source),
-                "-J",
-                str(directory),
-                "-o",
-                str(directory / f"{Path(source).stem}.o"),
-            ]
-            for source in ("scoped_memory.f90", "resident_domain.f90")
-        ),
-    ):
+            str(directory / f"{Path(source).stem}.o"),
+        ]
         subprocess.run(command, check=True, capture_output=True, timeout=300)
-    return fortran, directory
+    return fortran, directory, reference_runtime / "runtime.o"
 
 
 def compile_program(reference_domain, directory: Path, program: Path) -> Path:
     """Compile a program with the domain; return the executable."""
-    fortran, built = reference_domain
+    fortran, built, runtime_object = reference_domain
     executable = directory / "program"
     subprocess.run(
         [
@@ -73,14 +56,9 @@ def compile_program(reference_domain, directory: Path, program: Path) -> Path:
             "-I",
             str(built),
             str(program),
-            *(
-                str(built / name)
-                for name in (
-                    "scoped_memory.o",
-                    "resident_domain.o",
-                    "runtime.o",
-                )
-            ),
+            str(built / "scoped_memory.o"),
+            str(built / "resident_domain.o"),
+            str(runtime_object),
             "-lstdc++",
             "-lpthread",
             "-o",
