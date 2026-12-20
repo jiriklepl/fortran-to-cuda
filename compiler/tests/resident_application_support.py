@@ -170,6 +170,9 @@ def run_field(binary, directory, *arguments, **variables) -> FieldRun:
     )
 
 
+type BuiltPrograms = tuple[PreparedProject, dict[str, Path]]
+
+
 def build_programs(
     directory: Path,
     builder,
@@ -181,7 +184,7 @@ def build_programs(
     fortran_options=FORTRAN_OPTIONS,
     native=True,
     **selection,
-) -> tuple[PreparedProject, dict[str, Path]]:
+) -> BuiltPrograms:
     """Build named programs from one preparation, with optional native twins."""
     directory.mkdir(parents=True, exist_ok=True)
     modules = _resolve_sources(directory, sources)
@@ -327,9 +330,7 @@ class ProgramGroup(NamedTuple):
                 single, original_name
             ), name
 
-    def build(
-        self, builder, key: str
-    ) -> tuple[PreparedProject, dict[str, Path]]:
+    def build(self, builder, key: str) -> BuiltPrograms:
         """Build once for all workers and return the shared binary paths."""
 
         def fill(directory):
