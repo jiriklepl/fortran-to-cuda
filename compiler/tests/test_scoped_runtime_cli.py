@@ -11,8 +11,8 @@ from compiler.tests.cli_support import ROOT, run_compiler
 
 def test_runtime_manifest_hashes_and_interfaces():
     sources, manifest = read_scoped_runtime()
-    assert manifest["abi_version"] == 1
-    assert "#define FORT_SCOPE_ABI_VERSION 1" in sources["scoped_runtime.h"]
+    assert manifest["abi_version"] == 2
+    assert "#define FORT_SCOPE_ABI_VERSION 2" in sources["scoped_runtime.h"]
     assert manifest["link_once"] is True
     for name, text in sources.items():
         assert (

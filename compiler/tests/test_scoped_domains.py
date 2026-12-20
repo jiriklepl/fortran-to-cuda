@@ -36,7 +36,7 @@ def test_ordinal_query_is_metadata_only_and_stale_after_close(runtime):
         runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
     )
     assert ordinal.value == 3
-    assert bytes(scope.read_stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(Stats(version=2))
     scope.close()
     assert (
         runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
@@ -369,7 +369,7 @@ def test_empty_external_request_never_touches_storage(runtime):
     scope.check(status)
     assert (report.status, report.started, report.committed) == (0, 0, 0)
     assert calls == []
-    assert bytes(scope.read_stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(Stats(version=2))
     scope.close()
 
 
@@ -390,12 +390,11 @@ def test_close_publishes_and_keeps_explicit_source_attribution(
     assert list(host) == [1, 12]
     stderr = capfd.readouterr().err
     lines = stderr.splitlines()
-    evidence = read_evidence(stderr)
-    completion = [
-        row for row in evidence if row["event"] == "completion_statistics"
-    ]
-    assert len(completion) == 1
-    assert completion[0]["context"] == scope.handle.value
+    (row,) = read_evidence(stderr)
+    assert row["event"] == "statistics"
+    assert row["context"] == scope.handle.value
+    assert row["stats_version"] == 2
+    assert row["uploads"] == row["downloads"] == 1
     closes = [line for line in lines if line.startswith("FORT_SCOPED close ")]
     assert len(closes) == 1
     assert f"context={scope.handle.value} " in closes[0]

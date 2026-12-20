@@ -11,7 +11,7 @@ program device_copies
   end interface
   type(resident_domain) :: owner
   type(fort_scope_access) :: whole
-  type(fort_scope_stats) :: stats
+  type(fort_scope_stats_v2) :: stats
   type(c_ptr) :: device
   real(c_float), pointer, contiguous :: values(:,:,:)
   integer(c_int64_t) :: handle
@@ -26,7 +26,7 @@ program device_copies
     call owner%work_done(values)
   enddo
   call owner%end_epoch()
-  call resident_require(fort_scope_stats_get(owner%context, stats))
+  call resident_require(fort_scope_stats_get_v2(owner%context, stats))
   print '(i0)', stats%allocated_bytes
   print '(i0)', fort_scope_test_reference_bytes()
   call owner%close()

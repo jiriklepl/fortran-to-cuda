@@ -14,7 +14,6 @@ from compiler.tests.scoped_runtime_support import (
     TOKEN,
     Kernel,
     Member,
-    QueueStats,
     Scope,
     Status,
     Task,
@@ -22,6 +21,7 @@ from compiler.tests.scoped_runtime_support import (
     make_access,
     make_kernel,
     pack,
+    read_evidence,
     reserve,
 )
 
@@ -95,7 +95,7 @@ def test_independent_members_queue_as_one_launch_with_united_effects(runtime):
             ),
         )
     )
-    result = scope.read_stats(QueueStats)
+    result = scope.read_stats()
     assert result.accepted_tasks == result.pending_tasks == 1
     assert scope.read_stats().launches == 0
 
@@ -116,7 +116,7 @@ def test_independent_members_queue_as_one_launch_with_united_effects(runtime):
     scope.cpu_end(other)
     scope.cpu_begin(shared, make_access(flags=1))
     scope.cpu_end(shared)
-    assert scope.read_stats(QueueStats).pending_tasks == 1
+    assert scope.read_stats().pending_tasks == 1
 
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
@@ -133,8 +133,8 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
     scope.check(
         enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1])))
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 1
-    before = bytes(scope.read_stats(QueueStats))
+    assert scope.read_stats().pending_tasks == 1
+    before = bytes(scope.read_stats())
 
     # Overlapping writes, and a read of what another member writes, are refused
     # whole.
@@ -152,13 +152,13 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
         )
         == 5
     )
-    assert bytes(scope.read_stats(QueueStats)) == before
+    assert bytes(scope.read_stats()) == before
 
     # A refused launch leaves no trace in the definitions later work sees.
     scope.check(
         enqueue_members(scope, 24, pack((a, make_access(read=[([0], [8])]))))
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 2
+    assert scope.read_stats().pending_tasks == 2
 
     # The same lists again are the same launch: what the members come to is
     # remembered, and a list that differs in one member is judged anew.
@@ -168,7 +168,7 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
     scope.check(
         enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1])))
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 4
+    assert scope.read_stats().pending_tasks == 4
     assert (
         enqueue_members(scope, 21, pack((a, halves[0])), pack((a, overlap)))
         == 5
@@ -177,7 +177,7 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
         enqueue_members(scope, 22, pack((a, halves[0])), pack((a, overlap)))
         == 5
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 4
+    assert scope.read_stats().pending_tasks == 4
 
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
@@ -209,8 +209,8 @@ def test_member_launch_validates_like_single_task(runtime):
         == 7
     )
     assert (
-        scope.read_stats(QueueStats).pending_tasks
-        == scope.read_stats(QueueStats).accepted_tasks
+        scope.read_stats().pending_tasks
+        == scope.read_stats().accepted_tasks
         == 0
     )
 
@@ -234,7 +234,7 @@ def test_virtual_definitions_span_entries_and_native_independent_work(runtime):
     scope.cpu_begin(x, make_access(flags=3))
     host[0] = 999
     scope.cpu_end(x)
-    assert scope.read_stats(QueueStats).pending_tasks == 1
+    assert scope.read_stats().pending_tasks == 1
     scope.check(
         enqueue(
             scope,
@@ -249,8 +249,8 @@ def test_virtual_definitions_span_entries_and_native_independent_work(runtime):
         == 0
     )
     assert (
-        scope.read_stats(QueueStats).accepted_tasks
-        == scope.read_stats(QueueStats).pending_tasks
+        scope.read_stats().accepted_tasks
+        == scope.read_stats().pending_tasks
         == 2
     )
 
@@ -258,7 +258,7 @@ def test_virtual_definitions_span_entries_and_native_independent_work(runtime):
     # Failed drain must retain all accepted work and leave physical/semantic
     # execution state uncommitted.
     assert scope.begin_host_access(out, make_access(flags=1)) == Status.RESOURCE
-    assert scope.read_stats(QueueStats).pending_tasks == 2
+    assert scope.read_stats().pending_tasks == 2
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     assert (
         scope.begin_host_access(out, make_access(flags=1))
@@ -286,9 +286,9 @@ def test_queued_work_sees_what_host_defines_beside_it(runtime):
     # the two do not meet.
     scope.cpu_begin(a, make_access(write=[upper], overwrite=[upper]))
     scope.cpu_end(a)
-    assert scope.read_stats(QueueStats).pending_tasks == 1
+    assert scope.read_stats().pending_tasks == 1
     scope.check(enqueue(scope, 3, pack((a, make_access(flags=1)))))
-    assert scope.read_stats(QueueStats).pending_tasks == 2
+    assert scope.read_stats().pending_tasks == 2
 
     # Without the queued definition the lower half holds nothing again.
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
@@ -323,11 +323,11 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(runtime):
     _, a = reserve(scope, 1)
     _, b = reserve(scope, 2)
     scope.check(enqueue(scope, 1, pack((a, make_access(flags=6)))))
-    before = bytes(scope.read_stats(QueueStats))
+    before = bytes(scope.read_stats())
     assert enqueue(scope, 2, pack((b, make_access(flags=1)))) == 7
-    assert bytes(scope.read_stats(QueueStats)) == before
+    assert bytes(scope.read_stats()) == before
     assert enqueue(scope, 3, pack((TOKEN(2**63), make_access(flags=1)))) == 2
-    assert bytes(scope.read_stats(QueueStats)) == before
+    assert bytes(scope.read_stats()) == before
 
     # Failed validation cannot leave its private candidate definitions cached.
     scope.check(
@@ -335,7 +335,7 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(runtime):
             scope, 4, pack((a, make_access(flags=1)), (b, make_access(flags=6)))
         )
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 2
+    assert scope.read_stats().pending_tasks == 2
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     assert (
         scope.begin_host_access(a, make_access(flags=1)) == Status.UNINITIALIZED
@@ -402,7 +402,7 @@ def test_queued_tasks_keep_their_section_lists_across_cache_rollover(runtime):
     for end in range(4096, 4201):
         scope.check(enqueue_read(end))
     assert read_parsed_lists(scope) == ParsedLists(hashes=105, lists=105)
-    assert scope.read_stats(QueueStats).pending_tasks == 4201
+    assert scope.read_stats().pending_tasks == 4201
 
     # The first task still holds what it writes.
     # Reading the other half leaves it queued.
@@ -410,11 +410,11 @@ def test_queued_tasks_keep_their_section_lists_across_cache_rollover(runtime):
     # do.
     scope.cpu_begin(a, make_access(read=[upper]))
     scope.cpu_end(a)
-    assert scope.read_stats(QueueStats).pending_tasks == 4201
+    assert scope.read_stats().pending_tasks == 4201
     assert (
         scope.begin_host_access(a, make_access(read=[lower])) == Status.RESOURCE
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 4201
+    assert scope.read_stats().pending_tasks == 4201
 
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
@@ -433,7 +433,7 @@ def test_deferred_chain_exceeds_old_source_windows_without_executing(runtime):
                 scalar=index,
             )
         )
-    result = scope.read_stats(QueueStats)
+    result = scope.read_stats()
     assert (
         result.accepted_tasks
         == result.pending_tasks
@@ -448,15 +448,16 @@ def test_deferred_chain_exceeds_old_source_windows_without_executing(runtime):
 
 
 @pytest.mark.native
-def test_context_captures_queue_policies_once(runtime, monkeypatch):
+def test_context_captures_queue_policies_once(runtime, monkeypatch, capfd):
+    monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "0")
     monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "0")
     scope = Scope(runtime)
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "1")
     monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "1")
-    result = scope.read_stats(QueueStats)
-    assert result.queue_enabled == result.graphs_enabled == 0
     scope.close()
+    (row,) = read_evidence(capfd.readouterr().err)
+    assert row["queue_enabled"] == row["graphs_enabled"] == 0
 
 
 @pytest.mark.native
@@ -489,5 +490,5 @@ def test_enqueue_requires_owned_sizes_and_reserved_storage(runtime):
         )
         == 1
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 0
+    assert scope.read_stats().pending_tasks == 0
     scope.close()

@@ -8,7 +8,6 @@ import pytest
 
 from compiler.tests.scoped_runtime_support import (
     TOKEN,
-    Residency,
     Scope,
     Status,
     make_access,
@@ -50,7 +49,7 @@ def test_lru_dirty_eviction_preserves_values_and_reloads_exactly(runtime):
     scope.check(reserve(scope, other, b)[0])
     assert list(host_a) == [1100 + i for i in range(8)]
     assert scope.read_stats().download_bytes - before.download_bytes == 64
-    observed = scope.read_stats(Residency)
+    observed = scope.read_stats()
     assert (
         observed.evictions,
         observed.evicted_bytes,
@@ -92,8 +91,8 @@ def test_clean_replica_is_evicted_before_older_dirty_storage(runtime):
     assert list(host_a) == [100 + i for i in range(8)]
     assert scope.read_stats().download_bytes == before.download_bytes == 0
     assert (
-        scope.read_stats(Residency).evictions,
-        scope.read_stats(Residency).dirty_evictions,
+        scope.read_stats().evictions,
+        scope.read_stats().dirty_evictions,
     ) == (
         1,
         0,
@@ -119,8 +118,8 @@ def test_clean_replica_is_evicted_before_older_dirty_storage(runtime):
     assert list(host_a) == [1100 + i for i in range(8)]
     assert scope.read_stats().download_bytes == 64
     assert (
-        scope.read_stats(Residency).evictions,
-        scope.read_stats(Residency).dirty_evictions,
+        scope.read_stats().evictions,
+        scope.read_stats().dirty_evictions,
     ) == (
         2,
         1,
@@ -144,8 +143,8 @@ def test_read_mirror_eviction_preserves_host_without_download(runtime):
     scope.cpu_end(a)
     assert scope.read_stats().download_bytes == before.download_bytes == 0
     assert (
-        scope.read_stats(Residency).evictions,
-        scope.read_stats(Residency).dirty_evictions,
+        scope.read_stats().evictions,
+        scope.read_stats().dirty_evictions,
     ) == (
         1,
         0,
@@ -165,12 +164,11 @@ def test_impossible_task_is_rejected_before_dirty_eviction_or_output_mutation(
     for i in range(8):
         device[i] = 999 + i
     scope.gpu_end(a)
-    before, metrics = scope.read_stats(), scope.read_stats(Residency)
+    before = scope.read_stats()
     outputs = (c.c_void_p * 2)(0x1234, 0x5678)
     assert reserve(scope, a, b, outputs=outputs)[0] == 4
     assert list(outputs) == [0x1234, 0x5678]
     assert bytes(scope.read_stats()) == bytes(before)
-    assert bytes(scope.read_stats(Residency)) == bytes(metrics)
     assert host[0] == 100
     device = scope.gpu_begin(a, make_access(flags=1))
     assert device[0] == 999
@@ -245,7 +243,7 @@ def test_prepared_access_cannot_be_evicted_or_reserved(runtime):
     device = scope.gpu_begin(a, make_access(flags=3))
     assert reserve(scope, a)[0] == 8
     assert reserve(scope, b)[0] == 4
-    assert not scope.read_stats(Residency).evictions
+    assert not scope.read_stats().evictions
     device[0] = 987
     scope.gpu_end(a)
     scope.check(reserve(scope, b)[0])

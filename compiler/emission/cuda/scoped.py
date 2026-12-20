@@ -131,7 +131,7 @@ FORTRAN_SOURCE = "shared_interface.f90"
 # The versions of the entry's report and of the runtime ABI its code is written
 # against.
 _REPORT_SCHEMA_VERSION = 2
-_RUNTIME_ABI_VERSION = 1
+_RUNTIME_ABI_VERSION = 2
 
 
 def _write_kernel_sources(
@@ -488,7 +488,7 @@ def _build_report(
             for r in plan.regions
         ],
         "graph_execution": {
-            "abi_version": _RUNTIME_ABI_VERSION,
+            "abi_version": 1,
             "runtime_api": "fort_scope_graph_enqueue_v1",
             "groups": launches,
         },

@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define FORT_SCOPE_ABI_VERSION 1
+#define FORT_SCOPE_ABI_VERSION 2
 typedef uint64_t fort_scope_t;
 typedef uint64_t fort_buffer_t;
 typedef uint64_t fort_scope_domain_t;
@@ -49,12 +49,6 @@ enum fort_scope_type {
 enum fort_scope_access_flags {
     FORT_SCOPE_READ_ALL = 1, FORT_SCOPE_WRITE_ALL = 2, FORT_SCOPE_OVERWRITE_ALL = 4
 };
-#define FORT_SCOPE_COMPLETION_ABI_VERSION 1
-typedef struct fort_scope_completion_stats_v1 {
-    uint32_t version, reserved;
-    uint64_t event_records, event_queries, event_waits, stream_waits;
-    uint64_t created_events, reused_events, independent_host_tasks;
-} fort_scope_completion_stats_v1;
 typedef struct fort_scope_section {
     const size_t *lower;
     const size_t *upper;
@@ -76,11 +70,21 @@ typedef struct fort_scope_layout {
     const int64_t *lower_bounds;
     uint64_t generation;
 } fort_scope_layout;
-typedef struct fort_scope_stats {
+typedef struct fort_scope_stats_v2 {
+    uint32_t version, reserved;
     uint64_t uploads, downloads, upload_bytes, download_bytes;
     uint64_t allocations, allocated_bytes, peak_device_bytes;
     uint64_t launches, waits, reconciliations;
-} fort_scope_stats;
+    uint64_t event_records, event_queries, event_waits, stream_waits;
+    uint64_t created_events, reused_events, independent_host_tasks;
+    uint64_t reserve_batches, requested_resources, reuse_hits;
+    uint64_t evictions, evicted_bytes, dirty_evictions, dirty_download_bytes, pressure_flushes;
+    uint64_t creations, instantiations, rebuilds, graph_submissions, replays;
+    uint64_t parameter_updates, logical_kernels, live_graphs, destructions;
+    uint64_t accepted_tasks, queue_submissions, conflict_flushes, explicit_flushes;
+    uint64_t pending_tasks, peak_pending_tasks, copied_argument_bytes;
+    uint64_t direct_submissions, direct_kernels, graph_resource_fallbacks;
+} fort_scope_stats_v2;
 
 /* One buffer of a numerical task with the sections the task reads and writes. */
 typedef struct fort_scope_plan_binding {
@@ -121,7 +125,6 @@ int fort_scope_device_budget_default_v1(int device, size_t *bytes);
  * workspace claims at this moment. Fields that are not on the device
  * yet claim nothing, so this is a cap for a workspace, not a forecast. */
 int fort_scope_domain_budget_get_v1(fort_scope_domain_t domain, size_t *budget, size_t *unclaimed);
-int fort_scope_completion_stats_get_v1(fort_scope_t context, fort_scope_completion_stats_v1 *stats);
 int fort_scope_register(fort_scope_t context, uint64_t identity, uint64_t generation,
                         const fort_scope_layout *layout, int host_initialized, fort_buffer_t *buffer);
 /* A source definition event, such as entry to a plain numeric INTENT(OUT)
@@ -258,13 +261,6 @@ int fort_scope_device_end(fort_scope_t context, fort_buffer_t buffer);
  * mirrors survive. Prepared accesses cannot be evicted. */
 int fort_scope_device_reserve_many_v1(fort_scope_t context, const fort_buffer_t *buffers,
                                       size_t count, void **devices);
-#define FORT_SCOPE_RESIDENCY_ABI_VERSION 1
-typedef struct fort_scope_residency_stats_v1 {
-    uint32_t version, reserved;
-    uint64_t reserve_batches, requested_resources, reuse_hits;
-    uint64_t evictions, evicted_bytes, dirty_evictions, dirty_download_bytes, pressure_flushes;
-} fort_scope_residency_stats_v1;
-int fort_scope_residency_stats_get_v1(fort_scope_t context, fort_scope_residency_stats_v1 *stats);
 /* Cancel only before the associated numerical operation has started. */
 int fort_scope_cancel_access(fort_scope_t context, fort_buffer_t buffer);
 /* gpu_enter selects the context device; gpu_leave restores the caller's device.
@@ -289,22 +285,11 @@ typedef struct fort_scope_kernel_v1 {
     void *const *arguments;
     size_t argument_count;
 } fort_scope_kernel_v1;
-typedef struct fort_scope_graph_stats_v1 {
-    uint32_t version, reserved;
-    uint64_t creations, instantiations, rebuilds, submissions, replays;
-    uint64_t parameter_updates, logical_kernels, live_graphs, destructions;
-} fort_scope_graph_stats_v1;
 typedef struct fort_scope_graph_task_v1 {
     fort_scope_kernel_v1 kernel;
     const fort_scope_plan_binding *bindings;
     size_t binding_count;
 } fort_scope_graph_task_v1;
-typedef struct fort_scope_graph_queue_stats_v1 {
-    uint32_t version, queue_enabled, graphs_enabled, reserved;
-    uint64_t accepted_tasks, submissions, conflict_flushes, explicit_flushes;
-    uint64_t pending_tasks, peak_pending_tasks, copied_argument_bytes;
-    uint64_t direct_submissions, direct_kernels, graph_resource_fallbacks;
-} fort_scope_graph_queue_stats_v1;
 /* Defer one checked task across generated worker boundaries. The runtime owns
  * copies of all argument values and effect coordinates after success. Sizes
  * match the compiled kernel parameter types. Host accesses drain conflicting
@@ -338,15 +323,13 @@ int fort_scope_graph_enqueue_members_v1(fort_scope_t context, uint64_t code_key,
                                         const fort_scope_graph_member_v1 *members, size_t member_count);
 int fort_scope_graph_flush_v1(fort_scope_t context);
 int fort_scope_graph_queue_cancel_v1(fort_scope_t context);
-int fort_scope_graph_queue_stats_get_v1(fort_scope_t context, fort_scope_graph_queue_stats_v1 *stats);
-int fort_scope_graph_stats_get_v1(fort_scope_t context, fort_scope_graph_stats_v1 *stats);
 /* Numerical clients report execution errors after work has started. This
  * poisons the context; report_error alone only preserves a diagnostic. */
 int fort_scope_execution_error(fort_scope_t context, const char *message);
 int fort_scope_report_error(int status, const char *message);
 int fort_scope_wait(fort_scope_t context);
 /* Allowed on a failed context, for diagnostics. */
-int fort_scope_stats_get(fort_scope_t context, fort_scope_stats *stats);
+int fort_scope_stats_get_v2(fort_scope_t context, fort_scope_stats_v2 *stats);
 int fort_scope_unregister(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_close(fort_scope_t context);
 /* Free a context without publishing any value of its device copies.

@@ -346,7 +346,7 @@ def test_disposed_handle_is_stale(runtime):
         runtime.fort_scope_dispose_v1(handle),
         runtime.fort_scope_close(handle),
         runtime.fort_scope_wait(handle),
-        runtime.fort_scope_stats_get(handle, c.byref(Stats())),
+        runtime.fort_scope_stats_get_v2(handle, c.byref(Stats())),
         runtime.fort_scope_execution_error(handle, b"failed"),
         scope.begin_host_access(buffer, make_access(flags=1)),
         runtime.fort_scope_unregister(handle, buffer),
@@ -689,3 +689,11 @@ def test_zero_device_budget_never_initializes_cuda(runtime):
     scope.cpu_begin(buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     scope.close()
+
+
+def test_runtime_rejects_legacy_statistics_buffer(runtime):
+    assert runtime.fort_scope_abi_version() == 2
+    # A client linked against the old symbol must fail to resolve it before
+    # the runtime can write a larger record into its ten-counter allocation.
+    with pytest.raises(AttributeError):
+        _ = runtime.fort_scope_stats_get

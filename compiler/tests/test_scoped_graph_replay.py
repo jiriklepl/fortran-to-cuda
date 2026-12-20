@@ -15,7 +15,6 @@ import pytest
 from compiler.tests.scoped_runtime_support import (
     RUNTIME,
     TOKEN,
-    GraphStats,
     Scope,
     Status,
     Task,
@@ -48,11 +47,7 @@ def test_invalid_groups_fail_before_cuda(runtime, invalid):
         )
         == 1
     )
-    assert (
-        scope.read_stats(GraphStats).creations
-        == scope.read_stats().launches
-        == 0
-    )
+    assert scope.read_stats().creations == scope.read_stats().launches == 0
     scope.close()
 
 

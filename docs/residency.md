@@ -162,8 +162,18 @@ retain their Slots. Host guards use `associated` for the replacement pointer.
 
 [Export the runtime](../compiler/README.md#shared-residency-runtime) once and compile each Entry separately.
 Use the generated `build_sources` list, argument order, array types, execution modes and
-[numerical contract](../compiler/README.md#numerical-contract). The Entry artifact schema and scalar
-ABI are version 2. The common runtime ABI is version 1.
+[numerical contract](../compiler/README.md#numerical-contract). The artifact and Entry report schemas are both
+version 2. The Entry ABI is 3. The common runtime ABI is **2**.
+
+Rebuild all clients, Entries, Fortran modules and the Runtime library together.
+Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using the runtime.
+The common version also appears in the runtime manifest and in `scoped.abi_version`.
+The graph, external-call and trace interfaces retain their independent version 1.
+
+Use `fort_scope_stats_get_v2` with `fort_scope_stats_v2` for all counters.
+The runtime no longer exports `fort_scope_stats_get` or the separate v1 completion, residency, graph
+and graph queue statistics getters. Queue submissions and graph submissions have separate counters.
+With tracing enabled, close and disposal each emit one `statistics` evidence record per context.
 
 A serial caller owns array handles, scalar control flow, activation and native effects. C scalar pointers
 correspond to Fortran reference arguments. Binding a reference need not read it.
@@ -208,8 +218,12 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
   Exact writes define values. Retaining or registering storage does not define its contents.
   A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
 - Close publishes values and releases the stream and pool.
-- **After execution failure, never replay the work.** You can still query statistics and release workspace.
-  Use `fort_scope_dispose_v1` to free the failed context without publishing.
+- **After execution failure, never replay the work.** The failed context still accepts
+  `fort_scope_stats_get_v2`, `fort_scope_domain_device_get_v1`, `fort_scope_domain_budget_get_v1`,
+  `fort_scope_domain_workspace_release_v1`, `fort_scope_gpu_leave` and `fort_scope_execution_error`.
+  Trace set and restore remain best effort. Use `fort_scope_dispose_v1` to free the context without publishing.
+  The handle becomes stale even if disposal cannot confirm completion of device use of host memory.
+  In that case do not reuse that memory.
 
 ### Memory budget
 

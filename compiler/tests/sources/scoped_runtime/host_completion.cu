@@ -27,10 +27,10 @@ struct Fixture {
         int khz=0; check_cuda(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0)); cycles=static_cast<unsigned long long>(khz)*40;
         check_cuda(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming));
     }
-    fort_scope_stats stats() { return read_stats(context); }
+    fort_scope_stats_v2 stats() { return read_stats(context); }
     int observe_all() { const fort_buffer_t handles[2]={a,x}; return fort_scope_observe_v1(context,handles,2); }
-    fort_scope_completion_stats_v1 completions() {
-        fort_scope_completion_stats_v1 s{}; check(fort_scope_completion_stats_get_v1(context,&s)); return s;
+    fort_scope_stats_v2 completions() {
+        fort_scope_stats_v2 s{}; check(fort_scope_stats_get_v2(context,&s)); return s;
     }
     void start_delay() {
         auto write=overwrite_all(); check(fort_scope_device_begin(context,a,&write,reinterpret_cast<void **>(&pa)));
@@ -51,7 +51,7 @@ int main(int argc,char **argv) {
         size_t extent[1]={8}; int64_t lower[1]={0}; fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host,extent,lower,1};
         check(fort_scope_create(0,&c)); check(fort_scope_register(c,1,1,&layout,1,&b));
         for(int i=0;i<5;++i) { auto read=read_all(); check(fort_scope_host_begin(c,b,&read)); check(fort_scope_host_end(c,b)); }
-        fort_scope_completion_stats_v1 s{}; check(fort_scope_completion_stats_get_v1(c,&s));
+        fort_scope_stats_v2 s{}; check(fort_scope_stats_get_v2(c,&s));
         assert(!s.created_events && !s.event_records && !s.event_waits && !s.stream_waits && s.independent_host_tasks==5);
         check(fort_scope_close(c)); return 0;
     }

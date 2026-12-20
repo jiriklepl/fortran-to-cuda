@@ -70,7 +70,7 @@ class Layout(c.Structure):
 
 
 class Stats(c.Structure):
-    _fields_ = [
+    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32)] + [
         (name, TOKEN)
         for name in (
             "uploads",
@@ -83,6 +83,40 @@ class Stats(c.Structure):
             "launches",
             "waits",
             "reconciliations",
+            "event_records",
+            "event_queries",
+            "event_waits",
+            "stream_waits",
+            "created_events",
+            "reused_events",
+            "independent_host_tasks",
+            "reserve_batches",
+            "requested_resources",
+            "reuse_hits",
+            "evictions",
+            "evicted_bytes",
+            "dirty_evictions",
+            "dirty_download_bytes",
+            "pressure_flushes",
+            "creations",
+            "instantiations",
+            "rebuilds",
+            "graph_submissions",
+            "replays",
+            "parameter_updates",
+            "logical_kernels",
+            "live_graphs",
+            "destructions",
+            "accepted_tasks",
+            "queue_submissions",
+            "conflict_flushes",
+            "explicit_flushes",
+            "pending_tasks",
+            "peak_pending_tasks",
+            "copied_argument_bytes",
+            "direct_submissions",
+            "direct_kernels",
+            "graph_resource_fallbacks",
         )
     ]
 
@@ -154,23 +188,6 @@ class Kernel(c.Structure):
     ]
 
 
-class GraphStats(c.Structure):
-    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32)] + [
-        (name, TOKEN)
-        for name in (
-            "creations",
-            "instantiations",
-            "rebuilds",
-            "submissions",
-            "replays",
-            "parameter_updates",
-            "logical_kernels",
-            "live_graphs",
-            "destructions",
-        )
-    ]
-
-
 class Task(c.Structure):
     _fields_ = [
         ("kernel", Kernel),
@@ -179,69 +196,8 @@ class Task(c.Structure):
     ]
 
 
-class QueueStats(c.Structure):
-    _fields_ = [
-        (name, c.c_uint32)
-        for name in ("version", "queue_enabled", "graphs_enabled", "reserved")
-    ] + [
-        (name, TOKEN)
-        for name in (
-            "accepted_tasks",
-            "submissions",
-            "conflict_flushes",
-            "explicit_flushes",
-            "pending_tasks",
-            "peak_pending_tasks",
-            "copied_argument_bytes",
-            "direct_submissions",
-            "direct_kernels",
-            "graph_resource_fallbacks",
-        )
-    ]
-
-
 class Member(c.Structure):
     _fields_ = [("bindings", c.POINTER(Binding)), ("binding_count", SIZE)]
-
-
-class CompletionStats(c.Structure):
-    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32)] + [
-        (name, TOKEN)
-        for name in (
-            "event_records",
-            "event_queries",
-            "event_waits",
-            "stream_waits",
-            "created_events",
-            "reused_events",
-            "independent_host_tasks",
-        )
-    ]
-
-
-class Residency(c.Structure):
-    _fields_ = [(name, c.c_uint32) for name in ("version", "reserved")] + [
-        (name, TOKEN)
-        for name in (
-            "reserve_batches",
-            "requested_resources",
-            "reuse_hits",
-            "evictions",
-            "evicted_bytes",
-            "dirty_evictions",
-            "dirty_download_bytes",
-            "pressure_flushes",
-        )
-    ]
-
-
-_STATS = {
-    Stats: "fort_scope_stats_get",
-    Residency: "fort_scope_residency_stats_get_v1",
-    GraphStats: "fort_scope_graph_stats_get_v1",
-    QueueStats: "fort_scope_graph_queue_stats_get_v1",
-    CompletionStats: "fort_scope_completion_stats_get_v1",
-}
 
 
 def make_access(*, read=(), write=(), overwrite=(), flags=0):
@@ -388,18 +344,11 @@ class Scope:
     def cpu_end(self, buffer):
         self.check(self.lib.fort_scope_host_end(self.handle, buffer))
 
-    def read_stats(
-        self,
-        kind: type[
-            Stats | Residency | GraphStats | QueueStats | CompletionStats
-        ] = Stats,
-    ):
-        """Read counters and check the version of each extension."""
-        out = kind()
-        get_stats = getattr(self.lib, _STATS[kind])
-        self.check(get_stats(self.handle, c.byref(out)))
-        if kind is not Stats:
-            assert out.version == 1
+    def read_stats(self):
+        """Read all counters, including after an execution failure."""
+        out = Stats()
+        self.check(self.lib.fort_scope_stats_get_v2(self.handle, c.byref(out)))
+        assert out.version == 2
         return out
 
     def close(self):
@@ -566,6 +515,9 @@ def load_scoped_library(path: Path | str, *, reference: bool = False) -> c.CDLL:
             c.POINTER(c.c_void_p),
         ],
         "domain_device_get_v1": [TOKEN, c.POINTER(c.c_int)],
+        "gpu_enter": [TOKEN, c.POINTER(c.c_int), c.POINTER(c.c_void_p)],
+        "gpu_leave": [TOKEN, c.c_int],
+        "domain_budget_get_v1": [TOKEN, c.POINTER(SIZE), c.POINTER(SIZE)],
         "domain_workspace_resize_v1": [TOKEN, TOKEN, SIZE],
         "retire_v1": [TOKEN, TOKEN],
         "external_execute_v1": [
@@ -602,8 +554,7 @@ def load_scoped_library(path: Path | str, *, reference: bool = False) -> c.CDLL:
     for name, signature in signatures.items():
         getattr(lib, "fort_scope_" + name).argtypes = signature
     lib.fort_scope_trace_set_v1.restype = None
-    for kind, getter in _STATS.items():
-        getattr(lib, getter).argtypes = [TOKEN, c.POINTER(kind)]
+    lib.fort_scope_stats_get_v2.argtypes = [TOKEN, c.POINTER(Stats)]
     if reference:
         lib.fort_scope_test_reference_bytes.argtypes = []
         lib.fort_scope_test_reference_bytes.restype = SIZE

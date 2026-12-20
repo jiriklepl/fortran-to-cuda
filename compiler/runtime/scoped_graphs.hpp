@@ -121,7 +121,7 @@ inline bool matches(const Entry &entry, const fort_scope_kernel_v1 *kernels, siz
             entry.topology[i].arguments != kernels[i].argument_count) return false;
     return true;
 }
-inline cudaError_t destroy(Entry &entry, fort_scope_graph_stats_v1 &stats) noexcept {
+inline cudaError_t destroy(Entry &entry, fort_scope_stats_v2 &stats) noexcept {
     cudaError_t status = cudaSuccess;
     if (entry.executable) {
         status = cudaGraphExecDestroy(entry.executable);
@@ -136,7 +136,7 @@ inline cudaError_t destroy(Entry &entry, fort_scope_graph_stats_v1 &stats) noexc
     return status;
 }
 // Destroy the entry's graph, which counts as live until its destruction succeeds.
-inline cudaError_t drop_graph(Entry &entry, fort_scope_graph_stats_v1 &stats) noexcept {
+inline cudaError_t drop_graph(Entry &entry, fort_scope_stats_v2 &stats) noexcept {
     const bool had_graph = entry.graph != nullptr;
     const auto status = destroy(entry,stats);
     if (had_graph && status == cudaSuccess) --stats.live_graphs;
@@ -166,7 +166,7 @@ class Cache {
     // Room for one more sequence: the one reached longest ago goes, even where destroying its graph fails.
     // Its graph may still run: the driver frees an executable graph that is destroyed in flight once it completes.
     // The launch reads nothing else of the entry: CUDA copied the nodes' arguments when they were added or set.
-    cudaError_t make_room(fort_scope_graph_stats_v1 &stats) noexcept {
+    cudaError_t make_room(fort_scope_stats_v2 &stats) noexcept {
         while (!entries_.empty() && entries_.size() >= capacity_) {
             const auto oldest = entries_.find(order_.front());
             const auto status = drop_graph(oldest->second,stats);
@@ -191,7 +191,7 @@ public:
     // count metadata on first reach; never retain caller argument pointers.
     // A second matching reach can amortize construction through later replay.
     cudaError_t observe(uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
-                        fort_scope_graph_stats_v1 &stats, bool &warmup) {
+                        fort_scope_stats_v2 &stats, bool &warmup) {
         warmup = false;
         auto found = entries_.find(key);
         if (found != entries_.end() && matches(found->second,kernels,count)) {
@@ -220,7 +220,7 @@ public:
     // CUDA status is explicitly recoverable. Once launch is attempted there
     // is no retry path, including failures reported by later APIs.
     cudaError_t submit(uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
-                       cudaStream_t stream, fort_scope_graph_stats_v1 &stats, bool &launch_attempted,
+                       cudaStream_t stream, fort_scope_stats_v2 &stats, bool &launch_attempted,
                        const ArgumentValues *const *values=nullptr) {
         launch_attempted = false;
         auto found = entries_.find(key);
@@ -288,12 +288,12 @@ public:
         const auto status = cudaGraphLaunch(found->second.executable,stream);
         if (status != cudaSuccess) return status;
         reach(found->second);
-        ++stats.submissions;
+        ++stats.graph_submissions;
         if (replay) ++stats.replays;
         stats.logical_kernels += count;
         return cudaSuccess;
     }
-    cudaError_t clear(fort_scope_graph_stats_v1 &stats) noexcept {
+    cudaError_t clear(fort_scope_stats_v2 &stats) noexcept {
         cudaError_t status = cudaSuccess;
         for (auto &entry : entries_) {
             const auto next = destroy(entry.second,stats);

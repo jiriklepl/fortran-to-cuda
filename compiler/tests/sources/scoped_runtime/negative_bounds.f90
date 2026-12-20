@@ -9,7 +9,7 @@ program caller
   integer(c_int64_t) :: context, buffer
   type(fort_scope_layout) :: layout
   type(fort_scope_access) :: effects
-  type(fort_scope_stats) :: stats
+  type(fort_scope_stats_v2) :: stats
   type(c_ptr) :: pointer
   integer :: i
   do i=-2,5
@@ -32,7 +32,7 @@ program caller
   call check(fort_scope_host_end(context,buffer))
   call check(fort_scope_device_begin(context,buffer,effects,pointer))
   call check(fort_scope_device_end(context,buffer))
-  call check(fort_scope_stats_get(context,stats))
+  call check(fort_scope_stats_get_v2(context,stats))
   if (stats%uploads/=1 .or. stats%downloads/=1) error stop 'redundant copies'
   call check(fort_scope_close(context))
 contains

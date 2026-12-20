@@ -483,7 +483,14 @@ def test_zero_size_resources_and_empty_tasks_do_not_allocate_or_wait(
     scope.gpu_end(handle)
     scope.check(begin(scope, pack((handle, make_access(flags=1)))))
     scope.cpu_end(handle)
-    assert bytes(scope.read_stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(
+        Stats(
+            version=2,
+            independent_host_tasks=1,
+            reserve_batches=1,
+            requested_resources=1,
+        )
+    )
     scope.close()
 
 

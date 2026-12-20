@@ -24,9 +24,9 @@ inline bool has_device() {
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
 }
 
-inline fort_scope_stats read_stats(fort_scope_t context) {
-    fort_scope_stats result{};
-    check(fort_scope_stats_get(context, &result));
+inline fort_scope_stats_v2 read_stats(fort_scope_t context) {
+    fort_scope_stats_v2 result{};
+    check(fort_scope_stats_get_v2(context, &result));
     return result;
 }
 

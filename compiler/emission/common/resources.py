@@ -133,7 +133,7 @@ def _load_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     ).hexdigest()
     manifest: RuntimeManifest = {
         "schema_version": 1,
-        "abi_version": 1,
+        "abi_version": 2,
         "runtime_id": identity,
         "link_once": True,
         "numerical_contract": make_numerical_build_contract(),

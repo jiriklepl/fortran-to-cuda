@@ -53,10 +53,20 @@ module fort_scoped_memory
     type(c_ptr) :: host=c_null_ptr, extents=c_null_ptr, lower_bounds=c_null_ptr
     integer(c_int64_t) :: generation=0
   end type
-  type, bind(C), public :: fort_scope_stats
-    integer(c_int64_t) :: uploads=0, downloads=0, upload_bytes=0, download_bytes=0
-    integer(c_int64_t) :: allocations=0, allocated_bytes=0, peak_device_bytes=0
-    integer(c_int64_t) :: launches=0, waits=0, reconciliations=0
+  type, bind(C), public :: fort_scope_stats_v2
+    integer(c_int32_t) :: version, reserved
+    integer(c_int64_t) :: uploads, downloads, upload_bytes, download_bytes
+    integer(c_int64_t) :: allocations, allocated_bytes, peak_device_bytes
+    integer(c_int64_t) :: launches, waits, reconciliations
+    integer(c_int64_t) :: event_records, event_queries, event_waits, stream_waits
+    integer(c_int64_t) :: created_events, reused_events, independent_host_tasks
+    integer(c_int64_t) :: reserve_batches, requested_resources, reuse_hits
+    integer(c_int64_t) :: evictions, evicted_bytes, dirty_evictions, dirty_download_bytes, pressure_flushes
+    integer(c_int64_t) :: creations, instantiations, rebuilds, graph_submissions, replays
+    integer(c_int64_t) :: parameter_updates, logical_kernels, live_graphs, destructions
+    integer(c_int64_t) :: accepted_tasks, queue_submissions, conflict_flushes, explicit_flushes
+    integer(c_int64_t) :: pending_tasks, peak_pending_tasks, copied_argument_bytes
+    integer(c_int64_t) :: direct_submissions, direct_kernels, graph_resource_fallbacks
   end type
 
   type, bind(C), public :: fort_scope_plan_binding
@@ -79,7 +89,7 @@ module fort_scoped_memory
   public :: fort_scope_device_begin, fort_scope_device_end, fort_scope_cancel_access
   public :: fort_scope_gpu_enter, fort_scope_gpu_leave, fort_scope_note_launch, fort_scope_wait
   public :: fort_scope_execution_error
-  public :: fort_scope_stats_get, fort_scope_unregister, fort_scope_close
+  public :: fort_scope_stats_get_v2, fort_scope_unregister, fort_scope_close
 
   interface
     function fort_scope_error() bind(C) result(message)
@@ -252,10 +262,10 @@ module fort_scoped_memory
       integer(c_int64_t), value :: context
       integer(c_int) :: status
     end function
-    function fort_scope_stats_get(context, stats) bind(C) result(status)
-      import c_int, c_int64_t, fort_scope_stats
+    function fort_scope_stats_get_v2(context, stats) bind(C) result(status)
+      import c_int, c_int64_t, fort_scope_stats_v2
       integer(c_int64_t), value :: context
-      type(fort_scope_stats), intent(out) :: stats
+      type(fort_scope_stats_v2), intent(out) :: stats
       integer(c_int) :: status
     end function
     function fort_scope_unregister(context, buffer) bind(C) result(status)

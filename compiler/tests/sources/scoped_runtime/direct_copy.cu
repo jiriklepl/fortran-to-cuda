@@ -19,13 +19,13 @@ void odd_byte_stripes(){
   for(size_t k=0;k<20;++k){lo[k][0]=k*6+1;lo[k][1]=lo[k][2]=0;hi[k][0]=k*6+2;hi[k][1]=b;hi[k][2]=d;sections[k]={lo[k],hi[k]};}
   fort_scope_access reads{0,20,sections,0,nullptr,0,nullptr};check(fort_scope_host_begin(c,buffer,&reads));check(fort_scope_host_end(c,buffer));
   for(size_t i=0;i<n;++i){size_t x=i%a;bool selected=x>=1&&x<=115&&(x-1)%6==0;assert(host[i]==(selected?i%251+1:0));}
-  fort_scope_stats first{};check(fort_scope_stats_get(c,&first));assert(first.downloads==20&&first.download_bytes==20*b*d);
+  fort_scope_stats_v2 first{};check(fort_scope_stats_get_v2(c,&first));assert(first.downloads==20&&first.download_bytes==20*b*d);
   fort_scope_access writes{0,0,nullptr,20,sections,20,sections};check(fort_scope_host_begin(c,buffer,&writes));
   for(size_t i=0;i<n;++i){size_t x=i%a;if(x>=1&&x<=115&&(x-1)%6==0)host[i]=255-i%251;}
   check(fort_scope_host_end(c,buffer));check(fort_scope_device_begin(c,buffer,&reads,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,buffer));check(fort_scope_wait(c));
   check_cuda(cudaMemcpy(got.data(),device,n,cudaMemcpyDeviceToHost));
   for(size_t i=0;i<n;++i){size_t x=i%a;bool selected=x>=1&&x<=115&&(x-1)%6==0;assert(got[i]==(selected?255-i%251:i%251+1));}
-  fort_scope_stats final{};check(fort_scope_stats_get(c,&final));assert(final.uploads==20&&final.upload_bytes==20*b*d);
+  fort_scope_stats_v2 final{};check(fort_scope_stats_get_v2(c,&final));assert(final.uploads==20&&final.upload_bytes==20*b*d);
   check(fort_scope_gpu_leave(c,previous));check(fort_scope_close(c));
 }
 bool halo(size_t x,size_t y,size_t z){return x<3||x>=131||y<3||y>=67||z<2||z>=68;}

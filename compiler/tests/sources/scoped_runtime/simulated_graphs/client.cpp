@@ -12,7 +12,7 @@ struct Arguments {
 void check(cudaError_t status) { assert(status==cudaSuccess); }
 int main(int argc,char **argv) {
     assert(argc==2); const std::string mode=argv[1];
-    Cache cache; fort_scope_graph_stats_v1 stats{}; stats.version=1;
+    Cache cache; fort_scope_stats_v2 stats{}; stats.version=FORT_SCOPE_ABI_VERSION;
     int first=0,second=1; Arguments a(&add_identity,&first,2), b(&multiply_identity,&first,3);
     fort_scope_kernel_v1 group[2]={a.descriptor,b.descriptor}; bool attempted=false;
     // Reach a sequence as the runtime does: a first reach runs directly, which this stand-in does not do.
@@ -83,7 +83,7 @@ int main(int argc,char **argv) {
         a.scalar=b.scalar=999; // Values were borrowed only during submission.
         drain(); assert(first==6 && second==25);
         assert(stats.creations==1 && stats.instantiations==1 && stats.replays==1);
-        assert(stats.parameter_updates==2 && stats.submissions==2 && stats.logical_kernels==4);
+        assert(stats.parameter_updates==2 && stats.graph_submissions==2 && stats.logical_kernels==4);
     } else if(mode=="topology") {
         check(cache.submit(7,group,1,nullptr,stats,attempted));
         check(cache.submit(7,group,2,nullptr,stats,attempted));

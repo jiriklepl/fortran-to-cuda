@@ -33,10 +33,9 @@ void eviction(fort_scope_t context) {
     check(fort_scope_note_launch(context)); check(fort_scope_device_end(context,handles[0]));
     check(fort_scope_device_begin(context,handles[1],&read,&pointer)); check(fort_scope_device_end(context,handles[1]));
     check(fort_scope_device_reserve_many_v1(context,&handles[2],1,&pointer));
-    fort_scope_stats counters{}; check(fort_scope_stats_get(context,&counters));
+    fort_scope_stats_v2 counters{}; check(fort_scope_stats_get_v2(context,&counters));
     assert(counters.upload_bytes==128 && counters.download_bytes==0 && counters.allocations==3);
-    fort_scope_residency_stats_v1 resident{}; check(fort_scope_residency_stats_get_v1(context,&resident));
-    assert(resident.evictions==1 && resident.dirty_evictions==0);
+    assert(counters.evictions==1 && counters.dirty_evictions==0);
     for(int i=0;i<8;++i) assert(host[0][i]==100+i);
     check(fort_scope_device_begin(context,handles[0],&read,&pointer));
     // Independent diagnostic readback verifies the dirty allocation survived;
@@ -44,12 +43,12 @@ void eviction(fort_scope_t context) {
     double observed[8]; check_cuda(cudaMemcpyAsync(observed,pointer,64,cudaMemcpyDeviceToHost,stream));
     check_cuda(cudaStreamSynchronize(stream)); check(fort_scope_device_end(context,handles[0]));
     for(int i=0;i<8;++i) assert(observed[i]==1100+i && host[0][i]==100+i);
-    check(fort_scope_stats_get(context,&counters));
+    check(fort_scope_stats_get_v2(context,&counters));
     assert(counters.upload_bytes==128 && counters.download_bytes==0 && counters.allocations==3);
     fort_buffer_t pinned[]={handles[1],handles[2]}; void *pointers[2]{};
     check(fort_scope_device_reserve_many_v1(context,pinned,2,pointers));
-    check(fort_scope_stats_get(context,&counters)); check(fort_scope_residency_stats_get_v1(context,&resident));
-    assert(counters.download_bytes==64 && resident.evictions==2 && resident.dirty_evictions==1);
+    check(fort_scope_stats_get_v2(context,&counters));
+    assert(counters.download_bytes==64 && counters.evictions==2 && counters.dirty_evictions==1);
     for(int i=0;i<8;++i) assert(host[0][i]==1100+i && host[1][i]==200+i && host[2][i]==300+i);
     check(fort_scope_gpu_leave(context,previous)); check(fort_scope_close(context));
     std::puts("CLEAN_FIRST_EVICTION_OK");
@@ -128,7 +127,7 @@ int main(int argc,char **argv) {
     void *arguments[3]={&pa,&pb,&delay}; size_t widths[3]={sizeof(pa),sizeof(pb),sizeof(delay)};
     fort_scope_graph_task_v1 task{{1,0,reinterpret_cast<const void *>(produce),{1,1,1},{32,1,1},0,arguments,3},bindings,2};
     check(fort_scope_graph_enqueue_v1(context,19,&task,widths));
-    fort_scope_graph_queue_stats_v1 queued{}; check(fort_scope_graph_queue_stats_get_v1(context,&queued));
+    fort_scope_stats_v2 queued{}; check(fort_scope_stats_get_v2(context,&queued));
     assert(queued.accepted_tasks==1 && queued.pending_tasks==1);
     assert(!read_stats(context).launches && !read_stats(context).upload_bytes);
     // Submission publishes nothing.
@@ -137,8 +136,8 @@ int main(int argc,char **argv) {
     for(int i=0;i<10;++i) assert(a[i]==i+1 && b[i]==-100-i && out[i]==-200-i);
 
     register_all(); // Registering the same arrays again keeps their handles and values.
-    check(fort_scope_graph_queue_stats_get_v1(context,&queued));
-    assert(!queued.pending_tasks && queued.submissions==1);
+    check(fort_scope_stats_get_v2(context,&queued));
+    assert(!queued.pending_tasks && queued.queue_submissions==1);
     // A readonly producer leaves its host mirror valid. B's GPU-written
     // interior needs exactly this reached 8-byte probe, which feeds consume.
     auto all_read = read_all();

@@ -6,7 +6,7 @@ def assert_gpu_entry_report(report):
     assert report["artifact_schema_version"] == 2
     scoped = report["scoped"]
     assert scoped["schema_version"] == 2
-    assert scoped["abi_version"] == 1
+    assert scoped["abi_version"] == 2
     assert scoped["graph_execution"]["abi_version"] == 1
     assert scoped["entry_abi_version"] == 3
     assert {
