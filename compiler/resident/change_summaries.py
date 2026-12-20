@@ -88,6 +88,7 @@ from compiler.resident.callees import (
     OUTSIDE,
     Call,
     Callee,
+    Callees,
     IntrinsicRoutine,
     OutsideCall,
     OutsideCode,
@@ -1011,6 +1012,15 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
             or self.find_common_block(variable) is not None
         )
 
+    def may_return_pointer(self, selector: Base, scopes: Scopes) -> bool:
+        """Tell whether a selector call may designate a pointer target."""
+        callees = resolve_call(selector, scopes, self.routines)
+        return (
+            callees.reason is not None
+            or bool(callees.outside)
+            or _has_pointer_result(callees, self.routines)
+        )
+
     def list_statement_changes(
         self, statement: Base, scopes: Scopes
     ) -> FollowedChanges:
@@ -1311,13 +1321,15 @@ def may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
     return any(
         scopes.names.look_at(ref.at).find_exposure(ref.name) is not None
         for ref, _ in list_referenced_variables(part, scopes)
+        if isinstance(ref, Change)
     )
 
 
 class VariableReference(NamedTuple):
     """The variable a reference stands for and its path in the source."""
 
-    variable: Change
+    # A variable in its defining scope, or a call that may return a pointer.
+    variable: Change | Base
     reference: Base
 
 
@@ -1353,9 +1365,38 @@ def list_referenced_variables(
         ):
             continue
 
-        variable = scopes.find_reference(str(node).lower(), part)
-        if isinstance(variable, Change):
+        variable = _find_read_reference(str(node).lower(), part, scopes)
+        if variable is not None:
             yield VariableReference(variable, path or reference)
+
+
+def _find_read_reference(
+    name: str, at: Base, scopes: Scopes
+) -> Change | Base | None:
+    """Follow a read to a variable or a possible pointer result."""
+    selector = scopes.find_reference(name, at)
+    if isinstance(selector, Change):
+        return selector
+
+    # A separate VOLATILE statement may hide the array binding of size(1).
+    # Look up its exposure where the selector was written.
+    if kind_of(selector) == "Intrinsic_Function_Reference":
+        path = [get_reference_name(selector)]
+    else:
+        path = scopes.read_variable_path(selector, selector)
+    if (
+        path
+        and scopes.names.look_at(selector).find_exposure(path[0]) is not None
+    ):
+        return Change(path[0], selector)
+
+    # A selector expression has a fixed value unless the call itself
+    # designates a pointer target.
+    if kind_of(selector) not in DEFINED_OPERATIONS and calls_function(
+        selector, selector, scopes
+    ):
+        return selector
+    return None
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:
@@ -2132,6 +2173,14 @@ def _add_outside_call(
             changes.hand(read, code.described)
 
 
+def _has_pointer_result(callees: Callees, routines: SourceRoutines) -> bool:
+    """Tell whether a known callee returns a pointer."""
+    return any(
+        callee.routine in routines.pointer_results
+        for callee in callees.routines
+    )
+
+
 def _read_actual(
     actual: Base, at: Base, scopes: Scopes, routines: SourceRoutines
 ) -> _Actual:
@@ -2149,9 +2198,8 @@ def _read_actual(
         return _Actual(
             None,
             kind not in DEFINED_OPERATIONS
-            and any(
-                callee.routine in routines.pointer_results
-                for callee in resolve_call(actual, scopes, routines).routines
+            and _has_pointer_result(
+                resolve_call(actual, scopes, routines), routines
             ),
         )
 
