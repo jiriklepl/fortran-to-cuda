@@ -192,12 +192,15 @@ def _write_helper(module: str, name: str) -> str:
         """)
 
 
-def test_outside_wildcard_preserves_reexported_ieee_observer(tmp_path):
+@pytest.mark.parametrize(
+    "source", ["observe.f90", "observe_sibling.f90", "observe_diamond.f90"]
+)
+def test_unresolved_import_preserves_reexported_ieee_observer(tmp_path, source):
     inputs = LANGUAGE / "resolver"
     project, _ = prepare_sources(
         tmp_path,
         {
-            "observe.f90": inputs / "observe.f90",
+            "observe.f90": inputs / source,
             "test.f90": _write_helper("iso_c_binding", "wp"),
         },
         ("test::run",),

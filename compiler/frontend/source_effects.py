@@ -25,6 +25,7 @@ from compiler.frontend.kind_imports import KindImports
 from compiler.frontend.kinds import KindScope
 from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
+    Origins,
     Resolver,
     list_brought_from,
 )
@@ -260,6 +261,13 @@ def _find_ieee_export(identity: str) -> str | None:
     )
 
 
+def _can_resolve_call(origins: Origins) -> bool:
+    """Conflicting lists or an outside wildcard obscure calls in this scope."""
+    return not origins.conflicting_lists and all(
+        item.listed for item in origins.outside_names
+    )
+
+
 def _names_no_variable(scope: Scope, name: str) -> bool:
     """
     Tell whether a scope gives a name a meaning that is no variable.
@@ -429,7 +437,8 @@ class SourceEffects:
             is_local=lambda module, name: (
                 self._find_local_candidates(self.modules[module], name)
                 is not None
-            )
+            ),
+            can_reexport=_can_resolve_call,
         )
 
         # What the names of variables and of derived types mean in the scopes.
@@ -893,10 +902,6 @@ class SourceEffects:
             if intrinsic and (kind := find_kind_selector(dtype)) is not None:
                 self.kind_expressions.append(KindSelector(binding, scope, kind))
 
-    def _is_exported(self, scope: Scope, name: str) -> bool:
-        """Tell whether a module makes a name accessible."""
-        return self.resolver.is_exported(scope.module, name)
-
     def _find_binding(self, scope: Scope, name: Base | str) -> Binding | None:
         """
         Find the variable that a name or a component reference means in a scope.
@@ -978,14 +983,13 @@ class SourceEffects:
                 return []
 
             origins = self._calls.find_brought_origins(names.imports, name)
-            if origins is None or origins.conflicting_lists:
+            if origins is None or not _can_resolve_call(origins):
                 return []
 
-            found: list[str] = []
-            for item in origins.outside_names:
-                if not item.listed:
-                    return []
-                found.append(item.module + "::" + item.original_name)
+            found = [
+                item.module + "::" + item.original_name
+                for item in origins.outside_names
+            ]
 
             for declared in origins.declared:
                 if declared.module is not None:

@@ -516,9 +516,7 @@ class _ProcedureScan:
             module in self.analysis.modules
             and root.count("::") == 1
             and not self.procedure.startswith(module + "::")
-            and self.analysis._is_exported(
-                self.analysis.modules[module], variable
-            )
+            and self.analysis.resolver.is_exported(module, variable)
         ):
             alias = make_module_alias(module, variable, root.split("%", 1)[0])
             item.update(
@@ -1345,9 +1343,7 @@ class _SelectedProcedure(_ProcedureScan):
 
             if self.procedure.startswith(
                 module + "::"
-            ) or not self.analysis._is_exported(
-                self.analysis.modules[module], entity
-            ):
+            ) or not self.analysis.resolver.is_exported(module, entity):
                 raise CompilationError(
                     "a variable of a procedure the nest calls has no name here: "
                     + root
