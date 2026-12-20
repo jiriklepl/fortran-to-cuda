@@ -129,11 +129,31 @@ NOTHING_KNOWN = Answers(None, None, None)
         ("use used, z => x", HOSTS),
         # A rename beside a USE statement without ONLY, and two such
         # statements (Fortran 2018, 14.2.2).
-        ("use used, only: z => x\nuse used", HOSTS),
-        ("use used, z => x\nuse used", HOSTS),
-        ("use used\nuse used, z => x", HOSTS),
+        (
+            dedent("""\
+                use used, only: z => x
+                use used"""),
+            HOSTS,
+        ),
+        (
+            dedent("""\
+                use used, z => x
+                use used"""),
+            HOSTS,
+        ),
+        (
+            dedent("""\
+                use used
+                use used, z => x"""),
+            HOSTS,
+        ),
         # Another name of the same named constant.
-        ("use used, only: x\nuse used, only: z => x", USED),
+        (
+            dedent("""\
+                use used, only: x
+                use used, only: z => x"""),
+            USED,
+        ),
         # PRIVATE and PUBLIC.
         ("use kept", HOSTS),
         ("use listed", Answers("listed", 5, "listed::x")),
@@ -172,7 +192,9 @@ def test_name_of_inner_statement_hides_host_constant(tmp_path, statement):
 
 def test_routine_written_inside_hides_host_constant(tmp_path):
     host = HOST.format(statements="").replace(
-        "v = x\nend subroutine",
+        dedent("""\
+            v = x
+            end subroutine"""),
         dedent("""\
             v = x()
             contains
@@ -297,9 +319,24 @@ def _read_kind(tmp_path: Path, host: str) -> int | None:
                 ("use kinds", 4),
                 ("use kinds, only: wp", 4),
                 ("use kinds, only: other => wp", 8),
-                ("use kinds, only: other => wp\nreal(other) :: b", 8),
-                ("use kinds, only: other => wp\nuse kinds", 8),
-                ("use kinds, other => wp\nuse kinds", 8),
+                (
+                    dedent("""\
+                        use kinds, only: other => wp
+                        real(other) :: b"""),
+                    8,
+                ),
+                (
+                    dedent("""\
+                        use kinds, only: other => wp
+                        use kinds"""),
+                    8,
+                ),
+                (
+                    dedent("""\
+                        use kinds, other => wp
+                        use kinds"""),
+                    8,
+                ),
                 ("use outside", None),
                 ("include 'kinds.inc'", None),
                 # The included file may make `wp` private.
@@ -334,7 +371,12 @@ def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
 @pytest.mark.parametrize(
     ("statements", "expected"),
     [
-        ("use used\nnamelist /settings/ x", USED),
+        (
+            dedent("""\
+                use used
+                namelist /settings/ x"""),
+            USED,
+        ),
         ("namelist /settings/ x", HOSTS),
     ],
 )

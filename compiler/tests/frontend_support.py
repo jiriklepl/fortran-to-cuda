@@ -50,7 +50,9 @@ def write_ordinary_module(
     return write_module(
         directory,
         routines,
-        specification=specification + "\nimplicit none",
+        specification=dedent("""\
+            {specification}
+            implicit none""").format(specification=specification),
         module="ordinary",
     )
 
@@ -60,7 +62,9 @@ def write_example(directory: Path, routines: str) -> Path:
         directory,
         routines,
         filename="kernels.f90",
-        specification="implicit none\ninteger, parameter :: knd = kind(1.0d0)",
+        specification=dedent("""\
+            implicit none
+            integer, parameter :: knd = kind(1.0d0)"""),
     )
 
 
@@ -103,8 +107,11 @@ def lower_language_entry(
 ) -> FunctionIR:
     """Keep the Entry header on line six of language.f90."""
     entry = write_entry(
-        "real(knd),intent(inout)::a(:)\ninteger,intent(in)::n\ninteger::i\n"
-        + declarations,
+        dedent("""\
+            real(knd),intent(inout)::a(:)
+            integer,intent(in)::n
+            integer::i
+            {declarations}""").format(declarations=declarations),
         body,
         arguments,
     )

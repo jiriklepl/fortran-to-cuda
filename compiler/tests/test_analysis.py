@@ -601,7 +601,9 @@ def lower_step(tmp_path, declarations, body, arguments="a"):
     declares `integer, intent(inout) :: a(:)` and the declarations.
     """
     step = write_entry(
-        "integer, intent(inout) :: a(:)\n" + declarations,
+        dedent("""\
+            integer, intent(inout) :: a(:)
+            {declarations}""").format(declarations=declarations),
         body,
         arguments,
         name="step",
