@@ -63,7 +63,7 @@ from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_bound_targets,
     find_object_type,
-    find_procedure,
+    find_routine,
     list_call_sites,
 )
 from compiler.scopes.resident_export import make_host_statement_id
@@ -369,7 +369,7 @@ def _find_reached_procedures(
 
     actuals = list_actual_arguments(node)
     for name, first in reached:
-        callee = find_procedure(analysis, name)
+        callee = find_routine(analysis, name)
         if callee is None:
             continue
 
@@ -396,7 +396,7 @@ def _find_handing_calls(
     """
     analysis = facts.analysis
     for name in callers:
-        routine = find_procedure(analysis, name)
+        routine = find_routine(analysis, name)
         if routine is None or routine.execution is None:
             continue
 

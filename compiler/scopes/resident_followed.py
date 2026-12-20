@@ -24,9 +24,7 @@ from compiler.frontend.syntax import (
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
-    find_procedure as find_routine,
-)
-from compiler.scopes.resident_calls import (
+    find_routine,
     is_followable,
     list_call_sites,
     list_called,
@@ -34,7 +32,7 @@ from compiler.scopes.resident_calls import (
 )
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_loops import holds_entries
-from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
     ArrayUses,
     collect_array_uses,
@@ -771,6 +769,7 @@ class HostRecord(TypedDict):
     used: list[str]
     calls: list[str]
     opaque: bool
+    reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
 
@@ -803,6 +802,7 @@ def build_host_procedure_records(
             "used": ["argument::arr"],
             "calls": [],
             "opaque": False,
+            "reentrant": False,
             "outside": {},
             "inside": [],
         }
@@ -881,8 +881,9 @@ def build_host_procedure_records(
 
         records[name] = {
             "used": sorted(uses.elsewhere),
-            "calls": sorted(calls - {OPAQUE}),
+            "calls": sorted(calls - {OPAQUE, REENTRANT}),
             "opaque": OPAQUE in calls,
+            "reentrant": REENTRANT in calls,
             "outside": outside,
             "inside": inside,
         }

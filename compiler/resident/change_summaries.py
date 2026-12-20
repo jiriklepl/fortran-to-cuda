@@ -64,6 +64,7 @@ from compiler.frontend.syntax import (
     get_header_prefix,
     get_parent,
     get_pointer_target,
+    get_reference_name,
     kind_of,
     list_children,
     parse_fortran,
@@ -593,6 +594,9 @@ class _Call(NamedTuple):
     # Each **Actual argument**, by the **Dummy argument** it is for.
     actuals: Mapping[str, _Actual]
 
+    # The local designator of an explicit call of Outside code.
+    outside_name: str | None = None
+
     def calls_outside(self) -> bool:
         """Tell whether this call runs **Outside code**."""
         return self.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
@@ -782,6 +786,14 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self._summaries = {
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
+        }
+        # Host access needs the same distinction between described and
+        # other Outside code after rewriting the callers.
+        self.outside_calls = {
+            call.outside_name: call.callee == DESCRIBED_OUTSIDE
+            for routine in routines
+            for call in routine.own_changes.calls
+            if call.outside_name is not None
         }
         self._called = {
             routine.qualified: frozenset(
@@ -1959,7 +1971,19 @@ def _add_outside_call(
     It may run each routine of the sources that it was handed.
     """
     changes.calls.append(
-        _Call(DESCRIBED_OUTSIDE if code.described else OUTSIDE, {})
+        _Call(
+            DESCRIBED_OUTSIDE if code.described else OUTSIDE,
+            {},
+            get_reference_name(at)
+            if kind_of(at)
+            in {
+                "Call_Stmt",
+                "Function_Reference",
+                "Part_Ref",
+                "Structure_Constructor",
+            }
+            else None,
+        )
     )
     interface = code.interface
     if interface is not None:
