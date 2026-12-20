@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -19,12 +20,14 @@ def write_shift(
     local: str = "",
     addition: str = "x(i) + 1_ik",
     precision: int = 8,
+    module: str = "kinds",
+    exports: str = "integer, parameter :: base = 8, ik = base",
 ) -> Path:
     source = tmp_path / "shift.f90"
     source.write_text(
         dedent(f"""\
-            module kinds
-              integer, parameter :: base = 8, ik = base
+            module {module}
+              {exports}
             end module
             module k
               {specification}
@@ -69,7 +72,12 @@ def evaluate_ik(source: Path) -> int:
     [
         "use kinds, only: ik",
         "integer, parameter :: ik = selected_real_kind(15)",
+        "integer, parameter :: ik = selected_real_kind(15,307)",
+        "integer, parameter :: ik = selected_real_kind(r=300)",
+        "integer, parameter :: ik = selected_real_kind(r=307,p=15)",
         "integer(8), parameter :: ik = 8",
+        "integer, parameter :: k8 = 8; integer(k8), parameter :: ik = 8",
+        "integer(missing) :: unused; integer, parameter :: ik = 8",
         "integer, parameter :: ik = 2**3",
         "integer ik; parameter(ik=8)",
     ],
@@ -134,27 +142,31 @@ def test_unavailable_kind_still_has_value(tmp_path: Path) -> None:
     assert evaluate_ik(source) == 67
 
 
+class InvalidKind(NamedTuple):
+    selector: str
+    specification: str
+    diagnostic: str
+
+
 INVALID_KINDS = [
-    ("ik", "", "unresolved INTEGER kind parameter ik"),
-    ("67", "", "unsupported INTEGER kind 67"),
-    ("ik", "integer, parameter :: ik = 67", "unsupported INTEGER kind 67"),
+    InvalidKind("ik", "", "unresolved INTEGER kind parameter ik"),
+    InvalidKind("67", "", "unsupported INTEGER kind 67"),
+    InvalidKind(
+        "ik", "integer, parameter :: ik = 67", "unsupported INTEGER kind 67"
+    ),
 ]
 
 
 @pytest.mark.parametrize("expression", ["x(i) + 1_{}", "1_{} + x(i)"])
-@pytest.mark.parametrize(
-    ("selector", "specification", "diagnostic"), INVALID_KINDS
-)
+@pytest.mark.parametrize("case", INVALID_KINDS)
 def test_real_addition_requires_valid_integer_literal_kind(
     tmp_path: Path,
     expression: str,
-    selector: str,
-    specification: str,
-    diagnostic: str,
+    case: InvalidKind,
 ) -> None:
-    addition = expression.format(selector)
-    source = write_shift(tmp_path, specification, addition=addition)
-    with pytest.raises(CompilationError, match=diagnostic) as error:
+    addition = expression.format(case.selector)
+    source = write_shift(tmp_path, case.specification, addition=addition)
+    with pytest.raises(CompilationError, match=case.diagnostic) as error:
         compile_shift(source)
     assert error.value.location is not None
     line = error.value.location.file_line.line
@@ -164,19 +176,17 @@ def test_real_addition_requires_valid_integer_literal_kind(
     )
 
 
-@pytest.mark.parametrize(
-    ("selector", "specification", "diagnostic"), INVALID_KINDS
-)
+@pytest.mark.parametrize("case", INVALID_KINDS)
 def test_invalid_integer_literal_kind_prevents_entry(
-    tmp_path: Path, selector: str, specification: str, diagnostic: str
+    tmp_path: Path, case: InvalidKind
 ) -> None:
     source = write_shift(
-        tmp_path, specification, addition=f"x(i) + 1_{selector}"
+        tmp_path, case.specification, addition=f"x(i) + 1_{case.selector}"
     )
     result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
     assert result["selection"]["entries"] == 0
     (rejection,) = result["selection"]["rejected"]
-    assert diagnostic in rejection["reason"]
+    assert case.diagnostic in rejection["reason"]
 
 
 @pytest.mark.parametrize(("precision", "converted"), [(4, "1.0f"), (8, "1.0")])
@@ -195,6 +205,8 @@ def test_invalid_integer_literal_kind_prevents_entry(
         ("ik", "integer, parameter :: ik = selected_int_kind(15)"),
         ("ik", "integer, parameter :: ik = selected_int_kind(r=38)"),
         ("ik", "use iso_fortran_env, only: ik => int8"),
+        ("ik", "use iso_fortran_env, only: ik => character_storage_size"),
+        ("ik", "use iso_fortran_env, only: ik => file_storage_size"),
         ("ik", "use iso_c_binding, only: ik => c_int64_t"),
         ("ik", "use iso_c_binding, only: ik => c_int"),
     ],
@@ -225,6 +237,23 @@ def test_integer_literal_kind_still_rejected_without_real_conversion(
     ("specification", "diagnostic"),
     [
         ("integer, parameter :: ik = 8_67", "unsupported INTEGER kind 67"),
+        ("integer(67), parameter :: ik = 8", "unsupported INTEGER kind 67"),
+        (
+            "use iso_fortran_env, only: ik => numeric_storage_size",
+            "unsupported INTEGER kind 32",
+        ),
+        (
+            "integer(missing), parameter :: ik = 8",
+            "unresolved INTEGER kind parameter missing",
+        ),
+        (
+            "integer ik; dimension ik(1); parameter(ik=8)",
+            "unresolved INTEGER kind parameter ik",
+        ),
+        (
+            "dimension ik(1); integer, parameter :: ik = 8",
+            "unresolved INTEGER kind parameter ik",
+        ),
         ("integer, parameter :: ik = 8_ik", "cyclic kind parameter ik"),
         (
             "integer, parameter :: ik = selected_int_kind(39)",
@@ -249,3 +278,114 @@ def test_invalid_named_selector_prevents_integer_literal_conversion(
 ) -> None:
     with pytest.raises(CompilationError, match=diagnostic):
         compile_shift(write_shift(tmp_path, specification))
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [
+        "use iso_fortran_env, only: ik => int64",
+        "use iso_c_binding, only: ik => c_int",
+    ],
+)
+def test_integer_literal_kind_follows_intrinsic_reexport(
+    tmp_path: Path, exports: str
+) -> None:
+    source = write_shift(tmp_path, "use kinds, only: ik", exports=exports)
+    assert "+ 1.0)" in compile_shift(source)
+
+
+def test_source_module_takes_precedence_over_intrinsic(tmp_path: Path) -> None:
+    source = write_shift(
+        tmp_path,
+        "use iso_c_binding, only: ik => c_int",
+        module="iso_c_binding",
+        exports="integer, parameter :: c_int = 67",
+    )
+    assert evaluate_ik(source) == 67
+    with pytest.raises(CompilationError, match="unsupported INTEGER kind 67"):
+        compile_shift(source)
+
+    source = write_shift(
+        tmp_path,
+        "use, intrinsic :: iso_c_binding, only: ik => c_int",
+        module="iso_c_binding",
+        exports="integer, parameter :: c_int = 67",
+    )
+    assert "+ 1.0)" in compile_shift(source)
+
+
+@pytest.mark.parametrize(
+    ("specification", "selector"),
+    [
+        ("use kinds, only: ik; use iso_fortran_env, only: ik => int32", "ik"),
+        ("use kinds, only: ik, ik => base", "ik"),
+        (
+            "use iso_fortran_env; use iso_fortran_env, only: ik => int64",
+            "int64",
+        ),
+    ],
+)
+def test_literal_rejects_ambiguous_or_hidden_import(
+    tmp_path: Path, specification: str, selector: str
+) -> None:
+    source = write_shift(
+        tmp_path,
+        specification,
+        addition=f"x(i) + 1_{selector}",
+        exports="integer, parameter :: ik = 67, base = 8",
+    )
+    with pytest.raises(
+        CompilationError, match=f"unresolved INTEGER kind parameter {selector}"
+    ):
+        compile_shift(source)
+
+
+def test_unknown_local_import_hides_host_kind(tmp_path: Path) -> None:
+    source = write_shift(
+        tmp_path,
+        "integer, parameter :: ik = 8",
+        "use iso_fortran_env, only: ik => output_unit",
+    )
+    with pytest.raises(
+        CompilationError, match="unresolved INTEGER kind parameter ik"
+    ):
+        compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 0
+
+
+@pytest.mark.parametrize("bits", [8, 16, 32, 64])
+def test_local_logical_kind_shadows_host_kind(
+    tmp_path: Path, bits: int
+) -> None:
+    source = write_shift(
+        tmp_path,
+        "integer, parameter :: ik = 67",
+        f"use iso_fortran_env, only: ik => logical{bits}",
+    )
+    assert "+ 1.0)" in compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 1
+
+
+@pytest.mark.parametrize("precision", [19, 20, 33])
+def test_wide_real_kind_selects_available_integer_kind(
+    tmp_path: Path, precision: int
+) -> None:
+    source = write_shift(
+        tmp_path, f"integer, parameter :: ik = selected_real_kind({precision})"
+    )
+    assert evaluate_ik(source) == 16
+    assert "+ 1.0)" in compile_shift(source)
+
+
+@pytest.mark.parametrize("arguments", ["16", "18", "15,308"])
+def test_extended_real_kind_selects_unavailable_integer_kind(
+    tmp_path: Path, arguments: str
+) -> None:
+    source = write_shift(
+        tmp_path, f"integer, parameter :: ik = selected_real_kind({arguments})"
+    )
+    assert evaluate_ik(source) == 10
+    with pytest.raises(CompilationError, match="unsupported INTEGER kind 10"):
+        compile_shift(source)

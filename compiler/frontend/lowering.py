@@ -25,8 +25,8 @@ from compiler.frontend.arguments import (
 )
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
+    DirectKinds,
     KindScope,
-    ModuleKinds,
     convert_intrinsic_type_spec,
     is_double_literal,
 )
@@ -858,7 +858,7 @@ class _Lowerer:
             module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part"),
-                module=ModuleKinds(module, resolver, self.module_kinds),
+                direct=DirectKinds(module, resolver, self.module_kinds),
             )
             for subprogram in list_written_in(module):
                 self.register_routine(subprogram, module_name, None)
@@ -935,14 +935,13 @@ class _Lowerer:
         # The kind constants that the declarations can use, such as `knd` in
         # `real(knd)`: the routine's own, then those of its parent routine or
         # of its module.
-        specification = find_part(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = (
             self.get_routine(parent).kinds
             if parent
             else self.module_kinds[module.lower()]
         )
-        kinds = KindScope(specification, parent_kinds)
+        kinds = parent_kinds.read_routine_kinds(node)
 
         declarations: list[_Declaration] = []
         execution: tuple[Base, ...] = ()

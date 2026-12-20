@@ -14,13 +14,41 @@ from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.kinds import INTRINSIC_KINDS
+from compiler.frontend.kinds import INTRINSIC_KINDS, find_imported_kind
+from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.source_scopes import Binding, Scope
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
+
+
+def evaluate_integer_literal_kind(
+    resolver: Resolver, scope: Scope, selector: str
+) -> int:
+    """
+    Read an INTEGER literal selector before copying it into an Entry.
+
+    Source analysis omits intrinsic kinds it cannot use for declarations.
+    Such an import can still hide a host value during substitution.
+    """
+    name = selector.lower()
+    while (
+        scope.parent is not None
+        and name not in scope.kinds.values
+        and scope.parent.kinds.has_constant(name)
+    ):
+        imported = find_imported_kind(
+            resolver, scope.node, name, integer_literal=True
+        )
+        if isinstance(imported, int):
+            return imported
+        if imported is not None:
+            raise CompilationError(f"unresolved INTEGER kind parameter {name}")
+        scope = scope.parent
+
+    return scope.evaluate_constant(selector)
 
 
 class KindImports:
@@ -86,37 +114,14 @@ class KindImports:
             if name in scope.ambiguous_imports:
                 return None
 
-            origins = self._resolver.find_origins((scope.node,), name)
-            if (
-                origins is None
-                or origins.outside_names
-                or origins.cyclic
-                or origins.conflicting_lists
-            ):
-                return None
-            if origins.declared:
-                if len(origins.declared) != 1 or origins.intrinsic_names:
-                    return None
-
-                declared = origins.declared[0]
-                if declared.module is None:
-                    return None
-                return self.analysis.modules[declared.module].bindings.get(
-                    declared.name
+            found = find_imported_kind(self._resolver, scope.node, name)
+            if isinstance(found, int):
+                return found
+            if isinstance(found, Declared) and found.module is not None:
+                return self.analysis.modules[found.module].bindings.get(
+                    found.name
                 )
-
-            if origins.intrinsic_names:
-                # A whole USE and an ONLY list may bring the same constant.
-                sources = {
-                    (item.module, item.original_name)
-                    for item in origins.intrinsic_names
-                }
-                if len(sources) != 1:
-                    return None
-                ((module, remote),) = sources
-                return INTRINSIC_KINDS.get(module, {}).get(remote)
-
-            if scope.parent is None:
+            if found is not None or scope.parent is None:
                 return None
             scope = scope.parent
 
