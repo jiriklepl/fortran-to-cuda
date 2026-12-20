@@ -24,6 +24,7 @@ from compiler.frontend.syntax import (
     list_declared_names,
     require_part,
 )
+from compiler.resident.names import Modules
 
 
 class BoundProcedures(TypedDict):
@@ -113,6 +114,11 @@ class ExportFacts:
     # What a call may reach (``resident_calls.list_callees``), and what a loop
     # is (``resident_loops``).
     answers: NodeAnswers = field(default_factory=NodeAnswers)
+
+    @cached_property
+    def modules(self) -> Modules:
+        """Read visible definitions of assignment, operators and FINAL."""
+        return Modules(self.analysis.resolver)
 
     @cached_property
     def bound_procedures(self) -> BoundProcedures:

@@ -35,6 +35,7 @@ from compiler.frontend.syntax import (
     get_assignment_value,
     get_bound_name,
     get_call_receiver,
+    get_declared_binding,
     get_designator,
     get_extended_type,
     get_generic_name,
@@ -58,6 +59,7 @@ from compiler.frontend.syntax import (
     list_written_in,
     parse_alone,
     parse_fortran,
+    read_binding_label,
     read_generic_binding,
     read_label,
     read_specific_binding,
@@ -232,6 +234,9 @@ _POINTER_OR_ALLOCATABLE = re.compile(r"\b(?:pointer|allocatable)\b")
 # The type spec of an object of a derived type, in normalized text, with the
 # name of the type: ``class(grid)``.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
+
+# The statements that may run a routine of defined input or output.
+TRANSFERRING = frozenset({"Read_Stmt", "Write_Stmt", "Print_Stmt"})
 
 # What gives a derived type a routine of defined input or output:
 # ``generic :: write(formatted) => write_point`` or
@@ -940,6 +945,15 @@ def may_call_source_binding(
     if not labels:
         return False
 
+    declaration = _find_routine_declaration(node, name)
+    if declaration is not None:
+        # A named interface can supply BIND(C) without an attribute on
+        # the declaration itself.
+        # Its binding label does not carry over.
+        binding = get_declared_binding(declaration)
+        label = name if binding is None else read_binding_label(binding, name)
+        return label is None or None in labels or label in labels
+
     for _, header in list_interface_bodies(node, abstract=False):
         if get_routine_name(header) == name and _binds_to_c(header):
             label = read_label(header)
@@ -1240,9 +1254,14 @@ def _declares_finalized(scope: Base, names: Names) -> bool:
 
 
 def list_possible_implicit_calls(
-    modules: Modules, name: str, chain: Iterable[Base]
+    modules: Modules,
+    name: str,
+    chain: Iterable[Base],
+    *,
+    defines_io: bool,
+    assignments_only: bool = False,
 ) -> Iterator[Base]:
-    """Yield possible calls by defined operations and finalization."""
+    """Yield calls by defined operations, defined I/O and finalization."""
     node, *hosts = chain
     routine = Procedure(name, node, tuple(hosts))
     part = find_part(routine.node, "Execution_Part")
@@ -1251,9 +1270,12 @@ def list_possible_implicit_calls(
         if kind_of(block) == "Block_Construct":
             visible = visible.join(modules.read_redefinitions_in(block))
 
+    if assignments_only and "assignment(=)" not in visible.specs:
+        return
+
     # An object can be finalized by a statement or on leaving its scope.
     # Include the Routine itself even if it has no executable statement.
-    if visible.finalizes:
+    if visible.finalizes and not assignments_only:
         yield read_header(routine.node)
         yield from (
             node
@@ -1265,7 +1287,9 @@ def list_possible_implicit_calls(
     scopes = Scopes(routine, Names(routine, modules)) if visible.specs else None
     for node in walk(part):
         kind = kind_of(node)
-        if kind in DEFINED_OPERATIONS:
+        if assignments_only and kind != "Assignment_Stmt":
+            continue
+        if kind in DEFINED_OPERATIONS or (defines_io and kind in TRANSFERRING):
             yield node
         elif scopes is None:
             continue
@@ -1520,14 +1544,22 @@ def _read_operand_type(
     if kind == "Part_Ref":
         rank = _read_selected_rank(operand, rank, at, scopes)
     elif kind == "Data_Ref":
-        if any(kind_of(part) != "Name" for part in list_path_parts(operand)):
+        *parents, last = list_path_parts(operand)
+        if any(kind_of(part) != "Name" for part in parents):
             return None
         for place in range(2, len(path) + 1):
             component = scopes.find_selected_declaration(path[:place], at)
             if component is None or rank is None:
                 return None
             declared = component
-            rank += _read_rank(component) or 0
+            component_rank = _read_rank(component)
+            if place == len(path) and kind_of(last) == "Part_Ref":
+                component_rank = _read_selected_rank(
+                    last, component_rank, at, scopes
+                )
+            if component_rank is None:
+                return None
+            rank += component_rank
     category = _categorize(declared.dtype)
     if category is None or rank is None:
         return None
@@ -1987,7 +2019,7 @@ def _resolve_declared(
     if qualified is not None and qualified in routines.dummy_names:
         return Callees((Callee(qualified),))
 
-    declaration = _find_procedure_declaration(node, name)
+    declaration = _find_routine_declaration(node, name)
     if declaration is not None:
         return _resolve_external(name, routines) or _resolve_declared_procedure(
             name, declaration, lookup.enter(node), routines
@@ -2000,7 +2032,7 @@ def _resolve_declared(
     )
 
 
-def _find_procedure_declaration(node: Base, name: str) -> Base | None:
+def _find_routine_declaration(node: Base, name: str) -> Base | None:
     """
     Find the PROCEDURE statement of a scope that declares an external routine
     ``name``: ``procedure(work_i) :: work``, which no POINTER makes a

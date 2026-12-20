@@ -1627,6 +1627,13 @@ def get_header_binding(statement: Base) -> HeaderBinding | None:
     return HeaderBinding(binding.items[0])
 
 
+def get_declared_binding(statement: Base) -> HeaderBinding | None:
+    """Get the BIND attribute of a Routine declaration, if present."""
+    attributes = find_part(statement, "Proc_Attr_Spec_List")
+    binding = find_part(attributes, "Language_Binding_Spec")
+    return None if binding is None else HeaderBinding(binding.items[0])
+
+
 def read_label(header: Base) -> str | None:
     """
     Read the binding label that the BIND clause of a **Header** gives:
@@ -1641,8 +1648,13 @@ def read_label(header: Base) -> str | None:
     binding = get_header_binding(header)
     if binding is None:
         return None
+    return read_binding_label(binding, get_routine_name(header))
+
+
+def read_binding_label(binding: HeaderBinding, name: str) -> str | None:
+    """Read the label given by BIND(C) on a Header or declaration."""
     if binding.name is None:
-        return get_routine_name(header)
+        return name
 
     if kind_of(binding.name) != "Char_Literal_Constant":
         return None

@@ -712,3 +712,78 @@ def test_function_can_end_epoch_but_array_element_cannot(
 
     assert "call resident%end_epoch()" in text
     assert bool(result["temporaries"]) is lent
+
+
+def write_smooth_with_io(call, *, after=False):
+    """Call work through type-bound output or a READ interface."""
+    definition = dedent("""\
+        type item
+          integer :: value
+        contains
+          procedure :: emit
+          generic :: write(formatted) => emit
+        end type
+        contains
+        subroutine emit(dtv, unit, iotype, v_list, iostat, iomsg)
+          class(item), intent(in) :: dtv
+          integer, intent(in) :: unit, v_list(:)
+          character(*), intent(in) :: iotype
+          integer, intent(out) :: iostat
+          character(*), intent(inout) :: iomsg
+          iostat = work(dtv%value)
+        end subroutine""")
+    if call.startswith("read"):
+        definition = dedent("""\
+            type item
+              integer :: value
+            end type
+            interface read(formatted)
+              module procedure receive
+            end interface
+            contains
+            subroutine receive(dtv, unit, iotype, v_list, iostat, iomsg)
+              class(item), intent(inout) :: dtv
+              integer, intent(in) :: unit, v_list(:)
+              character(*), intent(in) :: iotype
+              integer, intent(out) :: iostat
+              character(*), intent(inout) :: iomsg
+              iostat = work(dtv%value)
+            end subroutine""")
+    local = dedent("""\
+        type(item) :: t
+        character(100) :: buf
+        t%value = 0
+        buf = '1'
+        d%bcs = 1""")
+    source = (
+        write_smooth_with_work(call)
+        .replace("contains", definition)
+        .replace("d%bcs = 1", local)
+    )
+    if after:
+        source = source.replace(
+            f"{call}\ndeallocate(old)", f"deallocate(old)\n{call}"
+        )
+    return source
+
+
+@pytest.mark.parametrize(
+    ("call", "after"),
+    [
+        ("write(buf,*) t", False),
+        ("read(buf,*) t", False),
+        ("print *, t", False),
+        ("write(buf,*) t", True),
+    ],
+)
+def test_defined_io_may_end_epoch_before_deallocation(tmp_path, call, after):
+    result, text = prepare_sources(
+        tmp_path,
+        {
+            "solver.f90": write_solver("integer(c_int)"),
+            SOURCE.name: write_smooth_with_io(call, after=after),
+        },
+        ("smooth::*", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+    assert "call resident%end_epoch()" in text
+    assert bool(result["temporaries"]) is after

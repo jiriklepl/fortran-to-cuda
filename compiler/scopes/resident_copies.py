@@ -36,7 +36,11 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Data_Ref, Pointer_Assignment_Stmt
+from fparser.two.Fortran2003 import (
+    Assignment_Stmt,
+    Data_Ref,
+    Pointer_Assignment_Stmt,
+)
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
@@ -70,6 +74,7 @@ from compiler.frontend.syntax import (
     require_header,
     walk_ancestors,
 )
+from compiler.resident.callees import list_possible_implicit_calls
 from compiler.scopes.associate_names import (
     find_associated_array,
     find_leading_name,
@@ -81,6 +86,7 @@ from compiler.scopes.resident_calls import (
     find_bound_targets,
     find_object_type,
     find_routine,
+    list_scope_nodes,
 )
 from compiler.scopes.resident_export import make_host_statement_id
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -601,6 +607,17 @@ def _list_handing_sites(
         ):
             yield site
 
+    # A defined assignment can write through its first Dummy argument.
+    # The binding may belong to the type of the right operand.
+    for statement in list_possible_implicit_calls(
+        facts.modules,
+        routine.qualified,
+        list_scope_nodes(routine.scope),
+        defines_io=facts.analysis.defines_io,
+        assignments_only=True,
+    ):
+        yield CallSite(statement, [OPAQUE])
+
 
 def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     """Follow untracked components through known routines to Opaque calls."""
@@ -647,6 +664,17 @@ def _find_handing_calls(
 
         targets = _collect_pointer_targets(analysis, routine)
         for site in _list_handing_sites(facts, routine):
+            if kind_of(site.node) == "Assignment_Stmt":
+                value = get_assignment_target(site.node)
+                if _cannot_track_component(
+                    analysis, routine, targets, value, integer_dummy=False
+                ):
+                    record = _build_call_record(routine, site.node, [], {})
+                    record["untracked"] = [write_text_of(value)]
+                    record["untracked_reaches"] = [OPAQUE]
+                    yield record
+                continue
+
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: dict[str, None] = {}
             handed: dict[int, _Handed] = {}
@@ -808,10 +836,16 @@ def find_copied_calls(
     # Any can fall between allocation and deallocation of Lent storage.
     for (caller, call), record in calls.items():
         if "leave" in record or "untracked" in record:
+            if record["kind"] == "Assignment_Stmt":
+                routine = find_routine(facts.analysis, caller)
+                assert routine is not None
+                nodes = walk(routine.execution, Assignment_Stmt)
+            else:
+                nodes = (site.node for site in facts.call_sites[caller])
             statements = [
-                find_exit_statement(site.node)
-                for site in facts.call_sites[caller]
-                if normalize_text_of(site.node) == call
+                find_exit_statement(node)
+                for node in nodes
+                if normalize_text_of(node) == call
             ]
             record["lines"] = [get_item_span(node)[0] for node in statements]
     return list(calls.values())
@@ -834,9 +868,11 @@ def _build_call_record(
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
 
-    if kind_of(node) != "Call_Stmt":
+    if kind_of(node) == "Assignment_Stmt":
+        leave.append("a defined assignment hands them")
+    elif kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
-    if any(
+    elif any(
         kind_of(get_actual_value(item)) == "Alt_Return_Spec"
         for item in list_actual_arguments(node)
     ):

@@ -34,7 +34,6 @@ from compiler.resident.callees import (
     list_possible_implicit_calls,
     may_call_source_binding,
 )
-from compiler.resident.names import Modules
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
     find_declared_type,
@@ -810,7 +809,6 @@ def find_epoch_exits(
     Even a routine with no executable statements can hold a leave directive.
     Attribute its effects to the call in the caller's own source order.
     """
-    modules = Modules(facts.analysis.resolver)
     exits = {name: set(lines) for name, lines in generated.items()}
     calls: dict[str, set[str]] = {}
 
@@ -827,13 +825,15 @@ def find_epoch_exits(
             and _CLOSING.match(str(node))
         }
 
-        # No explicit call shows where a defined operation or a FINAL
-        # binding may reach a generated exit.
+        # An implicit call may reach a generated exit.
         if generated:
             lines.update(
                 get_item_span(find_statement_of(item))[0]
                 for item in list_possible_implicit_calls(
-                    modules, name, list_scope_nodes(routine.scope)
+                    facts.modules,
+                    name,
+                    list_scope_nodes(routine.scope),
+                    defines_io=facts.analysis.defines_io,
                 )
             )
 

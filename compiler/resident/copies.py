@@ -60,6 +60,7 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import (
+    Assignment_Stmt,
     Call_Stmt,
     Function_Reference,
     Part_Ref,
@@ -230,7 +231,12 @@ def place_copies(
         execution = (
             None if scope is None else find_part(scope.node, "Execution_Part")
         )
-        kinds = (Call_Stmt,) if item["kind"] == "Call_Stmt" else _REFERENCES
+        if item["kind"] == "Assignment_Stmt":
+            kinds = (Assignment_Stmt,)
+        elif item["kind"] == "Call_Stmt":
+            kinds = (Call_Stmt,)
+        else:
+            kinds = _REFERENCES
         found.append(
             [
                 node

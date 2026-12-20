@@ -1247,7 +1247,7 @@ def test_pointer_keeps_host_access_to_its_target(tmp_path, type_spec, argument):
         assert "call resident%end_epoch()" in before
 
 
-def write_bound_solver(label='"foo"'):
+def write_bound_solver(label='"foo"', *, declared=False):
     """Forward the component to an Entry under a different Fortran name."""
     call = dedent(f"""\
         interface
@@ -1257,6 +1257,16 @@ def write_bound_solver(label='"foo"'):
           end subroutine
         end interface
         call r(d%bcs)""")
+    if declared:
+        call = dedent(f"""\
+            interface
+              subroutine sig(a) bind(c)
+                import c_int
+                integer(c_int) :: a(6)
+              end subroutine
+            end interface
+            procedure(sig), bind(c, name={label}) :: r
+            call r(d%bcs)""")
     external = dedent("""\
         subroutine q(a) bind(c, name="foo")
           use fft_dp, only: write_values, c_int
@@ -1274,9 +1284,75 @@ def write_bound_solver(label='"foo"'):
     ("label", "exit_needed"),
     [('"foo"', True), ('"Foo"', False), ('"f" // "oo"', True)],
 )
+@pytest.mark.parametrize("declared", [False, True])
 def test_binding_label_identifies_writer_in_sources(
-    tmp_path, label, exit_needed
+    tmp_path, label, exit_needed, declared
 ):
-    caller = prepare_solver_init(tmp_path, write_bound_solver(label))
+    caller = prepare_solver_init(
+        tmp_path, write_bound_solver(label, declared=declared)
+    )
     before = caller[: caller.index("call r(d%bcs)")]
+    assert ("resident%end_epoch()" in before) is exit_needed
+
+
+def test_interface_can_supply_default_c_binding(tmp_path):
+    source = (
+        write_bound_solver(declared=True)
+        .replace('procedure(sig), bind(c, name="foo")', "procedure(sig)")
+        .replace('name="foo"', 'name="r"')
+    )
+    caller = prepare_solver_init(tmp_path, source)
+    assert "resident%end_epoch()" in caller[: caller.index("call r(d%bcs)")]
+
+
+def write_assigning_solver(statement):
+    """Increment an array through a defined assignment or its named Routine."""
+    definition = dedent("""\
+        type increment
+          integer value
+        end type
+        interface assignment(=)
+          module procedure add
+        end interface
+        contains
+          subroutine add(a,b)
+            integer, contiguous, intent(inout) :: a(:)
+            type(increment), intent(in) :: b
+            call write_values(a)
+          end subroutine
+          subroutine relay(a)
+            integer, contiguous, intent(inout) :: a(:)
+            a = increment(1)
+          end subroutine""")
+    return (
+        write_solver("integer(c_int)")
+        .replace("contains", definition)
+        .replace("call write_values(d%bcs)", statement)
+    )
+
+
+@pytest.mark.parametrize(
+    ("statement", "exit_needed"),
+    [
+        ("d%bcs = increment(1)", True),
+        ("if (d%bcs(1) > 0) d%bcs(:) = increment(1)", True),
+        ("call add(d%bcs,increment(1))", True),
+        ("call relay(d%bcs)", True),
+        ("d%bcs = 2", False),
+    ],
+)
+def test_defined_assignment_can_hand_component_to_writer(
+    tmp_path, statement, exit_needed
+):
+    prepared, text = prepare_sources(
+        tmp_path,
+        {
+            "solver.f90": write_assigning_solver(statement),
+            "main.f90": RESIDENT / "components/sum.f90",
+        },
+        ("fft_dp::init", "fft_dp::write_values"),
+    ).select_source("solver.f90")
+    assert prepared["selection"]["entries"] == 1
+    caller = read_routine_text(text, "init")
+    before = caller[: caller.index(statement)]
     assert ("resident%end_epoch()" in before) is exit_needed

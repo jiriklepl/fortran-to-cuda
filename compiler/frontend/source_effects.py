@@ -431,6 +431,9 @@ class SourceEffects:
         # None stands for an unknown label.
         self.binding_labels: set[str | None] = set()
 
+        # Defined input or output, including type-bound generics.
+        self.defines_io = False
+
         # Which scope gives a name its meaning, in the modules of the sources.
         self.resolver = Resolver(
             lambda module: (
@@ -549,6 +552,9 @@ class SourceEffects:
 
             for node in walk(tree):
                 source_nodes += isinstance(node, Base)
+                if kind_of(node) == "Dtio_Generic_Spec":
+                    self.defines_io = True
+
                 if kind_of(node) in {
                     "Function_Subprogram",
                     "Subroutine_Subprogram",
