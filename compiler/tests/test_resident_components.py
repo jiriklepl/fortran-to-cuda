@@ -1245,3 +1245,38 @@ def test_pointer_keeps_host_access_to_its_target(tmp_path, type_spec, argument):
         assert "resident%observe(" in after[: after.index("v = sum")]
     else:
         assert "call resident%end_epoch()" in before
+
+
+def write_bound_solver(label='"foo"'):
+    """Forward the component to an Entry under a different Fortran name."""
+    call = dedent(f"""\
+        interface
+          subroutine r(a) bind(c, name={label})
+            import c_int
+            integer(c_int) :: a(6)
+          end subroutine
+        end interface
+        call r(d%bcs)""")
+    external = dedent("""\
+        subroutine q(a) bind(c, name="foo")
+          use fft_dp, only: write_values, c_int
+          integer(c_int) :: a(6)
+          call write_values(a)
+        end subroutine
+        """)
+    return (
+        write_solver("integer(c_int)").replace("call write_values(d%bcs)", call)
+        + external
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "exit_needed"),
+    [('"foo"', True), ('"Foo"', False), ('"f" // "oo"', True)],
+)
+def test_binding_label_identifies_writer_in_sources(
+    tmp_path, label, exit_needed
+):
+    caller = prepare_solver_init(tmp_path, write_bound_solver(label))
+    before = caller[: caller.index("call r(d%bcs)")]
+    assert ("resident%end_epoch()" in before) is exit_needed

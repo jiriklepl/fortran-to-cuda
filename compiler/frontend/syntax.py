@@ -1627,6 +1627,30 @@ def get_header_binding(statement: Base) -> HeaderBinding | None:
     return HeaderBinding(binding.items[0])
 
 
+def read_label(header: Base) -> str | None:
+    """
+    Read the binding label that the BIND clause of a **Header** gives:
+    ``x`` for ``bind(c, name='x')``, the name in lower case for ``bind(c)``.
+
+    Returns None without a BIND clause, and for a label that no literal
+    gives.
+    """
+    if not is_header(header):
+        return None
+
+    binding = get_header_binding(header)
+    if binding is None:
+        return None
+    if binding.name is None:
+        return get_routine_name(header)
+
+    if kind_of(binding.name) != "Char_Literal_Constant":
+        return None
+
+    literal = re.fullmatch(r"""\s*(['"])(.*)\1\s*""", str(binding.name))
+    return None if literal is None else literal[2].strip()
+
+
 def _get_source_item(node: Base) -> Line | Comment:
     """Get the reader item of a statement or comment from a source."""
     if node.item is None:

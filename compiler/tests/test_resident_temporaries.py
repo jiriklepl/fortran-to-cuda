@@ -549,6 +549,88 @@ def write_smooth_extending_generic(*, external):
     ).replace("module smooth\n  use api, only: r => g", extra)
 
 
+def write_smooth_with_binding():
+    """Give the function and its interface different Fortran names."""
+    interface = dedent("""\
+        interface
+          integer(c_int) function r(x) bind(c, name="foo")
+            import c_int
+            integer(c_int) :: x
+          end function
+        end interface""")
+    return (
+        write_smooth_with_external(interface)
+        .replace("i = q(1)", "i = r(1)")
+        .replace(
+            "integer function q(x)", 'integer function q(x) bind(c, name="foo")'
+        )
+    )
+
+
+def write_smooth_with_operator(*, after=False):
+    """Call work as a defined operator on either side of DEALLOCATE."""
+    interface = dedent("""\
+        interface operator(.invoke.)
+          module procedure work
+        end interface
+        contains""")
+    call = "i = .invoke. 1"
+    source = (
+        write_smooth_with_work(call)
+        .replace("contains", interface)
+        .replace("integer :: x", "integer, intent(in) :: x")
+    )
+    if after:
+        source = source.replace(
+            f"{call}\ndeallocate(old)", f"deallocate(old)\n{call}"
+        )
+    return source
+
+
+def write_smooth_with_assignment():
+    """Call work through defined assignment."""
+    interface = dedent("""\
+        type item
+          integer :: value
+        end type
+        interface assignment(=)
+          module procedure set
+        end interface
+        contains
+        subroutine set(t, x)
+          type(item), intent(out) :: t
+          integer, intent(in) :: x
+          t%value = work(x)
+        end subroutine""")
+    return (
+        write_smooth_with_work("t = 1")
+        .replace("contains", interface)
+        .replace("d%bcs = 1", "type(item) :: t\nd%bcs = 1")
+    )
+
+
+def write_smooth_with_finalizer():
+    """Call work on leaving a BLOCK."""
+    definition = dedent("""\
+        type item
+          integer :: value
+        contains
+          final :: finish
+        end type
+        contains
+        subroutine finish(t)
+          type(item) :: t
+          integer :: i
+          i = work(t%value)
+        end subroutine""")
+    block = dedent("""\
+        block
+          type(item) :: t
+          t%value = 1
+        end block""")
+    return write_smooth_with_work(block).replace("contains", definition)
+
+
 def write_smooth_hiding_work():
     """Hide the module function with an array in a BLOCK."""
     call = dedent("""\
@@ -580,6 +662,11 @@ def write_smooth_hiding_work():
         ),
         pytest.param(write_smooth_hiding_work(), True, id="hidden_module"),
         pytest.param(write_smooth_with_external(), False, id="external"),
+        pytest.param(write_smooth_with_binding(), False, id="binding"),
+        pytest.param(write_smooth_with_operator(), False, id="operator"),
+        pytest.param(write_smooth_with_operator(after=True), True, id="after"),
+        pytest.param(write_smooth_with_assignment(), False, id="assignment"),
+        pytest.param(write_smooth_with_finalizer(), False, id="finalizer"),
         pytest.param(write_smooth_with_generic(), False, id="generic"),
         pytest.param(
             write_smooth_with_generic(local=True), False, id="mixed_generic"

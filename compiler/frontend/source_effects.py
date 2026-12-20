@@ -48,6 +48,7 @@ from compiler.frontend.syntax import (
     find_header,
     find_kind_selector,
     find_part,
+    get_header_binding,
     get_header_prefix,
     get_intrinsic_type_spec,
     get_module_name,
@@ -58,6 +59,7 @@ from compiler.frontend.syntax import (
     list_dummy_argument_names,
     list_written_in,
     read_entity_name,
+    read_label,
     require_header,
     require_part,
 )
@@ -425,6 +427,10 @@ class SourceEffects:
         self.functions: set[str] = set()
         self.numerical_helpers: dict[str, Routine] = {}
 
+        # C labels of Routine bodies, including external functions.
+        # None stands for an unknown label.
+        self.binding_labels: set[str | None] = set()
+
         # Which scope gives a name its meaning, in the modules of the sources.
         self.resolver = Resolver(
             lambda module: (
@@ -510,7 +516,8 @@ class SourceEffects:
         Parse the sources and register their modules.
 
         Returns the subroutines of no module and the main programs asked for,
-        each with its file. The functions of no module are known by name only.
+        each with its file. External functions are known by name and binding
+        label only.
         """
         external_nodes: list[tuple[Path, Base]] = []
         program_nodes: list[tuple[Path, Base]] = []
@@ -542,6 +549,14 @@ class SourceEffects:
 
             for node in walk(tree):
                 source_nodes += isinstance(node, Base)
+                if kind_of(node) in {
+                    "Function_Subprogram",
+                    "Subroutine_Subprogram",
+                }:
+                    header = require_header(node)
+                    if get_header_binding(header) is not None:
+                        self.binding_labels.add(read_label(header))
+
                 if kind_of(node) != "Module":
                     continue
 

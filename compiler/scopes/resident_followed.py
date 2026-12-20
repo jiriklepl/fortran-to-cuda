@@ -30,6 +30,11 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import (
+    list_possible_implicit_calls,
+    may_call_source_binding,
+)
+from compiler.resident.names import Modules
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
     find_declared_type,
@@ -660,6 +665,7 @@ def _names_indirect_routine(
 ) -> bool:
     """Check each visible declaration, following USE renames and reexports."""
     resolver = facts.analysis.resolver
+    labels = facts.analysis.binding_labels
     for declaration in origins.declared:
         name = declaration.name
         node = (
@@ -671,6 +677,10 @@ def _names_indirect_routine(
         if name in facts.routine_pointers and (
             node is None or name in list_routine_pointers(facts.analysis, node)
         ):
+            return True
+
+        # A C binding label can name a body with another Fortran name.
+        if node is not None and may_call_source_binding(node, name, labels):
             return True
 
         # A Dummy argument can be called from an internal Routine.
@@ -800,6 +810,7 @@ def find_epoch_exits(
     Even a routine with no executable statements can hold a leave directive.
     Attribute its effects to the call in the caller's own source order.
     """
+    modules = Modules(facts.analysis.resolver)
     exits = {name: set(lines) for name, lines in generated.items()}
     calls: dict[str, set[str]] = {}
 
@@ -815,6 +826,16 @@ def find_epoch_exits(
             and node.item is not None
             and _CLOSING.match(str(node))
         }
+
+        # No explicit call shows where a defined operation or a FINAL
+        # binding may reach a generated exit.
+        if generated:
+            lines.update(
+                get_item_span(find_statement_of(item))[0]
+                for item in list_possible_implicit_calls(
+                    modules, name, list_scope_nodes(routine.scope)
+                )
+            )
 
         # An unresolved call through a pointer can reach a routine with
         # an exit even when there is no edge to it in the call graph.

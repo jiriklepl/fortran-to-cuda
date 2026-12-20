@@ -59,6 +59,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     read_generic_binding,
+    read_label,
     read_specific_binding,
     require_part,
     unwrap_parentheses,
@@ -723,7 +724,7 @@ def read_source_routines(
             for scopes in routines
             if _binds_to_c(read_header(scopes.routine.node))
         ),
-        labels=_collect_labels(scopes.routine for scopes in routines),
+        labels=_collect_labels(routines),
         bound_variables=frozenset(
             variable
             for unit in units.values()
@@ -917,39 +918,34 @@ def _has_pointer_result(names: Names) -> bool:
 
 
 def _collect_labels(
-    routines: Iterable[Procedure],
+    routines: Sequence[Scopes],
 ) -> dict[str, tuple[str, ...]]:
     """
     Collect the routines with BIND(C) whose binding labels a literal gives,
     by their labels.
     """
     labels: dict[str, tuple[str, ...]] = {}
-    for routine in routines:
+    for scopes in routines:
+        routine = scopes.routine
         label = read_label(read_header(routine.node))
         if label is not None:
             labels[label] = (*labels.get(label, ()), routine.qualified)
     return labels
 
 
-def read_label(header: Base) -> str | None:
-    """
-    Read the binding label that the BIND clause of a **Header** gives:
-    ``x`` for ``bind(c, name='x')``, the name in lower case for ``bind(c)``.
+def may_call_source_binding(
+    node: Base, name: str, labels: set[str | None]
+) -> bool:
+    """Tell whether a BIND(C) interface may name a body in the sources."""
+    if not labels:
+        return False
 
-    Returns None without a BIND clause, and for a label that no literal
-    gives.
-    """
-    if not is_header(header):
-        return None
-
-    binding = get_header_binding(header)
-    if binding is None:
-        return None
-    if binding.name is None:
-        return get_routine_name(header)
-
-    literal = re.fullmatch(r"""\s*(['"])(.*)\1\s*""", str(binding.name))
-    return None if literal is None else literal[2].strip()
+    for _, header in list_interface_bodies(node, abstract=False):
+        if get_routine_name(header) == name and _binds_to_c(header):
+            label = read_label(header)
+            if label is None or None in labels or label in labels:
+                return True
+    return False
 
 
 def _bind(
@@ -1241,6 +1237,53 @@ def _declares_finalized(scope: Base, names: Names) -> bool:
         elif not declaration_keeps_value(declared, query="finalization"):
             return True
     return False
+
+
+def list_possible_implicit_calls(
+    modules: Modules, name: str, chain: Iterable[Base]
+) -> Iterator[Base]:
+    """Yield possible calls by defined operations and finalization."""
+    node, *hosts = chain
+    routine = Procedure(name, node, tuple(hosts))
+    part = find_part(routine.node, "Execution_Part")
+    visible = modules.read_redefinitions(routine)
+    for block in walk(part):
+        if kind_of(block) == "Block_Construct":
+            visible = visible.join(modules.read_redefinitions_in(block))
+
+    # An object can be finalized by a statement or on leaving its scope.
+    # Include the Routine itself even if it has no executable statement.
+    if visible.finalizes:
+        yield read_header(routine.node)
+        yield from (
+            node
+            for node in walk(part)
+            if getattr(node, "item", None) is not None
+        )
+        return
+
+    scopes = Scopes(routine, Names(routine, modules)) if visible.specs else None
+    for node in walk(part):
+        kind = kind_of(node)
+        if kind in DEFINED_OPERATIONS:
+            yield node
+        elif scopes is None:
+            continue
+        elif kind == "Assignment_Stmt" and "assignment(=)" in visible.specs:
+            if not _is_intrinsic_assignment(
+                get_assignment_target(node),
+                get_assignment_value(node),
+                node,
+                scopes,
+            ):
+                yield node
+        elif kind in _INTRINSIC_OPERATIONS:
+            spec = read_generic_specs(f"operator({get_operator(node)})")
+            if (
+                spec & visible.specs
+                and _read_operation_type(node, node, scopes) is None
+            ):
+                yield node
 
 
 def list_hidden_calls(
