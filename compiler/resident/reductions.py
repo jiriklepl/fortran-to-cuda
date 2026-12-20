@@ -719,7 +719,7 @@ def _collect_private_scalars(
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
             if (
-                name not in names.own
+                not names.declares(name)
                 or "save" in declaration.attributes
                 or name in escaping
             ):
