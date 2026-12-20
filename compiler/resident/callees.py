@@ -79,6 +79,7 @@ from compiler.resident.names import (
     read_generic_specs,
     read_path,
 )
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
@@ -1900,12 +1901,37 @@ def _resolve_declared(
         return _resolve_external(name, routines) or _resolve_declared_procedure(
             name, declaration, lookup.enter(node), routines
         )
-    if not _declares_external(found, node, scope.variables.get(name)):
+
+    body = _find_interface_body(node, name)
+    if body is None and not _declares_external(
+        found, node, scope.variables.get(name)
+    ):
         return Callees(reason=f"calls {name}, which no source defines")
 
-    return _resolve_external(name, routines) or _resolve_interface(
-        name, _find_interface_body(node, name), routines
+    resolved = _resolve_external(name, routines) or _resolve_interface(
+        name, body, routines
     )
+    if (
+        resolved.reason is None
+        and body is not None
+        and _may_redirect_call(body)
+    ):
+        return resolved._replace(
+            reason=f"calls {name}, whose interface may select another routine"
+            " with OpenMP"
+        )
+    return resolved
+
+
+def _may_redirect_call(body: Base) -> bool:
+    """An imported interface can redirect a call unseen by either routine."""
+    for node in walk(body):
+        if kind_of(node) != "Comment":
+            continue
+        directive = read_directive(node)
+        if directive is None or re.match(r"(?i)declare\s*variant\b", directive):
+            return True
+    return False
 
 
 def _find_procedure_declaration(node: Base, name: str) -> Base | None:
@@ -2105,19 +2131,16 @@ def _declares_external(
     Tell whether the scope ``node`` that names a called name declares it an
     external routine.
 
-    It does by an EXTERNAL statement or attribute, by an interface body, or
-    by a type declaration ``declared`` of what is no array.
+    Without an interface body, it does by an EXTERNAL statement or
+    attribute, or by a type declaration ``declared`` of what is no array.
     """
     if declared is not None and declared.bounds is None:
         return True
 
-    return (
-        any(
-            kind_of(statement) == "External_Stmt"
-            and found.name in list_declared_names(statement)
-            for statement in _list_specification_statements(node)
-        )
-        or _find_interface_body(node, found.name) is not None
+    return any(
+        kind_of(statement) == "External_Stmt"
+        and found.name in list_declared_names(statement)
+        for statement in _list_specification_statements(node)
     )
 
 

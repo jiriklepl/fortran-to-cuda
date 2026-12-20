@@ -857,6 +857,27 @@ def test_declare_variant_gives_reason(in_module, in_routine):
     }
 
 
+def test_openmp_only_call_can_change_counter_through_imported_interface():
+    interface = (RESIDENT / "private_arrays/dispatch.f90").read_text()
+    caller = dedent("""\
+        module lines
+        contains
+          integer function width()
+            use expose, only: read_width => stable
+            width = 1
+            !$ width = read_width(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([interface, caller])
+    assert summaries["lines::width"].changes_nothing()
+    assert summaries.with_openmp["lines::width"].may_change(
+        Variable("expose", "calls"), aliased=False
+    )
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["$external::stable"].changes_nothing()
+
+
 # ``step`` runs ``{body}``, where ``mode``, ``other`` and ``after`` are
 # module variables.
 STEP_OF_BODY = dedent("""\
