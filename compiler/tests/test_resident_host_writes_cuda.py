@@ -3,6 +3,8 @@ A host statement that changes data that entries keep on the device, between
 two calls of an entry: the values are the native program's.
 """
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.tests.resident_application_support import (
@@ -13,7 +15,11 @@ from compiler.tests.resident_application_support import (
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_components import ASSOCIATING, write_solver
+from compiler.tests.test_resident_components import (
+    ASSOCIATING,
+    write_forwarding_solver,
+    write_solver,
+)
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
     BUOYANT_ENTRIES,
@@ -189,24 +195,84 @@ def test_write_through_dummy_argument_reaches_index_check(
     assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
-@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
-def test_component_sum_reads_values_written_by_entry(
-    tmp_path, resident_builder, type_spec
-):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": write_solver(type_spec)},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::*",),
-    )
+def check_component_sum(binaries, expected, launches):
+    """Compare native and resident results with each queue setting."""
     native = run_program(binaries["check_sum-native"])
-    assert native.output.split() == ["4", "2"]
+    assert native.output.split() == expected
+
     for queue in ("1", "0"):
         device = run_program(
             binaries["check_sum"],
             FORT_RUNTIME_TRACE="1",
             FORT_SCOPE_GRAPH_QUEUE=queue,
         )
-        assert count_launches(device.trace) == 1, "\n".join(device.trace)
+        assert count_launches(device.trace) == launches, "\n".join(device.trace)
         assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
+
+
+@pytest.mark.parametrize(
+    ("solver", "launches"),
+    [
+        pytest.param(write_solver("integer"), 1, id="default"),
+        pytest.param(write_solver("integer(c_int)"), 0, id="c_int"),
+        pytest.param(
+            write_solver("integer(c_int32_t)", "integer(c_int)"),
+            0,
+            id="c_int32_t",
+        ),
+        pytest.param(
+            write_solver("integer(kind(c_int))", "integer(c_int)"), 0, id="kind"
+        ),
+        pytest.param(write_forwarding_solver(), 0, id="forwarded"),
+    ],
+)
+def test_component_sum_reads_values_written_by_dummy_argument(
+    tmp_path, resident_builder, solver, launches
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"solver.f90": solver},
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::init", "fft_dp::write_values"),
+    )
+
+    check_component_sum(binaries, ["4", "2"], launches)
+
+
+@pytest.mark.parametrize(
+    ("type_spec", "launches"), [("integer", 2), ("integer(c_int)", 0)]
+)
+def test_component_sum_includes_change_by_unresolved_call(
+    tmp_path, resident_builder, type_spec, launches
+):
+    interface = dedent("""\
+        interface
+          subroutine unknown(a) bind(c, name="increment")
+            import c_int
+            integer(c_int) :: a(6)
+          end subroutine
+        end interface
+        """)
+    changes = dedent("""\
+        call write_values(d%bcs)
+        call unknown(d%bcs)
+        call write_values(d%bcs)""")
+    solver = (
+        write_solver(type_spec)
+        .replace("type solver", interface + "type solver")
+        .replace("call write_values(d%bcs)", changes)
+    )
+
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {
+            "solver.f90": solver,
+            "increment.f90": RESIDENT / "components/increment.f90",
+        },
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::*",),
+    )
+
+    check_component_sum(binaries, ["7", "4"], launches)

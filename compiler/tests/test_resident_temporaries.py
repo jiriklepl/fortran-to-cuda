@@ -15,6 +15,7 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_components import write_solver
 
 SOURCE = RESIDENT / "temporaries/smooth.f90"
 
@@ -379,3 +380,29 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
         )
         == []
     )
+
+
+def test_repeated_component_call_can_end_epoch_while_old_is_allocated(tmp_path):
+    declaration = dedent("""\
+        module smooth
+        use fft_dp
+        type(solver) :: d
+        """)
+    after = dedent("""\
+        deallocate(old)
+        call write_values(d%bcs)
+        """)
+    source = (
+        write_smooth("call write_values(d%bcs)")
+        .replace("module smooth", declaration)
+        .replace("deallocate(old)", after)
+    )
+
+    result, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": write_solver("integer(c_int)"), SOURCE.name: source},
+        ("smooth::twice", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+
+    assert text.count("call resident%end_epoch()") == 2
+    assert result["temporaries"] == []

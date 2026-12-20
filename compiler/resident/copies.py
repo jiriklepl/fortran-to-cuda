@@ -356,6 +356,11 @@ def _rewrite_statement(
     """
     statement = find_statement_of(node)
     arguments = item["arguments"]
+    if not arguments:
+        return _Rewriting(
+            _end_stay_before(node, lines, scope.node), "", item["leave"]
+        )
+
     whole = [argument for argument in arguments if argument["whole"]]
 
     # An array that is not tested may be absent, or is of a type no pointer is

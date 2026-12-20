@@ -57,7 +57,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
 )
-from compiler.scopes.associate_names import find_associated_array
+from compiler.scopes.associate_names import find_associated_array, find_stand_in
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
@@ -141,6 +141,14 @@ class CopiedCall(TypedDict):
     call: str
 
     arguments: list[CopiedArgument]
+
+    # INTEGER components Host access cannot track under an array Dummy
+    # argument.
+    # If an Entry runs in the call, the stay must end before it.
+    untracked: NotRequired[list[str]]
+
+    # Every occurrence rewritten by the same call record.
+    lines: NotRequired[list[int]]
 
     # Where no temporary can stand in for a copy: why.
     # The stay on the device ends before the statement where the copy is made.
@@ -378,6 +386,21 @@ def _find_reached_procedures(
             yield callee, associated
 
 
+def _cannot_track_component(
+    analysis: SourceEffects, routine: Routine, scope: Scope, value: Base
+) -> bool:
+    """Tell whether Host access cannot name an array component after a call."""
+    if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+        return False
+
+    alias = find_stand_in(analysis, routine, value)
+    reference = alias.reference if alias else value
+    return (
+        kind_of(reference) == "Data_Ref"
+        and find_known_access(analysis, scope, reference) is None
+    )
+
+
 def _find_handing_calls(
     facts: ExportFacts,
     callers: Iterable[str],
@@ -385,7 +408,7 @@ def _find_handing_calls(
     launching: Collection[str],
 ) -> Iterator[CopiedCall]:
     """
-    Find the calls of the callers that hand a wanted routine a copy.
+    Find calls handing a wanted routine copies or untracked components.
 
     Yields the record of each call and reference that hands a routine of
     ``wanted`` a copy that matters. That is any array a dummy takes through a
@@ -404,6 +427,7 @@ def _find_handing_calls(
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: list[str] = []
             handed: dict[int, _Handed] = {}
+            untracked: list[str] = []
             for target, associated in _find_reached_procedures(
                 facts, routine, site.node, site.names
             ):
@@ -413,7 +437,24 @@ def _find_handing_calls(
 
                 for position, (key, value) in enumerate(associated.items()):
                     dummy = target.scope.bindings.get(key)
-                    if dummy is None or not _takes_copies(dummy):
+                    if dummy is None or not dummy.rank:
+                        continue
+
+                    # Even a contiguous component can be bound under a Dummy
+                    # argument when Host access cannot track the same storage.
+                    if (
+                        callee in launching
+                        and dummy.dtype == "integer"
+                        and _cannot_track_component(
+                            analysis, routine, scope, value
+                        )
+                    ):
+                        untracked.append(write_text_of(value))
+                        if callee not in reached:
+                            reached.append(callee)
+                        continue
+
+                    if not _takes_copies(dummy):
                         continue
 
                     actual = _find_actual(analysis, routine, scope, value)
@@ -438,8 +479,11 @@ def _find_handing_calls(
                     if callee not in reached:
                         reached.append(callee)
 
-            if handed:
-                yield _build_call_record(routine, site.node, reached, handed)
+            if untracked or handed:
+                record = _build_call_record(routine, site.node, reached, handed)
+                if untracked:
+                    record["untracked"] = sorted(set(untracked))
+                yield record
 
 
 def find_copied_calls(
@@ -449,7 +493,11 @@ def find_copied_calls(
     forwarders: Mapping[str, HostRecord],
 ) -> list[CopiedCall]:
     """
-    Find the calls that would hand copies to routines seeing to their arrays.
+    Find calls handing copies or untracked components to routines.
+
+    An Entry can bind a contiguous INTEGER array under a Dummy argument
+    even when its caller cannot resolve the kind of the component. Host
+    access in the caller then misses reads and writes to the same storage.
 
     Returns one record per call's text. ``seeing`` are the routines that see to
     their own arrays: the selected and the followed ones. A host routine behind
@@ -499,13 +547,25 @@ def find_copied_calls(
         name for name, reached in reach.items() if reached & set(launching)
     }
 
-    # Calls of one text in one routine are written alike: where the first is
-    # found, so are the others.
+    # Identically written calls in one routine get the same rewrite.
+    # An untracked component at any occurrence can require a leave.
     calls: dict[tuple[str, str], CopiedCall] = {}
     for record in _find_handing_calls(
         facts, sorted(chosen | set(forwarders)), chosen | carriers, launched
     ):
-        calls.setdefault((record["procedure"], record["call"]), record)
+        key = record["procedure"], record["call"]
+        if key not in calls or "untracked" in record:
+            calls[key] = record
+
+    # A leave is inserted at every matching call.
+    # Any can fall between allocation and deallocation of Lent storage.
+    for (caller, call), record in calls.items():
+        if "leave" in record or "untracked" in record:
+            record["lines"] = [
+                get_item_span(find_statement_of(site.node))[0]
+                for site in facts.call_sites[caller]
+                if normalize_text_of(site.node) == call
+            ]
     return list(calls.values())
 
 

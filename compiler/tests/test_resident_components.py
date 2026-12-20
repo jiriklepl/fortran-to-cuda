@@ -186,18 +186,18 @@ def test_what_host_code_does_through_associate_name_it_does_to_array(
     ]
 
 
-def write_solver(type_spec):
+def write_solver(type_spec, dummy="integer"):
     """Write an Entry that changes a component through a Dummy argument."""
     return dedent(f"""\
         module fft_dp
-          use iso_c_binding, only: c_int
+          use iso_c_binding, only: c_int, c_int32_t
           implicit none
           type solver
             {type_spec} :: bcs(6)
           end type
         contains
           subroutine write_values(a)
-            integer, contiguous, intent(inout) :: a(:)
+            {dummy}, contiguous, intent(inout) :: a(:)
             integer i
             do i = 1, size(a)
               a(i) = a(i) + 1
@@ -213,15 +213,24 @@ def write_solver(type_spec):
         """)
 
 
-@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+def prepare_solver_init(tmp_path, source, entries=1):
+    """Prepare the solver and read the caller of write_values."""
+    prepared, text = prepare_sources(
+        tmp_path, {"solver.f90": source}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+
+    assert prepared["selection"]["entries"] == entries
+    return read_routine_text(text, "init")
+
+
+@pytest.mark.parametrize("type_spec", ["integer", "integer(kind=4)"])
 def test_host_reads_component_written_through_dummy_argument(
     tmp_path, type_spec
 ):
-    prepared, text = prepare_sources(
-        tmp_path, {"solver.f90": write_solver(type_spec)}, ("fft_dp::*",)
-    ).select_source("solver.f90")
-    assert prepared["selection"]["entries"] == 1
-    routine = read_routine_text(text, "init")
+    solver = write_solver(type_spec)
+
+    routine = prepare_solver_init(tmp_path, solver)
+
     before_sum = routine[
         routine.index("call write_values(d%bcs)") : routine.index("v = sum")
     ]
@@ -229,22 +238,92 @@ def test_host_reads_component_written_through_dummy_argument(
     assert "resident%held(d%bcs)" in before_sum
 
 
+@pytest.mark.parametrize(
+    "type_spec",
+    ["integer(c_int)", "integer(c_int32_t)", "integer(kind(c_int))"],
+)
+def test_unknown_component_kind_ends_stay_before_entry(tmp_path, type_spec):
+    solver = write_solver(type_spec)
+
+    routine = prepare_solver_init(tmp_path, solver)
+
+    before_call = routine[: routine.index("call write_values(d%bcs)")]
+    assert "call resident%end_epoch()" in before_call
+
+
 @pytest.mark.parametrize("change", ["d%bcs(1) = v", "call unknown(d%bcs)"])
 def test_host_changes_component_before_entry_reads_dummy_argument(
     tmp_path, change
 ):
-    solver = write_solver("integer(c_int)").replace(
+    solver = write_solver("integer").replace(
         "v = sum(d%bcs(1:2))",
         dedent(f"""\
             v = 5
             {change}
             call write_values(d%bcs)"""),
     )
-    prepared, text = prepare_sources(
-        tmp_path, {"solver.f90": solver}, ("fft_dp::*",)
-    ).select_source("solver.f90")
-    assert prepared["selection"]["entries"] == 1
-    routine = read_routine_text(text, "init")
+
+    routine = prepare_solver_init(tmp_path, solver)
+
     before_change = routine[routine.index("v = 5") : routine.index(change)]
     assert "call resident%host_takes" in before_change
     assert "resident%held(d%bcs)" in before_change
+
+
+@pytest.mark.parametrize(
+    "type_spec", ["integer(c_int32_t)", "integer(kind(c_int))"]
+)
+def test_unknown_dummy_kind_keeps_loop_on_host(tmp_path, type_spec):
+    solver = write_solver(type_spec, dummy="integer(c_int)")
+
+    routine = prepare_solver_init(tmp_path, solver, entries=0)
+
+    assert "resident%end_epoch()" not in routine
+    assert "call write_values(d%bcs)" in routine
+
+
+def write_forwarding_solver():
+    """Pass the array through an assumed-shape Dummy argument."""
+    forward = dedent("""\
+        subroutine forward(a)
+          integer, intent(inout) :: a(:)
+          call write_values(a)
+        end subroutine
+        """)
+    return (
+        write_solver("integer(c_int)")
+        .replace("call write_values(d%bcs)", "call forward(d%bcs)")
+        .replace("end module", forward + "end module")
+    )
+
+
+def test_stay_ends_before_forwarding_component_to_entry(tmp_path):
+    solver = write_forwarding_solver()
+
+    prepared, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": solver},
+        ("fft_dp::init", "fft_dp::write_values"),
+    ).select_source("solver.f90")
+
+    assert prepared["selection"]["entries"] == 1
+    routine = read_routine_text(text, "init")
+    before_call = routine[: routine.index("call forward(d%bcs)")]
+    assert "call resident%end_epoch()" in before_call
+
+
+def test_stay_ends_before_handing_associated_component_section_to_entry(
+    tmp_path,
+):
+    alias = dedent("""\
+        associate (part => d%bcs(1:4))
+          call write_values(part)
+        end associate""")
+    solver = write_solver("integer(c_int)").replace(
+        "call write_values(d%bcs)", alias
+    )
+
+    routine = prepare_solver_init(tmp_path, solver)
+
+    before_call = routine[: routine.index("call write_values(part)")]
+    assert "call resident%end_epoch()" in before_call

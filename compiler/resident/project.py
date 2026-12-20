@@ -1681,7 +1681,7 @@ def prepare(
         # What stands in for the copies that calls would hand routines that see
         # to their arrays, written as the sources are written out: whether an
         # array is a target shows there.
-        copies = CopyWriter(sources.files, extracted["copies"], host.findings)
+        copies = CopyWriter(sources.files, host.copies, host.findings)
         records, directives = _write_sources(
             project, directory / SOURCES, texts, touched, pool, copies
         )
@@ -1971,6 +1971,9 @@ class _HostAccess(NamedTuple):
     # The packages, with what each nest that stays on the host needs.
     packages: list[dict[str, Any]]
 
+    # Calls requiring a temporary or an epoch exit.
+    copies: list[dict[str, Any]]
+
     # The arrays that entries may keep on the device (see ``HostAudit``).
     kept: set[str]
 
@@ -2009,10 +2012,27 @@ def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     }
 
 
+def _list_copied_calls(
+    calls: Iterable[dict[str, Any]], judge: HostAudit
+) -> list[dict[str, Any]]:
+    """End the stay for untracked components only where Entries can run."""
+    result = []
+    for call in calls:
+        if "untracked" in call and any(
+            judge.reaches(name) for name in call["callees"]
+        ):
+            reason = "cannot track " + ", ".join(call["untracked"])
+            result.append({**call, "leave": reason, "arguments": []})
+        elif call["arguments"]:
+            result.append(call)
+    return result
+
+
 def _list_lent_storage(
     extracted: Mapping[str, Any],
     packages: Sequence[dict[str, Any]],
     accessed: Sequence[dict[str, Any]],
+    copies: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Keep temporaries that Entries use within a single epoch."""
     generated: dict[str, set[int]] = {}
@@ -2023,9 +2043,9 @@ def _list_lent_storage(
     for statement in accessed:
         if statement.get("leave"):
             record_exit(statement)
-    for call in extracted["copies"]:
+    for call in copies:
         if "leave" in call:
-            record_exit(call)
+            generated.setdefault(call["procedure"], set()).update(call["lines"])
     for package in packages:
         for item in package["entries"]:
             nests = item["entry_nests"]
@@ -2188,7 +2208,8 @@ def _find_host_access(
 
     # Remove Host access for ALLOCATE and DEALLOCATE only after all
     # generated exits are known and the domain can lend storage.
-    temporaries = _list_lent_storage(extracted, judged, accessed)
+    copies = _list_copied_calls(extracted["copies"], judge)
+    temporaries = _list_lent_storage(extracted, judged, accessed, copies)
     lent = {
         (item["source"], *span)
         for item in temporaries
@@ -2205,7 +2226,9 @@ def _find_host_access(
 
     findings = [item for item in findings if needs_access(item)]
     accessed = [item for item in accessed if needs_access(item)]
-    return _HostAccess(temporaries, findings, accessed, judged, judge.bound)
+    return _HostAccess(
+        temporaries, findings, accessed, judged, copies, judge.bound
+    )
 
 
 def _make_addressable(arguments: tuple[str, bool]) -> str:
