@@ -4,13 +4,14 @@ ONLY of that module, names its host's array by the name: the prepared program
 builds and gives the native values.
 """
 
-import os
-import subprocess
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    run_program,
+)
 from compiler.tests.source_paths import LANGUAGE
 
 pytestmark = pytest.mark.cuda
@@ -35,39 +36,17 @@ def _run(tmp_path, resident_builder, walls):
     Prepare, build and run the program with the module ``walls``, beside its
     native build.
     """
-    module, program = tmp_path / "walls.f90", INTERPOLATING
-    module.write_text(walls)
-    prepared = prepare(
-        ResidentProject((module, program), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"walls.f90": walls},
+        {"interpolating": INTERPOLATING},
+        ("walls::interpolate",),
     )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="interpolating",
-        programs={"interpolating": program},
+    return _Printed(
+        run_program(binaries["interpolating"], cwd=tmp_path).output,
+        run_program(binaries["interpolating-native"], cwd=tmp_path).output,
     )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    values = []
-    for name in ("interpolating", "interpolating-native"):
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        values.append(result.stdout)
-    return _Printed(*values)
 
 
 @pytest.mark.parametrize(

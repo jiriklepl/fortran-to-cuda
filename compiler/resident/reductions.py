@@ -883,16 +883,10 @@ def _find_first_read(
     for node in statements:
         kind = kind_of(node)
         if kind == "Assignment_Stmt":
-            target = node.items[0]
+            target = get_assignment_target(node)
             found = find_first(
-                [
-                    *list_names_in(node.items[2]),
-                    *(
-                        list_names_in(target.items[1:])
-                        if kind_of(target) != "Name"
-                        else []
-                    ),
-                ]
+                list_names_in(get_assignment_value(node))
+                + list_names_in(target)[1:]
             )
             if found is not None:
                 return found
@@ -1869,11 +1863,6 @@ def lower_element_sums(
 SCATTER_SLOTS = 256
 SCATTER_ELEMENTS = 4096
 
-# The words of a type spec that name no constant.
-_TYPE_WORDS = frozenset(
-    {"real", "integer", "double", "precision", "kind", "len"}
-)
-
 
 class _Target(NamedTuple):
     """
@@ -1925,34 +1914,6 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
     return bool(set(list_names_in(subscript)) & set(computed)) or any(
         kind_of(node) in {"Part_Ref", "Data_Ref"} for node in walk(subscript)
     )
-
-
-def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
-    """
-    Tell whether the type spec of a declaration in ``module`` means the same in
-    the routine.
-
-    It does where every name in it is a constant that the routine sees as the
-    module does. ``module`` is None for a declaration of the routine or of its
-    hosts.
-    """
-    for word in re.findall(r"[a-z_]\w*", dtype.lower()):
-        if word in _TYPE_WORDS:
-            continue
-
-        here = names.locate(word)
-        there = (
-            here
-            if module is None
-            else names.modules.locate_within(module, word)
-        )
-        if (
-            here is None
-            or here != there
-            or "parameter" not in here.declaration.attributes
-        ):
-            return False
-    return True
 
 
 # What lets an array, or the object that holds it, be reached by another name or
@@ -2252,7 +2213,12 @@ def _find_scattered_sums(
         module, declaration = located
         if (
             _classify_type(declaration.dtype) not in {"real", "integer"}
-            or not _is_same_type_here(declaration.dtype, names, module)
+            or names.find_changed_kind(
+                Fortran2003.Intrinsic_Type_Spec(declaration.dtype),
+                module,
+                variable=path[0] if len(path) == 1 else None,
+            )
+            is not None
             or not unordered
             and not (len(path) == 1 and operators.get(array) == "+")
         ):

@@ -10,9 +10,11 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    ProgramGroup,
+    prepare_sources,
+)
+from compiler.tests.source_paths import RESIDENT
 
 # ``read_f`` is an entry that reads the **Element field** ``points%left``.
 # ``add_a`` writes ``va`` through the **Index array** ``xis``: its call makes an
@@ -398,6 +400,39 @@ def write_host_writes(host: HostStatement) -> str:
     )
 
 
+SET_XIS = write_single("call set_xis()", "add_a")
+HOST_PROGRAMS = {
+    host: f"host_writes_{i}"
+    for i, host in enumerate((*CHANGES.values(), SET_XIS))
+}
+HOST_MODULES = {
+    WALLS_SOURCE: "walls",
+    ASSIGNING: "assigning",
+    TARGETS: "targets",
+    POINTING: "pointing",
+}
+HOST_GROUPS = {
+    module: ProgramGroup(
+        module,
+        ENTRIES,
+        {
+            name: write_host_writes(host)
+            for host, name in HOST_PROGRAMS.items()
+            if host.module == module
+        },
+        original_name="host_writes",
+    )
+    for module in HOST_MODULES
+}
+
+
+@pytest.mark.parametrize(
+    "group", HOST_GROUPS.values(), ids=list(HOST_MODULES.values())
+)
+def test_grouping_host_writes_preserves_preparation(tmp_path, group):
+    group.check_preparation(tmp_path)
+
+
 def write_taken(name: str) -> str:
     """Write the call that has the host take ``name`` from the domain."""
     return dedent(f"""\
@@ -411,14 +446,15 @@ def prepare_program(tmp_path, module_text, program_text, routines):
 
     Returns the program as the preparation writes it.
     """
-    module = resolve_source(module_text, tmp_path / "module.f90")
-    program = resolve_source(program_text, tmp_path / "program.f90")
-    prepare(
-        ResidentProject((module, program), Selection(routines)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    _, texts = prepare_sources(
+        tmp_path,
+        {"module.f90": module_text, "program.f90": program_text},
+        routines,
     )
-    return (tmp_path / "prepared/sources" / program.name).read_text()
+    name = (
+        program_text.name if isinstance(program_text, Path) else "program.f90"
+    )
+    return texts[name]
 
 
 def prepare_host_writes(tmp_path, host: HostStatement) -> str:
@@ -603,3 +639,63 @@ def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
         "call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps)"
         in before
     )
+
+
+CALLBACK = RESIDENT / "host_writes/callback.f90"
+CALLBACK_DECLARATIONS = {
+    "interface body": dedent("""\
+        interface
+          subroutine f()
+          end subroutine
+        end interface"""),
+    "external": "external :: f",
+    "procedure": dedent("""\
+        abstract interface
+          subroutine iface()
+          end subroutine
+        end interface
+        procedure(iface) :: f"""),
+}
+
+# Each call of step receives touch to change its index array.
+CALLBACK_MODULE = dedent("""\
+    module work
+    implicit none
+    integer, allocatable :: xis(:)
+    real(8), allocatable :: va(:)
+    contains
+    subroutine touch()
+      xis(5) = xis(4)
+    end subroutine
+    subroutine step(f)
+    {declaration}
+      integer :: i
+      do i = 1, size(xis)
+        va(xis(i)) = va(xis(i)) + 1.0d0
+      end do
+      call f()
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    CALLBACK_DECLARATIONS.values(),
+    ids=list(CALLBACK_DECLARATIONS),
+)
+def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
+    module = CALLBACK_MODULE.format(declaration=declaration)
+    result, texts = prepare_sources(
+        tmp_path, {"work.f90": module, CALLBACK.name: CALLBACK}, ("work::step",)
+    )
+    assert "work::touch" in result["followed"]
+    assert [
+        (finding["procedure"], finding["text"], finding["arrays"])
+        for finding in result["audit"]
+    ] == [("work::touch", "xis(5) = xis(4)", ["xis"])]
+    text = texts["work.f90"]
+    before = text[
+        text.index("subroutine touch") : text.index("xis(5) = xis(4)")
+    ]
+    assert write_taken("xis") in before

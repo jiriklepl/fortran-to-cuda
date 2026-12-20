@@ -179,7 +179,8 @@ What goes there is one of:
 ``directive``
     A residency directive (``compiler.resident.directives``): ``enter``,
     ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure`` the
-    edit names, unless an edit puts ``end stay`` in that routine.
+    edit names, unless an edit puts ``end stay`` in that routine. A stay
+    that names no routine needs an explicit end in the same routine.
 ``phase``
     A phase of the program begins there, under the name the edit gives it
     (any name): the program measures the wall clock time from there until the
@@ -303,6 +304,7 @@ from typing import Any, NamedTuple, TypedDict
 
 from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
     find_routine_span,
     find_unique_span,
@@ -310,7 +312,11 @@ from compiler.resident.anchors import (
 )
 from compiler.resident.build import NATIVE, RUNTIME_FOLDER, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
-from compiler.resident.directives import expand_directives
+from compiler.resident.directives import (
+    RoutineBody,
+    expand_directives,
+    locate_directives,
+)
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     compile_name_pattern,
@@ -936,66 +942,35 @@ def _is_of_both_builds(table: Mapping[str, Any]) -> bool:
     return any(fnmatchcase(NATIVE, pattern) for pattern in named)
 
 
-# The directives that open a stay and that end one, as an edit has them.
-_STAY = re.compile(r"(?i)\s*stay\b")
-_END_STAY = re.compile(r"(?i)\s*end\s*stay\s*\Z")
+# Directives as written by _write_edit_lines, with spaces normalized.
+_STAY = re.compile(r"(?i)!\$fort stay\b")
+_END_STAY = re.compile(r"(?i)!\$fort end stay\Z")
+
+
+def _edits_stay(edit: Edit) -> bool:
+    """Tell whether this edit opens or ends a stay."""
+    return bool(
+        edit.lines
+        and (_STAY.match(edit.lines[0]) or _END_STAY.match(edit.lines[0]))
+    )
 
 
 def _read_edits(
     tables: Sequence[Mapping[str, Any]], root: Path
 ) -> tuple[Edit, ...]:
-    """
-    Read the edits of a description and end the stays they leave open.
-
-    A stay that an edit opens in a routine ends with the routine, unless an edit
-    ends it there: for
-
-        procedure = "Step"
-        call = "Solve"
-        directive = "stay if(ready)"
-
-    an edit with ``procedure_end = "Step"`` and ``directive = "end stay"``
-    follows the edits of the description.
-    """
-    edits = [_read_edit(table, root, "edit") for table in tables]
-
-    # The files and routines in which an edit ends a stay.
-    ended = {
-        (
-            table.get("file", ""),
-            (
-                table.get("procedure") or table.get("procedure_end") or ""
-            ).lower(),
-        )
-        for table in tables
-        if _END_STAY.match(table.get("directive", ""))
-    }
-    for table in tables:
-        if not _STAY.match(table.get("directive", "")):
-            continue
-
-        procedure = table.get("procedure")
-        if procedure is None:
-            if not ended:
+    """Read GPU edits. Their sources and routines are known at preparation."""
+    edits = tuple(_read_edit(table, root, "edit") for table in tables)
+    if not any(edit.lines and _END_STAY.match(edit.lines[0]) for edit in edits):
+        for edit in edits:
+            if (
+                edit.procedure is None
+                and edit.lines
+                and _STAY.match(edit.lines[0])
+            ):
                 raise ValueError(
-                    f"edit: the stay {table['directive']!r} names no procedure for it to end with, and no edit ends it"
+                    f"edit: {edit.lines[0]} names no procedure for it to end with, and no edit ends it"
                 )
-            continue
-
-        if (table.get("file", ""), procedure.lower()) not in ended:
-            edits.append(
-                _read_edit(
-                    {
-                        key: value
-                        for key, value in table.items()
-                        if key in {"file", "function"}
-                    }
-                    | {"procedure_end": procedure, "directive": "end stay"},
-                    root,
-                    "edit",
-                )
-            )
-    return tuple(edits)
+    return edits
 
 
 def load(path: Path) -> Application:
@@ -1364,6 +1339,11 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
     reduction, and where no END DO directive ends the loop; ``where`` names
     the source in the message.
     """
+    return "".join(_serialize_lines(text, names, where))
+
+
+def _serialize_lines(text: str, names: Sequence[str], where: str) -> list[str]:
+    """Return one replacement per original line, including empty ones."""
     lines = text.splitlines(keepends=True)
     wanted = {name.lower() for name in names}
     found: set[str] = set()
@@ -1421,7 +1401,7 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
         raise ValueError(
             f"{where}: no OpenMP loop sums " + ", ".join(sorted(wanted - found))
         )
-    return "".join(lines)
+    return lines
 
 
 # A USE statement: its module and, where it has an ONLY list, what it lists.
@@ -1531,7 +1511,15 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
     return "".join(kept)
 
 
-def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
+class _Replacement(NamedTuple):
+    """Text taking the place of source[start:end]."""
+
+    start: int
+    end: int
+    text: str
+
+
+def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Replacement:
     """
     Put an edit's lines before the lines of ``text[start:end]`` or after them.
 
@@ -1551,7 +1539,7 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
                 f"{edit.file or 'The program'}: the place of an edit begins in a statement that "
                 "goes on from the line before"
             )
-        return text[:first] + block + text[first:]
+        return _Replacement(first, first, block)
 
     # Where the line after the place starts.
     last = (
@@ -1560,7 +1548,7 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
         else text.find("\n", end) + 1
     )
     if not last:
-        text, last = text + "\n", len(text) + 1
+        last = len(text) + 1
 
     if (
         strip_inline_comment(
@@ -1572,7 +1560,9 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
         raise ValueError(
             f"{edit.file or 'The program'}: the place of an edit ends in a statement that goes on"
         )
-    return text[:last] + block + text[last:]
+    if last > len(text):
+        return _Replacement(len(text), len(text), "\n" + block)
+    return _Replacement(last, last, block)
 
 
 def apply_edit(text: str, edit: Edit) -> str:
@@ -1581,6 +1571,56 @@ def apply_edit(text: str, edit: Edit) -> str:
 
     Raises ValueError where the place of the edit is not found exactly once.
     """
+    return _apply_edit(text, edit, {})
+
+
+def _apply_edit(text: str, edit: Edit, stays: dict[int, Edit]) -> str:
+    """Apply one edit, moving earlier stay directives with their lines."""
+    changes = list(_find_replacements(text, edit))
+    pieces: list[str] = []
+    first = 0
+    for change in changes:
+        pieces.extend((text[first : change.start], change.text))
+        first = change.end
+
+    if stays:
+        moved = {
+            _move_stay(pos, text, changes): opening
+            for pos, opening in stays.items()
+        }
+        stays.clear()
+        stays.update(moved)
+
+    if _edits_stay(edit):
+        (insertion,) = changes
+        stays[insertion.start + insertion.text.index("!")] = edit
+    return "".join((*pieces, text[first:]))
+
+
+def _move_stay(pos: int, text: str, changes: Sequence[_Replacement]) -> int:
+    """Move a directive only by changes that precede it."""
+    shift = 0
+    for change in changes:
+        if pos < change.start:
+            break
+
+        if pos < change.end:
+            # A template can wrap the original, including a stay.
+            original = text[change.start : change.end]
+            if change.text.count(original) != 1:
+                raise ValueError(
+                    "An edit removes or duplicates a stay directive"
+                )
+
+            shift += change.text.index(original)
+            break
+
+        shift += len(change.text) - (change.end - change.start)
+    return pos + shift
+
+
+def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
+    """Yield the spans changed by an edit in source order."""
     # The routine that the place is confined to, or the whole text.
     low, high = 0, len(text)
     if edit.procedure is not None:
@@ -1591,13 +1631,18 @@ def apply_edit(text: str, edit: Edit) -> str:
         )
     region = text[low:high]
     if edit.serial:
-        return (
-            text[:low]
-            + serialize_reductions(
-                region, edit.serial, edit.file or "The program"
-            )
-            + text[high:]
+        lines = _serialize_lines(
+            region, edit.serial, edit.file or "The program"
         )
+        start = low
+        for line, replacement in zip(
+            region.splitlines(keepends=True), lines, strict=True
+        ):
+            end = start + len(line)
+            if line != replacement:
+                yield _Replacement(start, end, replacement)
+            start = end
+        return
 
     # The place, as ``text[start:end]``.
     if edit.at is not None:
@@ -1620,7 +1665,8 @@ def apply_edit(text: str, edit: Edit) -> str:
     elif edit.call is not None:
         calls = find_all_calls(region, edit.call)
         if len(calls) != 1:
-            raise ValueError(
+            error = AmbiguousAnchor if calls else ValueError
+            raise error(
                 f"{edit.file or 'The program'}: expected one call to {edit.call}"
                 + (
                     f" in {edit.procedure}"
@@ -1650,13 +1696,16 @@ def apply_edit(text: str, edit: Edit) -> str:
         start, end = low, high
 
     if edit.lines:
-        return _put_beside(text, start, end, edit)
+        yield _put_beside(text, start, end, edit)
+        return
 
     if edit.action == "before":
-        return text[:start] + edit.text + text[start:]
+        yield _Replacement(start, start, edit.text)
+        return
 
     if edit.action == "after":
-        return text[:end] + edit.text + text[end:]
+        yield _Replacement(end, end, edit.text)
+        return
 
     replacement = edit.text.replace("{original}", text[start:end])
 
@@ -1664,21 +1713,26 @@ def apply_edit(text: str, edit: Edit) -> str:
     # of one.
     if replacement.endswith("\n") and not text[start:end].endswith("\n"):
         replacement = replacement[:-1]
-    return text[:start] + replacement + text[end:]
+    yield _Replacement(start, end, replacement)
 
 
 def _apply_edits(
     texts: Mapping[Path, str],
     edits: Iterable[Edit],
     locate: Callable[[str], Path],
+    *,
+    end_stays: bool = False,
 ) -> dict[Path, str]:
     """
     Apply edits to the texts of sources and return the changed texts.
 
     ``locate`` gives the path of the source whose file an edit names. An edit
     that names no file applies to the one source in which its place is found.
+    For GPU edits, end each stay in the source and routine where it opened,
+    unless an edit already ends it there.
     """
     changed: dict[Path, str] = {}
+    stays: dict[Path, dict[int, Edit]] = {}
     for edit in edits:
         current = {
             path: changed.get(path, text) for path, text in texts.items()
@@ -1689,8 +1743,55 @@ def _apply_edits(
                 "An edit names a file that is not a source: " + edit.file
             )
 
-        changed[path] = apply_edit(current[path], edit)
+        positions = stays.setdefault(path, {}) if end_stays else {}
+        changed[path] = _apply_edit(current[path], edit, positions)
+
+    for path, positions in stays.items():
+        if positions:
+            changed[path] = _end_stays(path, changed[path], positions)
     return changed
+
+
+def _end_stays(path: Path, text: str, positions: Mapping[int, Edit]) -> str:
+    """Supply missing ends in the bodies where the edits opened stays."""
+    directives = {
+        text.count("\n", 0, pos) + 1: positions[pos]
+        for pos in sorted(positions)
+    }
+    holders = locate_directives(text, directives)
+    opened: dict[RoutineBody, list[Edit]] = {}
+    unmatched = None
+    for line, edit in directives.items():
+        body = holders.get(line)
+        if body is None:
+            raise ValueError(
+                f"{path}:{line}: {edit.lines[0]} is outside any routine"
+            )
+
+        stack = opened.setdefault(body, [])
+        if _STAY.match(edit.lines[0]):
+            stack.append(edit)
+        elif stack:
+            stack.pop()
+        else:
+            unmatched = f"{path}:{line}: unmatched end stay in {body.qualified}"
+
+    lines = text.splitlines(keepends=True)
+    for body, stack in opened.items():
+        for opening in stack:
+            if opening.procedure is None:
+                raise ValueError(
+                    f"{path}: {opening.lines[0]} requires an explicit end, but no edit ends it in {body.qualified}"
+                )
+
+            last = body.end - 1
+            lines[last] = (
+                read_indent(lines[last]) + "!$fort end stay\n" + lines[last]
+            )
+
+    if unmatched:
+        raise ValueError(unmatched)
+    return "".join(lines)
 
 
 def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
@@ -1700,7 +1801,7 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
     Raises ValueError where none has the place, or more than one.
     """
     names = [
-        re.compile(rf"(?i)\b{re.escape(name)}\b")
+        name
         for name in (
             edit.procedure,
             edit.procedure_end,
@@ -1709,29 +1810,27 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
         )
         if name
     ]
+    patterns = [re.compile(rf"(?i)\b{re.escape(name)}\b") for name in names]
     found: list[Path] = []
     for path, text in texts.items():
         # Finding a routine parses its source: only the sources that name what
         # the place names are tried.
-        if not all(name.search(text) for name in names):
+        if not all(pattern.search(text) for pattern in patterns):
             continue
 
         try:
             apply_edit(text, edit)
+        except AmbiguousAnchor:
+            if _edits_stay(edit):
+                raise
+            continue
         except ValueError:
             continue
 
         found.append(path)
 
     if len(found) != 1:
-        place = (
-            edit.procedure
-            or edit.procedure_end
-            or edit.module_end
-            or edit.call
-            or edit.at
-            or edit.between
-        )
+        place = names[0] if names else edit.at or edit.between
         raise ValueError(
             f"An edit that names no file finds its place ({place}) in {len(found)} sources"
             + (": " + ", ".join(path.name for path in found) if found else "")
@@ -2295,7 +2394,9 @@ def _build_project(
 
         The compiler calls it once the entry calls are in place.
         """
-        return _apply_edits(texts, application.edits, names.locate)
+        return _apply_edits(
+            texts, application.edits, names.locate, end_stays=True
+        )
 
     places = names.places
     return ResidentProject(

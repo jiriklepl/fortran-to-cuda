@@ -1076,9 +1076,6 @@ _ORDER_FREE = {
     "minval": "min",
 }
 
-# The words of a type's text that name no constant.
-_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
-
 # The intrinsic functions whose result has the type of their arguments, element
 # by element.
 _TYPE_KEEPING = frozenset(
@@ -1260,12 +1257,11 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
     Raises ``Unchanged`` where the type cannot be told: for variables of other
     types or of different kinds, for an intrinsic function whose result has
-    not the type of its arguments, and for a kind whose name the routine does
-    not see.
+    not the type of its arguments, and for a kind whose name may mean
+    something else in the routine.
     """
-    reals: list[tuple[str, str]] = []
-    integers: list[tuple[str, str]] = []
-    written: dict[str, str] = {}
+    reals: list[str] = []
+    integers: list[str] = []
     literal = False
 
     def visit(node: Base) -> None:
@@ -1275,21 +1271,30 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
             literal = True
         elif kind in {"Name", "Part_Ref"}:
             name = str(node if kind == "Name" else node.items[0]).lower()
-            found = names.find(name)
-            if found is None:
+            located = names.locate(name)
+            if located is None:
                 raise Unchanged(
                     f"{name} is not declared in the project's sources with all its attributes"
                 )
 
-            dtype = normalize(found.dtype)
-            written[dtype] = found.dtype
-            if dtype.startswith(("real", "doubleprecision")):
-                reals.append((name, dtype))
-            elif dtype.startswith("integer"):
-                integers.append((name, dtype))
+            dtype = located.declaration.dtype
+            if normalize(dtype).startswith(("real", "doubleprecision")):
+                reals.append(dtype)
+            elif normalize(dtype).startswith("integer"):
+                integers.append(dtype)
             else:
                 raise Unchanged(
-                    f"{name} is of a type a sum of its elements is not written for: {found.dtype}"
+                    f"{name} is of a type a sum of its elements is not written for: {dtype}"
+                )
+
+            changed = names.find_changed_kind(
+                Fortran2003.Intrinsic_Type_Spec(dtype),
+                located.module,
+                variable=name,
+            )
+            if changed is not None:
+                raise Unchanged(
+                    f"the kind {changed} of {name} may mean something else in {names.qualified}"
                 )
         elif kind == "Intrinsic_Function_Reference":
             function = str(node.items[0]).lower()
@@ -1320,25 +1325,12 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
     for found in (reals, integers):
         if found:
-            if len({dtype for _name, dtype in found}) != 1:
+            if len({normalize(dtype) for dtype in found}) != 1:
                 raise Unchanged(
                     "the elements combine numbers of different kinds"
                 )
 
-            # The type as the declaration writes it, which names its kind where
-            # the routine sees that name.
-            dtype = written[found[0][1]]
-            unseen = [
-                name
-                for name in re.findall(r"[a-z_]\w*", dtype.lower())
-                if name not in _TYPE_WORDS and names.find(name) is None
-            ]
-            if unseen:
-                raise Unchanged(
-                    f"the kind of the elements, {dtype}, has no name in the procedure"
-                )
-
-            return dtype
+            return found[0]
 
     raise Unchanged(
         "the elements have no type of a declared variable"

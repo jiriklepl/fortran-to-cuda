@@ -22,6 +22,9 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 
 STEP = dedent("""\
     module stepping
@@ -435,14 +438,10 @@ def test_nests_that_share_entry_inside_loop_host_runs_are_exported_one_by_one_ag
 
 
 def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
-    from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import require_fortran
 
     # Python takes a form feed for the end of a line and the parser does not:
     # the lines a pass edits must be the lines of the tree's statements.
-    source = tmp_path / "paged.f90"
-    source.write_text(
-        dedent("""\
+    text = dedent("""\
             module paged
             {page_break}
             contains
@@ -457,14 +456,11 @@ def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
             end subroutine
             end module
             """).format(page_break="\f")
-    )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("paged::s",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"paged.f90": text}, ("paged::s",)
     )
     assert prepared["selection"]["entries"] == 1
-    text = (tmp_path / "prepared/sources/paged.f90").read_text()
+    text = prepared_texts["paged.f90"]
     assert "\x0c" not in text
     assert text.index("call resident_require(fort_device_run(") < text.index(
         dedent("""\

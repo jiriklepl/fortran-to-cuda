@@ -16,17 +16,18 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.source_paths import NATIVE, SCOPED
-from compiler.tests.test_scoped_runtime import (
+from compiler.resident.build import fill_cache_entry
+from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.scoped_runtime_support import (
     SIZE,
     TOKEN,
-    Access,
     Layout,
     Scope,
-    Stats,
     Status,
+    load_scoped_library,
     make_access,
 )
+from compiler.tests.source_paths import NATIVE, SCOPED
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -80,20 +81,12 @@ class GeneratedEntries(NamedTuple):
     native: c.CDLL
 
 
-@pytest.fixture(scope="module")
-def generated(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("shared_entries")
-    nvcc = shutil.which("nvcc")
-    host = shutil.which("g++-14") or shutil.which("g++")
-    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
-    if not nvcc or not host or not fortran:
-        pytest.skip("CUDA/Fortran toolchain unavailable")
-
+def _build_entries(directory, scoped_cuda, fortran):
     checkout = directory / "independent-compiler"
     shutil.copytree(
         ROOT / "compiler",
         checkout / "compiler",
-        ignore=shutil.ignore_patterns("__pycache__", ".*cache"),
+        ignore=shutil.ignore_patterns("__pycache__", ".*cache", "_local"),
     )
     env = {**os.environ, "PYTHONPATH": str(checkout)}
     objects, reports = [], {}
@@ -127,33 +120,11 @@ def generated(tmp_path_factory):
             ).stdout
         )
         reports[name] = report
-        assert report["artifact_schema_version"] == 2
-        assert "offload" not in report
-        assert all(
-            item["role"] in {"common_runtime", "shared_entry"}
-            for item in report["build_sources"]
-        )
-        assert not {
-            "generated_code.cu",
-            "generated_cpp_impl.cpp",
-            "generated_interface.f90",
-        } & set(report["outputs"])
-        assert report["scoped"]["abi_version"] == 1
-        assert report["scoped"]["entry_abi_version"] == 3
-        assert report["scoped"]["runtime"]["link_once"] is True
-        assert (
-            report["scoped"]["runtime"]["runtime_id"]
-            == reports["producer"]["scoped"]["runtime"]["runtime_id"]
-        )
         target = output / "shared.o"
         _run(
             [
-                nvcc,
+                *scoped_cuda.nvcc,
                 "-O2",
-                "-std=c++17",
-                "-ccbin",
-                host,
-                "-arch=sm_86",
                 "-Xcompiler=-fPIC,-fopenmp",
                 "-c",
                 str(output / "shared_entry.cu"),
@@ -186,34 +157,14 @@ def generated(tmp_path_factory):
             directory=directory,
         )
         objects.append(str(target))
-    runtime = directory / "producer"
-    target = directory / "runtime.o"
-    _run(
-        [
-            nvcc,
-            "-std=c++17",
-            "-ccbin",
-            host,
-            "-arch=sm_86",
-            "-Xcompiler=-fPIC,-fopenmp",
-            "-DFORT_SCOPE_TEST_FAULTS",
-            "-c",
-            str(runtime / "scoped_runtime.cu"),
-            "-o",
-            str(target),
-        ],
-        directory=directory,
-    )
-    objects.append(str(target))
+    objects.append(str(scoped_cuda.runtime_object))
     probe = directory / "probe.cu"
     probe.write_text(
         '#include <cuda_runtime.h>\nextern "C" int gpu_count() { int n=0; return cudaGetDeviceCount(&n)==cudaSuccess?n:0; }\n'
     )
     _run(
         [
-            nvcc,
-            "-ccbin",
-            host,
+            *scoped_cuda.nvcc,
             "-Xcompiler=-fPIC",
             "-c",
             str(probe),
@@ -226,9 +177,7 @@ def generated(tmp_path_factory):
     library = directory / "generated.so"
     _run(
         [
-            nvcc,
-            "-ccbin",
-            host,
+            *scoped_cuda.nvcc,
             "-Xcompiler=-fopenmp",
             "-shared",
             *objects,
@@ -237,35 +186,59 @@ def generated(tmp_path_factory):
         ],
         directory=directory,
     )
-    lib = c.CDLL(str(library))
-    lib.fort_scope_error.restype = c.c_char_p
-    signatures = {
-        "create": [c.c_int, c.POINTER(TOKEN)],
-        "register": [
-            TOKEN,
-            TOKEN,
-            TOKEN,
-            c.POINTER(Layout),
-            c.c_int,
-            c.POINTER(TOKEN),
+    # Native references are compiled from the original source, not generated IR.
+    reference = ENTRIES / "reference.f90"
+    native = directory / "reference.so"
+    _run(
+        [
+            fortran,
+            "-shared",
+            "-fPIC",
+            str(HOST_COHERENCE),
+            str(DEVICE_BOUNDS),
+            str(reference),
+            "-o",
+            str(native),
         ],
-        "device_begin": [
-            TOKEN,
-            TOKEN,
-            c.POINTER(Access),
-            c.POINTER(c.c_void_p),
-        ],
-        "host_begin": [TOKEN, TOKEN, c.POINTER(Access)],
-        "device_end": [TOKEN, TOKEN],
-        "host_end": [TOKEN, TOKEN],
-        "close": [TOKEN],
-        "wait": [TOKEN],
-        "stats_get": [TOKEN, c.POINTER(Stats)],
-    }
-    for name, signature in signatures.items():
-        getattr(lib, "fort_scope_" + name).argtypes = signature
-    lib.fort_scope_wait.restype = c.c_int
-    for report in reports.values():
+        directory=directory,
+    )
+
+    (directory / "reports.json").write_text(json.dumps(reports))
+
+
+@pytest.fixture(scope="module", name="generated")
+def build_generated_entries(build_cache, scoped_cuda):
+    fortran = find_fortran_compiler()
+    if not fortran:
+        pytest.skip("CUDA/Fortran toolchain unavailable")
+
+    directory = fill_cache_entry(
+        build_cache,
+        "scoped-entries",
+        lambda entry: _build_entries(entry, scoped_cuda, fortran),
+    )
+    reports = json.loads((directory / "reports.json").read_text())
+    lib = load_scoped_library(directory / "generated.so")
+    for source in SOURCES:
+        report = reports[source.stem]
+        assert report["artifact_schema_version"] == 2
+        assert "offload" not in report
+        assert all(
+            item["role"] in {"common_runtime", "shared_entry"}
+            for item in report["build_sources"]
+        )
+        assert not {
+            "generated_code.cu",
+            "generated_cpp_impl.cpp",
+            "generated_interface.f90",
+        } & set(report["outputs"])
+        assert report["scoped"]["abi_version"] == 1
+        assert report["scoped"]["entry_abi_version"] == 3
+        assert report["scoped"]["runtime"]["link_once"] is True
+        assert (
+            report["scoped"]["runtime"]["runtime_id"]
+            == reports["producer"]["scoped"]["runtime"]["runtime_id"]
+        )
         shared = report["scoped"]
         function = getattr(lib, shared["entry"])
         dtype = {
@@ -284,23 +257,7 @@ def generated(tmp_path_factory):
             ],
         ]
 
-    # Native references are compiled from the original source, not generated IR.
-    reference = ENTRIES / "reference.f90"
     native = directory / "reference.so"
-    _run(
-        [
-            fortran,
-            "-shared",
-            "-fPIC",
-            str(HOST_COHERENCE),
-            str(DEVICE_BOUNDS),
-            str(reference),
-            "-o",
-            str(native),
-        ],
-        directory=directory,
-    )
-
     return GeneratedEntries(directory, lib, reports, c.CDLL(str(native)))
 
 
@@ -338,10 +295,9 @@ def test_local_integer_setup_preserves_device_values_and_zero_trip_paths(
     a, b = (c.c_double * 16)(*([-9] * 16)), (c.c_double * 16)(*([-7] * 16))
     handles = []
     for identity, values in enumerate((a, b), 1):
-        status, handle = scope.register(
+        handle = scope.register(
             values, [16], identity=identity, initialized=True
         )
-        scope.check(status)
         handles.append(handle)
     invoke(
         scope,
@@ -352,7 +308,7 @@ def test_local_integer_setup_preserves_device_values_and_zero_trip_paths(
         mode,
     )
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.downloads == 0
     assert stats.launches == (int(count > 0) + int(limit > 1)) * mode
     scope.close()
@@ -371,19 +327,18 @@ def test_entry_rejects_mode_other_than_host_or_device(generated, mode):
     b = (c.c_double * 16)(*([-99] * 16))
     handles = []
     for identity, values in enumerate((a, b), 1):
-        status, handle = scope.register(
+        handle = scope.register(
             values,
             [16],
             identity=identity,
             initialized=identity == 1,
             lower=[-2],
         )
-        scope.check(status)
         handles.append(handle)
     function = getattr(lib, reports["producer"]["scoped"]["entry"])
     assert function(scope.handle, mode, *handles, c.byref(n)) == 1
     assert lib.fort_scope_error() == b"unknown shared execution mode"
-    assert scope.stats().launches == scope.stats().allocations == 0
+    assert scope.read_stats().launches == scope.read_stats().allocations == 0
     scope.close()
     assert list(b) == [-99] * 16
 
@@ -401,15 +356,14 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     b, out = (c.c_double * 16)(), (c.c_double * 16)()
     handles = []
     for i, values in enumerate([a, b, out]):
-        status, handle = scope.register(
+        handle = scope.register(
             values, [16], identity=i + 1, initialized=i == 0, lower=[-2]
         )
-        scope.check(status)
         handles.append(handle)
     invoke(scope, reports, "producer", handles[:2], [n], mode)
     invoke(scope, reports, "consumer", handles, [n], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    before = scope.stats()
+    before = scope.read_stats()
     assert before.uploads == int(mode == 1)
     assert before.downloads == 0
     scope.cpu_begin(handles[1], make_access(flags=1))
@@ -417,14 +371,14 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     assert list(b) == expected_b
     scope.cpu_end(handles[1])
     invoke(scope, reports, "consumer", handles, [n], mode)
-    assert scope.stats().uploads == before.uploads
+    assert scope.read_stats().uploads == before.uploads
     scope.cpu_begin(handles[1], make_access(flags=3))
     for i in range(16):
         b[i] *= 10
     scope.cpu_end(handles[1])
     invoke(scope, reports, "consumer", handles, [n], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert (stats.uploads, stats.downloads, stats.allocations) == (
         (2, 1, 3) if mode == 1 else (0, 0, 0)
     )
@@ -447,8 +401,7 @@ def test_host_preparation_and_gpu_produced_bounds(generated, mode):
     native.reference_host(
         expected, c.byref(value), c.byref(nx), c.byref(ny), c.byref(nz)
     )
-    status, buffer = scope.register(host, shape)
-    scope.check(status)
+    buffer = scope.register(host, shape)
     invoke(
         scope,
         reports,
@@ -473,8 +426,7 @@ def test_host_preparation_and_gpu_produced_bounds(generated, mode):
             scope.handle, 2, 1, c.byref(layout), 0, c.byref(bound_handle)
         )
     )
-    status, buffer = scope.register(host, [8])
-    scope.check(status)
+    buffer = scope.register(host, [8])
     invoke(
         scope,
         reports,
@@ -501,15 +453,14 @@ def test_native_continuation_after_gpu_work_without_replay(
     b, out = (c.c_double * 16)(), (c.c_double * 16)(*[99] * 16)
     handles = []
     for i, values in enumerate([a, b, out]):
-        status, handle = scope.register(
+        handle = scope.register(
             values, [16], identity=i + 1, initialized=i != 1, lower=[-2]
         )
-        scope.check(status)
         handles.append(handle)
     assert reports["two_stage"]["scoped"]["parallel_regions"] == 2
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER", "2")
     invoke(scope, reports, "two_stage", handles, [n], 1)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.launches == 1
     assert stats.allocations == 2
     scope.close()
@@ -518,19 +469,16 @@ def test_native_continuation_after_gpu_work_without_replay(
 
 
 @pytest.mark.cuda
-def test_unavailable_cuda_continues_natively_without_replay(generated):
+def test_unavailable_cuda_continues_natively_without_replay(
+    tmp_path, generated
+):
     directory, _, reports, _ = generated
-    script = directory / "no_device.py"
+    script = tmp_path / "no_device.py"
     producer = reports["producer"]["scoped"]["entry"]
     consumer = reports["consumer"]["scoped"]["entry"]
     script.write_text(f"""import ctypes as c
-from compiler.tests.test_scoped_runtime import Scope, TOKEN, Layout
-lib=c.CDLL({str(directory / "generated.so")!r})
-lib.fort_scope_error.restype=c.c_char_p
-lib.fort_scope_create.argtypes=[c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_register.argtypes=[TOKEN,TOKEN,TOKEN,c.POINTER(Layout),c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_close.argtypes=[TOKEN]
-lib.fort_scope_stats_get.argtypes=[TOKEN,c.c_void_p]
+from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
+lib=load_scoped_library({str(directory / "generated.so")!r})
 produce=getattr(lib,{producer!r})
 consume=getattr(lib,{consumer!r})
 produce.argtypes=[TOKEN,c.c_int,TOKEN,TOKEN,c.POINTER(c.c_int)]
@@ -542,12 +490,11 @@ b=(c.c_double*16)()
 out=(c.c_double*16)()
 handles=[]
 for identity,values in enumerate([a,b,out],1):
-    status,handle=scope.register(values,[16],identity=identity,initialized=identity==1,lower=[-2])
-    scope.check(status)
+    handle=scope.register(values,[16],identity=identity,initialized=identity==1,lower=[-2])
     handles.append(handle)
 scope.check(produce(scope.handle,1,*handles[:2],c.byref(n)))
 scope.check(consume(scope.handle,1,*handles,c.byref(n)))
-stats=scope.stats()
+stats=scope.read_stats()
 assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
 scope.close()
 assert list(b)==[3*i-2 for i in range(16)]
@@ -558,29 +505,23 @@ assert list(out)==[4*i-2 for i in range(16)]
     # surviving the visibility change.
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(ROOT)},
     )
 
 
 @pytest.mark.cuda
-def test_guarded_reference_abi_never_reads_protected_bound(generated):
+def test_guarded_reference_abi_never_reads_protected_bound(tmp_path, generated):
     directory, _, reports, _ = generated
     entry = reports["guarded"]["scoped"]["entry"]
 
     # A child contains any SIGSEGV to this test process.
     # The inaccessible bound proves non-evaluation, rather than relying on a
     # convenient sentinel value.
-    script = directory / "protected.py"
+    script = tmp_path / "protected.py"
     script.write_text(f"""import ctypes as c
-from compiler.tests.test_scoped_runtime import Scope
-lib=c.CDLL({str(directory / "generated.so")!r})
-lib.fort_scope_error.restype=c.c_char_p
-from compiler.tests.test_scoped_runtime import TOKEN, Layout
-lib.fort_scope_create.argtypes=[c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_register.argtypes=[TOKEN,TOKEN,TOKEN,c.POINTER(Layout),c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_close.argtypes=[TOKEN]
-lib.fort_scope_stats_get.argtypes=[TOKEN,c.c_void_p]
+from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
+lib=load_scoped_library({str(directory / "generated.so")!r})
 function=getattr(lib,{entry!r})
 function.argtypes=[TOKEN,c.c_int,TOKEN,c.POINTER(c.c_int),c.POINTER(c.c_int)]
 libc=c.CDLL(None)
@@ -591,17 +532,16 @@ assert pointer and pointer!=c.c_void_p(-1).value
 for mode in [0,1]:
     scope=Scope(lib)
     array=(c.c_double*16)()
-    status,buffer=scope.register(array,[4,4],initialized=False)
-    scope.check(status)
+    buffer=scope.register(array,[4,4],initialized=False)
     n=c.c_int(0)
     scope.check(function(scope.handle,mode,buffer,c.byref(n),c.cast(pointer,c.POINTER(c.c_int))))
-    stats=scope.stats()
+    stats=scope.read_stats()
     assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
     scope.close()
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(ROOT)},
     )
 
@@ -612,7 +552,7 @@ for mode in [0,1]:
     "entry", ["guarded_value", "guarded_index", "guarded_host"]
 )
 def test_active_worker_keeps_conditional_scalar_protected(
-    generated, mode, entry
+    tmp_path, generated, mode, entry
 ):
     directory, lib, reports, _ = generated
     if mode == 1:
@@ -635,15 +575,10 @@ def test_active_worker_keeps_conditional_scalar_protected(
     # The second worker proves that protecting this input does not disable the
     # whole entry.
     scalar_type = "c_double" if entry == "guarded_value" else "c_int"
-    script = directory / f"protected-{entry}-{mode}.py"
+    script = tmp_path / f"protected-{entry}-{mode}.py"
     script.write_text(f"""import ctypes as c
-from compiler.tests.test_scoped_runtime import Scope, TOKEN, Layout
-lib=c.CDLL({str(directory / "generated.so")!r})
-lib.fort_scope_error.restype=c.c_char_p
-lib.fort_scope_create.argtypes=[c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_register.argtypes=[TOKEN,TOKEN,TOKEN,c.POINTER(Layout),c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_close.argtypes=[TOKEN]
-lib.fort_scope_stats_get.argtypes=[TOKEN,c.c_void_p]
+from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
+lib=load_scoped_library({str(directory / "generated.so")!r})
 function=getattr(lib,{public["entry"]!r})
 function.argtypes=[TOKEN,c.c_int,TOKEN,c.POINTER(c.c_int),c.POINTER(c.c_bool),c.POINTER(c.{scalar_type})]
 libc=c.CDLL(None)
@@ -654,21 +589,18 @@ pointer=libc.mmap(None,4096,0,0x22,-1,0)
 assert pointer and pointer!=c.c_void_p(-1).value
 scope=Scope(lib)
 array=(c.c_double*16)(*[7]*16)
-status,buffer=scope.register(array,[16])
-scope.check(status)
+buffer=scope.register(array,[16])
 n,flag=c.c_int(16),c.c_bool(False)
 scope.check(function(scope.handle,{mode},buffer,c.byref(n),c.byref(flag),c.cast(pointer,c.POINTER(c.{scalar_type}))))
-lib.fort_scope_wait.argtypes=[TOKEN]
-lib.fort_scope_wait.restype=c.c_int
 scope.check(lib.fort_scope_wait(scope.handle))
-assert scope.stats().launches=={int(mode == 1)}
+assert scope.read_stats().launches=={int(mode == 1)}
 scope.close()
 assert list(array)==[8]*16
 assert libc.munmap(pointer,4096)==0
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
 
@@ -692,8 +624,7 @@ def test_entry_tests_condition_only_where_if_around_nest_holds(
 
     scope = Scope(lib)
     a = (c.c_double * 8)(*range(1, 9))
-    state, handle = scope.register(a, [8])
-    scope.check(state)
+    handle = scope.register(a, [8])
     function = getattr(lib, reports["guarded_condition"]["scoped"]["entry"])
     assert (
         function(
@@ -706,29 +637,26 @@ def test_entry_tests_condition_only_where_if_around_nest_holds(
         == status
     )
     scope.check(lib.fort_scope_wait(scope.handle))
-    assert scope.stats().launches == int(mode == 1 and run > 0 and not status)
+    assert scope.read_stats().launches == int(
+        mode == 1 and run > 0 and not status
+    )
     scope.close()
     assert list(a) == values
 
 
 @pytest.mark.cuda
-def test_entry_reads_no_scalar_of_condition_behind_if_that_fails(generated):
+def test_entry_reads_no_scalar_of_condition_behind_if_that_fails(
+    tmp_path, generated
+):
     directory, _, reports, _ = generated
     entry = reports["guarded_condition"]["scoped"]["entry"]
 
     # As in the test of the protected bound above, n is on a page that cannot
     # be read, and a child contains any SIGSEGV.
-    script = directory / "unread_condition.py"
+    script = tmp_path / "unread_condition.py"
     script.write_text(f"""import ctypes as c
-from compiler.tests.test_scoped_runtime import Scope, TOKEN, Layout
-lib=c.CDLL({str(directory / "generated.so")!r})
-lib.fort_scope_error.restype=c.c_char_p
-lib.fort_scope_create.argtypes=[c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_register.argtypes=[TOKEN,TOKEN,TOKEN,c.POINTER(Layout),c.c_int,c.POINTER(TOKEN)]
-lib.fort_scope_close.argtypes=[TOKEN]
-lib.fort_scope_stats_get.argtypes=[TOKEN,c.c_void_p]
-lib.fort_scope_wait.argtypes=[TOKEN]
-lib.fort_scope_wait.restype=c.c_int
+from compiler.tests.scoped_runtime_support import Scope, TOKEN, load_scoped_library
+lib=load_scoped_library({str(directory / "generated.so")!r})
 function=getattr(lib,{entry!r})
 function.argtypes=[TOKEN,c.c_int,TOKEN,c.POINTER(c.c_int),c.POINTER(c.c_int)]
 libc=c.CDLL(None)
@@ -739,19 +667,18 @@ assert pointer and pointer!=c.c_void_p(-1).value
 for mode in [0,1]:
     scope=Scope(lib)
     array=(c.c_double*8)(*range(1,9))
-    status,buffer=scope.register(array,[8])
-    scope.check(status)
+    buffer=scope.register(array,[8])
     run=c.c_int(0)
     scope.check(function(scope.handle,mode,buffer,c.byref(run),c.cast(pointer,c.POINTER(c.c_int))))
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats=scope.stats()
+    stats=scope.read_stats()
     assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
     scope.close()
     assert list(array)==list(range(1,9))
 """)
     _run(
         [sys.executable, str(script)],
-        directory=ROOT,
+        directory=tmp_path,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
 
@@ -777,19 +704,21 @@ def test_entry_reads_scalar_that_nonempty_inner_loop_sets(generated, mode):
     )
     invoke(scope, reports, "inner_loop_scalar", [handle], [], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    assert scope.stats().launches == mode
+    assert scope.read_stats().launches == mode
     scope.close()
     assert list(a) == [3, 4, 5, 6]
 
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("mode", [0, 1])
-def test_fortran_generated_modules_with_changing_shapes(generated, mode):
+def test_fortran_generated_modules_with_changing_shapes(
+    tmp_path, generated, mode
+):
     directory, lib, reports, _ = generated
     if mode:
         require_gpu(lib)
 
-    source = directory / "fortran_caller.f90"
+    source = tmp_path / "fortran_caller.f90"
     source.write_text(
         dedent(f"""\
             program caller
@@ -851,19 +780,21 @@ def test_fortran_generated_modules_with_changing_shapes(generated, mode):
             end program
             """)
     )
-    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
-    target = directory / ("fortran-caller-" + str(mode))
+    fortran = find_fortran_compiler()
+    target = tmp_path / "fortran-caller"
     _run(
         [
             fortran,
             "-std=f2018",
             "-fcheck=all",
+            "-I",
+            str(directory),
             str(source),
             str(directory / "generated.so"),
             "-Wl,-rpath," + str(directory),
             "-o",
             str(target),
         ],
-        directory=directory,
+        directory=tmp_path,
     )
-    _run([str(target), str(mode)], directory=directory)
+    _run([str(target), str(mode)], directory=tmp_path)

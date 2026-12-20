@@ -7,8 +7,10 @@ from pathlib import Path
 from textwrap import dedent
 
 from compiler.resident.constant_arrays import fold_constant_arrays
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 from compiler.tests.source_paths import RESIDENT
 
 MASKS_SOURCE = RESIDENT / "constant_arrays/masks.f90"
@@ -223,14 +225,8 @@ LINES = dedent("""\
 def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     tmp_path,
 ):
-    source = tmp_path / "lines.f90"
-    source.write_text(LINES)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("lines::smooth", "lines::twice"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"lines.f90": LINES}, ("lines::smooth", "lines::twice")
     )
     assert prepared["selection"]["rejected"] == []
     constant = [

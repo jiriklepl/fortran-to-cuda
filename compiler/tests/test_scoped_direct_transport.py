@@ -1,14 +1,12 @@
 """DIRECT copies exact sparse sections without transient transport storage."""
 
-# ruff: noqa: F811 - imported pytest fixtures.
 import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import (  # noqa: F401
+from compiler.tests.scoped_runtime_support import (
     Scope,
     make_access,
-    runtime,
 )
 
 
@@ -25,8 +23,7 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
             runtime.fort_scope_set_device_budget(scope.handle, count * 8)
         )
     host = (c.c_double * count)(*([-7.0] * count))
-    status, buffer = scope.register(host, [x, y, z], lower=[-10, 2, -100])
-    scope.check(status)
+    buffer = scope.register(host, [x, y, z], lower=[-10, 2, -100])
     device = scope.gpu_begin(buffer, make_access(flags=6))
     for i in range(count):
         device[i] = 1000000.0 + i
@@ -41,7 +38,7 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
     scope.cpu_begin(buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     halo_bytes = (count - 128 * 64 * 66) * 8
-    downloaded = scope.stats()
+    downloaded = scope.read_stats()
     assert (downloaded.downloads, downloaded.download_bytes) == (6, halo_bytes)
     for k in range(z):
         for j in range(y):
@@ -51,7 +48,7 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
                 assert host[at] == (-42.0 if interior_point else 1000000.0 + at)
     scope.gpu_begin(buffer, make_access(flags=1))
     scope.gpu_end(buffer)
-    mirrored = scope.stats()
+    mirrored = scope.read_stats()
     assert mirrored.uploads == 1
     assert mirrored.upload_bytes == 128 * 64 * 66 * 8
     for _ in range(20):
@@ -59,7 +56,7 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
         scope.cpu_end(buffer)
         scope.gpu_begin(buffer, make_access(flags=1))
         scope.gpu_end(buffer)
-    final = scope.stats()
+    final = scope.read_stats()
     assert (final.uploads, final.downloads, final.allocations) == (
         mirrored.uploads,
         mirrored.downloads,

@@ -9,7 +9,10 @@ import pytest
 
 from compiler.resident.storage import make_arrays_addressable
 from compiler.scopes.resident_splice import splice_resident_entries
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 
 SOURCE = dedent("""\
     subroutine update(u, mask, n)
@@ -437,11 +440,8 @@ def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     # label.
     # A statement that shared its line stands on a line of its own once the
     # source is prepared, and is no part of the IF.
-    from compiler.resident.project import ResidentProject, Selection, prepare
 
-    source = tmp_path / "m.f90"
-    source.write_text(
-        dedent("""\
+    text = dedent("""\
             module m
             implicit none
             contains
@@ -455,13 +455,8 @@ def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
             end subroutine
             end module
             """).format(line=line)
-    )
-    prepare(
-        ResidentProject((source,), Selection(("m::s",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = (tmp_path / "prepared/sources/m.f90").read_text()
+    _, prepared_texts = prepare_sources(tmp_path, {"m.f90": text}, ("m::s",))
+    text = prepared_texts["m.f90"]
 
     # The array is taken before the statement, and nothing is handed back after
     # it.

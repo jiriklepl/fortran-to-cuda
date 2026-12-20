@@ -64,7 +64,7 @@ by name and excludes locals that live for one call.
 | --- | --- |
 | `ChangeSummaries.list_statement_changes` or `trace_statement_changes` | Query a statement or trace the route to a change |
 | `ChangeSummaries.handed` | Account for Actual arguments passed on |
-| `list_functions` and `may_stop_or_do_io` | Check repeated bound evaluation |
+| `list_functions` and `may_access_external_state` | Check repeated bound evaluation |
 
 `resident.callees.resolve_call` considers generic specifics, type bindings, defined operators,
 assignments, intrinsics and Outside code. It can include multiple possible callees.

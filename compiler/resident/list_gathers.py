@@ -131,9 +131,7 @@ from compiler.frontend.syntax import (
     get_header_binding,
     get_header_prefix,
     get_intrinsic_type_spec,
-    get_keyword_argument,
     get_label,
-    get_literal_kind,
     get_module_name,
     get_parent,
     get_reference_name,
@@ -172,6 +170,7 @@ from compiler.resident.names import (
     Modules,
     Names,
     Unchanged,
+    list_kind_names,
     list_subscripts,
     read_path,
 )
@@ -1133,8 +1132,15 @@ def _check_field_kinds(
             )
 
         spec = Intrinsic_Type_Spec(type_spec)
+        module = read.module or _find_module_name(scope)
+        changed = names.find_changed_kind(spec, module)
+        if changed is not None:
+            raise Unchanged(
+                f"the kind {changed} of the field {read.field} is another "
+                f"constant in {scope.qualified} than in {module}"
+            )
+
         kinds = _read_kinds(spec, scope, names)
-        _check_kind_names(read, spec, scope, names, kinds)
         if not _is_entry_kind(spec, scope, kinds):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
@@ -1270,58 +1276,6 @@ def _read_first_line(statement: Base) -> str:
     return str(statement).split("\n", 1)[0].strip()
 
 
-def _check_kind_names(
-    read: _Read,
-    spec: Base,
-    scope: Procedure,
-    names: Names,
-    routine_kinds: KindScope,
-) -> None:
-    """
-    Check that the selected routine reads the names of a field's kind as the
-    module that defines the field's type does (see the module's description).
-
-    ``spec`` is the field's type spec, and ``routine_kinds`` are the constants
-    that the routine and its hosts give names.
-    Raises ``Unchanged`` where the routine may read one of them otherwise.
-    """
-    module = read.module or _find_module_name(scope)
-    selector = find_kind_selector(spec)
-    if module is None or selector is None:
-        # The routine defines the type itself, or the field is of the default
-        # kind.
-        return
-
-    module_kinds = KindScope(
-        find_part(names.modules.find_module(module), "Specification_Part")
-    )
-    for name in _list_kind_names(selector):
-        routine_variable = names.find_module_variable(name)
-        module_variable = names.modules.find_variable_within(module, name)
-        if routine_variable is None and module_variable is None:
-            # A name that the sources do not declare, such as a kind of an
-            # intrinsic module, is read alike where both give it one value.
-            values = {
-                _evaluate_kind(name, scope, kinds)
-                for kinds in (routine_kinds, module_kinds)
-            }
-
-            # The constants hold no enumerator: where one of the routine
-            # hides the name, they give the value of the hidden name.
-            hidden = (
-                names.find(name) is None and names.find_entity(name) is not None
-            )
-            alike = None not in values and len(values) == 1 and not hidden
-        else:
-            alike = routine_variable == module_variable
-
-        if not alike:
-            raise Unchanged(
-                f"the kind {name} of the field {read.field} is another "
-                f"constant in {scope.qualified} than in {module}"
-            )
-
-
 def _find_module_name(scope: Procedure) -> str | None:
     """Find the name of the module that holds a routine, if one does."""
     return next(
@@ -1334,60 +1288,26 @@ def _find_module_name(scope: Procedure) -> str | None:
     )
 
 
-def _list_kind_names(selector: Base) -> list[str]:
-    """
-    List the lower-case names that a kind selector reads.
-
-    ``wp`` for ``wp``, and for ``kind(0.0_wp)``, whose literal constant gives
-    its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
-    names an argument.
-    """
-    literal_kind = get_literal_kind(selector)
-    if literal_kind is not None:
-        return [] if literal_kind.isdigit() else [literal_kind.lower()]
-
-    keyword = get_keyword_argument(selector)
-    if keyword is not None:
-        return _list_kind_names(keyword.value)
-
-    if kind_of(selector) in {"Name", "Data_Ref"}:
-        return list_names_in(selector)
-
-    return [
-        name
-        for child in list_children(selector)
-        if isinstance(child, Base)
-        for name in _list_kind_names(child)
-    ]
-
-
 def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
     """
     Read named constants in a field's kind selector where the copy will stand.
 
     Evaluate each named constant where the resolver finds it, under its own
-    name. For an intrinsic kind the resolver knows only which USE statement's
-    scope hides the outer name, and KindScope reads its value there.
+    name. Follow imports of intrinsic kinds to their original names.
     """
     kinds = KindScope()
     selector = find_kind_selector(spec)
     if selector is None:
         return kinds
 
-    for name in _list_kind_names(selector):
-        for node in scope.chain:
-            found = names.resolver.find_in_scope(node, name)
-            if found is None:
-                continue
-
-            original = name
-            if isinstance(found, Declared):
-                node = names.resolver.find_declaring_node(found)
-                original = found.name
-
+    for name in list_kind_names(selector):
+        found = names.find_kind_source(name, scope.chain)
+        if isinstance(found, Declared):
+            node = names.resolver.find_declaring_node(found)
             declaring = KindScope(find_part(node, "Specification_Part"))
-            kinds.values[name] = _evaluate_kind(original, scope, declaring)
-            break
+            kinds.values[name] = _evaluate_kind(found.name, scope, declaring)
+        elif found is not None:
+            kinds.values[name] = found
     return kinds
 
 

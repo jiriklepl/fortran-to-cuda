@@ -4,16 +4,17 @@ version of the routine that takes the element's index.
 """
 
 import json
-import subprocess
 from textwrap import dedent, indent
 
 import pytest
 
 from compiler.resident.helpers import prepare_helpers_across
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.ir_support import narrow
-from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    run_fortran_program,
+)
+from compiler.tests.source_paths import RESIDENT
 
 # A helper reads fields of a point.
 # The nest hands it each point in turn.
@@ -53,24 +54,9 @@ USER_SOURCE = RESIDENT / "element_versions/user.f90"
 USER = USER_SOURCE.read_text()
 
 
-def _prepare(tmp_path, texts, *selected):
-    """
-    Prepare the sources ``texts`` with the selection ``selected``, and list
-    the records of the calls that hand elements.
-
-    The records leave out the source, and the line, which is that of the
-    source as the pass reads it.
-    """
-    sources = [
-        resolve_source(source, tmp_path / name)
-        for name, source in texts.items()
-    ]
-    prepared = prepare(
-        ResidentProject(tuple(sources), Selection(selected)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    records = [
+def _list_handed_calls(prepared):
+    """List calls that hand elements, leaving out source and line numbers."""
+    return [
         {
             key: value
             for key, value in record.items()
@@ -79,15 +65,15 @@ def _prepare(tmp_path, texts, *selected):
         for record in prepared["helpers"]
         if "handed" in record
     ]
-    return prepared, records
 
 
 def test_call_that_hands_element_calls_version_that_takes_its_index(
     tmp_path,
 ):
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": WALLS}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": WALLS}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["nests"],
@@ -106,7 +92,7 @@ def test_call_that_hands_element_calls_version_that_takes_its_index(
 
     # The version reads the element where the routine reads the dummy.
     # Its fields are the element fields that the entry binds.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     version = text[
         text.index("function weighted_fort_1") : text.index(
             "end function", text.index("function weighted_fort_1")
@@ -170,10 +156,12 @@ def test_large_index_survives_both_rewrites(tmp_path, index):
     rewritten, records = prepare_helpers_across(
         {"walls": walls}, ["walls::sample"]
     )
-    _prepare(tmp_path, {"walls.f90": walls}, "walls::sample")
-    prepared = (tmp_path / "prepared/sources/walls.f90").read_text()
+    _, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": walls}, ("walls::sample",)
+    )
+    prepared = prepared_texts["walls.f90"]
     for stage, source in [("helpers", rewritten["walls"]), ("gpu", prepared)]:
-        assert _run(
+        assert run_fortran_program(
             tmp_path / stage, [source, main], ["-fcheck=bounds"]
         ).split() == ["1.0", "2.0", "3.0"]
     assert _list_reasons(records) == [
@@ -230,13 +218,14 @@ def test_default_integer_expression_keeps_version(tmp_path, index):
         "    w(i) = weighted(points(i), u)",
         f"    w(i) = weighted(points({index}), u)",
     )
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": shifted}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": shifted}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert records[0]["version"] == "weighted_fort_1"
     assert (
         f"    w(i) = weighted_fort_1(int({index}), u)\n"
-        in (tmp_path / "prepared/sources/walls.f90").read_text()
+        in prepared_texts["walls.f90"]
     )
     assert prepared["selection"]["entries"] == 1
 
@@ -288,26 +277,6 @@ STEPPED_MAIN = dedent("""\
     """)
 
 
-def _run(directory, texts, flags=()):
-    """
-    Build the texts as one program, with the compiler's ``flags``, run it, and
-    return what it prints.
-    """
-    directory.mkdir()
-    (directory / "all.f90").write_text("".join(texts))
-    built = subprocess.run(
-        [require_fortran(), *flags, "all.f90", "-o", "run"],
-        cwd=directory,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
-    ).stdout
-
-
 def _run_before_and_after(directory, original, rewritten, main, flags=()):
     """
     Build the sources before and after the pass, each with ``main`` as one
@@ -316,8 +285,12 @@ def _run_before_and_after(directory, original, rewritten, main, flags=()):
     ``flags`` go to the compiler.
     """
     return [
-        _run(directory / "before", [*original, main], flags).split(),
-        _run(directory / "after", [*rewritten, main], flags).split(),
+        run_fortran_program(
+            directory / "before", [*original, main], flags
+        ).split(),
+        run_fortran_program(
+            directory / "after", [*rewritten, main], flags
+        ).split(),
     ]
 
 
@@ -383,11 +356,12 @@ def test_call_that_goes_on_over_lines_calls_version(
     tmp_path, statement, written
 ):
     continued = WALLS.replace("    w(i) = weighted(points(i), u)\n", statement)
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": continued}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": continued}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
-    assert written in (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert written in prepared_texts["walls.f90"]
     assert prepared["selection"]["entries"] == 1
 
 
@@ -433,6 +407,39 @@ NESTED_MAIN = dedent("""\
     """)
 
 
+def test_two_calls_handing_elements_in_one_statement_share_version():
+    source = NESTED.replace(
+        "scaled(points(i), scaled(points(i), 1d0))",
+        "scaled(points(i), 1d0) + scaled(points(i), 2d0)",
+    )
+    texts, records = prepare_helpers_across(
+        {"walls": source}, ["walls::sample"]
+    )
+    assert "scaled_fort_1(i, 1d0) + scaled_fort_1(i, 2d0)" in texts["walls"]
+    assert [item.get("version") for _, item in records] == [
+        "scaled_fort_1",
+        "scaled_fort_1",
+    ]
+
+
+def test_nested_calls_handing_different_arrays_each_get_refusal():
+    source = NESTED.replace("points(:)", "points(:), others(:)").replace(
+        "scaled(points(i), 1d0)", "scaled(others(i), 1d0)"
+    )
+    texts, records = prepare_helpers_across(
+        {"walls": source}, ["walls::sample"]
+    )
+    assert texts["walls"] == source
+    assert [item.get("handed") for _, item in records] == [
+        {"p": "points"},
+        {"p": "others"},
+    ]
+    assert (
+        _list_reasons(records)
+        == ["one statement hands it different elements"] * 2
+    )
+
+
 def test_call_inside_another_call_of_its_routine_calls_version_too(
     tmp_path,
 ):
@@ -440,7 +447,8 @@ def test_call_inside_another_call_of_its_routine_calls_version_too(
         {"walls": NESTED}, ["walls::sample"]
     )
     assert [record.get("version") for _source, record in records] == [
-        "scaled_fort_1"
+        "scaled_fort_1",
+        "scaled_fort_1",
     ]
     assert (
         "    w(i) = scaled_fort_1(i, scaled_fort_1(i, 1d0))\n" in texts["walls"]
@@ -455,11 +463,12 @@ def test_call_inside_another_call_of_its_routine_calls_version_too(
 def test_version_in_another_source_hands_element_on_to_version_of_its_own(
     tmp_path,
 ):
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": USER_SOURCE},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["nests"],
@@ -477,14 +486,14 @@ def test_version_in_another_source_hands_element_on_to_version_of_its_own(
 
     # The module of the routine declares the version PUBLIC, and the caller
     # names it in a USE statement of its own.
-    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    shapes = prepared_texts["shapes.f90"]
     assert "public :: weighted_fort_1\n" in shapes
     assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
     assert (
         "  sampled_fort_1 = f(points(q)%xi, points(q)%yj, points(q)%zk)\n"
         in shapes
     )
-    user = (tmp_path / "prepared/sources/user.f90").read_text()
+    user = prepared_texts["user.f90"]
     assert "use shapes, only: weighted_fort_1\n" in user
     assert "    w(i) = weighted_fort_1(i, u)\n" in user
 
@@ -507,11 +516,12 @@ def test_version_names_array_by_name_routine_sees_it_by(
         end subroutine
         end module
         """)
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     assert prepared["selection"]["entries"] == 1
     assert {
         "caller": "user::sample",
@@ -519,12 +529,9 @@ def test_version_names_array_by_name_routine_sees_it_by(
         "handed": {"p": "pts"},
         "version": "weighted_fort_1",
     } in records
-    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    shapes = prepared_texts["shapes.f90"]
     assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
-    assert (
-        "    w(i) = weighted_fort_1(i, u)\n"
-        in (tmp_path / "prepared/sources/user.f90").read_text()
-    )
+    assert "    w(i) = weighted_fort_1(i, u)\n" in prepared_texts["user.f90"]
 
 
 @pytest.mark.parametrize(
@@ -679,18 +686,16 @@ def test_call_whose_element_no_version_can_take_stays(
     tmp_path, old, new, reason
 ):
     assert WALLS.count(old) == 1
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": WALLS.replace(old, new)}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": WALLS.replace(old, new)}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     (record,) = (
         item for item in records if item["callee"] == "walls::weighted"
     )
     assert record["reason"].startswith(reason)
     assert "version" not in record
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/walls.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["walls.f90"]
     assert prepared["selection"]["entries"] == 0
 
 
@@ -722,17 +727,15 @@ def test_routine_with_c_name_gets_no_version(tmp_path):
         end subroutine
         end module
         """)
-    _prepared, records = _prepare(
-        tmp_path, {"walls.f90": walls}, "walls::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": walls}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record["reason"] for record in records] == [
         "the header of walls::weighted gives it a C name that a version "
         "would share"
     ]
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/walls.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["walls.f90"]
 
 
 # Points of another module.
@@ -779,7 +782,7 @@ SPARE_MAIN = dedent("""\
     ],
 )
 def test_routine_whose_block_may_bring_another_array_of_name_gets_no_version(
-    tmp_path, use, reason
+    use, reason
 ):
     walls = dedent("""\
         module walls
@@ -809,11 +812,7 @@ def test_routine_whose_block_may_bring_another_array_of_name_gets_no_version(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
 # A routine of another module with the name of the points' routine.
@@ -833,7 +832,7 @@ NEGATED = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("around", "reasons", "expected"),
+    ("around", "reasons", "rewrites_association"),
     [
         (
             """\
@@ -843,7 +842,7 @@ NEGATED = dedent("""\
     end do
   end associate""",
             ["an ASSOCIATE around the call rebinds points"],
-            ["1000.0", "2000.0", "3000.0"],
+            True,
         ),
         (
             """\
@@ -853,7 +852,7 @@ NEGATED = dedent("""\
     end do
   end associate""",
             ["an ASSOCIATE around the call rebinds spare_points"],
-            ["3.0", "2.0", "1.0"],
+            False,
         ),
         (
             """\
@@ -864,7 +863,7 @@ NEGATED = dedent("""\
     end do
   end block""",
             ["a BLOCK around the call names points in its specification part"],
-            ["1000.0", "2000.0", "3000.0"],
+            False,
         ),
         (
             """\
@@ -876,7 +875,7 @@ NEGATED = dedent("""\
     end do
   end block""",
             ["a BLOCK around the call names points in its specification part"],
-            ["1000.0", "2000.0", "3000.0"],
+            False,
         ),
         (
             """\
@@ -890,7 +889,7 @@ NEGATED = dedent("""\
                 "a BLOCK around the call names weighted in its specification part",
                 "negated::weighted does not see walls::points",
             ],
-            ["-1.0", "-2.0", "-3.0"],
+            False,
         ),
         (
             """\
@@ -901,12 +900,12 @@ NEGATED = dedent("""\
     end do
   end block""",
             ["a BLOCK around the call names i in its specification part"],
-            ["1.0", "2.0", "3.0"],
+            False,
         ),
     ],
 )
 def test_call_in_construct_that_may_rebind_its_names_stays(
-    tmp_path, around, reasons, expected
+    tmp_path, around, reasons, rewrites_association
 ):
     # The construct gives a name of the call another meaning: that of the
     # points, of their routine, or of the index.
@@ -934,15 +933,17 @@ def test_call_in_construct_that_may_rebind_its_names_stays(
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == reasons
 
+    if not rewrites_association:
+        assert rewritten == texts
+        return
+
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
-    assert printed == [expected] * 2
+    assert printed == [["1000.0", "2000.0", "3000.0"]] * 2
 
 
-def test_routine_that_names_dummy_as_keyword_over_lines_gets_no_version(
-    tmp_path,
-):
+def test_routine_that_names_dummy_as_keyword_over_lines_gets_no_version():
     # A version would write the element in place of the keyword.
     walls = dedent("""\
         module walls
@@ -977,11 +978,7 @@ def test_routine_that_names_dummy_as_keyword_over_lines_gets_no_version(
     assert _list_reasons(records) == [
         "walls::weighted names the dummy as a keyword, or assigns it"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["2.0", "4.0", "6.0"]] * 2
+    assert rewritten == texts
 
 
 # A function whose result goes by its own name, with a statement for what
@@ -1035,17 +1032,13 @@ def test_version_keeps_its_routine_s_name_in_character_constant(tmp_path):
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_function_that_names_itself_as_keyword_gets_no_version(tmp_path):
+def test_function_that_names_itself_as_keyword_gets_no_version():
     # A version would write its own name in place of the keyword.
     walls = SELF_NAMED.format(statement="  linear = keep(linear=linear)")
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == ["walls::linear names itself as a keyword"]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
@@ -1070,7 +1063,7 @@ def test_function_that_names_itself_as_keyword_gets_no_version(tmp_path):
     ],
 )
 def test_routine_whose_code_has_dummy_s_name_as_no_name_gets_no_version(
-    tmp_path, dummy, statements, reason
+    dummy, statements, reason
 ):
     # A version would write the element there.
     walls = dedent("""\
@@ -1098,47 +1091,60 @@ def test_routine_whose_code_has_dummy_s_name_as_no_name_gets_no_version(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "rewrites_association"),
     [
         # An associate name in two parts.
-        """\
+        (
+            """\
   associate (poi&
             &nts => spare_points)
     r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
   end associate""",
+            True,
+        ),
         # The arrow of an association in two parts.
-        """\
+        (
+            """\
   associate (points =&
             &> spare_points)
     r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
   end associate""",
+            True,
+        ),
         # The name that a BLOCK declares in two parts.
-        """\
+        (
+            """\
   block
     type(point) :: poi&
       &nts(1)
     points(1) = spare_points(1)
     r = p%dist * f(p%xi, p%yj, p%zk) + 0 * points(1)%dist
   end block""",
+            False,
+        ),
         # A character constant in two parts, with the dummy after it.
-        """\
+        (
+            """\
   r = len('x&
     &') * p%dist * f(p%xi, p%yj, p%zk)""",
+            False,
+        ),
         # A component named like the dummy, on the line after its %.
-        """\
+        (
+            """\
   r = p%dist * f(p%xi, p%yj, p%zk) + kept% &
     p""",
+            False,
+        ),
     ],
 )
-def test_routine_that_splits_token_over_lines_gets_no_version(tmp_path, body):
+def test_routine_that_splits_token_over_lines_gets_no_version(
+    tmp_path, body, rewrites_association
+):
     walls = dedent("""\
         module walls
         use spare, only: point, spare_points => points
@@ -1172,13 +1178,17 @@ def test_routine_that_splits_token_over_lines_gets_no_version(tmp_path, body):
         "character constant over lines"
     ]
 
+    if not rewrites_association:
+        assert rewritten == texts
+        return
+
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_call_whose_statement_splits_token_over_lines_stays(tmp_path):
+def test_call_whose_statement_splits_token_over_lines_stays():
     # The keyword of the element in two parts.
     walls = dedent("""\
         module walls
@@ -1209,34 +1219,28 @@ def test_call_whose_statement_splits_token_over_lines_stays(tmp_path):
         "the statement may split a name, a component, an operator or a "
         "character constant over lines"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["2.0", "4.0", "6.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
-    ("routine", "statement", "reason", "expected"),
+    ("routine", "statement", "reason"),
     [
         # A type-bound function of the name, after a blank.
         (
             "weighted(p, a)",
             "w(i) = weighted(points(i), x) + 10 * s % weighted(points(i), x)",
             "a call of weighted is not found in the text of its statement",
-            ["-9.0", "-18.0", "-27.0"],
         ),
         # A routine named like the word that opens the statement.
         (
             "if(a, p)",
             "if (i > 0) w(i) = if(x, points(i))",
             "the text of the statement shows more calls of if than it has",
-            ["1.0", "2.0", "3.0"],
         ),
     ],
 )
 def test_call_whose_statement_has_its_routine_s_name_otherwise_stays(
-    tmp_path, routine, statement, reason, expected
+    routine, statement, reason
 ):
     walls = dedent("""\
         module walls
@@ -1279,14 +1283,10 @@ def test_call_whose_statement_has_its_routine_s_name_otherwise_stays(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [expected] * 2
+    assert rewritten == texts
 
 
-def test_call_whose_statement_shares_line_with_another_stays(tmp_path):
+def test_call_whose_statement_shares_line_with_another_stays():
     # The line holds a call that hands a spare point too, in the BLOCK.
     walls = dedent("""\
         module walls
@@ -1319,11 +1319,7 @@ def test_call_whose_statement_shares_line_with_another_stays(tmp_path):
         "a BLOCK around the call names points in its specification part",
         "the statement shares a line with another statement",
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["1001.0", "2002.0", "3003.0"]] * 2
+    assert rewritten == texts
 
 
 # Points that a pointer points at: the first ones, or the second ones.
@@ -1340,24 +1336,6 @@ POINTED = dedent("""\
     end module
     """)
 
-# The distances of the first points are 1, 2 and 3, those of the second ones
-# 1000, 2000 and 3000.
-POINTED_MAIN = dedent("""\
-    program check
-    use walls
-    use geometry, only: sample
-    implicit none
-    integer :: n
-    allocate(first(3), second(3), w(3))
-    do n = 1, 3
-      first(n) = point(1, 1, 1, real(n, 8))
-      second(n) = point(1, 1, 1, real(1000 * n, 8))
-    end do
-    call sample()
-    print '(3f8.1)', w
-    end program
-    """)
-
 
 @pytest.mark.parametrize(
     "statement",
@@ -1368,7 +1346,7 @@ POINTED_MAIN = dedent("""\
         "  call swap()",
     ],
 )
-def test_call_that_hands_element_of_pointer_stays(tmp_path, statement):
+def test_call_that_hands_element_of_pointer_stays(statement):
     geometry = dedent("""\
         module geometry
         use walls, only: point, points, pts => points, first, second, w
@@ -1399,12 +1377,7 @@ def test_call_that_hands_element_of_pointer_stays(tmp_path, statement):
     assert _list_reasons(records) == [
         "points is a pointer, which may point elsewhere while the routine runs"
     ]
-
-    # The routine reads the element it was handed.
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), POINTED_MAIN
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
@@ -1452,9 +1425,7 @@ def test_call_that_hands_element_of_pointer_stays(tmp_path, statement):
         ),
     ],
 )
-def test_call_whose_caller_names_another_routine_so_stays(
-    tmp_path, routines, reasons
-):
+def test_call_whose_caller_names_another_routine_so_stays(routines, reasons):
     walls = dedent("""\
         module walls
         use spare, only: point
@@ -1478,12 +1449,7 @@ def test_call_whose_caller_names_another_routine_so_stays(
         sorted(narrow(reason, str) for reason in _list_reasons(records))
         == reasons
     )
-
-    # The calls call the routine of the other module.
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+    assert rewritten == texts
 
 
 # The points in a module of their own, which the modules of their routines use.
@@ -1739,20 +1705,11 @@ end module
         ),
     ],
 )
-def test_call_by_name_that_may_mean_another_routine_stays(
-    tmp_path, sources, reasons
-):
+def test_call_by_name_that_may_mean_another_routine_stays(sources, reasons):
     texts = {"spare": SPARE, "fields": FIELDS, **sources}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == reasons
-
-    # The calls are of the routine that takes the point alone, of the third
-    # module's routine, of the routine that no module holds, and of the
-    # statement function.
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+    assert rewritten == texts
 
 
 # A routine of the name that takes the point without INTENT, written inside
@@ -1805,7 +1762,7 @@ INSIDE = indent(
     ],
 )
 def test_call_of_routine_written_inside_caller_or_its_host_stays(
-    tmp_path, routines, caller
+    routines, caller
 ):
     # The module brings a routine of the name from another module, which
     # would get a version.
@@ -1837,12 +1794,7 @@ end module
         "p of walls::sample::weighted is not only read: its type declaration "
         "does not say INTENT(IN), or says another attribute",
     ]
-
-    # The calls call the routine written inside.
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+    assert rewritten == texts
 
 
 # What gives a module the points, with their fields beside them: its own
@@ -1859,7 +1811,7 @@ implicit none"""
 
 
 @pytest.mark.parametrize(
-    ("declarations", "prefix", "statements", "reason", "expected"),
+    ("declarations", "prefix", "statements", "reason"),
     [
         # A FORALL statement.
         (
@@ -1867,7 +1819,6 @@ implicit none"""
             "pure",
             "  forall (i = 1:3) points(i)%dist = half(points(4 - i))",
             "a FORALL or WHERE with the call assigns to points",
-            ["1.5", "1.0", "0.5"],
         ),
         # A FORALL construct, which assigns to the points by another name.
         (
@@ -1878,7 +1829,6 @@ implicit none"""
     pts(i)%dist = half(points(4 - i))
   end forall""",
             "a FORALL or WHERE with the call assigns to pts",
-            ["1.5", "1.0", "0.5"],
         ),
         # A WHERE statement.
         (
@@ -1886,7 +1836,6 @@ implicit none"""
             "elemental",
             "  where (points%xi > 0) points%dist = half(points([3, 1, 2]))",
             "a FORALL or WHERE with the call assigns to points",
-            ["1.5", "0.5", "1.0"],
         ),
         # A WHERE construct, whose second assignment reads what the first one
         # assigned.
@@ -1900,7 +1849,6 @@ implicit none"""
     points%dist = -half(points([3, 3, 3]))
   end where""",
             "a FORALL or WHERE with the call assigns to points",
-            ["-0.5", "0.5", "1.0"],
         ),
         # A pointer at the points.
         (
@@ -1911,12 +1859,11 @@ implicit none"""
   forall (i = 1:3) q(i)%dist = half(points(4 - i))""",
             "a FORALL or WHERE with the call assigns, and points is a TARGET "
             "that a pointer may name",
-            ["1.5", "1.0", "0.5"],
         ),
     ],
 )
 def test_call_in_forall_or_where_that_assigns_to_its_array_stays(
-    tmp_path, declarations, prefix, statements, reason, expected
+    declarations, prefix, statements, reason
 ):
     # The compiler computes every value before it assigns one where it sees
     # that the values read the points; a version's call would not show it.
@@ -1943,12 +1890,8 @@ def test_call_in_forall_or_where_that_assigns_to_its_array_stays(
     )
     texts = {"spare": SPARE, "fields": FIELDS, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [expected] * 2
+    assert _list_reasons(records) == [reason] * statements.count("half(")
+    assert rewritten == texts
 
 
 def test_call_in_forall_that_assigns_to_associate_name_stays(tmp_path):
@@ -1988,7 +1931,9 @@ def test_call_in_forall_that_assigns_to_associate_name_stays(tmp_path):
         "forall (i = 1:3) points(i)%dist = half(points(4 - i))"
         in (rewritten["walls"])
     )
-    printed = _run(tmp_path / "after", [*rewritten.values(), SPARE_MAIN])
+    printed = run_fortran_program(
+        tmp_path / "after", [*rewritten.values(), SPARE_MAIN]
+    )
     assert printed.split() == ["1.5", "1.0", "0.5"]
 
 
@@ -2018,7 +1963,7 @@ COPIED = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("function", "statement", "expected"),
+    ("function", "statement"),
     [
         # An elemental function, whose values the points' own assignment
         # assigns one by one.
@@ -2030,7 +1975,6 @@ COPIED = dedent("""\
                   r = point(p%xi, p%yj, p%zk, p%dist / 2)
                 end function"""),
             "points = moved(points([3, 1, 2]))",
-            ["1.5", "0.5", "1.0"],
         ),
         # A function that gives an array, which the compiler may let it
         # write into the points.
@@ -2045,13 +1989,10 @@ COPIED = dedent("""\
                   end do
                 end function"""),
             "points = moved(points(1))",
-            ["2.0", "3.0", "4.0"],
         ),
     ],
 )
-def test_call_that_may_give_many_values_to_its_array_stays(
-    tmp_path, function, statement, expected
-):
+def test_call_that_may_give_many_values_to_its_array_stays(function, statement):
     walls = dedent("""\
         module walls
         use spare, only: point, assignment(=)
@@ -2073,11 +2014,7 @@ def test_call_that_may_give_many_values_to_its_array_stays(
         "the statement of the call, which may give many values, assigns to "
         "points"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [expected] * 2
+    assert rewritten == texts
 
 
 def test_call_in_forall_or_where_that_assigns_to_another_array_calls_version(
@@ -2114,7 +2051,7 @@ def test_call_in_forall_or_where_that_assigns_to_another_array_calls_version(
         """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [None, None]
+    assert _list_reasons(records) == [None, None, None]
     assert rewritten["walls"].count("half_fort_1(") == 3
 
     # A function that gives one value has given it before its statement
@@ -2127,9 +2064,7 @@ def test_call_in_forall_or_where_that_assigns_to_another_array_calls_version(
     assert printed == [["2.0", "1.0", "4.0"]] * 2
 
 
-def test_call_whose_caller_gives_array_s_name_another_meaning_stays(
-    tmp_path,
-):
+def test_call_whose_caller_gives_array_s_name_another_meaning_stays():
     # The name is a dummy argument of the caller, a function whose type is
     # implicit.
     walls = dedent("""\
@@ -2171,11 +2106,6 @@ def test_call_whose_caller_gives_array_s_name_another_meaning_stays(
     # The call hands an element of the dummy, of no module's array.
     assert _list_reasons(records) == []
     assert rewritten == texts
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
 # A function with a second way in, which another module may call by ``int``.
@@ -2234,9 +2164,7 @@ FLIPPED = dedent("""\
             end subroutine"""),
     ],
 )
-def test_call_whose_index_would_go_through_another_int_stays(
-    tmp_path, routines
-):
+def test_call_whose_index_would_go_through_another_int_stays(routines):
     # A version's call would hand ``int(4 - i)``, which is ``i`` there.
     walls = dedent("""\
         module walls
@@ -2261,11 +2189,7 @@ def test_call_whose_index_would_go_through_another_int_stays(
         "an index would go through int, which may not be the intrinsic "
         "function in walls::sample"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["3.0", "2.0", "1.0"]] * 2
+    assert rewritten == texts
 
 
 def test_trailing_openmp_comment_cannot_make_array_private():
@@ -2308,7 +2232,7 @@ def test_trailing_openmp_comment_cannot_make_array_private():
         ),
     ],
 )
-def test_call_whose_array_directive_may_copy_stays(tmp_path, directive, reason):
+def test_call_whose_array_directive_may_copy_stays(directive, reason):
     # Each thread doubles the distances of a copy of the points of its own,
     # whose elements the calls hand on: a version would read the points.
     walls = dedent("""\
@@ -2339,18 +2263,10 @@ def test_call_whose_array_directive_may_copy_stays(tmp_path, directive, reason):
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path,
-        texts.values(),
-        rewritten.values(),
-        SPARE_MAIN,
-        flags=["-fopenmp"],
-    )
-    assert printed == [["2.0", "4.0", "6.0"]] * 2
+    assert rewritten == texts
 
 
-def test_call_whose_array_directive_names_otherwise_stays(tmp_path):
+def test_call_whose_array_directive_names_otherwise_stays():
     # The routine sees the points by two names, and each thread's copy too.
     walls = dedent("""\
         module walls
@@ -2381,38 +2297,28 @@ def test_call_whose_array_directive_names_otherwise_stays(tmp_path):
     assert _list_reasons(records) == [
         "a directive of walls::sample names points"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path,
-        texts.values(),
-        rewritten.values(),
-        SPARE_MAIN,
-        flags=["-fopenmp"],
-    )
-    assert printed == [["2.0", "4.0", "6.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
-    ("opening", "closing", "flag", "reason"),
+    ("opening", "closing", "reason"),
     [
         (
             "  !$ associate (points => spare_points)",
             "  !$ end associate",
-            "-fopenmp",
             "walls::sample has a line that only OpenMP compiles",
         ),
         (
             "#define points spare_points",
             "#undef points",
-            "-cpp",
             "walls::sample has an INCLUDE line or a line of the preprocessor",
         ),
     ],
 )
 def test_call_in_routine_with_line_that_no_check_reads_stays(
-    tmp_path, opening, closing, flag, reason
+    opening, closing, reason
 ):
-    # With the compiler's flag, the points of the call are the spare ones.
+    # With OpenMP or preprocessing, the points of the call are the spare ones.
     walls = dedent("""\
         module walls
         use spare, only: point, spare_points => points
@@ -2440,15 +2346,11 @@ def test_call_in_routine_with_line_that_no_check_reads_stays(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN, flags=[flag]
-    )
-    assert printed == [["1000.0", "2000.0", "3000.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
-    ("body", "reason", "expected"),
+    ("body", "reason"),
     [
         # Another way into the routine, whose dummy is the same.
         (
@@ -2459,7 +2361,6 @@ def test_call_in_routine_with_line_that_no_check_reads_stays(
 entry negative(p, f)
   negative = -p%dist""",
             "walls::weighted has an ENTRY statement",
-            ["2.0", "3.0", "4.0"],
         ),
         # A count of the calls, which a version would keep apart.
         (
@@ -2468,7 +2369,6 @@ entry negative(p, f)
   calls = calls + 1
   r = p%dist * f(p%xi, p%yj, p%zk) * calls""",
             "walls::weighted keeps values between calls",
-            ["3.0", "10.0", "21.0"],
         ),
         # The count in a BLOCK, where a value in a declaration keeps it.
         (
@@ -2479,7 +2379,6 @@ entry negative(p, f)
     r = p%dist * f(p%xi, p%yj, p%zk) * calls
   end block""",
             "walls::weighted keeps values between calls",
-            ["3.0", "10.0", "21.0"],
         ),
         # A pointer at a routine that tells the first call from the others.
         (
@@ -2489,7 +2388,6 @@ entry negative(p, f)
   if (.not. associated(called)) r = 100 * r
   called => weighted""",
             "walls::weighted keeps values between calls",
-            ["101.0", "3.0", "4.0"],
         ),
         # A directive that gives each thread points of its own.
         (
@@ -2505,7 +2403,6 @@ entry negative(p, f)
   r = total""",
             "walls::weighted has a directive, or a line that only OpenMP "
             "compiles",
-            ["4.0", "6.0", "8.0"],
         ),
         # A line that only OpenMP compiles, which a version would not name
         # the element in.
@@ -2515,7 +2412,6 @@ entry negative(p, f)
   !$ r = 2 * p%dist""",
             "walls::weighted has a directive, or a line that only OpenMP "
             "compiles",
-            ["4.0", "6.0", "8.0"],
         ),
         # A declaration on one line with a statement, which a version would
         # hold twice.
@@ -2525,7 +2421,6 @@ entry negative(p, f)
   r = twice * p%dist * f(p%xi, p%yj, p%zk)""",
             "walls::weighted has a header, a declaration or an END statement "
             "that shares a line with another statement",
-            ["4.0", "6.0", "8.0"],
         ),
         # The header of the next routine on the line of the END statement,
         # after which a version would stand.
@@ -2537,7 +2432,6 @@ end function; function unused() result(r)
   r = 0""",
             "walls::weighted has a header, a declaration or an END statement "
             "that shares a line with another statement",
-            ["2.0", "3.0", "4.0"],
         ),
         # A line of the preprocessor, after which the points are a local
         # point.
@@ -2549,7 +2443,6 @@ end function; function unused() result(r)
   r = p%dist * f(p%xi, p%yj, p%zk) + 0 * mine%dist
 #undef points""",
             "walls::weighted has an INCLUDE line or a line of the preprocessor",
-            ["2.0", "3.0", "4.0"],
         ),
         # A statement function whose dummy argument has the dummy's name.
         (
@@ -2559,7 +2452,6 @@ end function; function unused() result(r)
   r = doubled(p) * f(p%xi, p%yj, p%zk)""",
             "walls::weighted names p or points as an argument of a statement "
             "function",
-            ["4.0", "6.0", "8.0"],
         ),
         # A FORMAT statement, whose scale factor is no name.
         (
@@ -2570,12 +2462,11 @@ end function; function unused() result(r)
 10 format (1p, e12.4)
   if (text == ' ') r = 0""",
             "walls::weighted has a FORMAT statement",
-            ["2.0", "3.0", "4.0"],
         ),
     ],
 )
 def test_routine_that_version_could_not_copy_whole_gets_no_version(
-    tmp_path, body, reason, expected
+    body, reason
 ):
     # The routine is called with an element, and with an object that is no
     # element.
@@ -2607,15 +2498,7 @@ def test_routine_that_version_could_not_copy_whole_gets_no_version(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path,
-        texts.values(),
-        rewritten.values(),
-        SPARE_MAIN,
-        flags=["-fopenmp", "-cpp"],
-    )
-    assert printed == [expected] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
@@ -2630,7 +2513,7 @@ def test_routine_that_version_could_not_copy_whole_gets_no_version(
     ],
 )
 def test_routine_whose_declarations_name_dummy_otherwise_gets_no_version(
-    tmp_path, declarations
+    declarations,
 ):
     # A version declares the dummy as an index.
     walls = dedent("""\
@@ -2660,14 +2543,10 @@ def test_routine_whose_declarations_name_dummy_otherwise_gets_no_version(
     assert _list_reasons(records) == [
         "walls::weighted names the dummy in its specification part"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
-def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
+def test_routine_that_no_module_or_routine_holds_gets_no_version():
     # Its caller does not see how it takes its arguments: a version takes the
     # index by value, which the caller would have to see.
     outside = dedent("""\
@@ -2685,35 +2564,17 @@ def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
           end do
         end subroutine
         """)
-    main = dedent("""\
-        program check
-        use spare, only: point
-        use fields, only: points, w
-        implicit none
-        integer :: n
-        allocate(points(3), w(3))
-        do n = 1, 3
-          points(n) = point(1, 1, 1, real(n, 8))
-        end do
-        call sample()
-        print '(3f8.1)', w
-        end program
-        """)
     texts = {"spare": SPARE, "fields": FIELDS, "outside": outside}
     rewritten, records = prepare_helpers_across(texts, ["$external::sample"])
     assert _list_reasons(records) == [
         "$external::weighted is written in no module or routine, where its "
         "caller would not see that a version takes an index by value"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), main
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
-    ("implicit", "routines", "reason", "expected"),
+    ("implicit", "routines", "reason"),
     [
         # A namelist group of the routine.
         (
@@ -2735,7 +2596,6 @@ def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
                   end do
                 end subroutine"""),
             "walls::shifted does not see walls::points",
-            ["6.0", "7.0", "8.0"],
         ),
         # A dummy argument that no declaration names.
         (
@@ -2754,7 +2614,6 @@ def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
                   end do
                 end subroutine"""),
             "walls::shifted does not see walls::points",
-            ["6.0", "7.0", "8.0"],
         ),
         # A constant that only a PARAMETER statement names.
         (
@@ -2774,12 +2633,11 @@ def test_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
                   end do
                 end subroutine"""),
             "walls::shifted does not see walls::points",
-            ["6.0", "7.0", "8.0"],
         ),
     ],
 )
 def test_routine_to_which_array_s_name_means_another_gets_no_version(
-    tmp_path, implicit, routines, reason, expected
+    implicit, routines, reason
 ):
     # A version would name the points where the routine names the dummy.
     walls = dedent("""\
@@ -2795,11 +2653,7 @@ def test_routine_to_which_array_s_name_means_another_gets_no_version(
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
-    )
-    assert printed == [expected] * 2
+    assert rewritten == texts
 
 
 # A caller of the points' routine that has a routine of the same name.
@@ -3053,9 +2907,7 @@ public :: point, points, weighted, report
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_call_stays_where_its_routine_could_not_use_version_s_module(
-    tmp_path,
-):
+def test_call_stays_where_its_routine_could_not_use_version_s_module():
     # The routine has a variable of the name of the points' module.
     user = USER.replace(
         "  integer :: i\n",
@@ -3070,11 +2922,7 @@ def test_call_stays_where_its_routine_could_not_use_version_s_module(
         "user::sample names shapes otherwise, and could not use the module "
         "of a version"
     ]
-
-    printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), USER_MAIN
-    )
-    assert printed == [["1.0", "2.0", "3.0"]] * 2
+    assert rewritten == texts
 
 
 @pytest.mark.parametrize(
@@ -3114,27 +2962,26 @@ def test_call_that_stays_leaves_no_version_in_another_source(
         end subroutine
         end module
         """).format(statement=statement)
-    _prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
-        "user::sample",
+        ("user::sample",),
     )
+    records = _list_handed_calls(prepared)
     (record,) = records
     assert record["reason"] == reason
     assert "version" not in record
     for name in ("shapes.f90", "user.f90"):
-        assert (
-            "weighted_fort_"
-            not in (tmp_path / "prepared/sources" / name).read_text()
-        )
+        assert "weighted_fort_" not in prepared_texts[name]
 
 
 def test_call_of_routine_of_another_module_of_same_source_stays(
     tmp_path,
 ):
-    prepared, records = _prepare(
-        tmp_path, {"all.f90": SHAPES + "\n" + USER}, "user::sample"
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"all.f90": SHAPES + "\n" + USER}, ("user::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert records == [
         {
             "caller": "user::sample",
@@ -3143,10 +2990,7 @@ def test_call_of_routine_of_another_module_of_same_source_stays(
             "reason": "the routine is of another module of the same source",
         }
     ]
-    assert (
-        "weighted_fort_"
-        not in (tmp_path / "prepared/sources/all.f90").read_text()
-    )
+    assert "weighted_fort_" not in prepared_texts["all.f90"]
     assert prepared["selection"]["entries"] == 0
 
 
@@ -3186,10 +3030,12 @@ def test_optional_arguments_get_versions_where_element_stays(tmp_path):
         end subroutine
         end module
         """)
-    _prepare(tmp_path, {"shapes.f90": shapes, "user.f90": user}, "user::sample")
+    _, prepared_texts = prepare_sources(
+        tmp_path, {"shapes.f90": shapes, "user.f90": user}, ("user::sample",)
+    )
     assert (
         "    call scale_fort_1(w(i), weighted(points(i), u) + weighted(q, u))\n"
-        in (tmp_path / "prepared/sources/user.f90").read_text()
+        in prepared_texts["user.f90"]
     )
 
 
@@ -3251,12 +3097,15 @@ FORCES = dedent("""\
 def test_function_of_nest_calls_version_of_routine_of_another_source(
     tmp_path,
 ):
-    prepared, records = _prepare(
+    prepared, prepared_texts = prepare_sources(
         tmp_path,
         {"gases.f90": GASES, "forces.f90": FORCES},
-        "forces::buoyancy",
-        "forces::buoyancy::apply",
+        (
+            "forces::buoyancy",
+            "forces::buoyancy::apply",
+        ),
     )
+    records = _list_handed_calls(prepared)
     assert records == [
         {
             "caller": "forces::buoyancy::theta",
@@ -3268,7 +3117,7 @@ def test_function_of_nest_calls_version_of_routine_of_another_source(
     assert prepared["selection"]["entries"] == 1
 
     # The function names the version in a USE statement of its own.
-    text = (tmp_path / "prepared/sources/forces.f90").read_text()
+    text = prepared_texts["forces.f90"]
     assert "    use gases, only: fraction_fort_1\n" in text
     assert (
         "      theta = theta + species(n)%eps * fraction_fort_1(n, scalar(i))\n"
@@ -3284,9 +3133,10 @@ integer, parameter :: n = 7
 type(point) :: points(max(n, 1))
 """,
     )
-    prepared, records = _prepare(
-        tmp_path, {"walls.f90": bounded}, "walls::sample"
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": bounded}, ("walls::sample",)
     )
+    records = _list_handed_calls(prepared)
     assert [record.get("version") for record in records] == ["weighted_fort_1"]
     assert prepared["selection"]["entries"] == 1
 
@@ -3341,7 +3191,8 @@ def test_caller_supplies_fields_from_own_module(tmp_path, separate):
         if separate
         else {"both.f90": geometry + walls}
     )
-    prepared, records = _prepare(tmp_path, texts, "walls::sample")
+    prepared, _ = prepare_sources(tmp_path, texts, ("walls::sample",))
+    records = _list_handed_calls(prepared)
     assert prepared["selection"]["entries"] == 1, records
     rewritten, _records = prepare_helpers_across(texts, ["walls::sample"])
     main = dedent("""\

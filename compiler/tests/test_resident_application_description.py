@@ -42,9 +42,9 @@ from compiler.resident.build import (
 )
 from compiler.resident.project import Assumption, Selection, _qualify
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -297,8 +297,7 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
         action = "before"
         """)
 
-    # A stay that an edit opens in a routine ends with it, unless an edit ends
-    # it there.
+    # Preparation supplies automatic ends once the routines are known.
     opened = load_description(
         place
         + dedent("""\
@@ -308,7 +307,6 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
     ).edits
     assert [(edit.lines, edit.procedure_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
-        (("!$fort end stay",), "work"),
     ]
     ended = dedent("""\
         [[edit]]
@@ -396,6 +394,234 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
             report = "phases"
             """)
     ).clocked
+
+
+def prepare_stays(tmp_path, edits):
+    for path in (RESIDENT / "stay_edits").glob("*.f90"):
+        shutil.copy(path, tmp_path)
+    description = tmp_path / "app.toml"
+    description.write_text(
+        dedent("""\
+            name = "stays"
+            sources = ["*.f90"]
+            program = "main.f90"
+            [variants.default]
+            """)
+        + edits
+    )
+    prepared = prepare(
+        load(description),
+        {},
+        tmp_path / "build",
+        variant="default",
+        fortran=require_fortran(),
+    )
+    return next(
+        Path(row["resident"]).read_text()
+        for row in prepared["sources"]
+        if (row["original"] or "").endswith("m.f90")
+    )
+
+
+@pytest.mark.parametrize(
+    "closing",
+    [
+        'procedure = "step"\ncall = "output"',
+        'file = "m.f90"\nprocedure = "step"\ncall = "output"',
+        'call = "output"',
+        'at = "call output(a, n)"',
+    ],
+)
+def test_stay_ends_once_in_routine_of_edit(tmp_path, closing):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "run"
+            at = "do t = 1, steps"
+            directive = "stay"
+            [[edit]]
+            file = "m.f90"
+            procedure = "step"
+            call = "solve"
+            directive = "stay"
+            [[edit]]
+            directive = "end stay"
+            """)
+        + closing,
+    )
+    outer, inner = text.split("end subroutine run")
+    for routine in (outer, inner):
+        assert routine.count("call resident%begin_stay(") == 1
+        assert routine.count("call resident%end_stay()") == 1
+    assert outer.index("end do") < outer.index("call resident%end_stay()")
+    assert (
+        inner.index("end do")
+        < inner.index("call resident%end_stay()")
+        < inner.index("call output")
+    )
+
+
+def test_stay_ends_before_reduction_made_serial_in_another_routine(tmp_path):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "outer"
+            call = "inner"
+            directive = "stay"
+            [[edit]]
+            call = "inner"
+            action = "after"
+            directive = "end stay"
+            [[edit]]
+            file = "m.f90"
+            serial_reductions = ["s"]
+            """),
+    )
+    assert text.count("call resident%end_stay()") == 1
+    assert text.index("call inner") < text.index("call resident%end_stay()")
+    assert "!$omp master" in text
+
+
+@pytest.mark.parametrize(
+    ("closing", "message"),
+    [
+        ('call = "step"', "no edit ends it in m::step"),
+        (
+            'file = "other.f90"\nprocedure_end = "step"',
+            "no edit ends it in m::step",
+        ),
+        ('call = "output"', "in 2 sources"),
+        ('procedure_end = "step"', "in 2 sources"),
+        (
+            'file = "m.f90"\nprocedure_end = "step"\naction = "after"',
+            "outside any routine",
+        ),
+    ],
+)
+def test_stay_without_named_routine_needs_unique_end_in_same_routine(
+    tmp_path, closing, message
+):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            module other
+            contains
+              subroutine step
+                call output()
+              end subroutine
+            end module
+            """)
+    )
+    with pytest.raises(ValueError, match=message):
+        prepare_stays(
+            tmp_path,
+            dedent("""\
+                [[edit]]
+                call = "solve"
+                directive = "stay"
+                [[edit]]
+                directive = "end stay"
+                """)
+            + closing,
+        )
+
+
+def test_automatic_end_uses_source_found_by_opening_call(tmp_path):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            module other
+            contains
+              subroutine step
+                call other_work()
+              end subroutine
+            end module
+            """)
+    )
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "step"
+            call = "solve"
+            directive = "stay"
+            [[edit]]
+            call = "other_work"
+            directive = "stay"
+            [[edit]]
+            file = "other.f90"
+            procedure_end = "step"
+            directive = "end stay"
+            """),
+    )
+    assert text.count("call resident%end_stay()") == 1
+    assert text.index("call output") < text.index("call resident%end_stay()")
+
+
+def test_automatic_end_precedes_contains_and_stays_inside_internal_routine(
+    tmp_path,
+):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "outer"
+            call = "inner"
+            directive = "stay"
+            [[edit]]
+            procedure = "outer"
+            call = "compute"
+            directive = "stay"
+            """),
+    )
+    outer, inner = text.split("subroutine outer", 1)[1].split("contains", 1)
+    assert outer.index("call inner") < outer.index("call resident%end_stay()")
+    assert (
+        inner.index("call compute")
+        < inner.index("call resident%end_stay()")
+        < inner.index("end subroutine inner")
+    )
+
+
+@pytest.mark.parametrize("call", ["step", "solve"])
+def test_explicit_end_requires_preceding_stay_in_same_routine(tmp_path, call):
+    with pytest.raises(ValueError, match="unmatched end stay"):
+        prepare_stays(
+            tmp_path,
+            dedent(f"""\
+                [[edit]]
+                procedure = "step"
+                call = "output"
+                directive = "stay"
+                [[edit]]
+                call = "{call}"
+                directive = "end stay"
+                """),
+        )
+
+
+@pytest.mark.parametrize("place", ['call = "output"', 'at = "call output"'])
+def test_end_stay_rejects_repeated_place_in_another_source(tmp_path, place):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            subroutine other
+              call output()
+              call output()
+            end subroutine
+            """)
+    )
+    with pytest.raises(ValueError, match="expected one .*output"):
+        prepare_stays(
+            tmp_path,
+            dedent(f"""\
+                [[edit]]
+                call = "solve"
+                directive = "stay"
+                [[edit]]
+                {place}
+                directive = "end stay"
+                """),
+        )
 
 
 def test_edit_says_who_gets_it(tmp_path):
@@ -919,10 +1145,6 @@ def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
     assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required to run the program",
-)
 def test_program_prints_time_of_phases_that_its_description_names(
     tmp_path,
 ):
@@ -991,10 +1213,6 @@ def test_program_prints_time_of_phases_that_its_description_names(
     assert printed[-4].strip() == "done"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required to run the program",
-)
 def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     tmp_path,
 ):
@@ -1456,10 +1674,6 @@ def test_archive_input_is_checked_against_its_digest_and_unpacked_without_its_to
         )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_routine_in_main_program_is_selected_alone_with_header_from_include_directory(
     tmp_path, capsys
 ):
@@ -1631,10 +1845,6 @@ def test_name_matches_qualified_names_of_routine():
     assert qualify_name("mean") == "*::mean"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_source_is_one_file_however_description_spells_its_path(tmp_path):
     for name, module in (
         ("app/one/util.f90", "one"),
@@ -1779,10 +1989,6 @@ def test_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
     assert receipt["seconds"] < 10
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_driver_refuses_compiler_it_cannot_find_before_it_prepares(
     tmp_path, capsys
 ):
@@ -1970,10 +2176,6 @@ def test_driver_refuses_to_build_inside_directory_of_description(
     assert not (tmp_path / "cdu/out").exists()
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_kernel_example_prepares_its_entries_and_keeps_fields_on_device(
     tmp_path,
 ):

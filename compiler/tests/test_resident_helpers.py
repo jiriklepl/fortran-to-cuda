@@ -3,7 +3,6 @@ Routines that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
-import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -13,14 +12,12 @@ import pytest
 from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import (
     PreparedProject,
-    ResidentProject,
-    Selection,
-    prepare,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    prepare_sources,
     read_entry_source,
-    require_fortran,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -34,6 +31,50 @@ pytestmark = pytest.mark.skipif(
 # early and iterate to convergence with a cap.
 WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
 WALLS = WALLS_SOURCE.read_text()
+
+
+def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    prepared, _ = prepare_sources(tmp_path, (source,), ("work::run",))
+
+    (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
+    lines = configured.read_text().splitlines()
+    assert [
+        (lines[item["line"] - 1].strip(), item["absent"], item["version"])
+        for item in prepared["helpers"]
+        if item.get("caller") == "work::run" and item["callee"] == "work::scale"
+    ] == [
+        ("call scale(a(i))", ["f"], "scale_fort_1"),
+        ("call scale(b(i))", ["f"], "scale_fort_1"),
+    ]
+
+
+def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
+    directory = RESIDENT / "helpers/repeated_calls"
+    work = (directory / "work.f90").read_text()
+    other = (directory / "other.f90").read_text()
+
+    # The local pruned copy moves both calls of move once.
+    # Adding a USE for the other module's pruned copy moves both again.
+    texts, records = prepare_helpers_across(
+        {"work": work, "other": other}, ["work::run"]
+    )
+
+    assert "subroutine scale_fort_1(x)" in texts["work"]
+    assert "use other, only: add_fort_1" in texts["work"]
+    refused = [
+        item for _, item in records if item.get("callee") == "work::move"
+    ]
+    assert [item.get("line") for item in refused] == [26, 31]
+    assert all(
+        item.get("reason", "").startswith("p of work::move is not only read")
+        for item in refused
+    )
+    assert [
+        item.get("line")
+        for _, item in records
+        if item.get("callee") == "other::add"
+    ] == [28, 32]
 
 
 def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():
@@ -155,13 +196,8 @@ def test_helpers_called_by_nest_allow_inlining():
 
 
 def test_point_loop_that_calls_them_is_entry(tmp_path):
-    source = WALLS_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (WALLS_SOURCE,), ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -180,25 +216,20 @@ def test_point_loop_that_calls_them_is_entry(tmp_path):
         ("walls::flat_visc", "returns"),
         ("walls::flat_visc", "version"),
     ]
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
 def test_routine_changing_module_variable_is_not_inlined(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        WALLS.replace(
-            "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
-            """\
+    text = WALLS.replace(
+        "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
+        """\
   call flat_visc(wall, points(i)%ustar, dist, vel)
   call counted(wall)
 """,
-        )
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::viscs",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",)
     )
     (rejection,) = prepared["selection"]["rejected"]
     assert (
@@ -374,14 +405,8 @@ def test_line_of_loop_that_cycle_leaves_is_written_once():
 def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(COUNTED)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": COUNTED}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -404,7 +429,7 @@ def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
 
     # The wall law's own constant is evaluated where the entry is called, by
     # Fortran, and passed by value.
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert (
         "real(5 + EXP(- 0.6931471805599453_8), 8)"
         in text[text.index("fort_device_run(") :]
@@ -462,14 +487,8 @@ assert (
 def test_called_routine_can_change_vector_field_as_two_dimensional_array(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(VECTORS)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": VECTORS}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -477,7 +496,7 @@ def test_called_routine_can_change_vector_field_as_two_dimensional_array(
         1,
         [],
     )
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
 
     # The field is bound with the number of values each point holds, and its own
     # lower bound comes first.
@@ -512,19 +531,12 @@ def test_called_routine_can_change_vector_field_as_two_dimensional_array(
 def test_flag_stands_for_logical_field_that_call_hands_with_dummys_keyword(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        VECTORS.replace(
-            "call relax(points(i)%mean, points(i)%seen, vel)",
-            "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
-        )
+    text = VECTORS.replace(
+        "call relax(points(i)%mean, points(i)%seen, vel)",
+        "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
     )
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -649,20 +661,15 @@ def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
 
     # The nest that calls the routine is an entry with the matrices as
     # scalars.
-    source = tmp_path / "sgs.f90"
-    source.write_text(
-        MATRICES.replace(
-            dedent("""\
+    text = MATRICES.replace(
+        dedent("""\
                 gr = gr * gr(1,1)
                 gr = matmul(gr, gr)
                 """),
-            "",
-        )
+        "",
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"sgs.f90": text}, ("sgs::model",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -839,13 +846,8 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
         < ustar.index("do fort_trip_1 = 2, 30")
     )
 
-    source = ROUGH_SOURCE
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("rough::step",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (ROUGH_SOURCE,), ("rough::step",), minimum_nests=1
     )
     summary = prepared["selection"]
 
@@ -857,7 +859,7 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
         1,
         [],
     )
-    entry = Path(prepared["sources"][0]["resident"]).read_text()
+    entry = prepared_texts["rough.f90"]
     assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
@@ -889,6 +891,34 @@ FUNCTIONS = dedent("""\
     end function
     end module
     """)
+
+
+def test_two_references_in_one_statement_share_pruned_copy():
+    source = FUNCTIONS.replace("steep(a(i))", "steep(a(i)) + steep(a(i+1))")
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    assert "steep_fort_1(a(i)) + steep_fort_1(a(i+1))" in text
+    assert [item.get("version") for item in records if "version" in item] == [
+        "steep_fort_1",
+        "steep_fort_1",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "steep(a(i)) + "])
+def test_continued_function_reference_reports_one_refusal(prefix):
+    continued = dedent("""\
+        steep &
+         &(a(i+1))""")
+    source = FUNCTIONS.replace("steep(a(i))", prefix + continued)
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    calls = [item for item in records if item.get("callee") == "slopes::steep"]
+    assert continued in text
+    assert len(calls) == (2 if prefix else 1)
+    (kept,) = (item for item in calls if "reason" in item)
+    assert "continuation" in kept["reason"]
+    assert "version" not in kept
+    if prefix:
+        assert "steep_fort_1(a(i))" in text
+        assert calls[0].get("version") == "steep_fort_1"
 
 
 def test_function_that_statement_gives_fewer_arguments_gets_version_without_them():
@@ -1089,12 +1119,8 @@ DAMPING = dedent("""\
 def test_elemental_function_that_nest_calls_with_scalars_is_inlined(
     tmp_path,
 ):
-    source = tmp_path / "damping.f90"
-    source.write_text(DAMPING)
-    result = prepare(
-        ResidentProject((source,), Selection(("damping::profile",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path, {"damping.f90": DAMPING}, ("damping::profile",)
     )
 
     # ELEMENTAL is PURE: the nest takes the function in.
@@ -1161,13 +1187,12 @@ def _prepare_scaling_module(
     Prepare the routine `step` of a module as the only selected one, with the
     sources `libraries` before it.
     """
-    source = directory / "scaling.f90"
-    source.write_text(text)
-    return prepare(
-        ResidentProject((*libraries, source), Selection(("scaling::step",))),
-        directory / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        directory,
+        {**{path.name: path for path in libraries}, "scaling.f90": text},
+        ("scaling::step",),
     )
+    return prepared
 
 
 class _Selection(NamedTuple):
@@ -1590,27 +1615,13 @@ def test_call_into_another_source_is_followed_and_calls_version_without_its_abse
         "the routine is selected, in another source: the edits of a description name it there"
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (
-        ("before", (LAW, FORCES)),
-        ("after", (texts["law"], texts["forces"])),
-    ):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text("".join((*sources, FORCES_MAIN)))
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources, FORCES_MAIN])
+        for name, sources in (
+            ("before", (LAW, FORCES)),
+            ("after", (texts["law"], texts["forces"])),
         )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    ]
     assert printed[0] == printed[1]
     assert printed[0].split() == ["13.5000", "5.5000", "17.0000", "318.0000"]
 
@@ -1726,26 +1737,10 @@ def test_version_for_callers_in_other_sources_takes_name_that_no_source_has(
         ("user2::run2", "shapes::flat", "flat_fort_2"),
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (("before", texts), ("after", rewritten)):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text(
-            "".join((*sources.values(), FLAT_MAIN))
-        )
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
-        )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources.values(), FLAT_MAIN])
+        for name, sources in (("before", texts), ("after", rewritten))
+    ]
     assert [item.split() for item in printed] == [
         ["3.0", "5.0", "7.0", "11.0", "21.0", "31.0"]
     ] * 2
@@ -1826,15 +1821,11 @@ def test_point_loop_that_calls_into_another_source_is_entry(tmp_path):
     )
     assert "kappa" in law.split("contains")[0]
     assert "s + kappa" in law
-    for name, text in (("law", law), ("forces", FORCES)):
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            (tmp_path / "law.f90", tmp_path / "forces.f90"),
-            Selection(("forces::force",), minimum_nests=1),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"law.f90": law, "forces.f90": FORCES},
+        ("forces::force",),
+        minimum_nests=1,
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -1891,19 +1882,7 @@ def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
     Build `texts` with the program `main`, run it, and return the words it
     prints.
     """
-    directory.mkdir()
-    (directory / "all.f90").write_text("".join([*texts, main]))
-    built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
-        cwd=directory,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert built.returncode == 0, built.stderr
-    return subprocess.run(
-        ["./run"], cwd=directory, check=True, capture_output=True, text=True
-    ).stdout.split()
+    return run_fortran_program(directory, [*texts, main]).split()
 
 
 # A function that counts its calls in a local that keeps its value.
@@ -1934,7 +1913,7 @@ SAVED_COUNTER = dedent("""\
         ),
     ],
 )
-def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
+def test_helper_keeping_values_gets_no_pruned_copy(kept):
     text = _write_scaled_module(
         """\
     a(i) = scaled(a(i))
@@ -1946,14 +1925,7 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
     assert [record.get("reason") for record in records] == [
         "example::scaled keeps values between calls"
     ]
-
-    # The original and the prepared source count the calls together.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "4.0",
-            "24.0",
-            "60.0",
-        ]
+    assert prepared == text
 
 
 # A function with an ENTRY statement, `doubled`, which its body reaches without
@@ -1973,7 +1945,7 @@ ENTRY_SCALED = dedent("""\
     """)
 
 
-def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
+def test_helper_with_entry_statement_gets_no_pruned_copy():
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -1983,12 +1955,7 @@ def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
 
     # A copy would define `doubled` again, and a branch could not hold the
     # ENTRY statement: gfortran would reject either.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "2.0",
-            "2.0",
-            "2.0",
-        ]
+    assert prepared == text
 
 
 # A module whose `scaled` negates, beside the plain `scaled` of `example`.
@@ -2014,8 +1981,7 @@ PLAIN_SCALED = dedent("""\
     end function
     """)
 
-# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
-# program that hands it the `scaled` of `other`.
+# `step` of `example` with a function `scaled` as a **Dummy argument**.
 HANDED_SCALED = dedent("""\
     module example
     implicit none
@@ -2042,21 +2008,10 @@ HANDED_SCALED = dedent("""\
     end function
     end module
     """)
-HANDED_MAIN = dedent("""\
-    program main
-    use example, only: step
-    use other, only: negated => scaled
-    implicit none
-    real(8) :: a(3)
-    a = 1
-    call step(a, 3, negated)
-    print '(3f6.1)', a
-    end program
-    """)
 
 
 @pytest.mark.parametrize(
-    ("text", "main"),
+    "text",
     [
         pytest.param(
             _write_scaled_module(
@@ -2064,10 +2019,9 @@ HANDED_MAIN = dedent("""\
                 PLAIN_SCALED,
                 "  use other, only: scaled\n",
             ),
-            SCALED_MAIN,
             id="use_statement",
         ),
-        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_argument"),
+        pytest.param(HANDED_SCALED, id="dummy_argument"),
         pytest.param(
             _write_scaled_module(
                 """\
@@ -2078,7 +2032,6 @@ HANDED_MAIN = dedent("""\
 """,
                 PLAIN_SCALED,
             ),
-            SCALED_MAIN,
             id="block_use_statement",
         ),
         pytest.param(
@@ -2090,26 +2043,18 @@ HANDED_MAIN = dedent("""\
 """,
                 PLAIN_SCALED,
             ),
-            SCALED_MAIN,
             id="associate_name",
         ),
     ],
 )
-def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
-    tmp_path, text, main
-):
+def test_caller_giving_name_another_meaning_gets_no_pruned_copy(text):
     prepared, records = prepare_helpers(
         text, ["example::step"], others=[OTHER_SCALED]
     )
     assert [record.get("reason") for record in records] == [
         "example::step gives scaled a meaning of its own"
     ]
-
-    # `step` calls the `scaled` of `other`.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(
-            tmp_path / directory, [OTHER_SCALED, built], main
-        ) == ["-1.0", "-1.0", "-1.0"]
+    assert prepared == text
 
 
 # A function that hands its result to a function whose dummy has its name.
@@ -2142,7 +2087,7 @@ NAMED_IN_CONSTANT = dedent("""\
     """)
 
 
-def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -2150,12 +2095,7 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
     ]
 
     # A copy would rename the keyword, which `keep` does not take.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "3.0",
-            "3.0",
-            "3.0",
-        ]
+    assert prepared == text
 
 
 def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
@@ -2339,18 +2279,14 @@ STRETCHING_CALLER = dedent("""\
     """)
 
 
-def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
+def test_generic_name_in_another_source_gets_no_pruned_copy():
     texts = {"stretching": STRETCHING, "example": STRETCHING_CALLER}
     prepared, records = prepare_helpers_across(texts, ["example::step"])
     assert [record.get("reason") for _source, record in records] == [
         "stretch is a generic name of stretching, which may mean another "
         "routine"
     ]
-
-    for directory, built in (("before", texts), ("after", prepared)):
-        assert _run_with_main(
-            tmp_path / directory, list(built.values()), SCALED_MAIN
-        ) == ["-1.0", "-2.0", "-3.0"]
+    assert prepared == texts
 
 
 # A module whose generic name `scaled` takes an INTEGER.

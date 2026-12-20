@@ -8,8 +8,10 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.array_statements import lower_array_statements
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+)
 
 HEAD = """module work
   implicit none
@@ -64,6 +66,43 @@ def test_whole_array_statement_becomes_nest_over_assigned_array():
       end do
     end do
 """
+    )
+
+
+def prepare_assignment(tmp_path, bounds):
+    source = dedent(f"""\
+        module work
+          implicit none
+        contains
+          subroutine run(a, n, m)
+            integer, intent(in) :: n, m
+            real(8), intent(inout) :: a({bounds})
+            a = 2 * a + 1
+          end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::run",)
+    )
+    return prepared
+
+
+@pytest.mark.parametrize("bounds", ["2*n", "0:2*n", "max(2*n,m)", "m"])
+def test_assignment_with_explicit_bounds_becomes_entry(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    row = prepared["selection"]
+    assert (row["entries"], row["nests"]) == (1, 1)
+    text = (tmp_path / "prepared" / "sources" / "work.f90").read_text()
+    assert "do fort_arr1_1 = lbound(a,1), ubound(a,1)" in text
+    assert "a(fort_arr1_1) = 2 * a(fort_arr1_1) + 1" in text
+
+
+@pytest.mark.parametrize("bounds", ["n,*", "n,0:*"])
+def test_assignment_to_assumed_size_array_stays_on_host(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    assert prepared["selection"]["nests"] == 0
+    assert (
+        prepared["array_statements"][0]["reason"] == "a has no declared extent"
     )
 
 
@@ -550,16 +589,9 @@ MASKED = dedent("""\
 def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
-    fortran = find_fortran_compiler()
-    if fortran is None:
-        pytest.skip("gfortran is required")
-
-    source = tmp_path / "masked.f90"
-    source.write_text(MASKED)
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("masked::solve",))
+    prepared, _ = prepare_sources(
+        tmp_path, {"masked.f90": MASKED}, ("masked::solve",)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
     # Both statements are nests that compile, beside the routine's own.

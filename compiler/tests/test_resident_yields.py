@@ -25,7 +25,6 @@ from compiler.resident.yields import (
     normalize_yield,
 )
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
     require_fortran,
 )
 
@@ -609,10 +608,6 @@ def test_collect_entry_sequential_reads_legacy_region_key():
     }
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_request(
     tmp_path, capsys
 ):
@@ -728,10 +723,6 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
         )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_packages(
     tmp_path, capsys
 ):

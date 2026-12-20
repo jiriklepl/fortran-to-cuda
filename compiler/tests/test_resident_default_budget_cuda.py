@@ -4,83 +4,20 @@ FORT_RESIDENT_DEVICE_BUDGET.
 """
 
 import os
-import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from compiler.tests.source_paths import RESIDENT
 
-RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
-
 
 @pytest.mark.cuda
-def test_budget_follows_device_unless_it_is_stated(tmp_path):
-    nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
-    host = shutil.which("g++-14") or shutil.which("g++")
-    fc = shutil.which("gfortran-15") or shutil.which("gfortran")
-    if not Path(nvcc).exists() or not all((host, fc)):
-        pytest.skip("CUDA/Fortran toolchain unavailable")
-
-    cuda = RESIDENT / "default_budget/available.cu"
-    source = RESIDENT / "default_budget/main.f90"
-
-    def run(command):
-        result = subprocess.run(
-            command, cwd=tmp_path, text=True, capture_output=True, timeout=300
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-
-    objects = []
-    for path in (cuda, RUNTIME / "scoped_runtime.cu"):
-        obj = tmp_path / (path.stem + ".o")
-        run(
-            [
-                nvcc,
-                "-std=c++17",
-                "-ccbin",
-                host,
-                "-Xcompiler=-fopenmp",
-                "-I",
-                str(RUNTIME),
-                "-c",
-                str(path),
-                "-o",
-                str(obj),
-            ]
-        )
-        objects.append(str(obj))
-    for path in (
-        RUNTIME / "scoped_memory.f90",
-        RUNTIME / "resident_domain.f90",
-        source,
-    ):
-        obj = tmp_path / (path.stem + ".o")
-        run(
-            [
-                fc,
-                "-fopenmp",
-                "-ffree-line-length-none",
-                "-c",
-                str(path),
-                "-o",
-                str(obj),
-            ]
-        )
-        objects.append(str(obj))
-    binary = tmp_path / "run"
-    run(
-        [
-            nvcc,
-            "-ccbin",
-            host,
-            *objects,
-            "-lgfortran",
-            "-lgomp",
-            "-o",
-            str(binary),
-        ]
+def test_budget_follows_device_unless_it_is_stated(tmp_path, scoped_cuda):
+    binary = scoped_cuda.build_fortran_client(
+        tmp_path,
+        RESIDENT / "default_budget/available.cu",
+        RESIDENT / "default_budget/main.f90",
+        "-fopenmp",
     )
 
     def run_with_budget(value):

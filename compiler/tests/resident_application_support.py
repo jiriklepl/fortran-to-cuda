@@ -7,18 +7,20 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
-from compiler.resident.build import Toolchain
+from compiler.resident.build import FORTRAN_OPTIONS, Toolchain, fill_cache_entry
 from compiler.resident.project import (
     PreparedProject,
     ResidentProject,
     Selection,
+    prepare,
 )
+from compiler.tests.source_paths import resolve_source
 
 BOX = Path(__file__).resolve().parent / "apps/box"
 UNITS = (
@@ -32,33 +34,28 @@ UNITS = (
 )
 
 
-def make_box_project(sources=BOX, *, defines=("DOUBLE",)):
-    """
-    Build the whole description the box needs: its sources, its selection and a
-    precision.
-    """
-    return ResidentProject(
-        sources=tuple(Path(sources) / (name + ".f90") for name in UNITS),
-        # The copies of a periodic direction do not meet from two cells on: the
-        # compiler finds that condition and the entry checks it.
-        # Each accumulating loop of the sources becomes three nests: partial
-        # results of a short loop, and partial results and their fold for a long
-        # one.
-        selection=Selection(
-            (
-                "stepper::diffuse",
-                "stepper::store",
-                "boundaries::*",
-                "sources::inject",
-                "sources::sense",
-                "sources::range",
-                "diagnostics::summary",
-                "diagnostics::peak",
-            ),
-            minimum_nests=16,
-        ),
-        defines=defines,
-    )
+BOX_MODULES = tuple(BOX / f"{name}.f90" for name in UNITS if name != "main")
+BOX_MAIN = BOX / "main.f90"
+BOX_OPTIONS = {"defines": ("DOUBLE",)}
+
+# The copies of a periodic direction do not meet from two cells on: the
+# compiler finds that condition and the entry checks it.
+# Each accumulating loop of the sources becomes three nests: partial
+# results of a short loop, and partial results and their fold for a long
+# one.
+BOX_SELECTION = Selection(
+    (
+        "stepper::diffuse",
+        "stepper::store",
+        "boundaries::*",
+        "sources::inject",
+        "sources::sense",
+        "sources::range",
+        "diagnostics::summary",
+        "diagnostics::peak",
+    ),
+    minimum_nests=16,
+)
 
 
 def find_fortran_compiler():
@@ -66,10 +63,7 @@ def find_fortran_compiler():
 
 
 def require_fortran():
-    """
-    Find the Fortran compiler, for a test that its module or marker skips
-    without one.
-    """
+    """Skip tests requiring GNU Fortran when it is unavailable."""
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("GNU Fortran is required for preprocessing")
@@ -77,43 +71,358 @@ def require_fortran():
     return fortran
 
 
-def run_before_and_after(tmp_path, source, main, rewritten):
-    """
-    Build `source` and `rewritten`, each with the program `main`, by GNU
-    Fortran, and return what each prints.
-    """
-    fortran = require_fortran()
-    printed = []
-    for name, text in (("before", source), ("after", rewritten)):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text(text + main)
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+def _resolve_sources(
+    directory: Path, texts: Mapping[str, str | Path] | Sequence[Path]
+) -> tuple[Path, ...]:
+    """Use checked-in sources in place and write generated texts by name."""
+    if isinstance(texts, Mapping):
+        return tuple(
+            resolve_source(text, directory / name)
+            for name, text in texts.items()
         )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.split()
-        )
-    return printed
+    return tuple(texts)
 
 
-def run_fortran_program(directory: Path, texts: Sequence[str]) -> str:
+class PreparedSource(NamedTuple):
+    """The prepared project and one resident source text."""
+
+    project: PreparedProject
+    text: str
+
+
+class PreparedSources(NamedTuple):
+    """The prepared project and its resident source texts by file name."""
+
+    project: PreparedProject
+    texts: dict[str, str]
+
+    def select_source(self, name: str) -> PreparedSource:
+        """Keep the project and the resident text of the named file."""
+        return PreparedSource(self.project, self.texts[name])
+
+
+def prepare_sources(
+    directory: Path,
+    texts: Mapping[str, str | Path] | Sequence[Path],
+    routines: tuple[str, ...] | Selection,
+    *,
+    fortran=None,
+    project_options=None,
+    output="prepared",
+    **selection,
+) -> PreparedSources:
+    """Prepare selected routines and read each source from its resident path."""
+    directory.mkdir(parents=True, exist_ok=True)
+    project = ResidentProject(
+        _resolve_sources(directory, texts),
+        routines
+        if isinstance(routines, Selection)
+        else Selection(routines, **selection),
+        **(project_options or {}),
+    )
+    prepared = prepare(
+        project, directory / output, fortran=fortran or require_fortran()
+    )
+    paths = (Path(source["resident"]) for source in prepared["sources"])
+    return PreparedSources(
+        prepared, {path.name: path.read_text() for path in paths}
+    )
+
+
+class Run(NamedTuple):
+    """What a program printed, and the trace of its runtime."""
+
+    output: str
+    trace: list[str]
+
+
+class Runs(NamedTuple):
+    """The runs of a program and of its native twin."""
+
+    # With the trace of the runtime.
+    device: Run
+
+    native: Run
+
+
+def run_program(
+    binary: Path,
+    *arguments,
+    cwd: Path | None = None,
+    threads: int = 2,
+    **variables,
+) -> Run:
+    """Run a binary with only the requested FORT_* settings."""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FORT_")
+    }
+    environment.update(OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE")
+    environment.update(variables)
+    result = subprocess.run(
+        [str(binary), *map(str, arguments)],
+        cwd=cwd or binary.parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]
+    return Run(result.stdout, result.stderr.splitlines())
+
+
+class FieldRun(NamedTuple):
+    """What one run wrote to standard output, its trace and field.bin."""
+
+    output: str
+    trace: list[str]
+    field: bytes
+
+
+def run_field(binary, directory, *arguments, **variables) -> FieldRun:
+    """Run on four threads and read the field from a fresh directory."""
+    directory.mkdir()
+    run = run_program(binary, *arguments, cwd=directory, threads=4, **variables)
+    return FieldRun(
+        run.output, run.trace, (directory / "field.bin").read_bytes()
+    )
+
+
+class BuiltPrograms(NamedTuple):
+    """The prepared project and its binaries by program name."""
+
+    project: PreparedProject
+    binaries: dict[str, Path]
+
+
+def build_programs(
+    directory: Path,
+    builder,
+    sources: Mapping[str, str | Path] | Sequence[Path],
+    programs: Mapping[str, str | Path],
+    routines: tuple[str, ...] | Selection,
+    *,
+    name: str | None = None,
+    fortran_options=FORTRAN_OPTIONS,
+    native=True,
+    **selection,
+) -> BuiltPrograms:
+    """Build named programs from one preparation, with optional native twins."""
+    directory.mkdir(parents=True, exist_ok=True)
+    modules = _resolve_sources(directory, sources)
+    mains = {
+        key: resolve_source(text, directory / f"{key}.f90")
+        for key, text in programs.items()
+    }
+    prepared, _ = prepare_sources(
+        directory,
+        (*modules, *mains.values()),
+        routines,
+        fortran=builder.get_fortran(),
+        **selection,
+    )
+    binaries = builder(
+        prepared,
+        directory / "built",
+        name=name or next(iter(mains)),
+        programs=mains,
+        fortran_options=fortran_options,
+        native=native,
+    )
+    return BuiltPrograms(prepared, binaries)
+
+
+def build_and_run(
+    directory,
+    builder,
+    module_text,
+    program_text,
+    *routines,
+    fortran_options=FORTRAN_OPTIONS,
+) -> Runs:
+    """Build and run one program with tracing and its native twin."""
+    _, binaries = build_programs(
+        directory,
+        builder,
+        {"module.f90": module_text},
+        {"program": program_text},
+        routines,
+        fortran_options=fortran_options,
+    )
+    return run_twins(binaries, "program")
+
+
+def run_twins(binaries, name, directory=None) -> Runs:
+    """Trace a program and run its native twin in the chosen directory."""
+    return Runs(
+        run_program(binaries[name], FORT_RUNTIME_TRACE="1", cwd=directory),
+        run_program(binaries[name + "-native"], cwd=directory),
+    )
+
+
+class _EntryFiles(NamedTuple):
+    """The relative path of one Entry and its generated files."""
+
+    directory: Path
+    files: dict[Path, bytes]
+
+
+def _read_entry_files(prepared: PreparedProject, directory: Path):
+    """Keep Entry hashes and files, normalizing the preparation path."""
+    root = directory / "prepared"
+    return [
+        _EntryFiles(
+            Path(entry).relative_to(root),
+            {
+                file.relative_to(entry): file.read_bytes().replace(
+                    bytes(root), b"<prepared>"
+                )
+                for file in Path(entry).rglob("*")
+                if file.is_file()
+            },
+        )
+        for entry in prepared["entries"]
+    ]
+
+
+def _list_program_findings(prepared: PreparedProject, name: str):
+    """Compare the findings for this program, independent of its name."""
+    return [
+        {
+            key: value
+            for key, value in finding.items()
+            if key not in {"source", "id"}
+        }
+        | {"procedure": "$program"}
+        for finding in prepared["audit"]
+        if finding["procedure"] == f"$program::{name}"
+    ]
+
+
+class ProgramGroup(NamedTuple):
+    """Programs that share one module and selection in a CUDA build."""
+
+    module: Path | str
+    routines: tuple[str, ...]
+    programs: Mapping[str, Path | str]
+
+    # Generated sources can all start with the same PROGRAM statement.
+    original_name: str | None = None
+
+    def name_programs(self) -> Mapping[str, Path | str]:
+        """Give generated programs distinct names for the shared preparation."""
+        if self.original_name is None:
+            return self.programs
+        return {
+            name: text.replace(
+                f"program {self.original_name}", f"program {name}", 1
+            )
+            if isinstance(text, str)
+            else text
+            for name, text in self.programs.items()
+        }
+
+    def check_preparation(self, directory: Path) -> None:
+        """Check each grouped program against a separate preparation."""
+        sources = {
+            f"{name}.f90": text for name, text in self.name_programs().items()
+        }
+        module = {"module.f90": self.module}
+        grouped, texts = prepare_sources(
+            directory, {**module, **sources}, self.routines
+        )
+        entries = _read_entry_files(grouped, directory)
+        module_file = (
+            self.module.name if isinstance(self.module, Path) else "module.f90"
+        )
+        for name, program in self.programs.items():
+            alone = directory / name
+            single, original = prepare_sources(
+                alone, {**module, "program.f90": program}, self.routines
+            )
+            assert entries == _read_entry_files(single, alone), name
+            assert texts[module_file] == original[module_file], name
+            assert grouped["selection"] == single["selection"], name
+            original_name = self.original_name or name
+            if isinstance(program, Path):
+                assert texts[program.name] == original[program.name], name
+            else:
+                restored = (
+                    texts[f"{name}.f90"]
+                    .replace(f"program {name}", f"program {original_name}", 1)
+                    .replace(f"origin='{name}.f90::", "origin='program.f90::")
+                )
+                assert restored == original["program.f90"], name
+            assert _list_program_findings(
+                grouped, name
+            ) == _list_program_findings(single, original_name), name
+
+    def build(self, builder, key: str) -> BuiltPrograms:
+        """Build once for all workers and return the shared binary paths."""
+
+        def fill(directory):
+            _, binaries = build_programs(
+                directory,
+                builder,
+                {"module.f90": self.module},
+                self.name_programs(),
+                self.routines,
+                name=key,
+            )
+            (directory / "binaries.json").write_text(
+                json.dumps(binaries, default=str)
+            )
+
+        entry = fill_cache_entry(builder.cache, key, fill)
+        paths = json.loads((entry / "binaries.json").read_text())
+        prepared = json.loads((entry / "prepared/prepared.json").read_text())
+        return BuiltPrograms(
+            prepared, {name: Path(path) for name, path in paths.items()}
+        )
+
+
+def count_events(trace: Sequence[str], *kinds: str) -> int:
+    """Count complete event names at the start of runtime trace lines."""
+    prefixes = tuple(f"FORT_SCOPED {kind} " for kind in kinds)
+    return sum(line.startswith(prefixes) for line in trace)
+
+
+def count_launches(trace: Sequence[str]) -> int:
+    """Count direct launches and kernels launched by graphs."""
+    return count_events(trace, "launch", "graph_kernel")
+
+
+def run_before_and_after(tmp_path, source, main: str | Path, rewritten):
+    """Return the words printed before and after a rewrite."""
+    return [
+        run_fortran_program(tmp_path / name, [text], main=main).split()
+        for name, text in (("before", source), ("after", rewritten))
+    ]
+
+
+def run_fortran_program(
+    directory: Path,
+    texts: Sequence[str],
+    flags: Sequence[str] = (),
+    *,
+    main: str | Path | None = None,
+) -> str:
     """
     Build the texts, in order, as one program with GNU Fortran, run it, and
     return what it prints.
 
+    Compile a separate main program in place when given a checked-in path.
     ``directory`` is made for the build.
     """
     directory.mkdir()
-    (directory / "all.f90").write_text("".join(texts))
+    sources = [directory / "all.f90"]
+    sources[0].write_text("".join(texts))
+    if main is not None:
+        sources.append(resolve_source(main, directory / "main.f90"))
     built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
+        [require_fortran(), *flags, *sources, "-o", "run"],
         cwd=directory,
         capture_output=True,
         text=True,
@@ -223,14 +532,7 @@ def require_cuda_toolchain() -> Toolchain:
 RELAX = Path(__file__).resolve().parent / "apps/relax/relax.f90"
 
 
-def make_relax_project():
-    """
-    Describe a solver written as one main program and one external routine,
-    both selected.
-    """
-    return ResidentProject(
-        sources=(RELAX,),
-        selection=Selection(
-            ("$program::relax", "$external::damp"), minimum_nests=12
-        ),
-    )
+# The solver selects both its main program and its external routine.
+RELAX_SELECTION = Selection(
+    ("$program::relax", "$external::damp"), minimum_nests=12
+)

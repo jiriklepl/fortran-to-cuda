@@ -14,10 +14,12 @@ import pytest
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
 from compiler.resident.editing import rename_in_lines
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import parse_license, write_license_line
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+)
 from compiler.tests.source_paths import RESIDENT
 
 SOURCE = (RESIDENT / "reduction_rewrite/measures.f90").read_text()
@@ -472,6 +474,60 @@ def test_temporary_that_what_follows_assigns_before_it_reads_it_is_nests_own():
     _text, records = lower_reductions(changed, ["measures::limits"])
     assert [record.get("reason") for record in records] == [None]
     assert records[0].get("variables")
+
+
+def _write_cell_sum(temporary, following, directive=""):
+    return dedent(f"""\
+        module m
+          implicit none
+          type cell
+            integer :: x = 0, y(4) = 0
+          end type cell
+          integer, allocatable :: a(:), idx(:)
+          type(cell), allocatable :: p(:)
+        contains
+          subroutine work(n, s)
+            integer, intent(in) :: n
+            integer, intent(out) :: s
+            integer :: i, {temporary}
+            s = 0
+            {temporary} = 1
+            {directive}
+            do i = 1, n
+              {temporary} = idx(i)
+              s = s + a({temporary})
+            end do
+            {following}
+          end subroutine work
+        end module m
+        """)
+
+
+@pytest.mark.parametrize(
+    "following", ["p(k)%x = s", "p(1)%y(k) = s", "a(k) = s", "p(1)%x = k"]
+)
+def test_assignment_after_nest_reads_temporary_in_subscript_or_value(following):
+    source = _write_cell_sum("k", following)
+    text, (record,) = lower_reductions(source, ["m::*"])
+    assert record.get("reason") == (
+        "k is read after the nest and no private clause names it"
+    )
+    assert text == source
+
+
+def test_component_name_after_nest_does_not_read_temporary():
+    _, (record,) = lower_reductions(
+        _write_cell_sum("x", "p(1)%x = s"), ["m::*"]
+    )
+    assert record.get("variables") == ["s"]
+
+
+def test_private_clause_allows_rewrite_despite_later_subscript():
+    source = _write_cell_sum(
+        "k", "p(k)%x = s", "!$fort reduction(+: s) private(k)"
+    )
+    _, records = lower_reductions(source, ["m::*"])
+    assert any(record.get("variables") == ["s"] for record in records)
 
 
 class Change(NamedTuple):
@@ -1546,10 +1602,9 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
         for row in record["sources"][0]["serialized_directives"]
     ] == ["sums::total"] * 3
 
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("sums::*",))
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (source,), ("sums::*",), fortran=fortran
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     compiled, kept = prepared["reductions"]
     assert (
         compiled["procedure"],
@@ -1579,7 +1634,7 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     assert [
         item["entry_nests"]["procedure"] for item in package["entries"]
     ] == ["sums::total"] * 2
-    text = (tmp_path / "prepared/sources/sums.f90").read_text()
+    text = prepared_texts["sums.f90"]
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
     odd = text[text.index("function odd") : text.index("end function odd")]
