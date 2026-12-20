@@ -17,6 +17,7 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import (
     ASSOCIATING,
+    READ_ASSOCIATED_COMPONENT,
     write_activating_solver,
     write_block_solver,
     write_bound_function_solver,
@@ -40,6 +41,7 @@ from compiler.tests.test_resident_components import (
     write_repeated_solver,
     write_separate_pointer_solver,
     write_shadowed_solver,
+    write_shaped_solver,
     write_shared_solver,
     write_solver,
     write_while_solver,
@@ -296,6 +298,12 @@ def build_solver(tmp_path, resident_builder, solver):
         ),
         pytest.param(write_continued_solver(loop=False), 0, id="continued"),
         pytest.param(write_forwarding_solver(), 0, id="forwarded"),
+        pytest.param(write_shaped_solver("dimension a(6)"), 0, id="dimension"),
+        pytest.param(
+            write_shaped_solver("dimension a(6)", "integer"),
+            1,
+            id="dimension-default",
+        ),
         pytest.param(write_indirect_solver("integer"), 1, id="pointer-default"),
         pytest.param(write_indirect_solver("integer(c_int)"), 0, id="pointer"),
         pytest.param(write_indirect_function_solver(), 0, id="function"),
@@ -390,10 +398,17 @@ def test_component_sum_includes_change_by_unresolved_call(
 
 
 @pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("t = consume((d%bcs))", id="argument"),
+        pytest.param(READ_ASSOCIATED_COMPONENT, id="selector"),
+    ],
+)
 def test_parenthesized_component_reader_sees_each_host_write(
-    tmp_path, resident_builder, type_spec
+    tmp_path, resident_builder, type_spec, statement
 ):
-    solver = write_reading_solver("t = consume((d%bcs))", type_spec, loop=True)
+    solver = write_reading_solver(statement, type_spec, loop=True)
     _, binaries = build_programs(
         tmp_path,
         resident_builder,

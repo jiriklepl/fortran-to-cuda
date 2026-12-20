@@ -44,6 +44,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.component_bindings import find_member, find_source_scope
+from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -54,6 +55,7 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_actual_value,
+    get_array_specs,
     get_assignment_target,
     get_bound_name,
     get_call_receiver,
@@ -81,7 +83,7 @@ from compiler.resident.callees import OPERATIONS, list_possible_implicit_calls
 from compiler.scopes.associate_names import (
     find_associated_array,
     find_leading_name,
-    find_stand_in,
+    follow_selectors,
 )
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
@@ -491,6 +493,7 @@ def _cannot_track_component(
     """Tell whether Host access can miss an INTEGER component or alias."""
     # A parenthesized array can reach an Entry through a temporary whose
     # address is reused on the next call.
+    temporary = kind_of(actual) == "Parenthesis"
     pending = [unwrap_parentheses(actual)]
     seen: set[str] = set()
     while pending:
@@ -508,16 +511,17 @@ def _cannot_track_component(
         elif kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
             continue
 
-        alias = find_stand_in(analysis, routine, value)
+        alias = follow_selectors(analysis, routine, value, include_values=True)
         if alias is not None:
             scope, value = alias.scope, alias.reference
+            temporary = temporary or alias.temporary
 
         if kind_of(value) == "Data_Ref" and _is_untracked_component(
             analysis,
             scope,
             value,
             integer_dummy=integer_dummy,
-            temporary=kind_of(actual) == "Parenthesis",
+            temporary=temporary,
         ):
             return True
 
@@ -656,6 +660,22 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     return sorted(compute_closure(callees or [OPAQUE], visit))
 
 
+def _takes_integer_array(routine: Routine, name: str, dummy: Binding) -> bool:
+    """Include shapes given separately, as in INTEGER a then DIMENSION a(6)."""
+    if dummy.dtype != "integer":
+        return False
+
+    if dummy.rank:
+        return True
+
+    spec = find_part(routine.scope.node, "Specification_Part")
+    return any(
+        kind_of(statement) in SHAPING
+        and get_array_specs(statement).get(name) is not None
+        for statement in list_children(spec)
+    )
+
+
 def _find_handing_calls(
     facts: ExportFacts,
     callers: Iterable[str],
@@ -737,19 +757,25 @@ def _find_handing_calls(
                 callee = target.qualified
                 for position, (key, value) in enumerate(associated.items()):
                     dummy = target.scope.bindings.get(key)
-                    if dummy is None or not dummy.rank:
+                    if dummy is None:
                         continue
 
                     # Even a contiguous component can be bound under a Dummy
                     # argument when Host access cannot track the same storage.
-                    if dummy.dtype == "integer" and _cannot_track_component(
+                    if _takes_integer_array(
+                        target, key, dummy
+                    ) and _cannot_track_component(
                         analysis, routine, targets, value, integer_dummy=True
                     ):
                         untracked.append(write_text_of(value))
                         reached[callee] = None
                         continue
 
-                    if callee not in wanted or not _takes_copies(dummy):
+                    if (
+                        not dummy.rank
+                        or callee not in wanted
+                        or not _takes_copies(dummy)
+                    ):
                         continue
 
                     actual = _find_actual(analysis, routine, scope, value)

@@ -358,7 +358,7 @@ def test_opening_stay_in_untracked_call_preserves_unrelated_entry(tmp_path):
     assert "untracked component" in rejected["reason"]
 
 
-def write_forwarding_solver():
+def write_forwarding_solver(type_spec="integer(c_int)"):
     """Pass the array through an assumed-shape Dummy argument."""
     forward = dedent("""\
         subroutine forward(a)
@@ -367,9 +367,19 @@ def write_forwarding_solver():
         end subroutine
         """)
     return (
-        write_solver("integer(c_int)")
+        write_solver(type_spec)
         .replace("call write_values(d%bcs)", "call forward(d%bcs)")
         .replace("end module", forward + "end module")
+    )
+
+
+def write_shaped_solver(shape, type_spec="integer(c_int)"):
+    """Give the Dummy argument its shape in a separate statement."""
+    declaration = dedent(f"""\
+        integer :: a
+        {shape}""")
+    return write_forwarding_solver(type_spec).replace(
+        "integer, intent(inout) :: a(:)", declaration
     )
 
 
@@ -390,8 +400,13 @@ def write_forwarding_pointer_solver():
 
 @pytest.mark.parametrize(
     "solver",
-    [write_forwarding_solver(), write_forwarding_pointer_solver()],
-    ids=["direct", "pointer"],
+    [
+        pytest.param(write_forwarding_solver(), id="direct"),
+        pytest.param(write_forwarding_pointer_solver(), id="pointer"),
+        pytest.param(write_shaped_solver("dimension a(6)"), id="dimension"),
+        pytest.param(write_shaped_solver("dimension a(:)"), id="assumed"),
+        pytest.param(write_shaped_solver("target :: a(6)"), id="target"),
+    ],
 )
 def test_stay_ends_before_forwarding_component_to_entry(tmp_path, solver):
     prepared, text = prepare_sources(
@@ -1443,6 +1458,12 @@ def test_defined_assignment_can_hand_component_to_writer(
     assert ("resident%end_epoch()" in before) is exit_needed
 
 
+READ_ASSOCIATED_COMPONENT = dedent("""\
+    associate (u => (d%bcs))
+      t = consume(u)
+    end associate""")
+
+
 def write_reading_solver(statement, type_spec="integer(c_int)", *, loop=False):
     """Read the same component before and after a host write."""
     if loop:
@@ -1536,6 +1557,41 @@ def test_defined_operation_can_hand_component_to_reader(tmp_path, statement):
     first, second, _ = caller.split(statement)
     assert "resident%end_epoch()" in first
     assert "resident%end_epoch()" in second[second.index("d%bcs(1) = 2") :]
+
+
+@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+def test_parenthesized_selector_ends_stay_before_component_read(
+    tmp_path, type_spec
+):
+    solver = write_reading_solver(
+        READ_ASSOCIATED_COMPONENT, type_spec, loop=True
+    )
+    caller = prepare_solver_init(tmp_path, solver)
+    before = caller[caller.index("d%bcs(1) = i") : caller.index("t = consume")]
+    assert "resident%end_epoch()" in before
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "ends_stay"),
+    [
+        ("((d%bcs(:)))", "u(:)", True),
+        ("d%bcs", "(u)", True),
+        ("d%bcs", "u", False),
+    ],
+)
+def test_nested_selector_keeps_known_component_or_supplies_value(
+    tmp_path, outer, inner, ends_stay
+):
+    statement = dedent(f"""\
+        associate (u => {outer})
+          associate (part => {inner})
+            t = consume(part)
+          end associate
+        end associate""")
+    solver = write_reading_solver(statement, "integer", loop=True)
+    caller = prepare_solver_init(tmp_path, solver)
+    before = caller[: caller.index("t = consume")]
+    assert ("resident%end_epoch()" in before) is ends_stay
 
 
 def test_defined_operator_can_receive_forwarded_component(tmp_path):

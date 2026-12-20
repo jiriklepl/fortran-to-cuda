@@ -26,6 +26,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_reference_parts,
     parse_alone,
+    unwrap_parentheses,
     walk_ancestors,
 )
 from compiler.scopes.resident_syntax import list_subscripts_of
@@ -51,10 +52,17 @@ class StandIn(NamedTuple):
     # ``reference`` where the Stand-in would be written.
     hidden: bool = False
 
+    # A parenthesized selector supplies a value that may have its own storage.
+    temporary: bool = False
+
     @property
     def names_whole_variable(self) -> bool:
         """Tell whether the associate name is a variable, under another name."""
-        return self.whole and kind_of(self.reference) == "Name"
+        return (
+            self.whole
+            and not self.temporary
+            and kind_of(self.reference) == "Name"
+        )
 
 
 def _find_selector(
@@ -154,14 +162,20 @@ def _write_holder(selector: Base) -> Base:
     )
 
 
-def _follow_selectors(
-    analysis: SourceEffects, routine: Routine, reference: Base
+def follow_selectors(
+    analysis: SourceEffects,
+    routine: Routine,
+    reference: Base,
+    *,
+    include_values: bool = False,
 ) -> StandIn | None:
     """
     Follow the associate name that a reference begins with to variables of the
     routine.
 
-    None as ``find_stand_in`` says. The result is never ``hidden``.
+    For an array handover, ``include_values`` also follows parenthesized
+    selectors to the variable supplying the value. Only ``find_stand_in``
+    checks whether that variable is hidden.
     """
     name = find_leading_name(reference)
     selector = (
@@ -169,13 +183,15 @@ def _follow_selectors(
         if kind_of(name) == "Name"
         else None
     )
-    if selector is None or kind_of(selector) not in {
-        "Name",
-        "Part_Ref",
-        "Data_Ref",
-    }:
-        # No associate name, or an expression, which stands for its value: no
-        # variable.
+    if selector is None:
+        return None
+
+    temporary = include_values and kind_of(selector) == "Parenthesis"
+    if temporary:
+        selector = unwrap_parentheses(selector)
+
+    if kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"}:
+        # An expression, such as a + 1, has no variable Stand-in.
         return None
 
     # An element or a section stands for its array, and one of a field or of
@@ -194,16 +210,24 @@ def _follow_selectors(
     # one.
     lead = find_leading_name(selector)
     scope = find_source_scope(analysis, selector, routine.scope)
-    followed = _follow_selectors(analysis, routine, lead)
+    followed = follow_selectors(
+        analysis, routine, lead, include_values=include_values
+    )
     if followed is not None:
         stand_in = _replace_leading_name(stand_in, followed.reference)
         scope = followed.scope
         whole = whole and followed.whole
+        temporary = temporary or followed.temporary
     elif analysis._find_binding(scope, lead) is None:
         # A function, say.
         return None
 
-    return StandIn(_replace_leading_name(reference, stand_in), scope, whole)
+    return StandIn(
+        _replace_leading_name(reference, stand_in),
+        scope,
+        whole,
+        temporary=temporary,
+    )
 
 
 def find_stand_in(
@@ -227,7 +251,7 @@ def find_stand_in(
     None where the reference begins with no associate name, and where the
     selector is no variable, such as ``a + 1``.
     """
-    followed = _follow_selectors(analysis, routine, reference)
+    followed = follow_selectors(analysis, routine, reference)
     if followed is None:
         return None
 
