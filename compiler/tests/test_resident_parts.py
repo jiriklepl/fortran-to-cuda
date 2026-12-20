@@ -23,11 +23,9 @@ def prepare_tracers(directory, text, procedures=PROCEDURES):
     Check that no nest is rejected, and return the record of the preparation
     and the prepared source of the module.
     """
-    prepared, prepared_texts = prepare_sources(
-        directory, {"tracers.f90": text}, procedures
-    )
-    assert prepared["selection"]["rejected"] == []
-    return prepared, prepared_texts["tracers.f90"]
+    sources = prepare_sources(directory, {"tracers.f90": text}, procedures)
+    assert sources.project["selection"]["rejected"] == []
+    return sources.select_source("tracers.f90")
 
 
 def find_routine(text, name):

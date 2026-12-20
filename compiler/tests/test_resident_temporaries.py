@@ -44,10 +44,9 @@ def prepare_source(tmp_path, *, use=""):
     prepared text of the module.
     """
     source = write_smooth(use) if use else SOURCE
-    result, prepared_texts = prepare_sources(
+    return prepare_sources(
         tmp_path, {SOURCE.name: source}, ("smooth::twice",)
-    )
-    return result, prepared_texts["smooth.f90"]
+    ).select_source("smooth.f90")
 
 
 def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(

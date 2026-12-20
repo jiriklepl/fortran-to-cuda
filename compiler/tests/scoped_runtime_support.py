@@ -19,7 +19,8 @@ from compiler.resident.build import fill_cache_entry
 from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.source_paths import SCOPED
 
-RECTANGLE_LIMIT = read_scoped_runtime()[1]["rectangle_limit"]
+_, manifest = read_scoped_runtime()
+RECTANGLE_LIMIT = manifest["rectangle_limit"]
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 SIZE = c.c_size_t
 TOKEN = c.c_uint64

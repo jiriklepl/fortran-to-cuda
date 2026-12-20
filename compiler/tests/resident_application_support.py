@@ -83,11 +83,22 @@ def _resolve_sources(
     return tuple(texts)
 
 
+class PreparedSource(NamedTuple):
+    """The prepared project and one resident source text."""
+
+    project: PreparedProject
+    text: str
+
+
 class PreparedSources(NamedTuple):
     """The prepared project and its resident source texts by file name."""
 
     project: PreparedProject
     texts: dict[str, str]
+
+    def select_source(self, name: str) -> PreparedSource:
+        """Keep the project and the resident text of the named file."""
+        return PreparedSource(self.project, self.texts[name])
 
 
 def prepare_sources(

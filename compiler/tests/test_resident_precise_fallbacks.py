@@ -31,13 +31,12 @@ def objects(tmp_path_factory):
 
     # The function is called where it stands, as host code: what it changes is
     # the statement's.
-    prepared, prepared_texts = prepare_sources(
+    return prepare_sources(
         directory,
         (OBJECTS,),
         ("objects::step",),
         project_options={"follow": False},
-    )
-    return prepared, prepared_texts["objects.f90"]
+    ).select_source("objects.f90")
 
 
 def find_access_before(text, statement):

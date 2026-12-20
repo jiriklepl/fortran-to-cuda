@@ -13,6 +13,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import (
+    PreparedSource,
     find_fortran_compiler,
     prepare_sources,
 )
@@ -45,7 +46,7 @@ def prepared(tmp_path_factory):
     text = prepared_texts["state.f90"]
 
     # The routines of the second module, where the calls are.
-    return record, text[text.index("module work") :]
+    return PreparedSource(record, text[text.index("module work") :])
 
 
 def test_call_gets_module_arrays_used_by_host_routine(prepared):
@@ -381,17 +382,16 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
 ):
     def prepare_cells(name, public):
         directory = tmp_path / name
-        result, prepared_texts = prepare_sources(
+        return prepare_sources(
             directory,
             {"fields.f90": CELLS.format(public=public)},
             ("fields::clear",),
-        )
-        summary = result["selection"]
-        return summary, prepared_texts["fields.f90"]
+        ).select_source("fields.f90")
 
     # The module lets others use the array: the block that calls the entry does,
     # under a name no other has.
-    summary, text = prepare_cells("public", ", mask")
+    result, text = prepare_cells("public", ", mask")
+    summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (1, [])
     assert "      use cells, only: fort_cells_mask => mask\n" in text
     assert (
@@ -406,7 +406,8 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
 
     # The module keeps it to itself: nothing outside can hand it to an entry,
     # and the nest stays with the host.
-    summary, text = prepare_cells("private", "")
+    result, text = prepare_cells("private", "")
+    summary = result["selection"]
     assert [item["reason"] for item in summary["rejected"]] == [
         "a variable of a procedure the nest calls has no name here: cells::mask"
     ]

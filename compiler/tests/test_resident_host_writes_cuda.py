@@ -19,6 +19,7 @@ from compiler.tests.test_resident_host_writes import (
     BUOYANT_ENTRIES,
     CALLBACK,
     CALLBACK_DECLARATIONS,
+    CALLBACK_MODULE,
     CHANGES,
     GASES,
     HANDED,
@@ -31,7 +32,6 @@ from compiler.tests.test_resident_host_writes import (
     SET_XIS,
     SHIFTING,
     SHIFTING_ENTRIES,
-    prepare_callback,
 )
 
 pytestmark = pytest.mark.cuda
@@ -160,16 +160,14 @@ def test_field_read_through_element_version_of_other_module_is_current(
     ids=list(CALLBACK_DECLARATIONS),
 )
 def build_callback_binaries(request, tmp_path_factory, resident_builder):
-    tmp_path = tmp_path_factory.mktemp("callback")
-    prepared = prepare_callback(
-        tmp_path, request.param, resident_builder.get_fortran()
-    )
-    return resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="callback",
-        programs={"callback": CALLBACK},
-    )
+    module = CALLBACK_MODULE.format(declaration=request.param)
+    return build_programs(
+        tmp_path_factory.mktemp("callback"),
+        resident_builder,
+        {"work.f90": module},
+        {"callback": CALLBACK},
+        ("work::step",),
+    ).binaries
 
 
 @pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])

@@ -4,6 +4,7 @@ writes.
 """
 
 import re
+from typing import NamedTuple
 
 import pytest
 
@@ -12,6 +13,7 @@ from compiler.tests.resident_application_support import (
     BOX_MODULES,
     BOX_OPTIONS,
     BOX_SELECTION,
+    FieldRun,
     build_programs,
     count_events,
     count_launches,
@@ -35,36 +37,47 @@ def binaries(tmp_path_factory, resident_builder):
     return built
 
 
-def test_resident_run_matches_native_run_byte_for_byte(binaries, tmp_path):
-    arguments = (48, 40, 32, 30, 10)
-    native_output, _, native_field = run_field(
-        binaries["box-native"], tmp_path / "native", *arguments
-    )
-    output, trace, field = run_field(
+class BoxRuns(NamedTuple):
+    """Outputs and fields from both builds of the box application."""
+
+    native: FieldRun
+    device: FieldRun
+
+
+def run_box_twins(binaries, tmp_path, *arguments) -> BoxRuns:
+    """Run the native box first, then trace its resident twin."""
+    native = run_field(binaries["box-native"], tmp_path / "native", *arguments)
+    device = run_field(
         binaries["box"],
         tmp_path / "resident",
         *arguments,
         FORT_RUNTIME_TRACE="1",
     )
-    assert field == native_field
+    return BoxRuns(native, device)
+
+
+def test_resident_run_matches_native_run_byte_for_byte(binaries, tmp_path):
+    arguments = (48, 40, 32, 30, 10)
+    native, device = run_box_twins(binaries, tmp_path, *arguments)
+    assert device.field == native.field
 
     # The file holds the field with its halos and what each of the five sources
     # saw.
-    assert len(field) == (52 * 44 * 36 + 5) * 8
+    assert len(device.field) == (52 * 44 * 36 + 5) * 8
 
     # The host diagnostic saw the device's values at each report, digit for
     # digit.
-    assert output == native_output
-    assert output.count("energy") == 3
-    assert output.count("peak") == 3
+    assert device.output == native.output
+    assert device.output.count("energy") == 3
+    assert device.output.count("peak") == 3
 
     # Each of the thirty steps queues seven device tasks: the three ordered halo
     # copies, the update, the store, the injection at the sources and their
     # sensing.
     # Each of the three reports adds three: the partial results of the loops of
     # summary, peak and range, which are short enough to need no fold.
-    assert count_events(trace, "queue_enqueue") == 210 + 9
-    assert count_launches(trace) == 210 + 9
+    assert count_events(device.trace, "queue_enqueue") == 210 + 9
+    assert count_launches(device.trace) == 210 + 9
 
     # Of what the reports accumulate, only the folded values come back: one per
     # source for the two scalars of range, and 256 for each of the four scalars
@@ -73,7 +86,7 @@ def test_resident_run_matches_native_run_byte_for_byte(binaries, tmp_path):
         int(size)
         for size in re.findall(
             r"^FORT_SCOPED download .*? bytes=(\d+)",
-            "\n".join(trace),
+            "\n".join(device.trace),
             re.MULTILINE,
         )
     ]
@@ -82,8 +95,8 @@ def test_resident_run_matches_native_run_byte_for_byte(binaries, tmp_path):
         == [1024] * 6 + [2048] * 6
     )
 
-    assert "implementation=" in "\n".join(trace)
-    assert "generated_cpu" not in "\n".join(trace)
+    assert "implementation=" in "\n".join(device.trace)
+    assert "generated_cpu" not in "\n".join(device.trace)
 
     # The native build has no residency code at all.
     plain = run_field(
@@ -101,20 +114,12 @@ def test_long_accumulating_loop_folds_its_partial_results_on_device(
     # More cells than one direct pass takes: 65536 slots store partial results
     # and a second nest folds them.
     arguments = (64, 48, 40, 6, 3)
-    native_output, _, native_field = run_field(
-        binaries["box-native"], tmp_path / "native", *arguments
-    )
-    output, trace, field = run_field(
-        binaries["box"],
-        tmp_path / "resident",
-        *arguments,
-        FORT_RUNTIME_TRACE="1",
-    )
-    assert (field, output) == (native_field, native_output)
+    native, device = run_box_twins(binaries, tmp_path, *arguments)
+    assert (device.field, device.output) == (native.field, native.output)
 
     # Per report: two tasks each for summary and peak, one for the five sources
     # of range.
-    assert count_events(trace, "queue_enqueue") == 6 * 7 + 2 * 5
+    assert count_events(device.trace, "queue_enqueue") == 6 * 7 + 2 * 5
 
 
 def test_host_reads_do_not_send_field_back_to_device(binaries, tmp_path):
@@ -170,22 +175,14 @@ def test_sources_that_share_cell_are_injected_on_host_with_same_result(
     binaries, tmp_path
 ):
     arguments = (24, 20, 16, 12, 4, -6)
-    native_output, _, native_field = run_field(
-        binaries["box-native"], tmp_path / "native", *arguments
-    )
-    output, trace, field = run_field(
-        binaries["box"],
-        tmp_path / "resident",
-        *arguments,
-        FORT_RUNTIME_TRACE="1",
-    )
-    assert field == native_field
-    assert output == native_output
+    native, device = run_box_twins(binaries, tmp_path, *arguments)
+    assert device.field == native.field
+    assert device.output == native.output
 
     # Two sources per cell: the uniqueness check fails, so six of the seven
     # tasks per step stay on the device.
     # The three reports queue three tasks each.
-    assert count_events(trace, "queue_enqueue") == 12 * 6 + 9
+    assert count_events(device.trace, "queue_enqueue") == 12 * 6 + 9
 
     distinct = run_field(
         binaries["box"],
@@ -202,23 +199,17 @@ def test_sources_that_share_cell_are_injected_on_host_with_same_result(
 
     # With distinct sources nothing is published during the run, so far fewer
     # transfers happen.
-    assert count_events(distinct, "upload") < count_events(trace, "upload")
+    assert count_events(distinct, "upload") < count_events(
+        device.trace, "upload"
+    )
 
 
 def test_empty_source_list_leaves_its_entries_out(binaries, tmp_path):
     arguments = (24, 20, 16, 12, 4, 0)
-    native_output, _, native_field = run_field(
-        binaries["box-native"], tmp_path / "native", *arguments
-    )
-    output, trace, field = run_field(
-        binaries["box"],
-        tmp_path / "resident",
-        *arguments,
-        FORT_RUNTIME_TRACE="1",
-    )
-    assert field == native_field
-    assert output == native_output
-    assert count_events(trace, "queue_enqueue") == 12 * 5 + 6
+    native, device = run_box_twins(binaries, tmp_path, *arguments)
+    assert device.field == native.field
+    assert device.output == native.output
+    assert count_events(device.trace, "queue_enqueue") == 12 * 5 + 6
 
 
 @pytest.mark.parametrize(

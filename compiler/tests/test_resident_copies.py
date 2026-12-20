@@ -98,7 +98,7 @@ def prepare_work(
     work=WORK,
     **options,
 ):
-    result, prepared_texts = prepare_sources(
+    return prepare_sources(
         tmp_path,
         {
             "work.f90": work.format(more=more),
@@ -106,8 +106,7 @@ def prepare_work(
         },
         procedures,
         project_options=options,
-    )
-    return result, prepared_texts["work.f90"]
+    ).select_source("work.f90")
 
 
 def find_routine(text, name):

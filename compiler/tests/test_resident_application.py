@@ -8,11 +8,12 @@ import re
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.build import ENTRY_SOURCES
-from compiler.resident.project import Selection
+from compiler.resident.project import PreparedProject, Selection
 from compiler.tests.resident_application_support import (
     BOX,
     BOX_MAIN,
@@ -30,8 +31,15 @@ from compiler.tests.source_paths import RESIDENT
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
 
-@pytest.fixture(scope="module")
-def box(tmp_path_factory):
+class PreparedBox(NamedTuple):
+    """Where the box was prepared and what preparation found."""
+
+    directory: Path
+    project: PreparedProject
+
+
+@pytest.fixture(scope="module", name="box")
+def prepare_box(tmp_path_factory) -> PreparedBox:
     root = tmp_path_factory.mktemp("box")
     prepared, _ = prepare_sources(
         root,
@@ -39,7 +47,7 @@ def box(tmp_path_factory):
         BOX_SELECTION,
         project_options=BOX_OPTIONS,
     )
-    return root / "prepared", prepared
+    return PreparedBox(root / "prepared", prepared)
 
 
 def test_box_is_prepared_from_its_description(box):
@@ -341,13 +349,12 @@ def prepare_pair(tmp_path, *, between="", inside="", **selection):
     `selection` holds further options of the `Selection`.
     Returns what `prepare` returned and the text of the prepared source.
     """
-    prepared, prepared_texts = prepare_sources(
+    return prepare_sources(
         tmp_path,
         {"pair.f90": PAIR.format(between=between, inside=inside)},
         ("pair::both",),
         **selection,
-    )
-    return prepared, prepared_texts["pair.f90"]
+    ).select_source("pair.f90")
 
 
 def test_adjacent_nests_share_entry_and_rejected_nest_gets_its_arrays_first(
@@ -1102,10 +1109,9 @@ def prepare_march(tmp_path, more=""):
     `more` is Fortran put after the loops of `run`.
     Returns what `prepare` returned and the text of the prepared source.
     """
-    prepared, prepared_texts = prepare_sources(
+    return prepare_sources(
         tmp_path, {"march.f90": MARCH.format(more=more)}, ("march::run",)
-    )
-    return prepared, prepared_texts["march.f90"]
+    ).select_source("march.f90")
 
 
 def test_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
@@ -1416,12 +1422,13 @@ def test_nest_one_of_whose_loops_sums_into_element_runs_other_in_parallel(
         result, _ = prepare_sources(
             tmp_path / name, {"products.f90": text}, ("products::product",)
         )
-        summary = result["selection"]
-        return summary, read_execution_plans(result)
+        return result
 
     # Each element of x sums over j: the loop over i is parallel, the one over j
     # runs in each of its iterations.
-    summary, (plan,) = prepare_products("rows", PRODUCTS)
+    result = prepare_products("rows", PRODUCTS)
+    summary = result["selection"]
+    (plan,) = read_execution_plans(result)
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
         1,
@@ -1434,12 +1441,14 @@ def test_nest_one_of_whose_loops_sums_into_element_runs_other_in_parallel(
 
     # With the loops the other way round it is the same nest: the loop over i is
     # the parallel one wherever it stands, and the host calls the entry once.
-    summary, (plan,) = prepare_products(
+    result = prepare_products(
         "columns",
         PRODUCTS.replace(
             "do i = 1, n\ndo j = 1, n", "do j = 1, n\ndo i = 1, n"
         ),
     )
+    summary = result["selection"]
+    (plan,) = read_execution_plans(result)
     assert (
         summary["entries"],
         summary["nests"],
@@ -2023,12 +2032,11 @@ def test_pruned_copy_of_selected_routine_is_also_selected(
 ):
     def prepare_weighted(name, more):
         directory = tmp_path / name
-        result, prepared_texts = prepare_sources(
+        return prepare_sources(
             directory,
             {"sweeps.f90": WEIGHTED.format(more=more)},
             ("sweeps::step", "sweeps::smooth"),
-        )
-        return result, prepared_texts["sweeps.f90"]
+        ).select_source("sweeps.f90")
 
     # The call leaves the weights out and calls the version without them.
     # The version is selected like the routine it is a copy of: its one nest
@@ -2058,13 +2066,12 @@ def test_calls_from_selected_routines_get_host_access_in_followed_routines(
 ):
     def prepare_followed(name, **options):
         directory = tmp_path / name
-        prepared, prepared_texts = prepare_sources(
+        return prepare_sources(
             directory,
             (FOLLOWED,),
             ("sweeps::step", "sweeps::relax"),
             project_options=options,
-        )
-        return prepared, prepared_texts["sweeps.f90"]
+        ).select_source("sweeps.f90")
 
     result, text = prepare_followed("followed")
 

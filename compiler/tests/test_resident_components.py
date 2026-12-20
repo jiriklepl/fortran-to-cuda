@@ -19,10 +19,9 @@ from compiler.tests.source_paths import RESIDENT
 
 
 def prepare_text(directory, text):
-    prepared, prepared_texts = prepare_sources(
+    return prepare_sources(
         directory, {"profiling.f90": text}, PROCEDURES
-    )
-    return prepared, prepared_texts["profiling.f90"]
+    ).select_source("profiling.f90")
 
 
 def find_routine(text, name):
