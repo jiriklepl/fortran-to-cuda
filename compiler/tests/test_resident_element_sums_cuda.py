@@ -3,12 +3,13 @@ Sums into array elements at run time: the device's values are the native
 program's.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_program,
+)
 from compiler.tests.resident_element_sums_support import MAIN, SUMS_SOURCE
 
 pytestmark = pytest.mark.cuda
@@ -17,42 +18,18 @@ pytestmark = pytest.mark.cuda
 def test_profile_summed_through_partial_sums_is_native_one(
     tmp_path, resident_builder
 ):
-    module, source = SUMS_SOURCE, MAIN
-    prepared = prepare(
-        ResidentProject((module, source), Selection(("sums::exchange",))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (SUMS_SOURCE,),
+        {"summing": MAIN},
+        ("sums::exchange",),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="summing",
-        programs={"summing": source},
+
+    values, trace = run_program(
+        binaries["summing"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
     )
-
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    values, trace = run("summing", FORT_RUNTIME_TRACE="1")
 
     # Every sum of the terms is exact: its order does not show.
     profiles = [
@@ -64,14 +41,8 @@ def test_profile_summed_through_partial_sums_is_native_one(
         sum(later) > sum(earlier) > 0
         for earlier, later in zip(profiles, profiles[1:], strict=False)
     )
-    assert values == run("summing-native")[0]
-
     assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        > 0
+        values == run_program(binaries["summing-native"], cwd=tmp_path).output
     )
+
+    assert count_launches(trace) > 0

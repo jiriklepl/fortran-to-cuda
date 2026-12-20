@@ -4,14 +4,14 @@ assignment, and a nest may set the scalars of the BLOCK construct it stands in:
 the device runs both.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    require_fortran,
+    build_programs,
+    count_events,
+    count_launches,
+    prepare_sources,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -21,12 +21,7 @@ MAIN = RESIDENT / "masked_assignments/masked/main.f90"
 
 
 def test_where_statement_in_selected_routine_is_nest(tmp_path):
-    source = MASKED
-    result = prepare(
-        ResidentProject((source,), Selection(("masked::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    result, _ = prepare_sources(tmp_path, (MASKED,), ("masked::step",))
 
     # Both nests are entries, and no host statement takes an array.
     assert (result["selection"]["entries"], result["audit"]) == (1, [])
@@ -35,52 +30,20 @@ def test_where_statement_in_selected_routine_is_nest(tmp_path):
 
 @pytest.mark.cuda
 def test_where_statement_runs_on_device(tmp_path, resident_builder):
-    module, source = MASKED, MAIN
-    project = ResidentProject(
-        (module, source), Selection(("masked::step",), minimum_nests=2)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (MASKED,),
+        {"main": MAIN},
+        ("masked::step",),
+        minimum_nests=2,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # q comes back once, for the print after the stay.
-    assert (
-        sum(
-            line.startswith("FORT_SCOPED download ")
-            for line in trace.splitlines()
-        )
-        == 1
-    )
+    assert count_events(device.trace, "download") == 1
 
 
 BLOCKS = RESIDENT / "masked_assignments/blocks/blocks.f90"
@@ -89,12 +52,7 @@ BLOCKS = RESIDENT / "masked_assignments/blocks/blocks.f90"
 def test_nest_that_sets_scalars_of_block_around_it_is_entry(
     tmp_path,
 ):
-    source = BLOCKS
-    result = prepare(
-        ResidentProject((source,), Selection(("blocks::smooth",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    result, _ = prepare_sources(tmp_path, (BLOCKS,), ("blocks::smooth",))
 
     # The block's own scalars are private to the nest, as the routine's own
     # would be.
@@ -112,47 +70,14 @@ def test_nest_that_sets_scalars_of_block_around_it_runs_on_device(
     tmp_path,
     resident_builder,
 ):
-    module, source = BLOCKS, BLOCKS_MAIN
-    project = ResidentProject(
-        (module, source), Selection(("blocks::smooth",), minimum_nests=1)
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (BLOCKS,),
+        {"main": BLOCKS_MAIN},
+        ("blocks::smooth",),
+        minimum_nests=1,
     )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
-    assert outputs[0].stdout == outputs[1].stdout
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in outputs[0].stderr.splitlines()
-        )
-        == 1
-    )
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1

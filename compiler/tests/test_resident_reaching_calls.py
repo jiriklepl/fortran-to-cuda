@@ -4,15 +4,14 @@ where all it does with the arrays entries keep is read them, or hand them whole
 to routines that see to their own.
 """
 
-import os
-import subprocess
 from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    require_fortran,
+    build_programs,
+    prepare_sources,
+    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -24,11 +23,8 @@ SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
 
 def _read_audit(tmp_path, **options):
-    source = FLOW
-    prepared = prepare(
-        ResidentProject((source,), Selection(SELECTED), **options),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, (FLOW,), SELECTED, project_options=options
     )
     return {
         (item["procedure"], item["text"]): (item["access"], item["arrays"])
@@ -67,42 +63,21 @@ def test_array_that_host_code_behind_call_reads_ends_stay(tmp_path):
 def test_values_statement_reads_before_its_calls_are_newest(
     tmp_path, resident_builder
 ):
-    module, source = FLOW, MAIN
-    project = ResidentProject(
-        (module, source), Selection(SELECTED, minimum_nests=3)
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (FLOW,),
+        {"main": MAIN},
+        SELECTED,
+        minimum_nests=3,
     )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-
-    def run(name):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout
 
     # grow changes beta on the device in every stage; the argument of the next
     # call reads it on the host.
-    assert run("main") == run("main-native")
+    assert (
+        run_program(binaries["main"], cwd=tmp_path).output
+        == run_program(binaries["main-native"], cwd=tmp_path).output
+    )
 
 
 PARTS = dedent("""\
@@ -139,13 +114,7 @@ PARTS = dedent("""\
 def test_assumed_shape_dummy_keeps_section_on_device(
     tmp_path,
 ):
-    source = tmp_path / "parts.f90"
-    source.write_text(PARTS)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("parts::*",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, {"parts.f90": PARTS}, ("parts::*",))
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
 
     # double's entry binds the part, or gives the values back first and runs its
@@ -161,12 +130,7 @@ HELD_MAIN = RESIDENT / "reaching_calls/held/main.f90"
 
 
 def test_array_component_passed_whole_belongs_to_routine(tmp_path):
-    source = HELD
-    prepared = prepare(
-        ResidentProject((source,), Selection(("held::*",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, (HELD,), ("held::*",))
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
 
     # A component of an object stands in memory as an array does: handed whole,
@@ -179,37 +143,16 @@ def test_array_component_passed_whole_belongs_to_routine(tmp_path):
 def test_array_component_handed_whole_keeps_its_newest_values(
     tmp_path, resident_builder
 ):
-    module, source = HELD, HELD_MAIN
-    project = ResidentProject(
-        (module, source), Selection(("held::*",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (HELD,),
+        {"main": HELD_MAIN},
+        ("held::*",),
+        minimum_nests=1,
     )
 
-    def run(name):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout
-
-    assert run("main") == run("main-native")
+    assert (
+        run_program(binaries["main"], cwd=tmp_path).output
+        == run_program(binaries["main-native"], cwd=tmp_path).output
+    )

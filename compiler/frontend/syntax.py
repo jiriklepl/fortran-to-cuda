@@ -616,6 +616,16 @@ def get_assignment_target(statement: Base) -> Base:
     return statement.items[0]
 
 
+def list_constructor_values(node: Base) -> Sequence[Base]:
+    """Read the values of an array constructor, such as x and y in [x, y]."""
+    listed = node.items[1]
+    return (
+        list_children(listed)
+        if kind_of(listed) == "Ac_Value_List"
+        else (listed,)
+    )
+
+
 def get_assignment_value(statement: Base) -> Base:
     """
     Read the expression an assignment statement assigns: ``b`` in ``a = b``.

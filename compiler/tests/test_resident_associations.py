@@ -3,19 +3,18 @@ ASSOCIATE constructs in the loops of selected routines are written out as the
 variables they name.
 """
 
-import os
-import subprocess
 from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
 
 from compiler.resident.associations import expand_associations
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_fortran,
+    build_programs,
+    count_launches,
+    prepare_sources,
     run_fortran_program,
+    run_twins,
 )
 
 HEAD = """module lists
@@ -1205,29 +1204,20 @@ def test_construct_whose_selector_calls_function_stays(body, selector):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_preparation_keeps_construct_whose_selector_calls_function(
     tmp_path: Path,
 ):
     # Neither this pass nor the rewrites of helpers, which rewrite the selected
     # routines too, write it out.
-    source = tmp_path / "counter.f90"
-    source.write_text(COUNTER + REPEATED_CALLS + COUNTER_TAIL)
-    result = prepare(
-        ResidentProject((source,), Selection(("counter::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path,
+        {"counter.f90": COUNTER + REPEATED_CALLS + COUNTER_TAIL},
+        ("counter::step",),
     )
     assert [record["reason"] for record in result["associations"]] == [
         "the selector of p may call a function: get(i)"
     ]
-    assert (
-        "    associate (p => get(i))\n"
-        in Path(result["sources"][0]["resident"]).read_text()
-    )
+    assert "    associate (p => get(i))\n" in prepared_texts["counter.f90"]
 
 
 def test_element_of_outer_associate_name_is_written_out():
@@ -1315,20 +1305,13 @@ def test_element_of_array_of_another_source_is_written_out():
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_preparation_writes_out_element_of_array_of_another_source(
     tmp_path: Path,
 ):
-    tables, scaled = tmp_path / "tables.f90", tmp_path / "scaled.f90"
-    tables.write_text(TABLES)
-    scaled.write_text(SCALED)
-    result = prepare(
-        ResidentProject((tables, scaled), Selection(("scaled::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path,
+        {"tables.f90": TABLES, "scaled.f90": SCALED},
+        ("scaled::step",),
     )
     assert [
         (record["procedure"], record["names"])
@@ -1995,19 +1978,10 @@ NAMELIST_STEP = dedent("""\
 # The objects of a namelist group are what a READ statement of the group
 # reads into: ``k`` changes, and the selector designates another element.
 @pytest.mark.parametrize("read", ["read (buf, nml=grp)", "read (buf, grp)"])
-def test_construct_whose_namelist_read_changes_subscript_stays(
-    read, tmp_path: Path
-):
+def test_construct_whose_namelist_read_changes_subscript_stays(read):
     module = NAMELIST_STEP.format(record="&grp k=3 /", read=read)
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  10  30\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  10  30\n"
-    )
+    assert written == module
     assert records == [
         {
             "procedure": "m::step",
@@ -2038,9 +2012,7 @@ def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
 
 # A routine that the construct calls may read the group: ``rd`` names ``grp``
 # but not ``k``, which the group holds.
-def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays(
-    tmp_path: Path,
-):
+def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays():
     module = dedent("""\
         module m
           implicit none
@@ -2066,14 +2038,7 @@ def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays(
         end module
         """)
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  10  30\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  10  30\n"
-    )
+    assert written == module
     assert records == [
         {
             "procedure": "m::step",
@@ -2128,9 +2093,7 @@ def test_construct_whose_internal_routine_reads_own_namelist_is_written_out(
 
 
 # The group of a host holds the host's ``k``, which the internal routine reads.
-def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
-    tmp_path: Path,
-):
+def test_construct_whose_read_of_host_namelist_changes_subscript_stays():
     module = dedent("""\
         module m
           implicit none
@@ -2157,14 +2120,7 @@ def test_construct_whose_read_of_host_namelist_changes_subscript_stays(
         end module
         """)
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  10  30\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  10  30\n"
-    )
+    assert written == module
     assert records == [
         {
             "procedure": "m::step",
@@ -2253,19 +2209,10 @@ SUBSCRIPTED_STEP = dedent("""\
 
 # An array as a subscript makes the selector a section: ``p(i)`` written out
 # would be ``a(idx)(i)``, which is no Fortran.
-def test_construct_whose_selector_has_vector_subscript_stays(
-    tmp_path: Path,
-):
+def test_construct_whose_selector_has_vector_subscript_stays():
     module = SUBSCRIPTED_STEP.format(subscript="idx", use="p(i)")
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  30  10\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  30  10\n"
-    )
+    assert written == module
     assert records == [
         {
             "procedure": "m::step",
@@ -2314,9 +2261,7 @@ def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
 
 # The parser takes ``size(idx)`` for the intrinsic function, where the module
 # ``arrays`` makes ``size`` an array.
-def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
-    tmp_path: Path,
-):
+def test_construct_whose_subscript_is_array_named_like_intrinsic_stays():
     module = dedent("""\
         module arrays
           implicit none
@@ -2339,14 +2284,7 @@ def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
         end module
         """)
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  30  10\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  30  10\n"
-    )
+    assert written == module
     assert [record.get("reason") for record in records] == [
         "the selector of p is no variable with scalar subscripts: a(SIZE(idx))"
     ]
@@ -2354,9 +2292,7 @@ def test_construct_whose_subscript_is_array_named_like_intrinsic_stays(
 
 # ``pts%i`` is an **Element field**: ``p(i)`` written out would be
 # ``pts%i(i)``, the element of a scalar component.
-def test_construct_whose_selector_goes_through_whole_array_stays(
-    tmp_path: Path,
-):
+def test_construct_whose_selector_goes_through_whole_array_stays():
     module = dedent("""\
         module m
           implicit none
@@ -2378,14 +2314,7 @@ def test_construct_whose_selector_goes_through_whole_array_stays(
         end module
         """)
     written, records = expand_associations(module, ["m::step"])
-    assert (
-        run_fortran_program(tmp_path / "original", [module, STEPPING])
-        == "  30  10\n"
-    )
-    assert (
-        run_fortran_program(tmp_path / "written", [written, STEPPING])
-        == "  30  10\n"
-    )
+    assert written == module
     assert [record.get("reason") for record in records] == [
         "the selector of p is no variable with scalar subscripts: pts % i"
     ]
@@ -2410,13 +2339,8 @@ def test_construct_outside_loops_and_other_routines_stay_unchanged():
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
-    source = tmp_path / "lists.f90"
-    source.write_text(
+    text = (
         HEAD
         + """    do j = 1, size(points)
       associate(p => points(j))
@@ -2426,11 +2350,7 @@ def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
 """
         + TAIL
     )
-    result = prepare(
-        ResidentProject((source,), Selection(("lists::step",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    result, _ = prepare_sources(tmp_path, {"lists.f90": text}, ("lists::step",))
     assert (
         result["selection"]["entries"],
         result["selection"]["rejected"],
@@ -2465,8 +2385,7 @@ def test_loop_over_points_that_associates_each_runs_on_device(
     tmp_path: Path,
     resident_builder,
 ):
-    module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
-    module.write_text(
+    module_text = (
         HEAD
         + """    do j = 1, size(points)
       associate(p => points(j))
@@ -2476,49 +2395,15 @@ def test_loop_over_points_that_associates_each_runs_on_device(
 """
         + TAIL
     )
-    source.write_text(MAIN)
-    project = ResidentProject(
-        (module, source), Selection(("lists::step",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"lists.f90": module_text},
+        {"main": MAIN},
+        ("lists::step",),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        == 1
-    )
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1

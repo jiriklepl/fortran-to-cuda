@@ -2,12 +2,10 @@
 
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import (
+    prepare_sources,
     read_execution_plans,
-    require_fortran,
-    run_before_and_after,
 )
 
 # The profile of a field: its sum over each plane, and with it the number of
@@ -175,15 +173,11 @@ def test_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
 
 
 def test_planes_of_profile_are_summed_by_many_threads_each(tmp_path):
-    source = tmp_path / "prof.f90"
-    source.write_text(PROFILE)
-    result = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("prof::planes",), reorder_sums=("prof::planes",)),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path,
+        {"prof.f90": PROFILE},
+        ("prof::planes",),
+        reorder_sums=("prof::planes",),
     )
     summary = result["selection"]
     assert summary["rejected"] == []
@@ -204,7 +198,7 @@ def test_planes_of_profile_are_summed_by_many_threads_each(tmp_path):
     )
 
 
-def test_imported_real_sum_hides_integer_of_host(tmp_path):
+def test_imported_real_sum_hides_integer_of_host():
     source = dedent("""\
         module data
           real :: s
@@ -227,17 +221,6 @@ def test_imported_real_sum_hides_integer_of_host(tmp_path):
           end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use prof, only: planes
-          use data, only: s
-          call planes()
-          print '(f3.1)', s
-        end program
-        """)
     text, records = lower_iteration_sums(source, ["prof::planes"])
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        ["2.0"],
-        ["2.0"],
-    ]
+    assert text == source
     assert records == []

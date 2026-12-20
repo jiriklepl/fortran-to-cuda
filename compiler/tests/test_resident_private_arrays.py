@@ -10,10 +10,9 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.private_arrays import expand_private_arrays
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
+    prepare_sources,
     read_execution_plans,
-    require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -579,11 +578,8 @@ FILTER = RESIDENT / "private_arrays/filters.f90"
 def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
     tmp_path,
 ):
-    source = FILTER
-    result = prepare(
-        ResidentProject((source,), Selection(("filters::smooth",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path, (FILTER,), ("filters::smooth",)
     )
     assert [
         (record["array"], record["expanded"], record["loops"])
@@ -610,7 +606,7 @@ def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
         {"procedure": "filters::smooth", "name": "tmp"}
     ]
     assert result["audit"] == []
-    text = (tmp_path / "prepared/sources/filters.f90").read_text()
+    text = prepared_texts["filters.f90"]
     assert (
         text.count("call resident%work(")
         == text.count("call resident%work_done(tmp)")
@@ -634,12 +630,11 @@ EXCHANGE = RESIDENT / "private_arrays/exchange.f90"
 def test_entries_filter_line_passed_to_internal_routine(
     tmp_path,
 ):
-    source = EXCHANGE
-    selection = Selection(("exchange::smooth",), inline=("*::smooth::line",))
-    result = prepare(
-        ResidentProject((source,), selection),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path,
+        (EXCHANGE,),
+        ("exchange::smooth",),
+        inline=("*::smooth::line",),
     )
     assert [record.get("inlined") for record in result["inlined"]] == [
         True,
@@ -662,7 +657,7 @@ def test_entries_filter_line_passed_to_internal_routine(
         {"procedure": "exchange::smooth", "name": "act"},
         {"procedure": "exchange::smooth", "name": "tmp"},
     ]
-    text = (tmp_path / "prepared/sources/exchange.f90").read_text()
+    text = prepared_texts["exchange.f90"]
     assert "INTEGER, POINTER, CONTIGUOUS :: act(:, :, :)\n" in text
 
     # The copies and the filtering run all their loops at once, and so do the
@@ -895,11 +890,9 @@ def test_bound_cannot_repeat_intrinsic_with_external_state(bound, effect):
 
 
 def test_preparation_reports_why_random_bound_stays_in_original_loop(tmp_path):
-    source = tmp_path / "lines.f90"
-    source.write_text(
-        write_line_source(loop="1, pick(2)").replace(
-            "end module",
-            dedent("""\
+    source = write_line_source(loop="1, pick(2)").replace(
+        "end module",
+        dedent("""\
                 integer function pick(lo)
                   integer, intent(in) :: lo
                   real :: r
@@ -907,16 +900,13 @@ def test_preparation_reports_why_random_bound_stays_in_original_loop(tmp_path):
                   pick = lo + int(4 * r)
                 end function
                 end module"""),
-        )
     )
-    result = prepare(
-        ResidentProject((source,), Selection(("lines::smooth",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, texts = prepare_sources(
+        tmp_path, {"lines.f90": source}, ("lines::smooth",)
     )
     (record,) = result["private_arrays"]
     assert record["reason"] == CALLING
-    text = Path(result["sources"][0]["resident"]).read_text()
+    text = texts["lines.f90"]
     assert text.count("pick(2)") == 1
     assert "do j = 1, pick(2)  !$fort private(i, j, line)" in text
 
@@ -981,9 +971,7 @@ def test_bound_function_requires_stable_arguments_module_and_common(
 def test_prepare_follows_calls_across_sources_without_assumptions(
     tmp_path, effect, expanded
 ):
-    sizes = tmp_path / "sizes.f90"
-    sizes.write_text(
-        dedent(f"""\
+    sizes_text = dedent(f"""\
         module sizes
           integer :: k = 4
         contains
@@ -992,10 +980,7 @@ def test_prepare_follows_calls_across_sources_without_assumptions(
           end subroutine
         end module
         """)
-    )
-    lines = tmp_path / "lines.f90"
-    lines.write_text(
-        dedent("""\
+    lines_text = dedent("""\
         module lines
           use sizes, only: width => k, report
           implicit none
@@ -1016,12 +1001,11 @@ def test_prepare_follows_calls_across_sources_without_assumptions(
           end subroutine
         end module
         """)
-    )
-    selection = Selection(("lines::smooth",), outside_code=("log_step",))
-    result = prepare(
-        ResidentProject((sizes, lines), selection),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path,
+        {"sizes.f90": sizes_text, "lines.f90": lines_text},
+        ("lines::smooth",),
+        outside_code=("log_step",),
     )
     (record,) = result["private_arrays"]
     assert record["array"] == "line"

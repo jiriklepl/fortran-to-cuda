@@ -5,7 +5,13 @@ two calls of an entry: the values are the native program's.
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_and_run,
+    build_programs,
+    count_launches,
+    run_program,
+    run_twins,
+)
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
@@ -13,24 +19,19 @@ from compiler.tests.test_resident_host_writes import (
     BUOYANT_ENTRIES,
     CALLBACK,
     CALLBACK_DECLARATIONS,
+    CALLBACK_MODULE,
     CHANGES,
-    ENTRIES,
     GASES,
     HANDED,
     HANDED_ENTRIES,
     HANDING,
+    HOST_GROUPS,
+    HOST_MODULES,
+    HOST_PROGRAMS,
     POINTED,
+    SET_XIS,
     SHIFTING,
     SHIFTING_ENTRIES,
-    WALLS_SOURCE,
-    prepare_callback,
-    write_host_writes,
-    write_single,
-)
-from compiler.tests.test_resident_index_reads_cuda import (
-    build_and_run,
-    list_launches,
-    run_program,
 )
 
 pytestmark = pytest.mark.cuda
@@ -44,17 +45,20 @@ FIELD_CHANGES, INDEX_CHANGES = (
 )
 
 
+def run_host_change(tmp_path, resident_builder, host):
+    """Run this change with the other programs for its module built once."""
+    group = HOST_GROUPS[host.module]
+    _, binaries = group.build(
+        resident_builder, "host_" + HOST_MODULES[host.module]
+    )
+    return run_twins(binaries, HOST_PROGRAMS[host], tmp_path)
+
+
 @pytest.mark.parametrize(
     "host", FIELD_CHANGES.values(), ids=list(FIELD_CHANGES)
 )
 def test_change_of_field_reaches_entry(tmp_path, host, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        host.module,
-        write_host_writes(host),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, host)
     assert "w(4), w(5):      9.0     8.0" in native.output
     assert device.output == native.output
 
@@ -63,32 +67,20 @@ def test_change_of_field_reaches_entry(tmp_path, host, resident_builder):
     "host", INDEX_CHANGES.values(), ids=list(INDEX_CHANGES)
 )
 def test_change_of_index_array_reaches_check(tmp_path, host, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        host.module,
-        write_host_writes(host),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, host)
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
 
     # The second check finds that points 4 and 5 add to one cell: that call
     # runs on the host.
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_call_setting_index_array_keeps_its_access(tmp_path, resident_builder):
-    device, native = build_and_run(
-        tmp_path,
-        resident_builder,
-        WALLS_SOURCE,
-        write_host_writes(write_single("call set_xis()", "add_a")),
-        *ENTRIES,
-    )
+    device, native = run_host_change(tmp_path, resident_builder, SET_XIS)
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_write_through_pointer_reaches_entry(tmp_path, resident_builder):
@@ -144,28 +136,20 @@ def test_field_read_through_element_version_of_other_module_is_current(
     tmp_path,
     resident_builder,
 ):
-    main = VERSIONED / "main.f90"
-    sources = (
-        VERSIONED / "data.f90",
-        VERSIONED / "shapes.f90",
-        VERSIONED / "user.f90",
-        main,
-    )
-    prepared = prepare(
-        ResidentProject(sources, Selection(("user::scale", "user::sample"))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": main},
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (
+            VERSIONED / "data.f90",
+            VERSIONED / "shapes.f90",
+            VERSIONED / "user.f90",
+        ),
+        {"main": VERSIONED / "main.f90"},
+        ("user::scale", "user::sample"),
     )
 
     # Before the nest of ``sample`` the host reads the field the entry wrote.
-    device = run_program(binaries["main"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"])
+    device, native = run_twins(binaries, "main")
     assert float(native.output) == pytest.approx(8.84e4, rel=1e-3)
     assert device.output == native.output
 
@@ -176,16 +160,14 @@ def test_field_read_through_element_version_of_other_module_is_current(
     ids=list(CALLBACK_DECLARATIONS),
 )
 def build_callback_binaries(request, tmp_path_factory, resident_builder):
-    tmp_path = tmp_path_factory.mktemp("callback")
-    prepared = prepare_callback(
-        tmp_path, request.param, resident_builder.get_fortran()
-    )
-    return resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="callback",
-        programs={"callback": CALLBACK},
-    )
+    module = CALLBACK_MODULE.format(declaration=request.param)
+    return build_programs(
+        tmp_path_factory.mktemp("callback"),
+        resident_builder,
+        {"work.f90": module},
+        {"callback": CALLBACK},
+        ("work::step",),
+    ).binaries
 
 
 @pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])
@@ -204,4 +186,4 @@ def test_write_through_dummy_argument_reaches_index_check(
     # The first step launches.
     # After touch, the second check finds that points 4 and 5 both add to
     # cell 8 and the loop runs on the host.
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])

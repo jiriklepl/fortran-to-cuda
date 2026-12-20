@@ -10,11 +10,10 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.configure import find_procedures_without_openmp
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     read_execution_plans,
-    require_fortran,
 )
+from compiler.tests.resident_index_support import prepare_source
 from compiler.tests.source_paths import LANGUAGE
 
 # The temperature of a list of solid cells: each cell takes the mean of its free
@@ -61,16 +60,6 @@ def write_fill_source(
 ):
     return FILL.format(
         directive=directive, update=update, after=after, closing=closing
-    )
-
-
-def prepare_source(tmp_path, source, procedure):
-    path = tmp_path / "work.f90"
-    path.write_text(source)
-    return prepare(
-        ResidentProject((path,), Selection((procedure,))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
     )
 
 

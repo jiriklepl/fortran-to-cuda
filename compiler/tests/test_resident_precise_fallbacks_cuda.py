@@ -11,15 +11,18 @@ else: where nothing is let go, the device allocates no more for many steps
 than for a few.
 """
 
-import os
-import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_events,
+    count_launches,
+    run_program,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -161,60 +164,28 @@ def test_host_code_between_entries_takes_what_it_touches(
     tmp_path, case, resident_builder
 ):
     work, setup, report = CASES[case]
-    module, source = tmp_path / "work.f90", tmp_path / "main.f90"
-    module.write_text(work)
-    source.write_text(
-        MAIN.replace("{setup}", setup).replace("{report}", report)
-    )
-    prepared = prepare(
-        ResidentProject((module, source), Selection(("work::step",))),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": work},
+        {"main": MAIN.replace("{setup}", setup).replace("{report}", report)},
+        ("work::step",),
     )
     assert not any(
         "publish" in Path(row["resident"]).read_text()
         for row in prepared["sources"]
         if row["changed"]
     )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
+
+    few, short = run_program(
+        binaries["main"], 3, FORT_RUNTIME_TRACE="1", cwd=tmp_path
     )
-
-    def run(name, steps, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name]), str(steps)],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    def count_events(trace, name):
-        return sum(
-            line.startswith(f"FORT_SCOPED {name} ")
-            for line in trace.splitlines()
-        )
-
-    few, short = run("main", 3, FORT_RUNTIME_TRACE="1")
-    many, long = run("main", 12, FORT_RUNTIME_TRACE="1")
-    assert few == run("main-native", 3)[0]
-    assert many == run("main-native", 12)[0]
-    assert count_events(long, "launch") + count_events(long, "graph_kernel") > 0
+    many, long = run_program(
+        binaries["main"], 12, FORT_RUNTIME_TRACE="1", cwd=tmp_path
+    )
+    assert few == run_program(binaries["main-native"], 3, cwd=tmp_path).output
+    assert many == run_program(binaries["main-native"], 12, cwd=tmp_path).output
+    assert count_launches(long) > 0
     if case != "fields":
         # Nothing is let go between the steps: the arrays keep their device
         # storage.

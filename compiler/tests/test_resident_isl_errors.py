@@ -11,16 +11,10 @@ import islpy as isl
 import pytest
 
 from compiler.analysis.dependence import _Space
-from compiler.tests.resident_application_support import find_fortran_compiler
-from compiler.tests.test_resident_distribution_models import (
+from compiler.tests.resident_distribution_support import (
     OPENINGS,
     list_entry_routines,
     prepare_walls,
-)
-
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
 )
 
 

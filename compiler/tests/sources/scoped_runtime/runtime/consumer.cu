@@ -1,6 +1,5 @@
 
-#include "scoped_runtime.h"
-#include <cuda_runtime.h>
+#include "client.cuh"
 namespace {
 __global__ void kernel(const double *a, const double *b, double *out) {
     const int i=threadIdx.x;
@@ -8,8 +7,8 @@ __global__ void kernel(const double *a, const double *b, double *out) {
 }
 }
 extern "C" int consumer(fort_scope_t context, fort_buffer_t a, fort_buffer_t b, fort_buffer_t output) {
-    fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
-    fort_scope_access write{}; write.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL;
+    auto read = read_all();
+    auto write = overwrite_all();
     void *pa=nullptr, *pb=nullptr, *po=nullptr, *stream=nullptr;
     int previous=0, status=0;
     if ((status=fort_scope_device_begin(context,a,&read,&pa))) return status;

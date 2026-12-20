@@ -6,11 +6,11 @@ reads and on the host where it changes it.
 
 import pytest
 
-from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_index_reads_cuda import (
+from compiler.tests.resident_application_support import (
     build_and_run,
-    list_launches,
+    count_launches,
 )
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_index_writes import (
     CHANGES,
     HALVED,
@@ -47,7 +47,7 @@ def test_index_writes_keep_native_values(
         tmp_path, resident_builder, source, STEPPING, "m::step"
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == launches, "\n".join(
+    assert count_launches(device.trace) == launches, "\n".join(
         device.trace[-40:]
     )
 
@@ -72,7 +72,7 @@ def test_nest_changing_its_loop_bound_keeps_native_values(
         "m::step",
     )
     assert device.output == native.output
-    assert not list_launches(device.trace)
+    assert not count_launches(device.trace)
 
 
 # Points 2m - 1 and 2m add to cell m + 2.
@@ -92,7 +92,7 @@ def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
         tmp_path, resident_builder, SELECTED, SELECTING, "walls::fill"
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 # In the first call point i has the left 2i + 1, whose half the nest makes i:
@@ -112,7 +112,7 @@ def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
         tmp_path, resident_builder, HALVED, HALVING, "walls::fill"
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 # Point i has the cell i, which the nest halves: points 2m - 1 and 2m add to
@@ -128,7 +128,7 @@ def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
         tmp_path, resident_builder, HALVED_BY_CALL, SHARING, "walls::fill"
     )
     assert device.output == native.output
-    assert not list_launches(device.trace)
+    assert not count_launches(device.trace)
 
 
 # Point i adds to the cells from 2i + 1 on, as many as the first count says: in
@@ -150,4 +150,4 @@ def test_check_of_writes_runs_again_where_element_passed_as_value_changes(
         "walls::fill",
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])

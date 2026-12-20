@@ -42,7 +42,6 @@ from compiler.resident.build import (
 )
 from compiler.resident.project import Assumption, Selection, _qualify
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -1173,10 +1172,6 @@ def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
     assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required to run the program",
-)
 def test_program_prints_time_of_phases_that_its_description_names(
     tmp_path,
 ):
@@ -1245,10 +1240,6 @@ def test_program_prints_time_of_phases_that_its_description_names(
     assert printed[-4].strip() == "done"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required to run the program",
-)
 def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     tmp_path,
 ):
@@ -1710,10 +1701,6 @@ def test_archive_input_is_checked_against_its_digest_and_unpacked_without_its_to
         )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_routine_in_main_program_is_selected_alone_with_header_from_include_directory(
     tmp_path, capsys
 ):
@@ -1885,10 +1872,6 @@ def test_name_matches_qualified_names_of_routine():
     assert qualify_name("mean") == "*::mean"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_source_is_one_file_however_description_spells_its_path(tmp_path):
     for name, module in (
         ("app/one/util.f90", "one"),
@@ -2033,10 +2016,6 @@ def test_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
     assert receipt["seconds"] < 10
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_driver_refuses_compiler_it_cannot_find_before_it_prepares(
     tmp_path, capsys
 ):
@@ -2224,10 +2203,6 @@ def test_driver_refuses_to_build_inside_directory_of_description(
     assert not (tmp_path / "cdu/out").exists()
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_kernel_example_prepares_its_entries_and_keeps_fields_on_device(
     tmp_path,
 ):

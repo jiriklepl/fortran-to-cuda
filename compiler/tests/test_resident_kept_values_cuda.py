@@ -3,12 +3,12 @@ A sum that only nests use, at run time: the values are the native ones and
 the sum does not come to the host.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    run_twins,
+)
 from compiler.tests.resident_kept_values_support import KEPT_SOURCE, MAIN
 
 pytestmark = pytest.mark.cuda
@@ -17,45 +17,17 @@ pytestmark = pytest.mark.cuda
 def test_kept_sum_comes_to_host_only_where_host_code_names_it(
     tmp_path, resident_builder
 ):
-    module, source = KEPT_SOURCE, MAIN
-    prepared = prepare(
-        ResidentProject(
-            (module, source), Selection(("kept::fix", "kept::grow"))
-        ),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (KEPT_SOURCE,),
+        {"keeping": MAIN},
+        ("kept::fix", "kept::grow"),
     )
     assert not prepared["selection"]["rejected"]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="keeping",
-        programs={"keeping": source},
-    )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr.splitlines()
-
-    values, trace = run("keeping", FORT_RUNTIME_TRACE="1")
-    assert values == run("keeping-native")[0]
+    device, native = run_twins(binaries, "keeping", tmp_path)
+    assert device.output == native.output
 
     # Five calls take the mean; one stores it on the host, which is the one time
     # it comes back while the values stay on the device.
@@ -63,7 +35,7 @@ def test_kept_sum_comes_to_host_only_where_host_code_names_it(
     # the mean and the final values of its sum.
     sizes = [
         int(part.split("=")[1])
-        for line in trace
+        for line in device.trace
         if line.startswith("FORT_SCOPED download ")
         for part in line.split()
         if part.startswith("bytes=")

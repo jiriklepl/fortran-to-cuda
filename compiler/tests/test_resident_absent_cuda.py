@@ -3,13 +3,14 @@ Nests that name arrays a configuration does not carry run on the device with the
 native values.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, MAIN, PROCEDURES
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_program,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -18,55 +19,24 @@ def test_nests_run_on_device_without_arrays_their_conditions_leave_out(
     tmp_path,
     resident_builder,
 ):
-    module, source = HEAT, MAIN
-    prepared = prepare(
-        ResidentProject((module, source), Selection(PROCEDURES)),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    prepared, binaries = build_programs(
+        tmp_path, resident_builder, (HEAT,), {"heating": MAIN}, PROCEDURES
     )
     assert not prepared["selection"]["rejected"]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="heating",
-        programs={"heating": source},
-    )
-
-    def run(name, mode, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name]), mode],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr.splitlines()
 
     for mode in ("cold", "warm"):
-        values, trace = run("heating", mode, FORT_RUNTIME_TRACE="1")
-        assert values == run("heating-native", mode)[0]
+        values, trace = run_program(
+            binaries["heating"], mode, FORT_RUNTIME_TRACE="1", cwd=tmp_path
+        )
+        assert (
+            values
+            == run_program(
+                binaries["heating-native"], mode, cwd=tmp_path
+            ).output
+        )
 
         # The step runs on the device with and without the arrays: five times
         # two nests, and nothing comes back before the program asks for the
         # field.
-        assert (
-            sum(
-                line.startswith(
-                    ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-                )
-                for line in trace
-            )
-            == 10
-        )
+        assert count_launches(trace) == 10
         assert not any("is kept on the device anew" in line for line in trace)

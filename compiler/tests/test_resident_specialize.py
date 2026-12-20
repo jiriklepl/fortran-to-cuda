@@ -8,7 +8,6 @@ import re
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
@@ -22,13 +21,10 @@ from compiler.resident.named_constants import (
 from compiler.resident.procedures import list_procedures
 from compiler.resident.project import (
     Assumption,
-    ResidentProject,
-    Selection,
-    prepare,
 )
 from compiler.resident.specialize import read_body_span, specialize
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
 
@@ -740,35 +736,18 @@ def test_logical_variable_or_its_negation_decides_branches_on_it():
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_assumed_conditions_select_routine_in_any_module(
     tmp_path,
 ):
-    kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"
-    kinds.write_text(CONSTANTS)
-    faces.write_text(SOURCE)
+    sources = {"kinds.f90": CONSTANTS, "faces.f90": SOURCE}
     conditions = ("bc(west) == PERIODIC", "bc(east) == PERIODIC")
-    prepared = prepare(
-        ResidentProject(
-            (kinds, faces),
-            Selection(
-                ("*::apply",),
-                assumptions=(Assumption(("*::apply",), conditions),),
-            ),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    _, texts = prepare_sources(
+        tmp_path,
+        sources,
+        ("*::apply",),
+        assumptions=(Assumption(("*::apply",), conditions),),
     )
-    text = Path(
-        next(
-            row["resident"]
-            for row in prepared["sources"]
-            if row["original"] == str(faces)
-        )
-    ).read_text()
+    text = texts["faces.f90"]
     assert (
         "if ((bc(west) == PERIODIC) .and. &\n        (bc(east) == PERIODIC)) then"
         in text
@@ -776,44 +755,30 @@ def test_assumed_conditions_select_routine_in_any_module(
 
     # The conditions are assumed of one routine: a pattern that names two says
     # too little.
-    twice = tmp_path / "twice.f90"
-    twice.write_text(SOURCE.replace("module faces", "module others"))
+    sources["twice.f90"] = SOURCE.replace("module faces", "module others")
     with pytest.raises(
         ValueError, match=r"need the name of one procedure: \*::apply names 2"
     ):
-        prepare(
-            ResidentProject(
-                (kinds, faces, twice),
-                Selection(
-                    ("*::apply",),
-                    assumptions=(Assumption(("*::apply",), conditions),),
-                ),
-            ),
-            tmp_path / "ambiguous",
-            fortran=require_fortran(),
+        prepare_sources(
+            tmp_path,
+            sources,
+            ("*::apply",),
+            assumptions=(Assumption(("*::apply",), conditions),),
+            output="ambiguous",
         )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_prepare_specializes_test_of_array_of_another_source(
     tmp_path,
 ):
-    kinds = tmp_path / "kinds.f90"
-    kinds.write_text(
-        dedent("""\
+    kinds_text = dedent("""\
             module kinds
               implicit none
               integer, parameter :: west = 1, PERIODIC = 3
               integer :: bc(2)
             end module
             """)
-    )
-    faces = tmp_path / "faces.f90"
-    faces.write_text(
-        dedent("""\
+    faces_text = dedent("""\
             module faces
               use kinds
               implicit none
@@ -834,38 +799,18 @@ def test_prepare_specializes_test_of_array_of_another_source(
               end subroutine
             end module
             """)
+    _, texts = prepare_sources(
+        tmp_path,
+        {"kinds.f90": kinds_text, "faces.f90": faces_text},
+        ("*::apply",),
+        assumptions=(Assumption(("*::apply",), ("bc(west) == PERIODIC",)),),
     )
-    prepared = prepare(
-        ResidentProject(
-            (kinds, faces),
-            Selection(
-                ("*::apply",),
-                assumptions=(
-                    Assumption(("*::apply",), ("bc(west) == PERIODIC",)),
-                ),
-            ),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = Path(
-        next(
-            row["resident"]
-            for row in prepared["sources"]
-            if row["original"] == str(faces)
-        )
-    ).read_text()
+    text = texts["faces.f90"]
     assert "if ((bc(west) == PERIODIC)) then" in text
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_prepare_observes_array_before_specialized_entry_test(tmp_path):
-    source = tmp_path / "config.f90"
-    source.write_text(
-        dedent("""\
+    text = dedent("""\
             module config
               implicit none
             contains
@@ -883,31 +828,19 @@ def test_prepare_observes_array_before_specialized_entry_test(tmp_path):
               end subroutine
             end module
             """)
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        {"config.f90": text},
+        ("config::step",),
+        assumptions=(Assumption(("config::step",), ("flags(1) == 1",)),),
     )
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(
-                ("config::step",),
-                assumptions=(
-                    Assumption(("config::step",), ("flags(1) == 1",)),
-                ),
-            ),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["config.f90"]
     before = text[: text.index("if ((flags(1) == 1)) then")]
     assert (
         "call resident%observe([ &\n          resident%held(flags)])" in before
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test(
     tmp_path,
 ):
@@ -943,18 +876,14 @@ def test_prepare_refuses_routine_whose_call_into_another_source_changes_its_test
             """)
     )
     with pytest.raises(ValueError, match="kinds::reset: bc = 0"):
-        prepare(
-            ResidentProject(
-                (kinds, faces),
-                Selection(
-                    ("*::apply",),
-                    assumptions=(
-                        Assumption(("*::apply",), ("bc(west) == PERIODIC",)),
-                    ),
-                ),
+        prepare_sources(
+            tmp_path,
+            (
+                kinds,
+                faces,
             ),
-            tmp_path / "prepared",
-            fortran=require_fortran(),
+            ("*::apply",),
+            assumptions=(Assumption(("*::apply",), ("bc(west) == PERIODIC",)),),
         )
 
 
@@ -4231,6 +4160,20 @@ PROGRAMS = [
 def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
+    # As `prepare` does, give `specialize` the summaries of all sources.
+    try:
+        text = specialize(
+            program.sources[-1],
+            [program.routine],
+            program.conditions,
+            collect_integer_constants(program.sources),
+            summarize_changes(program.sources, program.outside_code),
+        )
+    except ValueError as refusal:
+        if program.must_specialize:
+            pytest.fail(f"specialize refuses the routine: {refusal}")
+        return
+
     builds = [
         program.openmp,
         *([False] if program.openmp and program.serial else []),
@@ -4248,20 +4191,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     ]
     if originals[0] != program.prints.split():
         pytest.fail(f"The original prints {originals[0]}, not {program.prints}")
-
-    # As `prepare` does, give `specialize` the summaries of all sources.
-    try:
-        text = specialize(
-            program.sources[-1],
-            [program.routine],
-            program.conditions,
-            collect_integer_constants(program.sources),
-            summarize_changes(program.sources, program.outside_code),
-        )
-    except ValueError as refusal:
-        if program.must_specialize:
-            pytest.fail(f"specialize refuses the routine: {refusal}")
-        return
 
     for openmp, original in zip(builds, originals, strict=True):
         specialized = run_program(

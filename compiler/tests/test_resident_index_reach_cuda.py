@@ -6,16 +6,16 @@ values are the native program's.
 
 import pytest
 
+from compiler.tests.resident_application_support import (
+    build_and_run,
+    count_launches,
+)
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_index_reach import (
     FIRST_TWO,
     FIRST_TWO_READ,
     KEYED,
     REACHES,
-)
-from compiler.tests.test_resident_index_reads_cuda import (
-    build_and_run,
-    list_launches,
 )
 
 pytestmark = pytest.mark.cuda
@@ -58,7 +58,7 @@ def test_check_reads_no_index_value_that_nest_does_not_reach(
         fortran_options=CHECKED_BOUNDS,
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 # The first call skips the elements of index value 0, and the second names
@@ -79,7 +79,7 @@ def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
         fortran_options=CHECKED_BOUNDS,
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 # The first call reaches no tuple, and the second, after the host clears the
@@ -101,4 +101,4 @@ def test_check_runs_again_after_host_changes_logical_condition(
 
     # Only the first call runs on the device: a check kept from it would let
     # the second launch too.
-    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
