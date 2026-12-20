@@ -35,10 +35,15 @@ An unresolved call prevents the purity proof.
 
 ### Can a Nest invalidate its Index check?
 
-`scopes.resident_index_writes.list_indirect_writes` uses `_list_names_set_otherwise` and
-`_find_forwarded_scalars`. These track lowercase names, DO variables and plain names passed to
-dummies without `INTENT(IN)`. Every name passed to an unresolved call counts as set.
-The analysis relies on Helper purity and reads dummy intents without walking Helper bodies.
+`scopes.resident_syntax.list_assigned_names` yields lowercase names with repeats.
+`collect_assigned_names` keeps each name once and skips loops without a variable.
+Callers choose which targets, DO variables and CALL arguments count.
+`collect_assigned_scalars` keeps the uncounted-loop marker and can include all argument names.
+
+`scopes.resident_index_writes.list_indirect_writes` counts assignments to plain names
+for forwarding. A DO variable or an Actual argument such as `k` or `cfg%limit` can
+invalidate forwarding of `k` or `cfg`. Only known `INTENT(IN)` dummies exempt those
+arguments. The analysis relies on Helper purity and reads dummy intents without walking Helper bodies.
 
 ### Can a function read Lists during gathering?
 

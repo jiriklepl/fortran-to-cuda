@@ -6,6 +6,7 @@ before the nests run.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import chain, count
@@ -71,8 +72,10 @@ from compiler.scopes.resident_syntax import (
     EXISTS,
     FUNCTION_NAMES,
     GENERATED,
+    collect_assigned_names,
     collect_inquired_arguments,
     collect_other_names,
+    list_assigned_names,
     list_subscripts_of,
     read_counted_loop,
     read_do_statement,
@@ -439,12 +442,7 @@ def _read_nest(
 ) -> _Nest:
     """Collect scalar assignments and direct array accesses of a nest."""
     promised = read_promise(loop) is not None
-    computed = {
-        name
-        for statement in walk(loop, Assignment_Stmt)
-        if (name := _read_written_name(get_assignment_target(statement)))
-        is not None
-    }
+    computed = collect_assigned_names([loop], target=_read_written_name)
     forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
     set_otherwise = _list_names_set_otherwise(analysis, routine, loop)
     arrays_set = _list_arrays_set(loop)
@@ -1656,18 +1654,19 @@ def _list_names_set_otherwise(
     routine of a call is not known, nor is which dummy argument a variable is
     for, the variable counts as set.
     """
-    found = _list_loop_variables(
-        node for node in walk(loop) if kind_of(node) == DO_CONSTRUCT
-    )
-    for call in walk(loop, Call_Stmt):
+
+    def list_changed(call: Base) -> Iterator[str]:
         callee = _find_callee(analysis, routine, call)
         for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
             if dummy is not None and dummy.intent == "in":
                 continue
-            name = _read_written_name(value)
-            if name is not None:
-                found.add(name)
-    return found
+
+            if (name := _read_written_name(value)) is not None:
+                yield name
+
+    return collect_assigned_names(
+        [loop], target=None, loops=DO_CONSTRUCT, passed=list_changed
+    )
 
 
 def _find_callee(
@@ -1815,12 +1814,7 @@ def _find_forwarded_scalars(
             written.add(binding.root)
 
     # How many assignments of the loop set each scalar.
-    counts: dict[str, int] = {}
-    for statement in walk(loop, Assignment_Stmt):
-        if kind_of(statement.items[0]) == "Name":
-            counts[str(statement.items[0]).lower()] = (
-                counts.get(str(statement.items[0]).lower(), 0) + 1
-            )
+    counts = Counter(list_assigned_names([loop]))
 
     found: dict[str, Base] = {}
     for statement in body:
@@ -2111,11 +2105,7 @@ def _find_helper_forwarded(
     if helper.execution is None:
         return {}
 
-    computed = {
-        str(get_assignment_target(statement)).lower()
-        for statement in walk(helper.execution, Assignment_Stmt)
-        if kind_of(get_assignment_target(statement)) == "Name"
-    }
+    computed = collect_assigned_names([helper.execution])
     forwarded = _find_forwarded_scalars(
         analysis, helper, helper.execution, computed
     )
@@ -2136,11 +2126,7 @@ def _collect_modified_scalars(
     if helper.execution is None:
         return frozenset()
 
-    modified = {
-        str(get_assignment_target(statement)).lower()
-        for statement in walk(helper.execution, Assignment_Stmt)
-        if kind_of(get_assignment_target(statement)) == "Name"
-    }
+    modified = collect_assigned_names([helper.execution])
     modified |= _list_names_set_otherwise(analysis, helper, helper.execution)
     return frozenset(name for name in modified if name in helper.arguments)
 

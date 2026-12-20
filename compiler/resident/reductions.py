@@ -170,6 +170,12 @@ from compiler.resident.procedures import (
 )
 from compiler.resident.result_functions import ResultFunctions
 from compiler.resident.switches import write_switch, write_switch_test
+from compiler.scopes.resident_syntax import (
+    DO_CONSTRUCT,
+    DO_STATEMENT,
+    collect_assigned_names,
+    find_target_base,
+)
 from compiler.scopes.segments import (
     ALONE,
     REDUCTION_LINE,
@@ -523,9 +529,9 @@ class _Scan(NamedTuple):
         The names the nest gives values: its loop variables, and the variable of
         each assignment's target.
         """
-        return self.loop_variables | {
-            list_names_in(node.items[0])[0] for node in self.assignments
-        }
+        return self.loop_variables | collect_assigned_names(
+            self.assignments, target=find_target_base
+        )
 
 
 def _scan(nest: Base, names_only: bool = False) -> _Scan:
@@ -2024,11 +2030,7 @@ def _loops_count_alike(
     function they call only computes its result and sees none of that
     (``ResultFunctions``): each copy calls it again.
     """
-    assigned = {
-        list_names_in(get_assignment_target(item))[0]
-        for item in statements
-        if kind_of(item) == "Assignment_Stmt"
-    }
+    assigned = collect_assigned_names(statements, target=find_target_base)
     variables = [str(loop.variable) for loop in chain]
     return all(
         not (assigned | set(variables[index:])) & set(list_names_in(limit))
@@ -2036,19 +2038,6 @@ def _loops_count_alike(
         for index, loop in enumerate(chain)
         for limit in loop.limits
     )
-
-
-def _collect_computed_scalars(statements: Iterable[Base]) -> set[str]:
-    """
-    Collect the lower-case names of the scalars that assignments compute.
-
-    ``t`` for ``t = abs(b(i))``; none for ``r(i) = t``.
-    """
-    return {
-        str(get_assignment_target(item)).lower()
-        for item in statements
-        if kind_of(get_assignment_target(item)) == "Name"
-    }
 
 
 def _carries_scalars(
@@ -2140,17 +2129,9 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
     ``use sizes, only: p => nx`` beside ``use sizes, only: nx``: a write to
     ``p`` changes the bound ``nx`` of a loop (see ``Names.find_entity``).
     """
-    written = {
-        list_names_in(get_assignment_target(item))[0]
-        for item in walk(nest)
-        if kind_of(item) == "Assignment_Stmt"
-    } | {
-        variable
-        for item in walk(nest)
-        if kind_of(item) == "Nonlabel_Do_Stmt"
-        for variable in [find_do_variable(item)]
-        if variable is not None
-    }
+    written = collect_assigned_names(
+        [nest], target=find_target_base, loops=DO_STATEMENT
+    )
     named: dict[Entity, set[str]] = {}
     for name in set(list_names_in(nest)):
         entity = names.find_entity(name)
@@ -2538,7 +2519,7 @@ def _read_split_body(nest: Base) -> _SplitBody | None:
         chain,
         body,
         statements,
-        _collect_computed_scalars(statements),
+        collect_assigned_names(statements),
         elements,
         arrays,
     )
@@ -4093,12 +4074,9 @@ def _list_own_scalars(nest: Base, info: _Nest) -> set[str]:
     List the scalars a nest gives values of its own: its loop variables and its
     temporaries.
     """
-    return {
-        counting.variable
-        for node in walk(nest)
-        if (loop := Loop.match(node)) is not None
-        and (counting := loop.read_counting()) is not None
-    } | set(info.temporaries)
+    return collect_assigned_names(
+        [nest], target=None, loops=DO_CONSTRUCT
+    ) | set(info.temporaries)
 
 
 class _Analysed(NamedTuple):

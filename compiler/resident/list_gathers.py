@@ -181,7 +181,6 @@ from compiler.resident.procedures import (
     RoutinePatterns,
     collapse_blanks,
     find_declarations_end,
-    find_do_variable,
     is_derived_array_of_rank_one,
     list_dummy_names,
     list_names_in,
@@ -205,6 +204,7 @@ from compiler.resident.versions import (
     find_reason_against_version,
     write_version,
 )
+from compiler.scopes.resident_syntax import DO_STATEMENT, collect_assigned_names
 
 
 class GatheredTable(TypedDict):
@@ -739,7 +739,9 @@ def _plan_nest[Source: Hashable](
     module's description).
     """
     reachable, names = context.reachable, context.names
-    direct_reads = _find_list_reads(nest, names, _collect_varying(nest))
+    direct_reads = _find_list_reads(
+        nest, names, collect_assigned_names([nest], loops=DO_STATEMENT)
+    )
     helpers = _plan_helpers(nest, scope, reachable, names)
     all_reads = _merge_reads(direct_reads, helpers.values())
     if not all_reads:
@@ -930,24 +932,6 @@ def _list_outer_loops(execution: Base) -> Iterator[Base]:
     for item in walk(execution):
         if kind_of(item) == LOOP and not is_inside(item, {LOOP}, execution):
             yield item
-
-
-def _collect_varying(node: Base) -> set[str]:
-    """
-    Collect variables that change inside ``node``: loop variables and assigned
-    scalar names.
-    """
-    return {
-        variable
-        for item in walk(node)
-        if kind_of(item) == "Nonlabel_Do_Stmt"
-        and (variable := find_do_variable(item)) is not None
-    } | {
-        str(get_assignment_target(item)).lower()
-        for item in walk(node)
-        if kind_of(item) == "Assignment_Stmt"
-        and kind_of(get_assignment_target(item)) == "Name"
-    }
 
 
 def _find_list_reads(
@@ -2078,9 +2062,9 @@ def _collect_helper_plan(
     callee_names = Names(callee, root_names.modules)
     # The version indexes the starts with the dummy. Its actual argument
     # can differ between calls as well as between iterations of the nest.
-    callee_varying = set(list_dummy_names(callee.node)) | _collect_varying(
-        execution
-    )
+    callee_varying = set(
+        list_dummy_names(callee.node)
+    ) | collect_assigned_names([execution], loops=DO_STATEMENT)
     raw_reads = _find_list_reads(execution, callee_names, callee_varying)
     reads: dict[str, _Read] = {}
     local_tables: dict[str, str] = {}

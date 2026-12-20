@@ -647,6 +647,16 @@ def get_allocation_object(allocation: Base) -> Base:
     return allocation.items[0]
 
 
+def find_do_counter(node: Base) -> tuple[Base, list[Base]] | None:
+    """Find variable and bounds of a DO statement or its loop control."""
+    control = node if kind_of(node) == "Loop_Control" else node.items[1]
+    return (
+        control.items[1]
+        if control is not None and len(control.items) > 1
+        else None
+    )
+
+
 def get_counted_variable(control: Base) -> Base:
     """
     Read the loop variable of an implied-DO control or FORALL triplet:

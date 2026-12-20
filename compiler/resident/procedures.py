@@ -22,6 +22,7 @@ from compiler.frontend.syntax import (
     Module_Routine_Stmt,
     Separate_Module_Subprogram,
     find_dimension,
+    find_do_counter,
     find_entity_shape,
     find_header,
     find_part,
@@ -51,6 +52,7 @@ from compiler.resident.editing import (
     make_margin,
     wrap_statement,
 )
+from compiler.scopes.resident_syntax import find_do_variable as find_do_variable
 
 
 class Place(TypedDict):
@@ -780,8 +782,7 @@ class Loop:
         The variable the loop counts with and its bounds; None for a loop
         without control and for a DO WHILE.
         """
-        control = self.statement.items[1]
-        return control.items[1] if control is not None else None
+        return find_do_counter(self.statement)
 
     @property
     def variable(self) -> str | None:
@@ -859,21 +860,6 @@ class Loop:
         ) is not None:
             chain.append(inner)
         return chain
-
-
-def find_do_variable(statement: Base) -> str | None:
-    """
-    Find the lower-case name of the variable a DO statement counts with.
-
-    For ``do i = 1, n`` it is ``i``. Returns None for a DO without control and
-    for a DO WHILE.
-    """
-    control = statement.items[1]
-    return (
-        str(control.items[1][0]).lower()
-        if control is not None and control.items[1] is not None
-        else None
-    )
 
 
 def read_entity_name(entity: Base) -> str:

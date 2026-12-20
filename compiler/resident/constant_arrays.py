@@ -81,6 +81,10 @@ from compiler.resident.procedures import (
     read_declarations,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import (
+    collect_assigned_names,
+    find_target_base,
+)
 
 from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
 
@@ -484,11 +488,7 @@ def _fold(
                 if kind_of(part) == "Name"
             } - set(read_declarations(item))
 
-    assigned = {
-        list_names_in(item.items[0])[0]
-        for item in walk(execution)
-        if kind_of(item) == "Assignment_Stmt" and list_names_in(item.items[0])
-    }
+    assigned = collect_assigned_names([execution], target=find_target_base)
     records: list[ConstantArrayRecord] = []
     arrays: list[_Array] = []
     for name, declared in sorted(own.items()):

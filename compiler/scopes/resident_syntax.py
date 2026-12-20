@@ -9,13 +9,11 @@ readings of a loop, a reference or a list of statements that they share.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from hashlib import sha256
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
-    Assignment_Stmt,
-    Call_Stmt,
     Intrinsic_Function_Reference,
     Name,
     Nullify_Stmt,
@@ -24,9 +22,11 @@ from fparser.two.Fortran2003 import (
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    find_do_counter,
     find_part,
     get_allocation_object,
     get_argument_list,
+    get_assignment_target,
     kind_of,
     list_children,
     require_part,
@@ -190,12 +190,7 @@ def read_counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
     Returns ``(None, ())`` for any other loop.
     """
     statement = find_part(loop, DO_STATEMENT)
-    control = statement.items[1] if statement is not None else None
-    counted = (
-        control.items[1]
-        if control is not None and len(control.items) > 1
-        else None
-    )
+    counted = find_do_counter(statement) if statement is not None else None
     if not counted:
         return None, ()
     return str(counted[0]).lower(), tuple(counted[1])
@@ -234,33 +229,82 @@ def collect_other_names(node: Base) -> set[int]:
     return found
 
 
+def find_do_variable(statement: Base) -> str | None:
+    """Read the variable of a counted DO, or None for other loops."""
+    counter = find_do_counter(statement)
+    return str(counter[0]).lower() if counter else None
+
+
+def _find_scalar(target: Base) -> str | None:
+    """Count only assignments to plain names."""
+    return str(target).lower() if kind_of(target) == "Name" else None
+
+
+def find_target_base(target: Base) -> str | None:
+    """Read the first name of a target, such as p in p(i)%left."""
+    return next((str(name).lower() for name in walk(target, Name)), None)
+
+
+def list_assigned_names(
+    nodes: Iterable[Base],
+    *,
+    target: Callable[[Base], str | None] | None = _find_scalar,
+    loops: str | None = None,
+    passed: Callable[[Base], Iterable[str]] | None = None,
+) -> Iterator[str | None]:
+    """
+    Yield one name per assignment, keeping repeats for forwarding checks.
+
+    Choose which targets count and what each CALL may set. With loops,
+    include the variable of each matching DO construct, statement or loop
+    control, yielding None where the loop does not count.
+    """
+    for node in nodes:
+        for item in walk(node):
+            kind = kind_of(item)
+            if kind == "Assignment_Stmt" and target is not None:
+                if (name := target(get_assignment_target(item))) is not None:
+                    yield name
+            elif kind == loops:
+                if kind == DO_CONSTRUCT:
+                    yield read_counted_loop(item)[0]
+                else:
+                    yield find_do_variable(item)
+            elif kind == "Call_Stmt" and passed is not None:
+                yield from passed(item)
+
+
+def collect_assigned_names(
+    nodes: Iterable[Base],
+    *,
+    target: Callable[[Base], str | None] | None = _find_scalar,
+    loops: str | None = None,
+    passed: Callable[[Base], Iterable[str]] | None = None,
+) -> set[str]:
+    """Collect assigned names, omitting loops without a variable."""
+    assigned = list_assigned_names(
+        nodes, target=target, loops=loops, passed=passed
+    )
+    return {name for name in assigned if name is not None}
+
+
 def collect_assigned_scalars(
     nodes: Iterable[Base], *, passed: bool = False
 ) -> set[str | None]:
     """
-    Collect the names that statements may give a new value.
-
-    They are assignment targets and DO variables, in lower case. With
-    ``passed``, also every name in the arguments of a CALL statement. A loop
-    that counts nothing adds None.
+    Collect scalar targets and DO variables, including None for uncounted
+    loops. With passed, include every name in the arguments of a CALL.
     """
-    assigned: set[str | None] = set()
-    for node in nodes:
-        for statement in walk(node, Assignment_Stmt):
-            if kind_of(statement.items[0]) == "Name":
-                assigned.add(str(statement.items[0]).lower())
 
-        for loop in walk(node):
-            if kind_of(loop) == DO_CONSTRUCT:
-                assigned.add(read_counted_loop(loop)[0])
+    def list_passed(call: Base) -> Iterator[str]:
+        for name in walk(get_argument_list(call), Name):
+            yield str(name).lower()
 
-        if passed:
-            for call in walk(node, Call_Stmt):
-                assigned.update(
-                    str(name).lower()
-                    for name in walk(get_argument_list(call), Name)
-                )
-    return assigned
+    return set(
+        list_assigned_names(
+            nodes, loops=DO_CONSTRUCT, passed=list_passed if passed else None
+        )
+    )
 
 
 def list_allocated_objects(statement: Base) -> list[Base]:

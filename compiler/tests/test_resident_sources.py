@@ -22,6 +22,12 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
+from compiler.scopes.resident_syntax import (
+    DO_STATEMENT,
+    collect_assigned_names,
+    collect_assigned_scalars,
+    find_target_base,
+)
 
 STEP = dedent("""\
     module stepping
@@ -526,3 +532,35 @@ def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
               a(i) = 2 * a(i)
             end do""")
     )
+
+
+def test_assignments_count_loop_variables_and_optionally_call_arguments():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step(y)
+          integer :: i, x, y
+          do i = 1, 4
+            x = i
+            call visit(y)
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {"x", "i"}
+    assert collect_assigned_scalars([tree], passed=True) == {"x", "i", "y"}
+
+
+def test_uncounted_loop_has_no_variable_and_component_write_names_base():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step
+          do while (ready)
+            points(i)%x = 0
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {None}
+    assert collect_assigned_names(
+        [tree], target=find_target_base, loops=DO_STATEMENT
+    ) == {"points"}

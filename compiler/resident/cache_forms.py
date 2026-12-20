@@ -86,6 +86,10 @@ from compiler.resident.procedures import (
     normalize,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import (
+    collect_assigned_names,
+    find_target_base,
+)
 from compiler.scopes.segments import (
     PRIVATE_MARKER,
     count_collapsed_loops,
@@ -132,54 +136,12 @@ class StripRecord(Place):
     loops: int
 
 
-class _Counted(NamedTuple):
-    """
-    How a DO construct counts: its variable in lower case, its bounds and its
-    step, None where it has none.
-    """
-
-    variable: str
-    lower: Base
-    upper: Base
-    step: Base | None
-
-
-def _read_counting(node: Base) -> _Counted:
-    """
-    Read how a DO construct counts.
-
-    For ``do i = 1, n, 2``: the variable ``i``, the bounds ``1`` and ``n`` and
-    the step ``2``. Raises ``Unchanged`` for a loop that does not count, such
-    as a DO WHILE.
-    """
-    loop = Loop(node)
-    limits = loop.limits
-    if loop.variable is None or len(limits) not in {2, 3}:
+def _require_variable(loop: Loop) -> str:
+    """Reject loops without a counter before using their bounds."""
+    if loop.variable is None or len(loop.limits) not in {2, 3}:
         raise Unchanged("a loop does not count")
 
-    return _Counted(
-        loop.variable,
-        limits[0],
-        limits[1],
-        loop.step,
-    )
-
-
-def _collect_assigned_names(nodes: Iterable[Base]) -> set[str]:
-    """
-    Collect the names that statements give a value.
-
-    These are the scalars and arrays they assign, and the variables of their
-    loops, in lower case.
-    """
-    found: set[str] = set()
-    for node in nodes:
-        for item in walk(node):
-            if kind_of(item) == "Assignment_Stmt":
-                found.update(list_names_in(item.items[0])[:1])
-            elif kind_of(item) == "Loop_Control" and item.items[1]:
-                found.add(str(item.items[1][0]).lower())
-    return found
+    return loop.variable
 
 
 # The statements that open a part of a construct: what stands before one is not
@@ -241,7 +203,7 @@ def _has_value(reference: Base, top: Base) -> bool:
         return True
 
     for _, above in walk_parent_pairs(statement, top):
-        if kind_of(above) == LOOP and _read_counting(above).variable == name:
+        if kind_of(above) == LOOP and _require_variable(Loop(above)) == name:
             return True
 
     return any(
@@ -318,7 +280,7 @@ class _Producer:
         self.loops: list[_Range] = []
         chain = Loop(nest).list_chain()
         for loop in chain:
-            counted = _read_counting(loop.node)
+            variable = _require_variable(loop)
             if not counts_by_one(loop, scopes):
                 raise Unchanged(
                     "the nest that assigns it does not count by one"
@@ -326,9 +288,9 @@ class _Producer:
 
             self.loops.append(
                 _Range(
-                    counted.variable,
-                    read_form(counted.lower),
-                    read_form(counted.upper),
+                    variable,
+                    read_form(loop.limits[0]),
+                    read_form(loop.limits[1]),
                 )
             )
 
@@ -339,7 +301,9 @@ class _Producer:
             )
 
         self.variables = [variable for variable, _lower, _upper in self.loops]
-        changed = _collect_assigned_names(block)
+        changed = collect_assigned_names(
+            block, target=find_target_base, loops="Loop_Control"
+        )
         for _variable, lower, upper in self.loops:
             if (lower.list_names() | upper.list_names()) & changed:
                 raise Unchanged(
@@ -479,18 +443,21 @@ def _write_defining_expression(
     while node is not top:
         node = get_parent(node)
         if kind_of(node) == LOOP:
-            counted = _read_counting(node)
-            if not counts_by_one(Loop(node), producer.scopes):
+            loop = Loop(node)
+            variable = _require_variable(loop)
+            if not counts_by_one(loop, producer.scopes):
                 raise Unchanged(
                     f"a loop that reads {array} does not count by one"
                 )
 
-            loops[counted.variable] = (
-                read_form(counted.lower),
-                read_form(counted.upper),
+            loops[variable] = (
+                read_form(loop.limits[0]),
+                read_form(loop.limits[1]),
             )
 
-    changed = _collect_assigned_names(block)
+    changed = collect_assigned_names(
+        block, target=find_target_base, loops="Loop_Control"
+    )
 
     def substitute_scalars(form: Form, place: Base, depth: int = 0) -> Form:
         """
@@ -577,7 +544,7 @@ def _find_loop_of(node: Base, variable: str, top: Base) -> Base:
     """
     while node is not top:
         node = get_parent(node)
-        if kind_of(node) == LOOP and _read_counting(node).variable == variable:
+        if kind_of(node) == LOOP and _require_variable(Loop(node)) == variable:
             return node
 
     raise Unchanged("a loop is not found")
@@ -999,6 +966,7 @@ class _Strip(NamedTuple):
     """
 
     node: Base
+    variable: str
     lower: Form
     upper: Form
     step: Form
@@ -1049,17 +1017,19 @@ def _find_strips(
     strips: list[_Strip] = []
     node = top
     while len(strips) < allowed:
-        counted = _read_counting(node)
-        inner = Loop(node).list_body()
-        if counted.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
+        loop = Loop(node)
+        variable = _require_variable(loop)
+        inner = loop.list_body()
+        if loop.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
             break
 
         strips.append(
             _Strip(
                 node,
-                read_form(counted.lower),
-                read_form(counted.upper),
-                read_form(counted.step),
+                variable,
+                read_form(loop.limits[0]),
+                read_form(loop.limits[1]),
+                read_form(loop.step),
             )
         )
         node = inner[0]
@@ -1068,17 +1038,16 @@ def _find_strips(
         return None
 
     points: list[Base] = []
-    open_strips = {
-        _read_counting(strip.node).variable: strip for strip in strips
-    }
+    open_strips = {strip.variable: strip for strip in strips}
     while open_strips:
         if kind_of(node) != LOOP:
             return None
 
-        counted = _read_counting(node)
-        begin = read_form(counted.lower)
+        loop = Loop(node)
+        _require_variable(loop)
+        begin = read_form(loop.limits[0])
         if (
-            not counts_by_one(Loop(node), scopes)
+            not counts_by_one(loop, scopes)
             or len(begin.terms) != 1
             or begin.constant
             or next(iter(begin.terms)) not in open_strips
@@ -1092,12 +1061,12 @@ def _find_strips(
         # all).
         end = begin.add(strip.step).add(Form(constant=1), -1)
         if not are_equal(
-            read_form(counted.upper), make_choice("min", [end, strip.upper])
+            read_form(loop.limits[1]), make_choice("min", [end, strip.upper])
         ):
             return None
 
         points.append(node)
-        inner = Loop(node).list_body()
+        inner = loop.list_body()
         if open_strips and len(inner) != 1:
             return None
 
@@ -1171,9 +1140,7 @@ def _join(
                 continue
 
             strips, points, condition = found
-            variables = {
-                _read_counting(strip.node).variable for strip in strips
-            }
+            variables = {strip.variable for strip in strips}
             fixed = set().union(
                 *(
                     strip.lower.list_names()
@@ -1182,7 +1149,9 @@ def _join(
                     for strip in strips
                 )
             )
-            if fixed & _collect_assigned_names([top]):
+            if fixed & collect_assigned_names(
+                [top], target=find_target_base, loops="Loop_Control"
+            ):
                 continue
 
             opening = read_line_span(Loop(top).statement)[1]
@@ -1271,14 +1240,12 @@ def _join(
         # Each loop over the points of a strip runs over the points of all
         # strips.
         for place, node in enumerate(points):
-            counted = _read_counting(node)
+            loop = Loop(node)
+            variable = _require_variable(loop)
             strip = next(
                 item
                 for item in strips
-                if read_form(counted.lower).terms.get(
-                    _read_counting(item.node).variable
-                )
-                == 1
+                if read_form(loop.limits[0]).terms.get(item.variable) == 1
             )
             marker = (
                 "  " + write_private_marker(private, len(points))
@@ -1289,7 +1256,7 @@ def _join(
                 Edit(
                     *read_line_span(Loop(node).statement),
                     [
-                        f"{indent}do {counted.variable} = {strip.lower.write_expression()}, {strip.upper.write_expression()}{marker}\n"
+                        f"{indent}do {variable} = {strip.lower.write_expression()}, {strip.upper.write_expression()}{marker}\n"
                     ],
                 )
             )

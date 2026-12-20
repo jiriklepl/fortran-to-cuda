@@ -453,6 +453,13 @@ UNCHECKED = {
   end do
 """),
     "a forwarded scalar that a CALL changes": HALVED_BY_CALL,
+    "two assignments to same scalar": write_walls("""\
+  do i = 1, size(points)
+    k = points(i)%xi
+    k = points(i)%left
+    v(k) = v(k) + 1.0d0
+  end do
+"""),
 }
 
 
