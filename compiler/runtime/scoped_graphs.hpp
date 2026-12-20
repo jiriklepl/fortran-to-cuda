@@ -1,5 +1,5 @@
 /* Context-owned CUDA graph executables. No registry, implicit stream or
- * process-lifetime CUDA destructor: close/abandon explicitly drain this cache.
+ * process-lifetime CUDA destructor: close/dispose explicitly drain this cache.
  * CUDA kernel-node APIs copy values from kernelParams during add/set calls:
  * https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__GRAPH.html */
 #ifndef FORT_SCOPED_GRAPHS_HPP
@@ -75,25 +75,19 @@ struct Topology {
     const void *function;
     size_t arguments;
 };
-// Only queued calls provide complete owned argument bytes. Raw graph calls
-// must still update every node: pointer equality cannot establish value parity.
 struct Parameters {
-    bool known = false;
     unsigned int grid[3]{},block[3]{};
     size_t shared = 0;
     ArgumentValues values;
-    bool matches(const fort_scope_kernel_v1 &kernel,const ArgumentValues *arguments) const {
-        if (!known || !arguments || shared!=kernel.shared_bytes || !(values==*arguments)) return false;
+    bool matches(const fort_scope_kernel_v1 &kernel,const ArgumentValues &arguments) const {
+        if (shared!=kernel.shared_bytes || !(values==arguments)) return false;
         for (size_t i=0;i<3;++i)
             if (grid[i]!=kernel.grid[i] || block[i]!=kernel.block[i]) return false;
         return true;
     }
-    Parameters() = default;
-    Parameters(const fort_scope_kernel_v1 &kernel,const ArgumentValues *arguments) {
-        if (!arguments) return;
-        values=*arguments;
+    Parameters(const fort_scope_kernel_v1 &kernel,const ArgumentValues &arguments) : values(arguments) {
         for (size_t i=0;i<3;++i) { grid[i]=kernel.grid[i]; block[i]=kernel.block[i]; }
-        shared=kernel.shared_bytes; known=true;
+        shared=kernel.shared_bytes;
     }
 };
 struct Entry {
@@ -186,8 +180,6 @@ public:
         const auto value = std::strtoull(text,&end,10);
         if (!*end && value) capacity_ = value;
     }
-    // How many sequences the cache keeps, with or without a graph: for the tests.
-    size_t size() const noexcept { return entries_.size(); }
     // One-shot groups execute directly. Retain only ordered function/argument
     // count metadata on first reach; never retain caller argument pointers.
     // A second matching reach can amortize construction through later replay.
@@ -222,7 +214,7 @@ public:
     // is no retry path, including failures reported by later APIs.
     cudaError_t submit(uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
                        cudaStream_t stream, fort_scope_stats_v2 &stats, bool &launch_attempted,
-                       const ArgumentValues *const *values=nullptr) {
+                       const ArgumentValues *const *values) {
         launch_attempted = false;
         auto found = entries_.find(key);
         const bool replay = found != entries_.end() && found->second.executable &&
@@ -236,7 +228,7 @@ public:
             // Finish all copying before acquiring CUDA graph resources.
             for (size_t i=0; i<count; ++i) {
                 replacement.topology.push_back({kernels[i].function,kernels[i].argument_count});
-                replacement.parameters.emplace_back(kernels[i],values?values[i]:nullptr);
+                replacement.parameters.emplace_back(kernels[i],*values[i]);
             }
             auto status = cudaGraphCreate(&replacement.graph,0);
             if (status != cudaSuccess) return status;
@@ -266,7 +258,7 @@ public:
         } else {
             if (injected("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE")) return cudaErrorNotSupported;
             for (size_t i=0; i<count; ++i) {
-                const auto *arguments=values?values[i]:nullptr;
+                const auto &arguments=*values[i];
                 auto &previous=found->second.parameters[i];
                 if (previous.matches(kernels[i],arguments)) continue;
                 Parameters next(kernels[i],arguments);

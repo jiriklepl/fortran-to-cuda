@@ -6,6 +6,7 @@
 #include <algorithm>
 using cudaError_t=int;
 constexpr int cudaSuccess=0, cudaErrorMemoryAllocation=2, cudaErrorInvalidValue=1;
+constexpr int cudaErrorNotSupported=3, cudaErrorLaunchFailure=4;
 struct dim3 { unsigned x,y,z; dim3(unsigned a=1,unsigned b=1,unsigned c=1):x(a),y(b),z(c){} };
 struct cudaKernelNodeParams {
     void *func=nullptr; dim3 gridDim,blockDim; unsigned sharedMemBytes=0;
