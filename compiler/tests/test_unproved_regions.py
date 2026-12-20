@@ -58,7 +58,9 @@ def test_uninitialized_recurrence_is_semantic_error(tmp_path):
             enddo"""),
         "real(knd)::t",
     )
-    with pytest.raises(CompilationError, match="read before") as error:
+    with pytest.raises(
+        CompilationError, match="read before its per-iteration definition"
+    ) as error:
         build_execution_plan(function)
     assert not isinstance(error.value, ParallelizationError)
 
@@ -118,7 +120,8 @@ def test_conservative_nonaffine_proof_is_reported(tmp_path):
         "real(knd),intent(in)::src(:)\ninteger,intent(in)::index(:)",
         "a,n,src,index",
     )
-    assert build_execution_plan(function).regions[0].report.conservative
+    (region,) = build_execution_plan(function).regions
+    assert region.report.conservative
 
 
 def test_internal_failures_are_not_proof_failures(tmp_path, monkeypatch):

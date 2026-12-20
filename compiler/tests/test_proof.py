@@ -225,15 +225,18 @@ def test_conflicts_return_evidence_and_strict_compilation_still_rejects(
         prove_loop(function)
     failure = proof.value
     assert kind in failure.message
+    if not conservative:
+        assert "involving a;" in failure.message
     assert failure.location == LOCATION
     assert failure.witness
-    assert failure.witness in failure.message
+    assert f"witness {failure.witness}" in failure.message
     assert failure.conservative is conservative
     with pytest.raises(ParallelizationError) as error:
         build_execution_plan(function)
     assert isinstance(error.value, CompilationError)
     assert vars(error.value) == vars(failure)
     assert str(LOCATION) in str(error.value)
+    assert failure.message in str(error.value)
 
 
 @pytest.mark.parametrize(
