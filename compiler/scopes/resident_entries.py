@@ -19,7 +19,9 @@ from typing import Any
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, walk_ancestors
 from compiler.ir import CompilationError
+from compiler.resident.callees import OutsideCall
 from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import list_call_sites, list_called
 from compiler.scopes.resident_compile import (
     compile_resident_entries,
@@ -41,6 +43,7 @@ from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
     build_host_procedure_records,
+    find_epoch_exits,
     find_followed_procedures,
     find_held_procedures,
     find_reached_selection,
@@ -314,6 +317,7 @@ def export_resident_entries(
     directory: Path,
     *,
     stays: Stays | None = None,
+    outside_calls: Mapping[str, set[OutsideCall]] | None = None,
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -345,6 +349,9 @@ def export_resident_entries(
 
     ``copies`` lists the calls that would hand the selected and the followed
     routines copies of arrays (see ``find_copied_calls``).
+
+    ``list_temporaries`` takes the lines of generated epoch exits by routine
+    and returns the temporary arrays eligible for Lent storage.
     """
     paths = tuple(paths)
     stays = stays or Stays()
@@ -357,13 +364,16 @@ def export_resident_entries(
     analysis = _build_analysis(paths, programs)
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis)
-    resolved_procedures = _resolve_procedures(analysis, procedures)
+    selected_routines = _resolve_procedures(analysis, procedures)
+    facts.callbacks = collect_callbacks(
+        facts, selected_routines, outside_calls or {}
+    )
 
     followed, reaching, launching = find_followed_procedures(
-        facts, resolved_procedures
+        facts, selected_routines
     )
     held, held_reaching = find_held_procedures(
-        facts, stays, launching, {*resolved_procedures, *followed}
+        facts, stays, launching, {*selected_routines, *followed}
     )
     followed, reaching = (
         sorted({*followed, *held}),
@@ -371,8 +381,7 @@ def export_resident_entries(
     )
     launching = {*launching, *held_reaching}
 
-    asking = {*resolved_procedures, *followed}
-    temporaries: list[Temporary] = []
+    asking = {*selected_routines, *followed}
     host_procedure, host_procedures = build_host_procedure_records(
         facts, asking
     )
@@ -384,13 +393,9 @@ def export_resident_entries(
         asking,
         called_in_loops=_find_called_in_loops(facts, asking),
     )
-    exports: list[Exported] = []
-    for procedure in resolved_procedures:
-        exports.append(export_selected(setting, procedure))
-        temporaries += _list_temporaries(
-            analysis, analysis.routines[procedure], procedure
-        )
-
+    exports = [
+        export_selected(setting, procedure) for procedure in selected_routines
+    ]
     exports += [
         export_followed(setting, procedure)
         for procedure in followed
@@ -416,6 +421,19 @@ def export_resident_entries(
 
     _keep_unnamed_fields_on_host(exports, host_procedures)
 
+    def list_temporaries(
+        generated: Mapping[str, set[int]],
+    ) -> list[Temporary]:
+        """Find what may use Lent storage once generated exits are known."""
+        exits = find_epoch_exits(facts, selected_routines, generated)
+        return [
+            item
+            for name in selected_routines
+            for item in _list_temporaries(
+                analysis, analysis.routines[name], name, exits.get(name, ())
+            )
+        ]
+
     def retry(procedure: str, first: int, last: int) -> RetriedExport:
         """
         Export the nests of a span that was exported as one entry, each as an
@@ -433,7 +451,7 @@ def export_resident_entries(
     # what stands in for the copies.
     copies = find_copied_calls(
         facts,
-        {*resolved_procedures, *followed},
+        asking,
         launching,
         host_procedures,
     )
@@ -447,11 +465,11 @@ def export_resident_entries(
         "host_statements": [
             item for export in exports for item in export.host_statements
         ],
-        "temporaries": temporaries,
+        "list_temporaries": list_temporaries,
         "retry": retry,
         "followed": followed,
         "reaching": reaching,
-        "callees": _list_callees_of(facts, {*resolved_procedures, *followed}),
+        "callees": _list_callees_of(facts, asking),
         "copies": copies,
         "forwarders": {
             name: {

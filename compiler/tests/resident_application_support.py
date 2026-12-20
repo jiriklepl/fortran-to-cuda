@@ -396,6 +396,27 @@ def count_launches(trace: Sequence[str]) -> int:
     return count_events(trace, "launch", "graph_kernel")
 
 
+def check_queue_modes(
+    binaries, name, directory, *arguments, launches: int
+) -> str:
+    """Compare native output with both queue modes and verify launches."""
+    native = run_program(binaries[name + "-native"], *arguments, cwd=directory)
+    for queue in ("0", "1"):
+        device = run_program(
+            binaries[name],
+            *arguments,
+            cwd=directory,
+            FORT_SCOPE_GRAPH_QUEUE=queue,
+            FORT_RUNTIME_TRACE="1",
+        )
+        assert device.output == native.output, (queue, device.trace[-40:])
+        assert count_launches(device.trace) == launches, (
+            queue,
+            device.trace[-40:],
+        )
+    return native.output
+
+
 def run_before_and_after(tmp_path, source, main: str | Path, rewritten):
     """Return the words printed before and after a rewrite."""
     return [

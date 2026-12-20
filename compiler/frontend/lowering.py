@@ -25,16 +25,20 @@ from compiler.frontend.arguments import (
 )
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
+    DirectKinds,
     KindScope,
     convert_intrinsic_type_spec,
     is_double_literal,
+    make_kind_resolver,
 )
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_entity_shape,
     find_part,
     get_first_line,
     get_header_binding,
     get_header_prefix,
+    get_literal_kind,
     get_module_name,
     get_reference_name,
     get_result_name,
@@ -845,12 +849,17 @@ class _Lowerer:
         Register every routine of the modules of a parsed file, and the INTEGER
         constants of each module.
         """
-        for module in (
+        modules = [
             node for node in list_children(tree) if kind_of(node) == "Module"
-        ):
+        ]
+        resolver = make_kind_resolver(
+            Resolver({get_module_name(node): node for node in modules}.get)
+        )
+        for module in modules:
             module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
-                find_part(module, "Specification_Part")
+                find_part(module, "Specification_Part"),
+                direct=DirectKinds(module, resolver, self.module_kinds),
             )
             for subprogram in list_written_in(module):
                 self.register_routine(subprogram, module_name, None)
@@ -927,14 +936,13 @@ class _Lowerer:
         # The kind constants that the declarations can use, such as `knd` in
         # `real(knd)`: the routine's own, then those of its parent routine or
         # of its module.
-        specification = find_part(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = (
             self.get_routine(parent).kinds
             if parent
             else self.module_kinds[module.lower()]
         )
-        kinds = KindScope(specification, parent_kinds)
+        kinds = parent_kinds.read_routine_kinds(node)
 
         declarations: list[_Declaration] = []
         execution: tuple[Base, ...] = ()
@@ -3945,31 +3953,21 @@ class _Lowerer:
             """Tell whether a node is an integer literal with a kind."""
             return (
                 kind_of(node) == "Int_Literal_Constant"
-                and node.items[1] is not None
+                and get_literal_kind(node) is not None
             )
 
-        if has_kind(left_node) != has_kind(right_node):
+        left_literal = has_kind(left_node)
+        if left_literal != has_kind(right_node):
             other = self.lower_expression(
-                right_node if has_kind(left_node) else left_node,
-                bindings,
-                location,
+                right_node if left_literal else left_node, bindings, location
             )
             dtype = self.infer_dtype(other)
             if dtype in REAL_TYPES:
-                value = Literal(
-                    str(
-                        int(
-                            str(
-                                left_node.items[0]
-                                if has_kind(left_node)
-                                else right_node.items[0]
-                            )
-                        )
-                    )
-                    + ".0",
-                    dtype,
-                )
-                return (value, other) if has_kind(left_node) else (other, value)
+                literal = left_node if left_literal else right_node
+                digits, selector = literal.items
+                self.active_kinds.check_integer_literal_kind(selector, location)
+                value = Literal(f"{int(digits)}.0", dtype)
+                return (value, other) if left_literal else (other, value)
 
         return (
             self.lower_expression(left_node, bindings, location),

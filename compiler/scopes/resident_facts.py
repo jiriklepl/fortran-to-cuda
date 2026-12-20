@@ -90,8 +90,11 @@ class ExportFacts:
 
     analysis: SourceEffects
 
+    # By call identity, callbacks that Outside code may run.
+    callbacks: dict[int, set[str]] = field(default_factory=dict)
+
     # By routine and dummy procedure: the routines that calls give it
-    # (``resident_calls.list_given_procedures``).
+    # (``resident_calls.list_given_routines``).
     given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
         default_factory=dict
     )

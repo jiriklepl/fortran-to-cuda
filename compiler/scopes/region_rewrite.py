@@ -24,6 +24,7 @@ from compiler.frontend.component_bindings import (
     find_component_access,
     find_source_scope,
 )
+from compiler.frontend.kind_imports import evaluate_integer_literal_kind
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_dimension,
@@ -1273,14 +1274,20 @@ class Rewriter:
         Rewrite the kind of a literal as a number: ``1.0_rp`` becomes
         ``1.0_8`` where ``rp`` is 8.
         """
-        if value.items[1] is None:
+        digits, selector = value.items
+        if selector is None:
             return None
 
-        result = copy.copy(value)
-        result.items = (
-            value.items[0],
-            str(owner.scope.evaluate_constant(value.items[1])),
+        kind = (
+            evaluate_integer_literal_kind(
+                self.analysis.resolver, owner.scope, selector
+            )
+            if kind_of(value) == "Int_Literal_Constant"
+            and not selector.isdigit()
+            else owner.scope.evaluate_constant(selector)
         )
+        result = copy.copy(value)
+        result.items = (digits, str(kind))
         return result
 
     def _rewrite_children(self, value: Base, owner: Routine) -> object:
