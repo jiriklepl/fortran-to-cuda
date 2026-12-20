@@ -3,7 +3,10 @@ An allocatable array that one object of derived type holds is bound like any
 array.
 """
 
+import os
+from itertools import combinations, product
 from textwrap import dedent, indent
+from typing import NamedTuple
 
 import pytest
 
@@ -11,6 +14,7 @@ from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
+    run_fortran_program,
 )
 from compiler.tests.resident_components_support import (
     PROCEDURES,
@@ -795,9 +799,92 @@ def test_stay_ends_before_function_receives_component(tmp_path, actual):
     assert "resident%end_epoch()" in caller[: caller.index(statement)]
 
 
-def write_keyword_callback_solver(call, type_spec):
+class CallbackCase(NamedTuple):
+    kind: str
+    syntax: str
+    array: str
+    reference: str
+
+    def write_call(self):
+        actual = (
+            "part" if self.reference == "alias" else CALLBACK_ARRAYS[self.array]
+        )
+        return CALLBACK_CALLS[self.syntax].format(x=actual)
+
+    def count_expected_launches(self):
+        """Require host execution for unresolved component handovers."""
+        if self.array == "section" and self.reference == "alias":
+            return SECTION_ALIAS_LAUNCHES[self.kind][self.syntax]
+        return COMPONENT_LAUNCHES[self.kind]
+
+
+COMPONENT_LAUNCHES = {"integer": 1, "integer(c_int)": 0}
+SECTION_ALIAS_LAUNCHES = {
+    "integer": {"positional": 0, "keyword": 1, "mixed": 0},
+    "integer(c_int)": {"positional": 0, "keyword": 0, "mixed": 0},
+}
+CALLBACK_CALLS = {
+    "positional": "call q({x}, 1)",
+    "keyword": "call q(a=1, x={x})",
+    "mixed": "call q({x}, a=1)",
+}
+CALLBACK_ARRAYS = {"whole": "d%bcs", "section": "d%bcs(:)"}
+ALL_CALLBACKS = [
+    CallbackCase(*values)
+    for values in product(
+        COMPONENT_LAUNCHES, CALLBACK_CALLS, CALLBACK_ARRAYS, ("direct", "alias")
+    )
+]
+CUDA_CALLBACKS = [
+    CallbackCase("integer", "positional", "section", "direct"),
+    CallbackCase("integer", "positional", "whole", "alias"),
+    CallbackCase("integer(c_int)", "keyword", "section", "alias"),
+    CallbackCase("integer", "mixed", "section", "alias"),
+]
+CALLBACK_PAIRS = [
+    CallbackCase("integer", "positional", "whole", "direct"),
+    CallbackCase("integer", "keyword", "whole", "direct"),
+    CallbackCase("integer", "mixed", "whole", "direct"),
+    CallbackCase("integer(c_int)", "positional", "whole", "direct"),
+    CallbackCase("integer(c_int)", "keyword", "whole", "direct"),
+    CallbackCase("integer(c_int)", "mixed", "whole", "direct"),
+    *CUDA_CALLBACKS,
+]
+
+
+def test_callback_keywords_cover_pairs():
+    def collect_pairs(cases):
+        return {
+            pair
+            for case in cases
+            for pair in combinations(case._asdict().items(), 2)
+        }
+
+    assert len(set(CALLBACK_PAIRS)) == len(CALLBACK_PAIRS)
+    assert set(CALLBACK_PAIRS) <= set(ALL_CALLBACKS)
+    for case in ALL_CALLBACKS:
+        if case.array == "whole" and case.reference == "direct":
+            assert case in CALLBACK_PAIRS
+    missing = collect_pairs(ALL_CALLBACKS) - collect_pairs(CALLBACK_PAIRS)
+    assert not missing, sorted(missing)
+    assert {case.count_expected_launches() for case in CUDA_CALLBACKS} == {0, 1}
+
+
+def select_callback_cases(default):
+    if os.environ.get("FORT_TEST_CALLBACK_EXHAUSTIVE") == "1":
+        return ALL_CALLBACKS
+    return default
+
+
+def write_keyword_callback_solver(case):
     """Call write_values(a, x) through a Dummy argument named q(x, a)."""
-    callback = dedent(f"""\
+    statement = case.write_call()
+    if case.reference == "alias":
+        statement = dedent(f"""\
+            associate(part => {CALLBACK_ARRAYS[case.array]})
+              {statement}
+            end associate""")
+    callback = dedent("""\
         subroutine work(q, d)
           interface
             subroutine q(x, a)
@@ -806,14 +893,14 @@ def write_keyword_callback_solver(call, type_spec):
             end subroutine
           end interface
           type(solver) :: d
-          {call}
+        {statement}
         end subroutine
-        """)
+        """).format(statement=indent(statement, "  "))
     header = dedent("""\
         subroutine write_values(a, x)
           integer, intent(in) :: x""")
     return (
-        write_solver(type_spec)
+        write_solver(case.kind)
         .replace("subroutine write_values(a)", header)
         .replace("call write_values(d%bcs)", "call work(write_values, d)")
         .replace("end module", callback + "end module")
@@ -821,18 +908,38 @@ def write_keyword_callback_solver(call, type_spec):
 
 
 @pytest.mark.parametrize(
-    "call", ["call q(d%bcs, 1)", "call q(a=1, x=d%bcs)", "call q(d%bcs, a=1)"]
+    "case", select_callback_cases(CALLBACK_PAIRS), ids="-".join
 )
-@pytest.mark.parametrize("type_spec", ["integer(c_int)", "integer"])
-def test_callback_keywords_follow_interface(tmp_path, call, type_spec):
-    solver = write_keyword_callback_solver(call, type_spec)
+def test_callback_keywords_follow_interface(tmp_path, case):
+    solver = write_keyword_callback_solver(case)
     prepared, text = prepare_sources(
         tmp_path, {"solver.f90": solver}, ("fft_dp::*",)
     ).select_source("solver.f90")
     assert prepared["selection"]["entries"] == 1
     work = read_routine_text(text, "work")
+    # Preparation substitutes whole-array associate names.
+    call = case.write_call()
+    if case.reference == "alias" and case.array == "whole":
+        call = case._replace(reference="direct").write_call()
     before = work[: work.index(call)]
-    assert ("resident%end_epoch()" in before) == (type_spec == "integer(c_int)")
+    launches = case.count_expected_launches()
+    assert ("resident%end_epoch()" in before) == (launches == 0)
+    if launches:
+        init = read_routine_text(text, "init")
+        before_sum = init[init.index("call work(") : init.index("v = sum")]
+        assert "resident%observe(" in before_sum
+        assert "resident%held(d%bcs)" in before_sum
+
+
+@pytest.mark.parametrize(
+    "case", select_callback_cases(CALLBACK_PAIRS), ids="-".join
+)
+def test_callback_keywords_native_sum(tmp_path, case):
+    solver = write_keyword_callback_solver(case)
+    output = run_fortran_program(
+        tmp_path / "native", [solver], main=RESIDENT / "components/sum.f90"
+    )
+    assert output.split() == ["4", "2"]
 
 
 def write_indirect_function_solver(*, block=False):

@@ -18,6 +18,22 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
 
+## Component callbacks
+
+The default callback tests keep six whole-array regressions and cover every
+pair of component kinds, call forms, array forms and references in ten cases.
+Each case goes through preparation and GNU Fortran. Four also compare native
+and resident output and check launch counts with the graph queue on and off.
+
+Run all 24 combinations, including CUDA, with the following command.
+Append `-m 'not cuda'` for preparation and native tests only.
+
+```sh
+FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
+  compiler/tests/test_resident_components.py \
+  compiler/tests/test_resident_host_writes_cuda.py
+```
+
 ## Push checks
 
 [Enable hooks](../README.md#development-setup) once per checkout.
