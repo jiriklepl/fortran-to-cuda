@@ -2,7 +2,6 @@
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -11,9 +10,9 @@ import pytest
 from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.offload.config import OffloadConfig
+from compiler.tests.cli_support import run_compiler
 from compiler.tests.source_paths import NATIVE
 
-ROOT = Path(__file__).resolve().parents[2]
 FILL = NATIVE / "fill_array.f90"
 
 
@@ -67,24 +66,15 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
         pytest.skip(
             f"Native capability unavailable: {compiler} is not installed"
         )
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(FILL),
-            "--kernel",
-            "fill_array",
-            "--output-dir",
-            str(tmp_path),
-            "--common-header",
-            "custom_support.cuh",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        FILL,
+        "--kernel",
+        "fill_array",
+        "--output-dir",
+        tmp_path,
+        "--common-header",
+        "custom_support.cuh",
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
@@ -129,23 +119,8 @@ def _generate_entry(
     source = tmp_path / "input.f90"
     source.write_text(_write_entry_source(name))
     output = tmp_path / "generated"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            name,
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
+    result = run_compiler(
+        "--input", source, "--kernel", name, "--output-dir", output, timeout=30
     )
     return result, output
 
@@ -231,22 +206,13 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     source = tmp_path / "typed_arrays.f90"
     source.write_text(_TYPED_ARRAY_SOURCE)
     output = tmp_path / "generated"
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            "typed_fill",
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        source,
+        "--kernel",
+        "typed_fill",
+        "--output-dir",
+        output,
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
@@ -296,22 +262,13 @@ def test_maximum_fortran_rank_with_long_public_name_compiles(
             """)
     )
     output = tmp_path / "generated"
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            "rank_fifteen",
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        source,
+        "--kernel",
+        "rank_fifteen",
+        "--output-dir",
+        output,
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr

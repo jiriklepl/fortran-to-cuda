@@ -1670,7 +1670,7 @@ def _write_section_statement(
         item
         for item in sections
         if any(
-            kind_of(sub) == "Subscript_Triplet" and any(sub.items)
+            kind_of(sub) == "Subscript_Triplet" and not is_whole_axis(sub)
             for sub in list_subscripts(item)
         )
     ]
@@ -1830,7 +1830,8 @@ def lower_section_operations(
                     _list_outermost_reductions(statement.items[2])
                     or nested
                     and any(
-                        kind_of(item) == "Subscript_Triplet" and any(item.items)
+                        kind_of(item) == "Subscript_Triplet"
+                        and not is_whole_axis(item)
                         for item in walk(statement)
                     )
                 ):

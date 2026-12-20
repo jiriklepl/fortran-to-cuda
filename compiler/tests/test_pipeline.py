@@ -6,8 +6,6 @@ execution.
 from __future__ import annotations
 
 import itertools
-import subprocess
-import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -26,10 +24,10 @@ from compiler.ir import (
     Size,
     Unary,
 )
+from compiler.tests.cli_support import run_compiler
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import NATIVE
 
-ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_FILES = (
     "generated_code.cu",
     "generated_cpp_impl.cpp",
@@ -65,23 +63,14 @@ def test_invalid_optimization_options_preserve_outputs(
         output.mkdir()
         for name, contents in expected.items():
             (output / name).write_text(contents)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(NATIVE / "fill_array.f90"),
-            "--kernel",
-            "fill_array",
-            "--output-dir",
-            str(output),
-            f"--opt-level={opt_level}",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_compiler(
+        "--input",
+        NATIVE / "fill_array.f90",
+        "--kernel",
+        "fill_array",
+        "--output-dir",
+        output,
+        f"--opt-level={opt_level}",
         timeout=30,
     )
     assert result.returncode != 0

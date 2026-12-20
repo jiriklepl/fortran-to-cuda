@@ -4,16 +4,15 @@ The public CLI exposes authoritative generation results without IR imports.
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
+from compiler.tests.cli_support import run_compiler
 from compiler.tests.entry_report_support import assert_gpu_entry_report
 
-ROOT = Path(__file__).resolve().parents[2]
 OUTPUTS = {
     "shared_entry.cu",
     "shared_interface.f90",
@@ -51,24 +50,15 @@ def compile_report(tmp_path, body, *arguments, entry="advance"):
             """).format(entry=entry, body=body)
     )
     output = tmp_path / "generated"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            entry,
-            "--output-dir",
-            str(output),
-            "--json",
-            *arguments,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_compiler(
+        "--input",
+        source,
+        "--kernel",
+        entry,
+        "--output-dir",
+        output,
+        "--json",
+        *arguments,
         timeout=30,
     )
     return CompileRun(result, json.loads(result.stdout), output)

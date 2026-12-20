@@ -209,7 +209,7 @@ def test_first_free_name_skips_whole_names_and_reserved_candidates():
 
 
 def test_loop_flags_and_counters_share_highest_suffix():
-    names = Numbered.after(
+    names = Numbered.start_after(
         "fort_go_",
         "FORT_ON_1 fort_trip_3 fort_go_2 old_fort_go_8 fort_go_9_old",
         "fort_on_",
