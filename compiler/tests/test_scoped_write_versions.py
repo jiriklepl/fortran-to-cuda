@@ -11,7 +11,6 @@ import pytest
 
 from compiler.tests.scoped_runtime_support import (
     TOKEN,
-    QueueStats,
     Scope,
     Status,
     enqueue,
@@ -56,7 +55,7 @@ def test_queued_write_moves_write_version_before_it_runs(runtime):
             scope, 2, pack((a, make_access(flags=3)), (b, make_access(flags=1)))
         )
     )
-    assert scope.read_stats(QueueStats).pending_tasks == 2
+    assert scope.read_stats().pending_tasks == 2
     written = read_write_version(scope, a)
     assert written != before
 

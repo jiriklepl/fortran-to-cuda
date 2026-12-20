@@ -24,6 +24,8 @@ def build_cuda_completion_executable(tmp_path_factory, scoped_cuda):
 @pytest.mark.parametrize(
     "mode",
     [
+        "restore",
+        "exhaustion",
         "independent",
         "overlap",
         "disjoint",

@@ -16,6 +16,7 @@ from compiler.tests.resident_application_support import (
     run_program,
     run_twins,
 )
+from compiler.tests.source_paths import SCOPED
 from compiler.tests.test_resident_index_versions import (
     READ_BETWEEN,
     READ_PROGRAMS,
@@ -159,6 +160,7 @@ def test_calls_without_write_between_observe_and_check_once(calling, tmp_path):
 THROUGH_DEVICE = dedent("""\
     block
       use fort_scoped_memory
+      use scoped_client
       use fort_resident_application, only: resident, resident_require
       interface
         integer(c_int) function copy(destination, source, bytes, kind, stream) &
@@ -179,7 +181,7 @@ THROUGH_DEVICE = dedent("""\
       access%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
       call resident_require(fort_scope_wait(resident%context))
       call resident_require(fort_scope_gpu_enter(resident%context, previous, stream))
-      call resident_require(fort_scope_device_begin(resident%context, &
+      call resident_require(begin_access(resident%context, &
         handles(1), access, device))
       if (copy(device, c_loc(ones), 16_c_size_t, 1_c_int, stream) /= 0) error stop 'copy'
       call resident_require(fort_scope_device_end(resident%context, handles(1)))
@@ -193,7 +195,7 @@ def test_write_through_device_access_between_calls_is_noticed(
     _, built = build_programs(
         tmp_path,
         resident_builder,
-        {"module.f90": STEPPING},
+        {"module.f90": STEPPING, "client.f90": SCOPED / "client.f90"},
         {"accessing": CALLING.format(name="accessing", between=THROUGH_DEVICE)},
         ("m::*",),
         name="calling",

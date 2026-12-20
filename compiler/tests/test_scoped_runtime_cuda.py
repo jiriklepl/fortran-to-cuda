@@ -60,12 +60,8 @@ def test_close_combines_stream_ordered_retirement_without_delaying_host_boundary
     assert observed_line is not None
     expected = int(expected_line[1])
     boundary_waits = int(observed_line[1])
-    completions = read_evidence(result.stderr)
-    (completion,) = [
-        event
-        for event in completions
-        if event["event"] == "completion_statistics"
-    ]
+    (completion,) = read_evidence(result.stderr)
+    assert completion["event"] == "statistics"
     assert completion["complete"]
     assert completion["event_waits"] == boundary_waits
     assert completion["stream_waits"] == expected - boundary_waits

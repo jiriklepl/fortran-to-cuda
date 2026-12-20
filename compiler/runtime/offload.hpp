@@ -37,27 +37,9 @@ public:
     }
     Wide operator-() const noexcept { return Wide(0) - *this; }
     Wide operator+() const noexcept { return *this; }
-    // The quotient without its fraction, as Fortran divides integers.
-    static Wide quotient(Wide a, Wide b) noexcept {
-        __int128 result = 0;
-        if (!a.valid_ || !b.valid_ || b.value_ == 0 || __builtin_sub_overflow(static_cast<__int128>(0), a.value_, &result)
-            || __builtin_sub_overflow(static_cast<__int128>(0), b.value_, &result)) return {0, false};
-        return {a.value_ / b.value_, true};
-    }
-    static Wide least(std::initializer_list<Wide> values) noexcept {
-        auto item = values.begin();
-        Wide result = *item++;
-        for (; item != values.end(); ++item)
-            result = {item->value_ < result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
-        return result;
-    }
-    static Wide greatest(std::initializer_list<Wide> values) noexcept {
-        auto item = values.begin();
-        Wide result = *item++;
-        for (; item != values.end(); ++item)
-            result = {item->value_ > result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
-        return result;
-    }
+    friend Wide quotient(Wide a, Wide b) noexcept;
+    friend Wide least(std::initializer_list<Wide> values) noexcept;
+    friend Wide greatest(std::initializer_list<Wide> values) noexcept;
     long long index(bool &valid) const noexcept {
         if (!valid_ || value_ < std::numeric_limits<long long>::min() || value_ > std::numeric_limits<long long>::max()) {
             valid = false; return 0;
@@ -66,8 +48,26 @@ public:
     }
 };
 inline long long index(Wide value, bool &valid) noexcept { return value.index(valid); }
-inline Wide quotient(Wide a, Wide b) noexcept { return Wide::quotient(a, b); }
-inline Wide least(std::initializer_list<Wide> values) noexcept { return Wide::least(values); }
-inline Wide greatest(std::initializer_list<Wide> values) noexcept { return Wide::greatest(values); }
+// The quotient without its fraction, as Fortran divides integers.
+inline Wide quotient(Wide a, Wide b) noexcept {
+    __int128 result = 0;
+    if (!a.valid_ || !b.valid_ || b.value_ == 0 || __builtin_sub_overflow(static_cast<__int128>(0), a.value_, &result)
+        || __builtin_sub_overflow(static_cast<__int128>(0), b.value_, &result)) return {0, false};
+    return {a.value_ / b.value_, true};
+}
+inline Wide least(std::initializer_list<Wide> values) noexcept {
+    auto item = values.begin();
+    Wide result = *item++;
+    for (; item != values.end(); ++item)
+        result = {item->value_ < result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
+    return result;
+}
+inline Wide greatest(std::initializer_list<Wide> values) noexcept {
+    auto item = values.begin();
+    Wide result = *item++;
+    for (; item != values.end(); ++item)
+        result = {item->value_ > result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
+    return result;
+}
 } // namespace generated_kernels::offload
 #endif

@@ -24,7 +24,7 @@ from compiler.tests.scoped_runtime_support import (
     RUNTIME,
     Status,
 )
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, SCOPED
 
 pytestmark = pytest.mark.native
 
@@ -44,15 +44,19 @@ def build_reference_domain(
     """Compile the domain for use with the shared reference object."""
     fortran = require_fortran()
     directory = tmp_path_factory.mktemp("reference_domain")
-    for source in ("scoped_memory.f90", "resident_domain.f90"):
+    for source in (
+        RUNTIME / "scoped_memory.f90",
+        RUNTIME / "resident_domain.f90",
+        SCOPED / "client.f90",
+    ):
         command = [
             fortran,
             "-c",
-            str(RUNTIME / source),
+            str(source),
             "-J",
             str(directory),
             "-o",
-            str(directory / f"{Path(source).stem}.o"),
+            str(directory / f"{source.stem}.o"),
         ]
         subprocess.run(command, check=True, capture_output=True, timeout=300)
     return ReferenceDomain(fortran, directory, reference_runtime / "runtime.o")
@@ -72,6 +76,7 @@ def compile_program(
             str(program),
             str(built / "scoped_memory.o"),
             str(built / "resident_domain.o"),
+            str(built / "client.o"),
             str(runtime_object),
             "-lstdc++",
             "-lpthread",
@@ -457,4 +462,21 @@ def test_host_objects_write_advances_stamp_without_overlapping_mirror(
         "0",
         "1",
         "1",
+    ]
+
+
+def test_odd_length_fields_keep_last_value_and_adjacent_field(
+    reference_domain, tmp_path
+):
+    program = RESIDENT / "domain_reference/odd_fields.f90"
+    assert run(reference_domain, tmp_path, program) == [
+        "3",
+        "5",
+        "7",
+        "0.25",
+        "0.50",
+        "0.75",
+        "1.00",
+        "1.00",
+        "1.00",
     ]

@@ -54,7 +54,7 @@ extern "C" int enqueue_held(int64_t context,int64_t work,int64_t output,double v
     return fort_scope_graph_enqueue_v1(context,32,&add_task,add_sizes);
 }
 extern "C" int64_t held(int64_t context) {
-    fort_scope_graph_queue_stats_v1 stats{};
-    if(fort_scope_graph_queue_stats_get_v1(context,&stats)) return -1;
+    fort_scope_stats_v2 stats{};
+    if(fort_scope_stats_get_v2(context,&stats)) return -1;
     return static_cast<int64_t>(stats.pending_tasks);
 }

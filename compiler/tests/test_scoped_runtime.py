@@ -119,8 +119,9 @@ def test_coalesced_stencil_transfers_preserve_undefined_corners_and_negative_bou
     handle = scope.register(host, shape, lower=[-2, -5, -9], defined=boxes)
     effect = make_access(read=boxes, write=boxes)
     device = scope.gpu_begin(handle, effect)
-    assert scope.read_stats().uploads == 3
-    assert scope.read_stats().upload_bytes == len(offsets) * 8
+    stats = scope.read_stats()
+    assert stats.uploads == 3
+    assert stats.upload_bytes == len(offsets) * 8
     for offset in offsets:
         assert device[offset] == offset
         device[offset] += 1000
@@ -136,8 +137,9 @@ def test_coalesced_stencil_transfers_preserve_undefined_corners_and_negative_bou
     assert bytes(scope.read_stats()) == before
     scope.cpu_begin(handle, make_access(read=boxes))
     scope.cpu_end(handle)
-    assert scope.read_stats().downloads == 3
-    assert scope.read_stats().download_bytes == len(offsets) * 8
+    stats = scope.read_stats()
+    assert stats.downloads == 3
+    assert stats.download_bytes == len(offsets) * 8
     scope.close()
     assert list(host) == [
         i + 1000 if i in offsets else i for i in range(len(host))
@@ -346,7 +348,7 @@ def test_disposed_handle_is_stale(runtime):
         runtime.fort_scope_dispose_v1(handle),
         runtime.fort_scope_close(handle),
         runtime.fort_scope_wait(handle),
-        runtime.fort_scope_stats_get(handle, c.byref(Stats())),
+        runtime.fort_scope_stats_get_v2(handle, c.byref(Stats())),
         runtime.fort_scope_execution_error(handle, b"failed"),
         scope.begin_host_access(buffer, make_access(flags=1)),
         runtime.fort_scope_unregister(handle, buffer),
@@ -471,6 +473,7 @@ def test_fortran_public_interface_and_negative_bounds(runtime, tmp_path):
         "-std=f2018",
         "-fcheck=all",
         str(RUNTIME / "scoped_memory.f90"),
+        str(SCOPED / "client.f90"),
         str(source),
         runtime._name,
         "-Wl,-rpath," + str(Path(runtime._name).parent),
@@ -563,8 +566,9 @@ def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
     scope.gpu_end(buffer)
     before = scope.read_stats()
     scope.check(runtime.fort_scope_forget_definition(scope.handle, buffer))
-    assert scope.read_stats().download_bytes == before.download_bytes
-    assert scope.read_stats().waits == before.waits
+    after = scope.read_stats()
+    assert after.download_bytes == before.download_bytes
+    assert after.waits == before.waits
     forbidden = make_access(read=[([3], [4])])
     assert scope.begin_host_access(buffer, forbidden) == Status.UNINITIALIZED
 
@@ -603,8 +607,8 @@ def test_read_only_fragmentation_reconciliation_retains_original_current_copy(
             device = scope.gpu_begin(buffer, effects)
             assert device[2 * i] == 2 * i
             scope.gpu_end(buffer)
-    assert scope.read_stats().reconciliations
     before = scope.read_stats()
+    assert before.reconciliations
     if device_source:
         device = scope.gpu_begin(buffer, make_access(flags=1))
         assert list(device[:size]) == [i + 100 for i in range(size)]
@@ -658,11 +662,8 @@ def test_declared_device_budget_evicts_dirty_cache_and_keeps_native_continuation
     scope.gpu_end(first)
     assert runtime.fort_scope_set_device_budget(scope.handle, 128) == 8
     scope.gpu_begin(second, make_access(flags=6))
-    assert (
-        scope.read_stats().allocated_bytes
-        == scope.read_stats().peak_device_bytes
-        == 64
-    )
+    stats = scope.read_stats()
+    assert stats.allocated_bytes == stats.peak_device_bytes == 64
     assert list(host) == [i + 100 for i in range(8)]
     scope.check(runtime.fort_scope_cancel_access(scope.handle, second))
     scope.cpu_begin(first, make_access(flags=1))
@@ -689,3 +690,13 @@ def test_zero_device_budget_never_initializes_cuda(runtime):
     scope.cpu_begin(buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     scope.close()
+
+
+@pytest.mark.native
+def test_runtime_rejects_legacy_statistics_buffer(runtime):
+    assert runtime.fort_scope_abi_version() == 2
+
+    # A client linked against the old symbol must fail to resolve it before
+    # the runtime can write a larger record into its ten-counter allocation.
+    with pytest.raises(AttributeError):
+        _ = runtime.fort_scope_stats_get

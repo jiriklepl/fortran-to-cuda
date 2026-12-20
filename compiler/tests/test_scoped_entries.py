@@ -31,6 +31,7 @@ from compiler.tests.scoped_runtime_support import (
     Status,
     load_scoped_library,
     make_access,
+    read_evidence,
 )
 from compiler.tests.source_paths import NATIVE, SCOPED
 
@@ -226,7 +227,7 @@ def build_generated_entries(build_cache, scoped_cuda):
             item["role"] in {"common_runtime", "shared_entry"}
             for item in report["build_sources"]
         )
-        assert report["scoped"]["abi_version"] == 1
+        assert report["scoped"]["abi_version"] == 2
         assert report["scoped"]["entry_abi_version"] == 3
         assert report["scoped"]["runtime"]["link_once"] is True
         assert (
@@ -723,6 +724,7 @@ def test_fortran_generated_modules_with_changing_shapes(
             program caller
               use iso_c_binding
               use fort_scoped_memory
+              use scoped_client
               use {reports["producer"]["scoped"]["fortran_module"]}, only: produce=>run
               use {reports["consumer"]["scoped"]["fortran_module"]}, only: consume=>run
               implicit none
@@ -733,7 +735,7 @@ def test_fortran_generated_modules_with_changing_shapes(
               integer(c_int) :: n,execution_mode
               integer :: iteration,i
               type(fort_scope_layout) :: layout
-              type(fort_scope_stats) :: stats
+              type(fort_scope_stats_v2) :: stats
               character(4) :: argument
               call get_command_argument(1,argument)
               read(argument,*) execution_mode
@@ -755,7 +757,7 @@ def test_fortran_generated_modules_with_changing_shapes(
                 call check(produce(context,execution_mode,ha,hb,n))
                 call check(consume(context,execution_mode,ha,hb,ho,n))
                 call check(fort_scope_wait(context))
-                call check(fort_scope_stats_get(context,stats))
+                call check(fort_scope_stats_get_v2(context,stats))
                 if (execution_mode==FORT_SCOPE_GPU) then
                   if (stats%uploads/=1 .or. stats%downloads/=0 .or. stats%launches/=2) error stop 'transfer count'
                 else
@@ -788,6 +790,7 @@ def test_fortran_generated_modules_with_changing_shapes(
             "-fcheck=all",
             "-I",
             str(directory),
+            str(SCOPED / "client.f90"),
             str(source),
             str(directory / "generated.so"),
             "-Wl,-rpath," + str(directory),
@@ -797,3 +800,106 @@ def test_fortran_generated_modules_with_changing_shapes(
         directory=tmp_path,
     )
     _run([str(target), str(mode)], directory=tmp_path)
+
+
+@pytest.mark.cuda
+def test_entry_built_for_runtime_1_refuses_runtime_2(
+    generated, scoped_cuda, tmp_path
+):
+    """The ABI mismatch takes precedence even over invalid handles."""
+    client = tmp_path / "producer"
+    shutil.copytree(generated.directory / "producer", client)
+    header = client / "scoped_runtime.h"
+    header.write_text(
+        header.read_text().replace(
+            "#define FORT_SCOPE_ABI_VERSION 2",
+            "#define FORT_SCOPE_ABI_VERSION 1",
+        )
+    )
+
+    library = tmp_path / "legacy.so"
+    _run(
+        [
+            *scoped_cuda.nvcc,
+            "-shared",
+            "-Xcompiler=-fPIC,-fopenmp",
+            client / "shared_entry.cu",
+            scoped_cuda.runtime_object,
+            "-o",
+            library,
+        ],
+        directory=tmp_path,
+    )
+
+    legacy = load_scoped_library(library)
+    name = generated.reports["producer"]["scoped"]["entry"]
+    produce = getattr(legacy, name)
+    produce.argtypes = getattr(generated.library, name).argtypes
+
+    assert produce(0, 0, 0, 0, None) == Status.ARGUMENT
+    assert b"incompatible shared runtime ABI" in legacy.fort_scope_error()
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("runtime", marks=pytest.mark.native),
+        pytest.param("generated", marks=pytest.mark.cuda),
+    ],
+)
+def test_failed_context_preserves_statistics_and_allows_cleanup(
+    backend, request, capfd, monkeypatch
+):
+    client = request.getfixturevalue(backend)
+    if backend == "generated":
+        client = client.library
+        require_gpu(client)
+
+    monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
+    scope = Scope(client)
+    handle = scope.handle
+    lease, previous, stream = TOKEN(), c.c_int(), c.c_void_p()
+    scope.check(
+        client.fort_scope_domain_workspace_reserve_v1(handle, 8, c.byref(lease))
+    )
+    scope.check(
+        client.fort_scope_gpu_enter(handle, c.byref(previous), c.byref(stream))
+    )
+
+    host = (c.c_double * 2)(1, 2)
+    buffer = scope.register(host, [2])
+    scope.gpu_begin(buffer, make_access(flags=1))
+    scope.gpu_end(buffer)
+
+    before = scope.read_stats()
+    assert before.upload_bytes == 16
+    assert before.event_records > 0
+
+    assert (
+        client.fort_scope_execution_error(handle, b"failed") == Status.EXECUTION
+    )
+    assert bytes(scope.read_stats()) == bytes(before)
+    assert client.fort_scope_wait(handle) == Status.EXECUTION
+    assert client.fort_scope_close(handle) == Status.EXECUTION
+
+    device, budget, free = c.c_int(-1), SIZE(), SIZE()
+    scope.check(client.fort_scope_domain_device_get_v1(handle, c.byref(device)))
+    assert device.value == 0
+    scope.check(
+        client.fort_scope_domain_budget_get_v1(
+            handle, c.byref(budget), c.byref(free)
+        )
+    )
+    assert budget.value - free.value == 24
+
+    scope.check(client.fort_scope_domain_workspace_release_v1(handle, lease))
+    scope.check(client.fort_scope_gpu_leave(handle, previous))
+    scope.check(client.fort_scope_dispose_v1(handle))
+
+    (row,) = read_evidence(capfd.readouterr().err)
+    assert row["stats_version"] == 2
+    assert row["event"] == "statistics"
+    assert row["allocated_bytes"] == 0
+    for name, *_ in before._fields_:
+        if name not in ("version", "reserved", "allocated_bytes"):
+            assert row[name] == getattr(before, name)

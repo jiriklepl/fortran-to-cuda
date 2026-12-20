@@ -31,22 +31,22 @@ void chain() {
     layout.host=out; check(fort_scope_register(context,3,1,&layout,0,&ho));
     check(producer(context,ha,hb));
     check(consumer(context,ha,hb,ho));
-    fort_scope_stats stats{};
-    check(fort_scope_stats_get(context,&stats));
+    fort_scope_stats_v2 stats{};
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.allocations==3 && stats.uploads==1 && stats.downloads==0 && stats.launches==2);
     auto read = read_all();
-    check(fort_scope_host_begin(context,hb,&read));
+    check(begin_access(context,hb,&read));
     for (int i=0;i<8;++i) assert(b[i]==2*a[i]);
     check(fort_scope_host_end(context,hb));
     check(consumer(context,ha,hb,ho));
-    check(fort_scope_stats_get(context,&stats));
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.uploads==1 && stats.downloads==1 && stats.launches==3);
     fort_scope_access update{}; update.flags=FORT_SCOPE_READ_ALL|FORT_SCOPE_WRITE_ALL;
-    check(fort_scope_host_begin(context,hb,&update));
+    check(begin_access(context,hb,&update));
     for (int i=0;i<8;++i) b[i]*=10; // Original native intermediate transform.
     check(fort_scope_host_end(context,hb));
     check(consumer(context,ha,hb,ho));
-    check(fort_scope_stats_get(context,&stats));
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.uploads==2 && stats.downloads==1 && stats.launches==4);
     assert(stats.upload_bytes==128 && stats.download_bytes==64);
     check(fort_scope_close(context));
@@ -74,7 +74,7 @@ void invocation_reuse() {
         check(fort_scope_gpu_enter(context,&previous,&stream));
         assert(stream);
         check(fort_scope_gpu_leave(context,previous));
-        fort_scope_stats stats{}; check(fort_scope_stats_get(context,&stats));
+        fort_scope_stats_v2 stats{}; check(fort_scope_stats_get_v2(context,&stats));
         assert(stats.allocations==3 && stats.uploads==1 && stats.upload_bytes==sizeof(a));
         assert(stats.downloads==0 && stats.launches==2);
         check(fort_scope_close(context));
@@ -97,21 +97,21 @@ void close_publication(bool host_boundary) {
     check(fort_scope_graph_flush_v1(context));
     uint64_t boundary_waits=0;
     if (host_boundary) {
-        fort_scope_completion_stats_v1 before{},after{};
-        check(fort_scope_completion_stats_get_v1(context,&before));
+        fort_scope_stats_v2 before{},after{};
+        check(fort_scope_stats_get_v2(context,&before));
         auto read = read_all();
-        check(fort_scope_host_begin(context,hb,&read));
+        check(begin_access(context,hb,&read));
         for (int i=0;i<8;++i) assert(b[i]==2*a[i]);
         check(fort_scope_host_end(context,hb));
-        check(fort_scope_completion_stats_get_v1(context,&after));
-        fort_scope_stats stats{}; check(fort_scope_stats_get(context,&stats));
+        check(fort_scope_stats_get_v2(context,&after));
+
         // A ready event completes the host boundary without a blocking wait.
         assert(after.event_records==before.event_records+1);
         assert(after.event_queries==before.event_queries+1);
         assert(after.stream_waits==before.stream_waits);
         assert(after.event_waits==before.event_waits || after.event_waits==before.event_waits+1);
-        assert(stats.waits==after.event_waits && stats.waits<=1 && stats.downloads==1);
-        boundary_waits=stats.waits;
+        assert(after.waits==after.event_waits && after.waits<=1 && after.downloads==1);
+        boundary_waits=after.waits;
     }
     check(fort_scope_close(context));
     for (int i=0;i<8;++i) assert(b[i]==2*a[i] && out[i]==3*a[i]);
@@ -133,7 +133,7 @@ void sections() {
     fort_scope_section section{lo,hi};
     fort_scope_access work{}; work.read_count=work.write_count=1; work.reads=work.writes=&section;
     void *pointer=nullptr, *stream=nullptr; int previous=0;
-    check(fort_scope_device_begin(context,buffer,&work,&pointer));
+    check(begin_access(context,buffer,&work,&pointer));
     check(fort_scope_gpu_enter(context,&previous,&stream));
     interior<<<2,128,0,static_cast<cudaStream_t>(stream)>>>(static_cast<double *>(pointer));
     assert(cudaGetLastError()==cudaSuccess);
@@ -141,15 +141,15 @@ void sections() {
     check(fort_scope_device_end(context,buffer));
     check(fort_scope_gpu_leave(context,previous));
     auto read = read_all();
-    check(fort_scope_host_begin(context,buffer,&read));
+    check(begin_access(context,buffer,&read));
     check(fort_scope_host_end(context,buffer));
     for (int n=0;n<256;++n) {
         int i=n%4,j=n/4%4,k=n/16%4,l=n/64;
         bool inside=i>=1 && i<3 && j>=1 && j<3 && k>=1 && k<3 && l==1;
         assert(host[n]==n+(inside?1000:0));
     }
-    fort_scope_stats stats{};
-    check(fort_scope_stats_get(context,&stats));
+    fort_scope_stats_v2 stats{};
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.upload_bytes==64 && stats.download_bytes==64 && stats.uploads==1 && stats.downloads==1);
     check(fort_scope_close(context));
     std::puts("4D pitched copies: correct; H2D=64 bytes; D2H=64 bytes; one copy each");
@@ -182,12 +182,12 @@ void coalesced_stencil() {
     check(fort_scope_register(context,1,1,&layout,0,&buffer));
     fort_scope_access defined{};
     defined.write_count=defined.overwrite_count=10; defined.writes=defined.overwrites=sections;
-    check(fort_scope_host_begin(context,buffer,&defined)); check(fort_scope_host_end(context,buffer));
+    check(begin_access(context,buffer,&defined)); check(fort_scope_host_end(context,buffer));
     fort_scope_access work{};
     work.read_count=work.write_count=10; work.reads=work.writes=sections;
     void *pointer=nullptr, *stream=nullptr; int previous=0;
-    check(fort_scope_device_begin(context,buffer,&work,&pointer));
-    fort_scope_stats stats{}; check(fort_scope_stats_get(context,&stats));
+    check(begin_access(context,buffer,&work,&pointer));
+    fort_scope_stats_v2 stats{}; check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.allocations==1 && stats.uploads==3 && stats.upload_bytes==cells*sizeof(double));
     check(fort_scope_gpu_enter(context,&previous,&stream));
     stencil_union<<<3,128,0,static_cast<cudaStream_t>(stream)>>>(static_cast<double *>(pointer));
@@ -196,13 +196,13 @@ void coalesced_stencil() {
     check(fort_scope_device_end(context,buffer));
     check(fort_scope_gpu_leave(context,previous));
     auto whole = read_all();
-    assert(fort_scope_host_begin(context,buffer,&whole)==FORT_SCOPE_UNINITIALIZED);
-    check(fort_scope_stats_get(context,&stats));
+    assert(begin_access(context,buffer,&whole)==FORT_SCOPE_UNINITIALIZED);
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.downloads==0 && stats.download_bytes==0);
     fort_scope_access read{}; read.read_count=10; read.reads=sections;
-    check(fort_scope_host_begin(context,buffer,&read));
+    check(begin_access(context,buffer,&read));
     check(fort_scope_host_end(context,buffer));
-    check(fort_scope_stats_get(context,&stats));
+    check(fort_scope_stats_get_v2(context,&stats));
     assert(stats.uploads==3 && stats.downloads==3 && stats.launches==1);
     assert(stats.upload_bytes==cells*sizeof(double) && stats.download_bytes==cells*sizeof(double));
     check(fort_scope_close(context));
@@ -216,14 +216,14 @@ int main(int argc,char **argv) {
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,a,shape,bounds,1}; fort_buffer_t buffer=0;
         check(fort_scope_register(context,1,1,&layout,1,&buffer));
         auto read = read_all();
-        check(fort_scope_host_begin(context,buffer,&read)); check(fort_scope_host_end(context,buffer));
+        check(begin_access(context,buffer,&read)); check(fort_scope_host_end(context,buffer));
         size_t empty_shape[2]={static_cast<size_t>(-1),0}; int64_t empty_bounds[2]={-2,-2};
         fort_scope_layout empty_layout{2,FORT_SCOPE_REAL64,8,nullptr,empty_shape,empty_bounds,1};
         fort_buffer_t empty_buffer=0; void *empty_pointer=nullptr;
         check(fort_scope_register(context,2,1,&empty_layout,1,&empty_buffer));
-        check(fort_scope_device_begin(context,empty_buffer,&read,&empty_pointer));
+        check(begin_access(context,empty_buffer,&read,&empty_pointer));
         assert(!empty_pointer); check(fort_scope_device_end(context,empty_buffer));
-        fort_scope_stats stats{}; check(fort_scope_stats_get(context,&stats));
+        fort_scope_stats_v2 stats{}; check(fort_scope_stats_get_v2(context,&stats));
         assert(stats.allocations==0 && stats.uploads==0 && stats.downloads==0 && stats.waits==0);
         check(fort_scope_close(context)); std::puts("native-only scope: no CUDA initialization"); return 0;
     }

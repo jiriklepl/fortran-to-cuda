@@ -2,6 +2,7 @@
 program test
   use iso_c_binding
   use fort_scoped_memory
+  use scoped_client
   use fort_resident_domain
   implicit none
   interface
@@ -24,7 +25,7 @@ program test
     end function
   end interface
   type(resident_domain) :: owner
-  type(fort_scope_stats) :: stats
+  type(fort_scope_stats_v2) :: stats
   real(c_double),pointer,contiguous :: work(:,:,:),other(:,:,:)
   real(c_double),target :: output(-2:254,4:16,-7:-5)=0
   type(c_ptr) :: address
@@ -61,14 +62,14 @@ program test
     call resident_require(enqueue_held(owner%context,handle,result_handle,3.0_c_double))
     if (held(owner%context)/=2) error stop 'kernels not held back'
     call owner%work_done(work)
-    call resident_require(fort_scope_stats_get(owner%context,stats))
+    call resident_require(fort_scope_stats_get_v2(owner%context,stats))
     waits=stats%waits; downloads=stats%downloads
     ! A shape of as many elements: when its slot comes back, the site retires the slot that the held kernels use.
     call owner%work(19_c_int64_t,[1,1,1],[13,257,3],other)
     if (held(owner%context)/=2) error stop 'slot retired before the site was over its limit'
     call owner%work_done(other)
     if (held(owner%context)/=0) error stop 'slot retired before its kernels were submitted'
-    call resident_require(fort_scope_stats_get(owner%context,stats))
+    call resident_require(fort_scope_stats_get_v2(owner%context,stats))
     if (stats%waits/=waits+1) error stop 'slot retired without waiting for its kernels'
     if (stats%downloads/=downloads) error stop 'dead values of a retired slot downloaded'
     if (owner%kept([handle])) error stop 'retired slot still kept'
@@ -103,7 +104,7 @@ program test
     call owner%work_done(work)
     if (associated(work)) error stop 'borrow not revoked'
   enddo
-  call resident_require(fort_scope_stats_get(owner%context,stats))
+  call resident_require(fort_scope_stats_get_v2(owner%context,stats))
   if (stats%allocations/=2.or.stats%uploads/=1.or.stats%downloads/=0.or.stats%waits/=0) then
     print *,stats
     error stop 'unexpected allocation, payload movement or synchronization'
@@ -118,7 +119,7 @@ program test
   call owner%work_done(other)
   call owner%end_epoch()
   if (any(output/=820)) error stop 'queued consumer lost previous values'
-  call resident_require(fort_scope_stats_get(owner%context,stats))
+  call resident_require(fort_scope_stats_get_v2(owner%context,stats))
   if (stats%downloads/=1.or.stats%download_bytes/=size(output)*8) error stop 'private workspace downloaded'
   call owner%begin_epoch(0_c_int,8388608_c_size_t)
   call owner%work(17_c_int64_t,lbound(output),ubound(output),work)
