@@ -3,14 +3,18 @@ A filter with a private line buffer at run time: the device's fields are those
 of the native build.
 """
 
-import os
-import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.resident.project import Selection
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_events,
+    count_launches,
+    run_twins,
+)
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_private_arrays import EXCHANGE, FILTER
 
@@ -65,59 +69,23 @@ def test_filtered_field_is_native_one(
 ):
     source = MAIN
     if name != "filters":
-        source = tmp_path / MAIN.name
-        source.write_text(
-            MAIN.read_text().replace("use filters", f"use {name}")
-        )
-    project = ResidentProject((module_text, source), selection)
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+        source = MAIN.read_text().replace("use filters", f"use {name}")
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (module_text,),
+        {"filtering": source},
+        selection,
     )
     assert prepared["temporaries"] == [
         {"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers
     ]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="filtering",
-        programs={"filtering": source},
-    )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    values, trace = run("filtering", FORT_RUNTIME_TRACE="1")
-    assert values == run("filtering-native")[0]
+    device, native = run_twins(binaries, "filtering", tmp_path)
+    assert device.output == native.output
 
     # The buffers are made once for the lines of each direction, and nothing
     # waits to give them back.
-    made = sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in trace.splitlines()
-    )
+    made = count_launches(device.trace)
     assert made == 3 * 2 * launches
-    assert (
-        sum(
-            line.startswith("FORT_SCOPED retire ")
-            for line in trace.splitlines()
-        )
-        == 0
-    )
+    assert count_events(device.trace, "retire") == 0

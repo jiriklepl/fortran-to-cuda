@@ -7,12 +7,10 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_element_sums
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     read_execution_plans,
-    require_fortran,
 )
 from compiler.tests.resident_element_sums_support import SUMS, SUMS_SOURCE
 
@@ -184,19 +182,11 @@ def test_difference_and_sum_written_other_way_round_are_sums_too():
         assert line.replace("profile(k)", "fort_sum1_p1(j, k)") in text
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     tmp_path,
 ):
     source = SUMS_SOURCE
-    prepared = prepare(
-        ResidentProject((source,), Selection(("sums::exchange",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, (source,), ("sums::exchange",))
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,

@@ -6,65 +6,19 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 
+from compiler.tests.scoped_runtime_support import run_client
 from compiler.tests.source_paths import SCOPED
-from compiler.tests.test_scoped_runtime import RUNTIME
 
 
-@pytest.fixture(scope="module")
-def cuda_queue_executable(tmp_path_factory):
-    prepared = os.environ.get("FORT_TEST_QUEUE_PREBUILT")
-    if prepared:
-        return Path(prepared)
-
-    nvcc = shutil.which("nvcc")
-    host = shutil.which("g++-14") or shutil.which("g++")
-    if not nvcc or not host:
-        pytest.skip("CUDA toolkit unavailable")
-
-    directory = tmp_path_factory.mktemp("scoped_graph_queue_cuda")
-    source = SCOPED / "graphs/queue.cu"
-    objects = []
-    for name, path in [
-        ("runtime", RUNTIME / "scoped_runtime.cu"),
-        ("client", source),
-    ]:
-        target = directory / (name + ".o")
-        result = subprocess.run(
-            [
-                nvcc,
-                "-std=c++17",
-                "-ccbin",
-                host,
-                "-arch=sm_86",
-                "-I",
-                str(RUNTIME),
-                "-DFORT_SCOPE_TEST_FAULTS",
-                "-c",
-                str(path),
-                "-o",
-                str(target),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        objects.append(str(target))
-    target = directory / "run"
-    result = subprocess.run(
-        [nvcc, "-ccbin", host, *objects, "-o", str(target)],
-        capture_output=True,
-        text=True,
-        timeout=60,
+@pytest.fixture(scope="module", name="cuda_queue_executable")
+def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
+    directory = tmp_path_factory.mktemp("cuda_queue_executable")
+    return scoped_cuda.build_scoped_client(
+        directory, SCOPED / "graphs/queue.cu"
     )
-    assert result.returncode == 0, result.stderr
-    return target
 
 
 @pytest.mark.cuda
@@ -94,16 +48,7 @@ def cuda_queue_executable(tmp_path_factory):
     ],
 )
 def test_deferred_real_cuda_queue(cuda_queue_executable, mode):
-    result = subprocess.run(
-        [str(cuda_queue_executable), mode],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    if result.returncode == 77:
-        pytest.skip("CUDA device unavailable")
-
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_client(cuda_queue_executable, mode, timeout=20)
 
 
 @pytest.mark.cuda
@@ -122,17 +67,9 @@ def test_queued_launches_keep_original_provenance(
     )
     if allocation_failure:
         environment["FORT_SCOPE_TEST_FAIL_TRACE_ALLOC"] = allocation_failure
-    result = subprocess.run(
-        [str(cuda_queue_executable), "trace_origins"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        env=environment,
+    result = run_client(
+        cuda_queue_executable, "trace_origins", environment, timeout=20
     )
-    if result.returncode == 77:
-        pytest.skip("CUDA device unavailable")
-
-    assert result.returncode == 0, result.stdout + result.stderr
     rows = [
         (match[1], dict(re.findall(r"(\w+)=([^\s]+)", match[2])))
         for line in result.stderr.splitlines()

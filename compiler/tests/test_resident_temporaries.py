@@ -9,15 +9,16 @@ from fparser.two.Fortran2003 import Allocate_Stmt, Deallocate_Stmt
 from fparser.two.utils import walk
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_temporaries import _are_paired
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.source_paths import RESIDENT
 
 SOURCE = RESIDENT / "temporaries/smooth.f90"
 
 
-def write_smooth(directory, use, more=""):
+def write_smooth(use, more=""):
     """Add a use of old or a second array to smooth in a private copy."""
     text = SOURCE.read_text()
     if more:
@@ -32,9 +33,7 @@ def write_smooth(directory, use, more=""):
     if use:
         before = text.index("deallocate(old)")
         text = text[:before].rstrip() + f"\n{use}\n" + text[before:]
-    path = directory / SOURCE.name
-    path.write_text(text)
-    return path
+    return text
 
 
 def prepare_source(tmp_path, *, use=""):
@@ -44,14 +43,10 @@ def prepare_source(tmp_path, *, use=""):
     Return what `prepare` returns, with `smooth::twice` selected, and the
     prepared text of the module.
     """
-    tmp_path.mkdir(exist_ok=True)
-    source = write_smooth(tmp_path, use) if use else SOURCE
-    result = prepare(
-        ResidentProject((source,), Selection(("smooth::twice",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    return result, (tmp_path / "prepared/sources/smooth.f90").read_text()
+    source = write_smooth(use) if use else SOURCE
+    return prepare_sources(
+        tmp_path, {SOURCE.name: source}, ("smooth::twice",)
+    ).select_source("smooth.f90")
 
 
 def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(
@@ -116,18 +111,13 @@ def test_array_used_in_way_pointer_would_change_stays_allocation(
         )
     ):
         directory = tmp_path / str(number)
-        directory.mkdir()
-        path = write_smooth(directory, use, more)
-        result = prepare(
-            ResidentProject((path,), Selection(("smooth::twice",))),
-            directory / "prepared",
-            fortran=require_fortran(),
+        result, prepared_texts = prepare_sources(
+            directory,
+            {SOURCE.name: write_smooth(use, more)},
+            ("smooth::twice",),
         )
         assert result["temporaries"] == [], use or more
-        assert (
-            "allocate(old"
-            in (directory / "prepared/sources/smooth.f90").read_text()
-        )
+        assert "allocate(old" in prepared_texts["smooth.f90"]
 
 
 def test_each_allocation_needs_its_deallocation_among_same_statements():

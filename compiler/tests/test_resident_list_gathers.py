@@ -10,13 +10,16 @@ from textwrap import dedent, indent
 import pytest
 
 from compiler.resident.list_gathers import gather_lists
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     export_resident_entries,
 )
-from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    ProgramGroup,
+    prepare_sources,
+    require_fortran,
+)
+from compiler.tests.source_paths import RESIDENT
 
 
 def _gather_one(text, routines, others=()):
@@ -41,14 +44,25 @@ WALLS = WALLS_SOURCE.read_text()
 INTERPOLATING = RESIDENT / "list_gathers/interpolating.f90"
 
 
+INTERPOLATIONS = ProgramGroup(
+    WALLS_SOURCE,
+    ("walls::interpolate",),
+    {
+        "interpolating": INTERPOLATING,
+        "repeated": RESIDENT / "list_gathers/repeated_calls.f90",
+    },
+)
+
+
+def test_grouping_interpolations_preserves_preparation(tmp_path):
+    INTERPOLATIONS.check_preparation(tmp_path)
+
+
 def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
     tmp_path,
 ):
-    source = WALLS_SOURCE
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (WALLS_SOURCE,), ("walls::interpolate",)
     )
 
     # The original nest, which runs only where the nest that reads the copies
@@ -77,7 +91,7 @@ def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
 
     # The nest reads the copies, which the routine allocates and the routines
     # written inside it count and fill right before.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     assert (
         "      s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * "
         "u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))\n"
@@ -108,12 +122,8 @@ def test_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
             end block
         """),
     )
-    source = tmp_path / "walls.f90"
-    source.write_text(blocked)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": blocked}, ("walls::interpolate",)
     )
     assert prepared["selection"]["entries"] == 0
     assert [
@@ -130,7 +140,7 @@ def test_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
 
     # The original statements run, and the original nest is the one that the
     # selection rejects.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
     assert len(prepared["selection"]["rejected"]) == 1
 
@@ -827,12 +837,10 @@ WALLS_HELPER = WALLS_HELPER_SOURCE.read_text()
 
 
 def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(WALLS_HELPER.replace("pure real", "pure elemental real"))
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"walls.f90": WALLS_HELPER.replace("pure real", "pure elemental real")},
+        ("walls::interpolate",),
     )
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
@@ -860,14 +868,14 @@ def test_copy_arguments_do_not_fill_omitted_optional_argument(tmp_path):
 
 
 def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        WALLS_HELPER.replace("interp(i)", "interp(i) + interp(1)")
-    )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::interpolate",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {
+            "walls.f90": WALLS_HELPER.replace(
+                "interp(i)", "interp(i) + interp(1)"
+            )
+        },
+        ("walls::interpolate",),
     )
     assert prepared["selection"]["entries"] == 1
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
@@ -973,14 +981,10 @@ WALLS_WITH_WRITER = WALLS.replace(
 
 
 def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
-    path = tmp_path / "walls.f90"
-    path.write_text(WALLS_WITH_WRITER)
-    prepared = prepare(
-        ResidentProject(
-            (path,), Selection(("walls::interpolate", "walls::update_coefs"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        {"walls.f90": WALLS_WITH_WRITER},
+        ("walls::interpolate", "walls::update_coefs"),
     )
     (record,) = prepared["gathered_lists"]
     assert record["compiled"] is False
@@ -988,7 +992,7 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
         "an entry writes a gathered field on the device: stencil_point%coef"
         in record["reason"]
     )
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
 
     # The original nest stays with the host because an entry writes a
@@ -1033,14 +1037,10 @@ def test_device_writer_matches_declared_list_type(tmp_path, renamed):
         declaration=declaration,
         type_name="sample" if renamed else "stencil_point",
     )
-    source = tmp_path / "walls.f90"
-    source.write_text(WALLS + writer)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::interpolate", "other::change"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"walls.f90": WALLS + writer},
+        ("walls::interpolate", "other::change"),
     )
     (record,) = prepared["gathered_lists"]
     assert record["compiled"] == (not renamed)
@@ -1109,17 +1109,13 @@ def test_host_writes_to_gathered_table_without_bound_field_emit_access(
         end subroutine
         end module
         """)
-    path = tmp_path / "walls.f90"
-    path.write_text(module_text)
-    prepared = prepare(
-        ResidentProject(
-            (path,), Selection(("walls::interpolate", "walls::drive"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        {"walls.f90": module_text},
+        ("walls::interpolate", "walls::drive"),
     )
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     assert "fort_gath1_key" in text
     assert text.count("resident%host_objects(.true.") >= 4
     before, _ = text.split("allocate(points(1)%ip, source=")
@@ -1209,17 +1205,11 @@ def test_change_of_unallocated_table_moves_key_of_gathered_copies(tmp_path):
             end subroutine"""),
         1,
     )
-    path = tmp_path / "walls.f90"
-    path.write_text(walls)
-    prepared = prepare(
-        ResidentProject(
-            (path,), Selection(("walls::interpolate", "walls::drive"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": walls}, ("walls::interpolate", "walls::drive")
     )
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = prepared_texts["walls.f90"]
     step = text[text.index("subroutine step") : text.index("call build(a, v)")]
     assert [line.strip() for line in step.splitlines()][-5:-1] == [
         "fort_host1 = allocated(a)",
@@ -1363,14 +1353,11 @@ def _prepare_sources(tmp_path, texts, routines):
     """
     Prepare paths or generated sources with the selected ``routines``.
     """
-    paths = [
-        resolve_source(source, tmp_path / f"{name}.f90")
-        for name, source in texts.items()
-    ]
-    return prepare(
-        ResidentProject(tuple(paths), Selection(routines, minimum_nests=0)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    return prepare_sources(
+        tmp_path,
+        {f"{name}.f90": source for name, source in texts.items()},
+        routines,
+        minimum_nests=0,
     )
 
 
@@ -1585,7 +1572,7 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
         ),
         "driver": ELEMENT_DRIVER,
     }
-    prepared = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
+    prepared, _ = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1
     assert [
@@ -1626,7 +1613,7 @@ def test_nest_calling_nested_element_helper_of_another_source_becomes_entry(
             "interpolate_one => interp_point", "interpolate_one => scaled_point"
         ),
     }
-    prepared = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
+    prepared, _ = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1
     assert [
@@ -1638,19 +1625,12 @@ def test_nest_calling_nested_element_helper_of_another_source_becomes_entry(
 def test_nest_after_statement_and_directive_is_gathered(tmp_path):
     # The directive's line goes to the switch around the nest when the parser
     # reads the gathered text.
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        WALLS_HELPER.replace(
-            "  do i = 1, size(points)\n",
-            "  w = 0\n  !$omp parallel do\n  do i = 1, size(points)\n",
-        )
+    text = WALLS_HELPER.replace(
+        "  do i = 1, size(points)\n",
+        "  w = 0\n  !$omp parallel do\n  do i = 1, size(points)\n",
     )
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::interpolate",), minimum_nests=0)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::interpolate",), minimum_nests=0
     )
     assert [
         (record["lists"], record["compiled"])
@@ -1679,7 +1659,7 @@ IB_DYNAMICS = RESIDENT / "list_gathers/immersed_boundary/dynamics.f90"
 
 
 def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
-    prepared = _prepare_sources(
+    prepared, prepared_texts = _prepare_sources(
         tmp_path,
         {
             "kinds": IB_KINDS,
@@ -1730,7 +1710,7 @@ def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
 
     # The PRIVATE module publishes each Version that another module calls, and
     # the Version for viscous calls one of TIBPoint_Interpolate beside it.
-    published = (tmp_path / "prepared/sources/immersedboundary.f90").read_text()
+    published = prepared_texts["immersedboundary.f90"]
     for version in (
         "tibpoint_interpolate_fort_1_fort_gath1",
         "tibpoint_interpolate_fort_2_fort_gath2",
@@ -1754,7 +1734,7 @@ def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
             "TIBPoint_Viscosity(Up(i), visc)",
         )
     )
-    prepared = _prepare_sources(
+    prepared, _ = _prepare_sources(
         tmp_path,
         {
             "kinds": IB_KINDS,
@@ -1838,16 +1818,12 @@ def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
     def record_reason(rejected, original):
         native_reasons[rejected["first_line"]] = rejected["reason"]
 
-    source = tmp_path / "walls.f90"
-    source.write_text(_add_sibling_loop(walls, "v(i) = v(i-1) + 1"))
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("walls::interpolate",), minimum_nests=0),
-            native=record_reason,
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"walls.f90": _add_sibling_loop(walls, "v(i) = v(i-1) + 1")},
+        ("walls::interpolate",),
+        project_options={"native": record_reason},
+        minimum_nests=0,
     )
     (record,) = prepared["gathered_lists"]
     assert record["compiled"] is False
@@ -1869,7 +1845,7 @@ def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
 
 def test_piece_that_chooses_list_reports_device_writer(tmp_path):
     stepped = _add_sibling_loop(WALLS_WITH_WRITER, "v(i) = u(i) + 1")
-    prepared = _prepare_sources(
+    prepared, _ = _prepare_sources(
         tmp_path,
         {"walls": stepped},
         ("walls::interpolate", "walls::update_coefs"),

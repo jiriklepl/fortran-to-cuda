@@ -5,7 +5,9 @@ type like any other.
 
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.resident_lists_support import LISTS, MAIN
 from compiler.tests.source_paths import RESIDENT
 
@@ -30,7 +32,6 @@ def _find_routine(text, name):
 def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_every_name(
     tmp_path,
 ):
-    module, source = LISTS, MAIN
     selected = (
         "lists::step",
         "lists::relax",
@@ -38,9 +39,14 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
         "lists::mean",
         "lists::gather",
     )
-    prepared = prepare(
-        ResidentProject((module, source), Selection(selected, minimum_nests=0)),
-        tmp_path / "prepared",
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (
+            LISTS,
+            MAIN,
+        ),
+        selected,
+        minimum_nests=0,
         fortran="gfortran",
     )
     assert not prepared["selection"]["rejected"]
@@ -157,13 +163,14 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
 def test_what_one_binding_of_list_does_not_cover_stays_with_host(
     tmp_path,
 ):
-    module, rules = LISTS, RULES
-    prepared = prepare(
-        ResidentProject(
-            (module, rules),
-            Selection(("lists::relax", "rules::*"), minimum_nests=0),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (
+            LISTS,
+            RULES,
         ),
-        tmp_path / "prepared",
+        ("lists::relax", "rules::*"),
+        minimum_nests=0,
         fortran="gfortran",
     )
 
@@ -230,13 +237,11 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
 # interpolate reads the list of the point it is handed: the call of apply's
 # loop hands it another point in every iteration.
 def test_list_helper_chooses_stays_with_host(tmp_path):
-    source = RESIDENT / "lists/interpolation.f90"
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("interpolation::apply",), minimum_nests=0),
-        ),
-        tmp_path / "prepared",
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (RESIDENT / "lists/interpolation.f90",),
+        ("interpolation::apply",),
+        minimum_nests=0,
         fortran="gfortran",
     )
 

@@ -19,11 +19,10 @@ from compiler.ir import (
     ScalarType,
     walk_expr,
 )
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.ir_support import narrow
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
-    require_fortran,
+    prepare_sources,
 )
 from compiler.tests.source_paths import LANGUAGE
 
@@ -214,15 +213,11 @@ def test_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     # The nests are Filter3ord's lines that only filter between points of the
     # complete stencil (BTEST of the eligibility) and FilterEligibility's points
     # (IBSET), as at ELMM's revision fb4342d.
-    source = LANGUAGE / "bit_intrinsics/filters.f90"
-    selection = Selection(
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (LANGUAGE / "bit_intrinsics/filters.f90",),
         ("filters::filter3ord", "filters::filtereligibility"),
         inline=("Filter3ord::FilterLine",),
-    )
-    prepared = prepare(
-        ResidentProject((source,), selection),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
     )
     entries = [
         (Path(entry) / "shared_entry.cu").read_text()

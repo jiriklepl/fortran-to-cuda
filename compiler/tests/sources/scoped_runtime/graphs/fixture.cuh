@@ -1,17 +1,11 @@
 #pragma once
 
-#include "scoped_runtime.h"
-#include <cuda_runtime.h>
+#include "client.cuh"
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <utility>
 #include <vector>
-void check(int status) {
-    if(status) { std::fprintf(stderr,"status=%d: %s\n",status,fort_scope_error()); std::abort(); }
-}
 __global__ void produce(const double *a,double *b,int n,int first,int last,double add) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n && i>=first && i<last) b[i]=a[i]+add;
@@ -62,9 +56,7 @@ struct Fixture {
     fort_scope_graph_stats_v1 graph() {
         fort_scope_graph_stats_v1 result{}; check(fort_scope_graph_stats_get_v1(context,&result)); return result;
     }
-    fort_scope_stats stats() {
-        fort_scope_stats result{}; check(fort_scope_stats_get(context,&result)); return result;
-    }
+    fort_scope_stats stats() { return read_stats(context); }
     fort_scope_graph_queue_stats_v1 queue() {
         fort_scope_graph_queue_stats_v1 result{}; check(fort_scope_graph_queue_stats_get_v1(context,&result)); return result;
     }

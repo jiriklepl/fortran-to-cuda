@@ -4,49 +4,23 @@ is an entry whose call checks that no read meets the write of another
 iteration.
 """
 
-import json
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     read_compiler_reports,
-    require_fortran,
 )
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_index_support import (
+    list_read_checked_tuples,
+    prepare_source,
+    read_entries,
+)
+from compiler.tests.source_paths import RESIDENT
 
 # Each point writes its cell from the cells of its neighbours.
 FILL = RESIDENT / "index_reads/filling/work.f90"
-
-
-def prepare_source(tmp_path, source, *routines):
-    """Prepare a source with ``routines`` selected, in ``tmp_path``."""
-    path = resolve_source(source, tmp_path / "work.f90")
-    return prepare(
-        ResidentProject((path,), Selection(routines)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-
-
-def read_entries(tmp_path):
-    """Read the records of the entries that ``prepare_source`` made."""
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    return package[0]["entries"]
-
-
-def list_read_checked_tuples(tmp_path):
-    """
-    List the checked tuples that the nests of the one entry only read.
-    """
-    (entry,) = read_entries(tmp_path)
-    return [
-        item
-        for item in entry["entry_nests"]["checked_tuples"]
-        if item.get("read_only")
-    ]
 
 
 def test_nest_that_reads_beside_its_index_writes_checks_reads_too(
