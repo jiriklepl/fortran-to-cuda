@@ -1326,6 +1326,53 @@ def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
     )
 
 
+@pytest.mark.parametrize(
+    ("binding", "value", "split"),
+    [
+        ("operator(*) => scaled", "o%scaled(x)", False),
+        ("operator(*) => scaled", "o * x", False),
+        ("operator(.scale.) => scaled", "o .scale. x", False),
+        ("assignment(=) => read_scale", "o", False),
+        ("operator(*) => scaled", "x * 0.5d0", True),
+    ],
+)
+def test_split_keeps_overridable_calls_in_helper(binding, value, split):
+    # A caller can allocate o with an extension that counts calls.
+    source = dedent(f"""\
+        module scales
+          type scaler
+          contains
+            procedure :: scaled
+            procedure, pass(self) :: read_scale
+            generic :: {binding}
+          end type
+          class(scaler), allocatable :: o
+        contains
+          real(8) function scaled(self, x)
+            class(scaler), intent(in) :: self
+            real(8), intent(in) :: x
+            scaled = x / 2
+          end function
+          subroutine read_scale(value, self)
+            real(8), intent(out) :: value
+            class(scaler), intent(in) :: self
+            value = 0.5d0
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        "    real(8) function half(x)",
+        indent(
+            dedent("""\
+                real(8) function half(x)
+                  use scales"""),
+            "    ",
+        ),
+    )
+    text = text.replace("half = x / 2", f"half = {value}")
+    assert _is_split(text, [source]) is split
+
+
 def test_split_keeps_deferred_binding_without_implementation():
     text = _write_polymorphic_call()
     abstract = _edit(
@@ -1494,6 +1541,61 @@ def test_split_checks_intrinsic_and_literal_kind_in_conditional_import(used):
     if used == "rk":
         text = text.replace("x / 2", "x / 2_rk")
     assert not _is_split(text, [sources])
+
+
+# With OpenMP this routine hides the intrinsic ABS.
+CONDITIONAL_ABS = dedent("""\
+    !$ real(8) function abs(x)
+    !$   real(8), intent(in) :: x
+    !$   calls = calls + 1
+    !$   abs = x / 2
+    !$ end function
+    """)
+
+
+@pytest.mark.parametrize("following", ["  subroutine empty()", "end module"])
+def test_split_checks_conditional_routines_of_used_modules(following):
+    sources = dedent("""\
+        module observers
+          integer :: calls = 0
+        contains
+          subroutine empty()
+          end subroutine
+        end module
+        module settings
+          use observers
+        contains
+          subroutine copy(x, y)
+            real(8), intent(in) :: x
+            real(8), intent(out) :: y
+            y = x
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        HALF,
+        indent(
+            dedent("""\
+                use settings
+                real(8), intent(in) :: x
+                real(8) :: y
+                call copy(x, y)
+                half = abs(y)
+                """),
+            "      ",
+        ),
+    )
+    assert _is_split(text, [sources])
+    conditional = sources.replace(following, CONDITIONAL_ABS + following, 1)
+    assert not _is_split(text, [conditional])
+
+
+@pytest.mark.parametrize(
+    "following", ["integer function width(n)", "end subroutine residual"]
+)
+def test_split_checks_conditional_internal_routines(following):
+    text = INNER.replace(following, CONDITIONAL_ABS + following)
+    assert not _is_split(text)
 
 
 def test_split_preserves_calls_in_openmp_only_lines():

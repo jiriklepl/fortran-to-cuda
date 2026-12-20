@@ -2023,6 +2023,24 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
+def _list_declaration_parts(scope: Base) -> Iterator[Base]:
+    """Include lines that could define a routine after CONTAINS."""
+    yield from list_children(find_part(scope, "Specification_Part"))
+
+    # fparser puts comments between routines either in the surrounding
+    # part or before the next routine's header.
+    # Statements inside a routine matter only when a call reaches it.
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        for item in list_children(find_part(scope, part)):
+            if kind_of(item) == "Comment":
+                yield item
+            else:
+                for leading in list_children(item):
+                    if kind_of(leading) != "Comment":
+                        break
+                    yield leading
+
+
 class SplitSources:
     """Declarations and call summaries for both passes over the same texts."""
 
@@ -2051,7 +2069,7 @@ class SplitSources:
         parts = [
             part
             for scope in routine.chain
-            for part in list_children(find_part(scope, "Specification_Part"))
+            for part in _list_declaration_parts(scope)
         ]
         parts.extend(list_own_statements(routine))
         parts.extend(
@@ -2115,7 +2133,7 @@ class SplitSources:
             id(module),
             provisional=None,
             compute=lambda: self._collect_conditional_names(
-                list_children(find_part(module, "Specification_Part"))
+                list(_list_declaration_parts(module))
             ),
         )
 

@@ -1848,6 +1848,7 @@ def _add_call(
     """
     qualified = scopes.routine.qualified
     callees = call.callees
+    changes.may_dispatch_outside |= call.implicit_binding
     if call.binding is not None and (
         call.receiver is None
         or not callees.routines

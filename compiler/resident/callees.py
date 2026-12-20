@@ -957,6 +957,10 @@ class Call(NamedTuple):
     receiver: Base | None = None
     binding: str | None = None
 
+    # A defined operation or assignment may use a binding without
+    # identifying its receiver.
+    implicit_binding: bool = False
+
 
 def list_calls(
     node: Base, scopes: Scopes, routines: SourceRoutines
@@ -983,7 +987,7 @@ def list_calls(
             reason=f"runs the operator {operator.lower()}, which no source"
             " defines"
         )
-        return [Call(found, [])]
+        return [Call(found, [], implicit_binding=True)]
     if kind == "Data_Ref":
         return _list_part_calls(node, scopes, routines)
 
@@ -1245,25 +1249,27 @@ def list_hidden_calls(
             specs.add("assignment(=)")
             operands += [target, value]
 
+    possible = specs & redefinitions.specs
     found = join_callees(
         [
             *(
                 routines.operators[spec]
-                for spec in sorted(specs & redefinitions.specs)
+                for spec in sorted(possible)
                 if spec in routines.operators
             ),
             resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
     )
+    call = Call(found, [], implicit_binding=bool(possible))
     if not redefinitions.outside or not _may_redefine_or_finalize(
         statement, parts, operands, scopes
     ):
-        return [Call(found, [])]
+        return [call]
 
     # **Outside code** that the operations may run may keep their operands,
     # through pointers.
     outside = Callees(outside=(OutsideCode(defines_operation=True),))
-    return [Call(found, []), Call(outside, operands)]
+    return [call, Call(outside, operands)]
 
 
 def _may_redefine_or_finalize(
