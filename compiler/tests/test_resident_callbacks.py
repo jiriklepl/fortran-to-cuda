@@ -40,13 +40,13 @@ def test_retained_callback_sees_each_device_write(tmp_path, form):
 
 
 def test_reentry_ends_epoch_while_temporary_is_live(tmp_path):
-    source = write_work("reentry")
+    source = CALLBACKS / "reentry.f90"
     report, text = prepare_sources(
         tmp_path,
-        {"work.f90": source},
+        (source,),
         ("work::step", "work::advance"),
         outside_code=OUTSIDE,
-    ).select_source("work.f90")
+    ).select_source(source.name)
     assert report["temporaries"] == []
     assert "%work(" not in text
     assert (
@@ -67,11 +67,17 @@ def test_unknown_component_target_preserves_known_callback(tmp_path):
         write_work("component")
         .replace(
             "subroutine step()",
-            "subroutine step(other)\n    procedure(touch) :: other",
+            dedent("""\
+                subroutine step(other)
+                  procedure(touch) :: other
+                """),
         )
         .replace(
             "obj%cb => touch",
-            "obj%cb => touch\n    if (size(a) > 5) obj%cb => other",
+            dedent("""\
+                obj%cb => touch
+                if (size(a) > 5) obj%cb => other
+                """),
         )
     )
     report, _ = prepare_sources(
@@ -134,3 +140,154 @@ def test_component_of_unknown_object_keeps_uncertainty(tmp_path):
         "leave",
         "leave",
     ]
+
+
+def test_local_method_of_renamed_type_keeps_callback_out_of_outside_calls(
+    tmp_path,
+):
+    lists = dedent("""\
+        module lists
+          use missing
+          type list
+          contains
+            procedure :: for_each => list_for_each
+          end type
+        contains
+          subroutine list_for_each(this, action)
+            class(list) :: this
+            procedure() :: action
+            call action()
+          end subroutine
+        end module
+        """)
+    module = dedent("""\
+        module work
+          use lists, only: items => list
+        """)
+    client = dedent("""\
+        subroutine visit()
+          type(items) :: obj
+          call obj%for_each(touch)
+        end subroutine
+        end module
+        """)
+    source = (
+        write_work("funloc")
+        .replace("module work", module)
+        .replace("call register(c_funloc(touch))", "")
+        .replace("end module", client)
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"lists.f90": lists, "work.f90": source}, ("work::step",)
+    )
+    assert report["selection"]["entries"] == 1
+    assert report["audit"] == []
+
+
+@pytest.mark.parametrize("expression", ["(c_funloc(touch))", "addr(touch)"])
+def test_c_funloc_keeps_known_target(tmp_path, expression):
+    source = write_work("funloc", repeat=True).replace(
+        "call register(c_funloc(touch))", f"call register({expression})"
+    )
+    if expression.startswith("addr"):
+        source = source.replace(
+            "use iso_c_binding", "use iso_c_binding, addr => c_funloc", 1
+        )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    assert report["selection"]["entries"] == 2
+    assert len(report["audit"]) == 2
+    for finding in report["audit"]:
+        assert "work::touch" in finding["calls"]
+        assert finding["access"] in {"arrays", "publish"}
+
+
+@pytest.mark.parametrize(
+    ("declarations", "value"),
+    [
+        ("type(fp) :: p", "p"),
+        ("type(fp) :: p(1)", "p(1)"),
+        (
+            dedent("""\
+                type stored
+                  type(fp) :: p
+                end type
+                type(stored) :: obj
+                """),
+            "obj%p",
+        ),
+    ],
+)
+def test_saved_c_function_pointer_keeps_uncertainty(
+    tmp_path, declarations, value
+):
+    setup = dedent(f"""\
+        integer :: i
+        {declarations}
+        {value} = c_funloc(touch)
+        """)
+    source = (
+        write_work("funloc", repeat=True)
+        .replace("use iso_c_binding", "use iso_c_binding, fp => c_funptr", 1)
+        .replace("integer :: i", setup)
+        .replace("register(c_funloc(touch))", f"register({value})")
+    )
+    # A library accepting any type gives no clue about the actual's type.
+    source = source.replace(' bind(c, name="save_callback")', "").replace(
+        "type(c_funptr), value :: p", "class(*) :: p"
+    )
+    report, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    ).select_source("work.f90")
+    assert report["selection"]["entries"] == 2
+    assert [finding["access"] for finding in report["audit"]] == [
+        "leave",
+        "leave",
+    ]
+    for call in OUTSIDE:
+        before, text = text.split(f"call {call}", 1)
+        assert "resident%end_epoch()" in before
+
+
+def test_branch_can_keep_default_callback(tmp_path):
+    assignment = dedent("""\
+        if (size(a) > 0) go to 10
+        obj%cb => touch
+        10 continue
+        """)
+    alternate = dedent("""\
+        subroutine alternate()
+          a(1) = a(1) + 1
+        end subroutine
+        subroutine step()
+        """)
+    source = (
+        write_work("component")
+        .replace("nopass :: cb", "nopass :: cb => alternate")
+        .replace("obj%cb => touch", assignment)
+        .replace("subroutine step()", alternate)
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    assert len(report["audit"]) == 2
+    for finding in report["audit"]:
+        assert {"work::touch", "work::alternate"} <= set(finding["calls"])
+        assert finding["access"] == "leave"
+
+
+def test_c_function_pointer_dummy_protects_unknown_expression(tmp_path):
+    source = write_work("funloc").replace(
+        "call register(c_funloc(touch))",
+        "call register(p=merge(c_funloc(touch), c_null_funptr, size(a)>0))",
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    assert [finding["access"] for finding in report["audit"]] == [
+        "leave",
+        "leave",
+    ]
+    for finding in report["audit"]:
+        assert "work::touch" in finding["calls"]

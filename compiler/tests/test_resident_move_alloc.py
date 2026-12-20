@@ -6,9 +6,8 @@ import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
-    count_launches,
+    check_queue_modes,
     prepare_sources,
-    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -28,11 +27,13 @@ def write_move(arguments="box, other", *, dtype="type(token)"):
     )
 
 
-@pytest.mark.parametrize("arguments", ["box, other", KEYWORDS])
-def test_move_alloc_hands_back_arrays_before_final(arguments, tmp_path):
+@pytest.mark.parametrize(
+    "source", [WORK, write_move(KEYWORDS)], ids=["positional", "keywords"]
+)
+def test_move_alloc_hands_back_arrays_before_final(source, tmp_path):
     report, text = prepare_sources(
         tmp_path,
-        {WORK.name: write_move(arguments)},
+        {WORK.name: source},
         ("work::step",),
         minimum_nests=1,
     ).select_source(WORK.name)
@@ -170,14 +171,5 @@ def test_move_alloc_preserves_final_writes(
         SELECTED if work == REENTRY else ("work::step",),
         minimum_nests=1,
     )
-    native = run_program(binaries["main-native"], cwd=tmp_path)
-    assert int(native.output) == expected
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["main"],
-            cwd=tmp_path,
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-            FORT_RUNTIME_TRACE="1",
-        )
-        assert device.output == native.output
-        assert count_launches(device.trace) == 1
+    output = check_queue_modes(binaries, "main", tmp_path, launches=1)
+    assert int(output) == expected

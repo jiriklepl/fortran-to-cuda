@@ -90,7 +90,11 @@ def write_epoch_exit(exit_kind):
 
     text = write_smooth(f"!$fort {exit_kind}")
     if exit_kind == "end stay":
-        text = text.replace("allocate(old(", "!$fort stay\nallocate(old(")
+        start = dedent("""\
+            !$fort stay
+            allocate(old(
+            """).rstrip()
+        text = text.replace("allocate(old(", start)
     return text
 
 
@@ -176,9 +180,15 @@ def test_exit_through_calls_only_prevents_lending_while_allocated(tmp_path):
         end module
         """)
     source = write_smooth("call relay()").replace("end module", routines)
-    outside = source.replace(
-        "call relay()\ndeallocate(old)", "deallocate(old)\ncall relay()"
-    )
+    inside = dedent("""\
+        call relay()
+        deallocate(old)
+        """)
+    after = dedent("""\
+        deallocate(old)
+        call relay()
+        """)
+    outside = source.replace(inside, after)
     for name, text, lent in (
         ("inside", source, False),
         ("after", outside, True),

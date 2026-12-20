@@ -7,6 +7,7 @@ import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_events,
     count_launches,
     run_program,
@@ -92,10 +93,14 @@ def test_host_code_may_write_lent_temporary_before_any_entry_does(
 def test_nonempty_temporary_survives_epoch_end(
     tmp_path, resident_builder, exit_kind
 ):
-    main = MAIN.read_text()
+    main = MAIN
     if exit_kind == "end stay":
         # The stay in twice must start its own epoch.
-        main = main.replace("!$fort enter", "").replace("!$fort leave", "")
+        main = (
+            MAIN.read_text()
+            .replace("!$fort enter", "")
+            .replace("!$fort leave", "")
+        )
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
@@ -104,14 +109,4 @@ def test_nonempty_temporary_survives_epoch_end(
         ("smooth::twice",),
         minimum_nests=2,
     )
-    native = run_program(binaries["smoother-native"], 1, cwd=tmp_path)
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["smoother"],
-            1,
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-            FORT_RUNTIME_TRACE="1",
-            cwd=tmp_path,
-        )
-        assert device.output == native.output
-        assert count_launches(device.trace) == 2
+    check_queue_modes(binaries, "smoother", tmp_path, 1, launches=2)

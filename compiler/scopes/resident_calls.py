@@ -9,6 +9,7 @@ than the call reaches.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Call_Stmt,
@@ -20,13 +21,19 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import Actual, pair_actuals
 from compiler.frontend.call_bindings import find_called_procedure
-from compiler.frontend.component_bindings import find_member
-from compiler.frontend.source_effects import Binding, Routine, SourceEffects
+from compiler.frontend.component_bindings import find_member, find_source_scope
+from compiler.frontend.source_effects import (
+    Binding,
+    Routine,
+    Scope,
+    SourceEffects,
+)
 from compiler.frontend.syntax import (
     get_designator,
     kind_of,
     list_actual_arguments,
     list_prefix_specs,
+    list_reference_parts,
     require_header,
 )
 from compiler.ir import CompilationError
@@ -305,6 +312,13 @@ def list_given_routines(
     return known[key]
 
 
+class DeclaredType(NamedTuple):
+    """The local name of a derived type and the scope where it is used."""
+
+    name: str
+    scope: Scope
+
+
 def find_object_type(
     analysis: SourceEffects, routine: Routine, designator: Base
 ) -> str | None:
@@ -317,23 +331,38 @@ def find_object_type(
     ``self%profiles%save`` is called through ``profiles``, whose type the
     type of ``self`` declares.
     """
+    found = find_declared_type(analysis, routine, designator)
+    if found is None:
+        return None
+
+    # A USE rename changes the local name, not the owner of the bindings.
+    schema = analysis.derived_types.resolve(found.scope, found.name)
+    return schema.name if schema is not None else found.name
+
+
+def find_declared_type(
+    analysis: SourceEffects, routine: Routine, designator: Base
+) -> DeclaredType | None:
+    """Find the derived type of an object, element or component."""
     parts = (
-        list(designator.items)
+        list_reference_parts(designator)
         if kind_of(designator) == "Data_Ref"
         else [designator]
     )
     parts = [
-        part.items[0] if kind_of(part) == "Part_Ref" else part for part in parts
+        get_designator(part) if kind_of(part) == "Part_Ref" else part
+        for part in parts
     ]
     if any(kind_of(part) != "Name" for part in parts):
         return None
 
-    declared = analysis._find_binding(routine.scope, parts[0])
+    scope = find_source_scope(analysis, designator, routine.scope)
+    declared = analysis._find_binding(scope, parts[0])
     if declared is None:
         return None
 
     scope, dtype = (
-        declared.declaring_scope or routine.scope,
+        declared.declaring_scope or scope,
         (declared.dtype or "").replace(" ", ""),
     )
     for part in parts[1:]:
@@ -349,7 +378,7 @@ def find_object_type(
         dtype, scope = member.dtype.replace(" ", ""), member.scope
 
     found = DERIVED_TYPE.fullmatch(dtype)
-    return found[1] if found else None
+    return DeclaredType(found[1], scope) if found else None
 
 
 def list_callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:

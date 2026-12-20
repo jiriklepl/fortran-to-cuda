@@ -504,6 +504,34 @@ class OutsideCode(NamedTuple):
     defines_operation: bool = False
 
 
+class OutsideCall(NamedTuple):
+    """What remains known about a call of Outside code after rewriting."""
+
+    described: bool
+    dummies: tuple[str, ...]
+    c_funptrs: frozenset[str]
+
+
+def read_outside_call(code: OutsideCode, modules: Modules) -> OutsideCall:
+    """Keep the dummy arguments that accept a C function pointer."""
+    node = code.interface
+    if node is None:
+        return OutsideCall(code.described, (), frozenset())
+
+    dummies = list_dummy_names(node)
+    pointers: set[str] = set()
+    for name, declaration in read_declarations(node).items():
+        derived = _DERIVED.fullmatch(normalize(declaration.dtype))
+        if derived is None or name not in dummies:
+            continue
+        origins = modules.resolver.find_origins((node,), derived[1])
+        if derived[1] == "c_funptr" or (
+            origins is not None and "c_funptr" in origins.intrinsic
+        ):
+            pointers.add(name)
+    return OutsideCall(code.described, dummies, frozenset(pointers))
+
+
 class Callees(NamedTuple):
     """The routines that a call may run, or why it may run another."""
 

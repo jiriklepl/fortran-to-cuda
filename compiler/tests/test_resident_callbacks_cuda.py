@@ -3,9 +3,8 @@
 import pytest
 
 from compiler.tests.resident_application_support import (
-    count_launches,
+    check_queue_modes,
     prepare_sources,
-    run_program,
 )
 from compiler.tests.test_resident_callbacks import (
     CALLBACKS,
@@ -40,16 +39,8 @@ def check_runs(
     binaries = builder(
         report, tmp_path / "build", programs={"main": main}, name="callbacks"
     )
-    native = run_program(binaries["main-native"])
-    assert native.output == expected
-    for queue in ("0", "1"):
-        run = run_program(
-            binaries["main"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert run.output == native.output, run.trace[-40:]
-        assert count_launches(run.trace) == launches, run.trace[-40:]
+    output = check_queue_modes(binaries, "main", tmp_path, launches=launches)
+    assert output == expected
 
 
 @pytest.mark.parametrize("form", ["component", "funloc"])
@@ -64,9 +55,11 @@ def check_runs(
 def test_callbacks_observe_device_updates(
     tmp_path, resident_builder, form, repeat, update, expected
 ):
-    source = write_work(form, repeat=repeat).replace(
-        "a(1) = a(1) + 1", f"a(1) = {update}"
-    )
+    source = CALLBACKS / f"{form}.f90"
+    if repeat or update != "a(1) + 1":
+        source = write_work(form, repeat=repeat).replace(
+            "a(1) = a(1) + 1", f"a(1) = {update}"
+        )
     library = CALLBACKS / ("library.c" if form == "funloc" else "library.f90")
     check_runs(
         tmp_path,
@@ -82,7 +75,7 @@ def test_callback_reenters_before_host_read(tmp_path, resident_builder):
     check_runs(
         tmp_path,
         resident_builder,
-        write_work("reentry"),
+        CALLBACKS / "reentry.f90",
         CALLBACKS / "library.f90",
         "2\n3\n3\n3\n",
         2,

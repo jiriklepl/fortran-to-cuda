@@ -59,6 +59,7 @@ from compiler.frontend.syntax import (
     list_reference_parts,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import INTRINSIC_ROUTINES
 from compiler.scopes.associate_names import (
     find_leading_name,
     find_stand_in,
@@ -600,7 +601,8 @@ class _ArrayUses:
         given = {
             name: value
             for value, name in pair_actuals(
-                ("from", "to", "stat", "errmsg"), list_actual_arguments(call)
+                INTRINSIC_ROUTINES["move_alloc"].dummies,
+                list_actual_arguments(call),
             )
             if name is not None
         }
