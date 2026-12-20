@@ -4,6 +4,7 @@ where all it does with the arrays entries keep is read them, or hand them whole
 to routines that see to their own.
 """
 
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -22,7 +23,7 @@ MAIN = RESIDENT / "reaching_calls/flow/main.f90"
 SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
 
-def _read_audit(tmp_path, source=FLOW):
+def _read_audit(tmp_path, source: Path | str = FLOW):
     prepared, _ = prepare_sources(tmp_path, {"flow.f90": source}, SELECTED)
     return {
         (item["procedure"], item["text"]): (item["access"], item["arrays"])
