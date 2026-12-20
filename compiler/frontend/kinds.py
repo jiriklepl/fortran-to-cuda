@@ -5,7 +5,8 @@ ABI model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from functools import cached_property
 from typing import NamedTuple
 
 from fparser.two.utils import Base
@@ -39,6 +40,52 @@ from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND, REAL_OF_KIND
 INTRINSIC_KINDS = {
     "iso_fortran_env": {"int32": 4, "int64": 8, "real32": 4, "real64": 8},
     "iso_c_binding": {"c_float": 4, "c_double": 8},
+}
+
+# INTEGER decimal ranges of the GNU Fortran LP64 toolchain, smallest first.
+_INTEGER_RANGES = {1: 2, 2: 4, 4: 9, 8: 18, 16: 38}
+
+# These additional names only select kinds for INTEGER literals.
+# No new scalar type is needed because the literal converts to REAL.
+_LITERAL_KINDS = {
+    "iso_fortran_env": {
+        **INTRINSIC_KINDS["iso_fortran_env"],
+        "int8": 1,
+        "int16": 2,
+        "atomic_int_kind": 4,
+        "atomic_logical_kind": 4,
+        "real128": 16,
+    },
+    "iso_c_binding": {
+        **INTRINSIC_KINDS["iso_c_binding"],
+        "c_signed_char": 1,
+        "c_short": 2,
+        "c_int": 4,
+        "c_long": 8,
+        "c_long_long": 8,
+        "c_intmax_t": 8,
+        "c_intptr_t": 8,
+        "c_ptrdiff_t": 8,
+        "c_size_t": 8,
+        "c_bool": 1,
+        "c_char": 1,
+        "c_long_double": 10,
+        "c_float128": 16,
+        "c_float_complex": 4,
+        "c_double_complex": 8,
+        "c_long_double_complex": 10,
+        "c_float128_complex": 16,
+        **{
+            f"c_int{suffix}{kind * 8}_t": kind
+            for suffix in ("", "_least")
+            for kind in _INTEGER_RANGES
+        },
+        "c_int_fast8_t": 1,
+        "c_int_fast16_t": 8,
+        "c_int_fast32_t": 8,
+        "c_int_fast64_t": 8,
+        "c_int_fast128_t": 16,
+    },
 }
 
 # The scalar types of INTEGER and LOGICAL declarations, by type and kind: those
@@ -115,32 +162,33 @@ def read_intrinsic_kind_imports(node: Base) -> dict[str, IntrinsicKind]:
     and for a module that the statement says is ``non_intrinsic``. ``node`` is
     a statement of the original source, unchanged.
     """
+    return dict(_list_kind_imports(node, INTRINSIC_KINDS))
+
+
+def _list_kind_imports(
+    node: Base, table: Mapping[str, Mapping[str, int]]
+) -> Iterator[tuple[str, IntrinsicKind]]:
+    """Keep distinct imports under one name so callers can reject ambiguity."""
     if kind_of(node) != "Use_Stmt":
-        return {}
+        return
 
     use = read_use_statement(node)
-    available = INTRINSIC_KINDS.get(use.module, {})
+    available = table.get(use.module, {})
     if not available or use.nature == "non_intrinsic":
-        return {}
+        return
 
-    # Without ONLY every name of the module comes, a renamed one only under its
-    # new name; with ONLY, the names listed, so that
-    # ``only: real64, wp => real64`` brings both.
-    renamed = {item.remote for item in use.items if item.renamed}
-    selected = (
-        {}
-        if use.only
-        else {name: name for name in available if name not in renamed}
-    )
-    selected.update(
-        (item.local, item.remote)
-        for item in use.items
-        if item.remote in available
-    )
-    return {
-        local: IntrinsicKind(use.module, remote, available[remote])
-        for local, remote in selected.items()
-    }
+    if not use.only:
+        renamed = {item.remote for item in use.items if item.renamed}
+        for name, value in available.items():
+            if name not in renamed:
+                yield name, IntrinsicKind(use.module, name, value)
+
+    for item in use.items:
+        if item.remote in available:
+            yield (
+                item.local,
+                IntrinsicKind(use.module, item.remote, available[item.remote]),
+            )
 
 
 class KindScope:
@@ -162,9 +210,14 @@ class KindScope:
         parent: KindScope | None = None,
         *,
         module: ModuleKinds | None = None,
+        integer_literal: bool = False,
     ):
         self.parent = parent
         self._module = module
+        self._specification = specification
+        self._integer_literal = integer_literal
+        self._read_selectors = module is not None or integer_literal
+        imports: dict[str, IntrinsicKind] = {}
 
         # A non-default INTEGER can select a kind without becoming a default
         # INTEGER operand in lower_name.
@@ -175,7 +228,13 @@ class KindScope:
         # expression if it is a default INTEGER constant, else None.
         self.values: dict[str, KindValue | None] = {}
         for node in getattr(specification, "content", ()):
-            if kind_of(node) == "Use_Stmt":
+            if kind_of(node) == "Use_Stmt" and integer_literal:
+                for name, item in _list_kind_imports(node, _LITERAL_KINDS):
+                    if imports.setdefault(name, item) != item:
+                        self.values[name] = None
+                    elif name not in self.values:
+                        self.values[name] = item.kind
+            elif kind_of(node) == "Use_Stmt":
                 self.values.update(
                     (name, item.kind)
                     for name, item in read_intrinsic_kind_imports(node).items()
@@ -192,8 +251,8 @@ class KindScope:
                     else (None, None)
                 )
                 default_integer = base == "INTEGER" and selector is None
-                module_integer = (
-                    module is not None
+                scalar_integer = (
+                    self._read_selectors
                     and base == "INTEGER"
                     and find_dimension(attributes) is None
                 )
@@ -205,9 +264,11 @@ class KindScope:
                     if dimensions is not None or length is not None:
                         continue
 
-                    if module_integer:
+                    if scalar_integer:
                         scalars.add(name)
-                    if parameter and (default_integer or module_integer):
+                    if integer_literal and not scalar_integer:
+                        continue
+                    if parameter and (default_integer or scalar_integer):
                         initializer = find_entity_initializer(entity)
                         if default_integer:
                             self.values[name] = initializer
@@ -250,8 +311,13 @@ class KindScope:
             return node
         if kind == "Name" or isinstance(node, str):
             return self._evaluate_named(str(node).lower(), location, active)
-        if kind == "Int_Literal_Constant" and node.items[1] is None:
-            return int(node.items[0])
+        if kind == "Int_Literal_Constant":
+            digits, selector = node.items
+            if selector is None:
+                return int(digits)
+            if self._integer_literal:
+                self._require_integer_kind(selector, location, active)
+                return int(digits)
         if kind == "Parenthesis":
             return self.evaluate_constant(node.items[1], location, active)
         if kind == "Intrinsic_Function_Reference":
@@ -266,7 +332,7 @@ class KindScope:
             value = evaluate_integer(Unary(str(items[0]), operand), location)
             if value is not None:
                 return value
-        if self._module is not None and kind == "Mult_Operand":
+        if self._read_selectors and kind == "Mult_Operand":
             left, operator, right = node.items
             if operator == "**":
                 base = self.evaluate_constant(left, location, active)
@@ -323,6 +389,8 @@ class KindScope:
             declared = module.resolver.find_declared((module.node,), name)
             if declared is not None and declared.module is not None:
                 owner = module.scopes[declared.module]
+                if self._integer_literal:
+                    owner = owner._get_literal_scope
                 return owner.evaluate_constant(declared.name, location, active)
         raise CompilationError(
             f"unresolved INTEGER kind parameter {name}", location
@@ -332,15 +400,22 @@ class KindScope:
         self, node: Base, location: SourceLocation, active: _Active
     ) -> int | None:
         """
-        Evaluate ``KIND(literal)`` or select a REAL kind by decimal precision.
+        Evaluate KIND of a literal, SELECTED_INT_KIND or SELECTED_REAL_KIND.
 
         Returns None for any other intrinsic reference.
         """
         name, arguments = node.items
-        if (
-            self._module is not None
-            and str(name).upper() == "SELECTED_REAL_KIND"
-        ):
+        if self._integer_literal and str(name).upper() == "SELECTED_INT_KIND":
+            argument = find_sole_actual(arguments, "r")
+            if argument is None:
+                return None
+            requested = self.evaluate_constant(argument, location, active)
+            for kind, maximum in _INTEGER_RANGES.items():
+                if requested <= maximum:
+                    return kind
+            return -1
+
+        if self._read_selectors and str(name).upper() == "SELECTED_REAL_KIND":
             argument = find_sole_actual(arguments, "p")
             if argument is not None:
                 precision = self.evaluate_constant(argument, location, active)
@@ -367,6 +442,32 @@ class KindScope:
             and is_double_literal(value)
             else DEFAULT_KIND
         )
+
+    @cached_property
+    def _get_literal_scope(self) -> KindScope:
+        """Keep extra INTEGER literal selectors local to this conversion."""
+        return KindScope(
+            self._specification,
+            self.parent._get_literal_scope if self.parent else None,
+            module=self._module,
+            integer_literal=True,
+        )
+
+    def check_integer_literal_kind(
+        self, selector: KindValue, location: SourceLocation
+    ) -> None:
+        """Require an INTEGER literal kind available in GNU Fortran."""
+        scope = self._get_literal_scope
+        scope._require_integer_kind(selector, location, frozenset())
+
+    def _require_integer_kind(
+        self, selector: KindValue, location: SourceLocation, active: _Active
+    ) -> None:
+        value = self.evaluate_constant(selector, location, active)
+        if value not in _INTEGER_RANGES:
+            raise CompilationError(
+                f"unsupported INTEGER kind {value}", location
+            )
 
     def resolve_real_type(
         self, selector: KindValue, location: SourceLocation
