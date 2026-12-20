@@ -14,11 +14,16 @@ from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.kinds import INTRINSIC_KINDS, find_imported_kind
+from compiler.frontend.kinds import (
+    INTRINSIC_KINDS,
+    KindScope,
+    find_imported_kind,
+    make_kind_resolver,
+)
 from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.source_scopes import Binding, Scope
 from compiler.frontend.syntax import kind_of
-from compiler.ir import CompilationError
+from compiler.ir import CompilationError, FileLine, SourceLocation
 
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
@@ -33,22 +38,18 @@ def evaluate_integer_literal_kind(
     Source analysis omits intrinsic kinds it cannot use for declarations.
     Such an import can still hide a host value during substitution.
     """
-    name = selector.lower()
-    while (
-        scope.parent is not None
-        and name not in scope.kinds.values
-        and scope.parent.kinds.has_constant(name)
-    ):
-        imported = find_imported_kind(
-            resolver, scope.node, name, integer_literal=True
-        )
-        if isinstance(imported, int):
-            return imported
-        if imported is not None:
-            raise CompilationError(f"unresolved INTEGER kind parameter {name}")
-        scope = scope.parent
+    resolver = make_kind_resolver(resolver)
 
-    return scope.evaluate_constant(selector)
+    def read_scope(owner: Scope) -> KindScope:
+        if owner.parent is None:
+            return owner.kinds
+        return owner.kinds.with_literal_imports(
+            read_scope(owner.parent), resolver, owner.node
+        )
+
+    return read_scope(scope).evaluate_constant(
+        selector, SourceLocation(FileLine(str(scope.path)), ())
+    )
 
 
 class KindImports:
@@ -114,7 +115,16 @@ class KindImports:
             if name in scope.ambiguous_imports:
                 return None
 
-            found = find_imported_kind(self._resolver, scope.node, name)
+            # Source analysis also uses these kinds for Host access.
+            # Keep its stricter rules for possible import conflicts.
+            origins = self._resolver.find_origins((scope.node,), name)
+            if (
+                origins is None
+                or origins.outside_names
+                or origins.conflicting_lists
+            ):
+                return None
+            found = find_imported_kind(origins)
             if isinstance(found, int):
                 return found
             if isinstance(found, Declared) and found.module is not None:

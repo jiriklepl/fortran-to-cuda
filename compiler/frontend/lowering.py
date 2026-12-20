@@ -29,6 +29,7 @@ from compiler.frontend.kinds import (
     KindScope,
     convert_intrinsic_type_spec,
     is_double_literal,
+    make_kind_resolver,
 )
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
@@ -851,8 +852,8 @@ class _Lowerer:
         modules = [
             node for node in list_children(tree) if kind_of(node) == "Module"
         ]
-        resolver = Resolver(
-            {get_module_name(node): node for node in modules}.get
+        resolver = make_kind_resolver(
+            Resolver({get_module_name(node): node for node in modules}.get)
         )
         for module in modules:
             module_name = get_module_name(module, lower=False)

@@ -5,14 +5,21 @@ ABI model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from copy import copy
 from functools import cached_property
 from typing import NamedTuple
 
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import find_sole_actual, map_actual_arguments
-from compiler.frontend.resolver import UNKNOWN, Declared, Resolver, Unknown
+from compiler.frontend.resolver import (
+    UNKNOWN,
+    Declared,
+    Origins,
+    Resolver,
+    Unknown,
+)
 from compiler.frontend.syntax import (
     find_dimension,
     find_entity_initializer,
@@ -23,7 +30,11 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
 )
-from compiler.frontend.uses import read_use_statement
+from compiler.frontend.uses import (
+    IEEE_NAMES,
+    ISO_FORTRAN_ENV_NAMES,
+    read_use_statement,
+)
 from compiler.ir import (
     Binary,
     CompilationError,
@@ -147,6 +158,8 @@ KindValue = Base | str | int
 # Two modules can declare different named constants with the same name.
 type _Active = frozenset[tuple[KindScope, str]]
 
+type _LiteralImport = Callable[[str], int | Unknown | None]
+
 
 class DirectKinds(NamedTuple):
     """Where direct lowering looks for imported named constants."""
@@ -211,10 +224,21 @@ def read_intrinsic_kind_imports(node: Base) -> dict[str, IntrinsicKind]:
     return imports
 
 
+def make_kind_resolver(resolver: Resolver) -> Resolver:
+    """Let known intrinsic exports hide host kinds, even if unsupported."""
+
+    def exports_name(module: str, name: str) -> bool:
+        if module == "iso_fortran_env":
+            return name in ISO_FORTRAN_ENV_NAMES
+        if module == "iso_c_binding":
+            return name in _LITERAL_KINDS[module]
+        return name in IEEE_NAMES
+
+    return resolver.copy_with_lookup_rules(may_bring_intrinsic=exports_name)
+
+
 def find_imported_kind(
-    resolver: Resolver,
-    node: Base,
-    name: str,
+    origins: Origins | None,
     *,
     integer_literal: bool = False,
 ) -> Declared | int | Unknown | None:
@@ -223,13 +247,12 @@ def find_imported_kind(
 
     Only None permits lookup in the host. UNKNOWN hides any host value.
     """
-    origins = resolver.find_origins((node,), name)
-    if (
-        origins is None
-        or origins.outside_names
-        or origins.cyclic
-        or origins.conflicting_lists
-    ):
+    if origins is None or origins.cyclic:
+        return UNKNOWN
+
+    # A whole USE of an outside module may bring no such name.
+    # An explicit import from it always leaves the value unknown.
+    if any(item.listed for item in origins.outside_names):
         return UNKNOWN
     if origins.declared:
         if len(origins.declared) != 1 or origins.intrinsic_names:
@@ -237,7 +260,7 @@ def find_imported_kind(
         return origins.declared[0]
 
     if not origins.intrinsic_names:
-        return None
+        return UNKNOWN if origins.outside_names else None
 
     # A whole USE and an ONLY list may bring the same named constant.
     sources = {
@@ -274,6 +297,7 @@ class KindScope:
     ):
         self.parent = parent
         self._direct = direct
+        self._literal_import: _LiteralImport | None = None
         self._specification = specification
         self._integer_literal = integer_literal
         self._supports_computed_selectors = (
@@ -366,13 +390,37 @@ class KindScope:
             direct=self._direct._replace(node=node),
         )
 
+    def with_literal_imports(
+        self,
+        parent: KindScope,
+        resolver: Resolver,
+        node: Base,
+    ) -> KindScope:
+        """Check imports before using host values in an Entry literal."""
+
+        def find_import(name: str) -> int | Unknown | None:
+            # Preserve the set of names source analysis can substitute.
+            # Only a host value needs a check for local shadowing.
+            if not parent.has_constant(name):
+                return None
+
+            imported = find_imported_kind(
+                resolver.find_origins((node,), name), integer_literal=True
+            )
+            return UNKNOWN if isinstance(imported, Declared) else imported
+
+        scope = copy(self)
+        scope.parent = parent
+        scope._literal_import = find_import
+        return scope
+
     def _find_import(self, name: str) -> Declared | int | Unknown | None:
+        if self._literal_import is not None:
+            return self._literal_import(name)
         if self._direct is None:
             return None
         return find_imported_kind(
-            self._direct.resolver,
-            self._direct.node,
-            name,
+            self._direct.resolver.find_origins((self._direct.node,), name),
             integer_literal=self._integer_literal,
         )
 
@@ -548,6 +596,8 @@ class KindScope:
 
         value, selector = argument.items
         if selector is not None:
+            if kind_of(argument) == "Int_Literal_Constant":
+                return self._require_integer_kind(selector, location, active)
             return self.evaluate_constant(selector, location, active)
         return (
             DOUBLE_KIND
@@ -575,12 +625,13 @@ class KindScope:
 
     def _require_integer_kind(
         self, selector: KindValue, location: SourceLocation, active: _Active
-    ) -> None:
+    ) -> int:
         value = self.evaluate_constant(selector, location, active)
         if value not in _INTEGER_RANGES:
             raise CompilationError(
                 f"unsupported INTEGER kind {value}", location
             )
+        return value
 
     def resolve_real_type(
         self, selector: KindValue, location: SourceLocation

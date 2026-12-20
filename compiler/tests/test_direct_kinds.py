@@ -19,7 +19,7 @@ def write_shift(
     specification: str,
     local: str = "",
     addition: str = "x(i) + 1_ik",
-    precision: int = 8,
+    precision: int | str = 8,
     module: str = "kinds",
     exports: str = "integer, parameter :: base = 8, ik = base",
 ) -> Path:
@@ -128,7 +128,7 @@ def test_local_named_constant_shadows_import(tmp_path: Path) -> None:
         "integer(8), parameter :: ik(2) = 8",
     ],
 )
-def test_missing_scalar_integer_constant_stays_unresolved(
+def test_missing_scalar_integer_named_constant_stays_unresolved(
     tmp_path: Path, specification: str
 ) -> None:
     with pytest.raises(
@@ -319,6 +319,7 @@ def test_source_module_takes_precedence_over_intrinsic(tmp_path: Path) -> None:
     [
         ("use kinds, only: ik; use iso_fortran_env, only: ik => int32", "ik"),
         ("use kinds, only: ik, ik => base", "ik"),
+        ("use kinds, only: ik; use outside, only: ik", "ik"),
         (
             "use iso_fortran_env; use iso_fortran_env, only: ik => int64",
             "int64",
@@ -389,3 +390,131 @@ def test_extended_real_kind_selects_unavailable_integer_kind(
     assert evaluate_ik(source) == 10
     with pytest.raises(CompilationError, match="unsupported INTEGER kind 10"):
         compile_shift(source)
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [("iso_c_binding", "c_wp"), ("ieee_arithmetic", "ieee_wp")],
+)
+def test_intrinsic_prefix_preserves_host_kind(
+    tmp_path: Path, module: str, name: str
+) -> None:
+    source = write_shift(
+        tmp_path,
+        f"integer, parameter :: {name} = 8",
+        f"use {module}",
+        f"x(i) + 1_{name}",
+    )
+    assert "+ 1.0)" in compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 1
+
+
+def test_intrinsic_prefix_preserves_real_type_spec(tmp_path: Path) -> None:
+    source = write_shift(
+        tmp_path,
+        "integer, parameter :: c_wp = 8",
+        "use iso_c_binding",
+        "x(i) + 1",
+        precision="c_wp",
+    )
+    assert "+ 1)" in compile_shift(source)
+
+
+def test_wildcard_export_shadows_host_kind(tmp_path: Path) -> None:
+    source = write_shift(
+        tmp_path,
+        "integer, parameter :: c_long_double = 8",
+        "use iso_c_binding",
+        "x(i) + 1_c_long_double",
+    )
+    with pytest.raises(CompilationError, match="unsupported INTEGER kind 10"):
+        compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 0
+
+
+@pytest.mark.parametrize(
+    ("host", "local", "entries"),
+    [(67, "logical64", 1), (8, "numeric_storage_size", 0)],
+)
+def test_initializer_uses_local_intrinsic_import(
+    tmp_path: Path, host: int, local: str, entries: int
+) -> None:
+    source = write_shift(
+        tmp_path,
+        f"integer, parameter :: base = {host}",
+        f"use iso_fortran_env, only: base => {local}; integer, parameter :: ik = base",
+    )
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == entries
+
+
+@pytest.mark.parametrize(
+    "specification",
+    [
+        "use omp_lib; use iso_fortran_env, only: ik => real64",
+        "use iso_fortran_env, only: ik => real64; use omp_lib",
+        "use omp_lib; use kinds, only: ik",
+    ],
+)
+@pytest.mark.parametrize("literal", ["1_ik", "1.0_ik"])
+def test_whole_use_preserves_explicit_kind(
+    tmp_path: Path, specification: str, literal: str
+) -> None:
+    source = write_shift(tmp_path, specification, addition=f"x(i) + {literal}")
+    assert evaluate_ik(source) == 8
+    assert "+ 1.0)" in compile_shift(source)
+
+
+@pytest.mark.parametrize(
+    "exports",
+    ["integer, parameter :: ik = 8", "use iso_fortran_env, only: ik => int64"],
+)
+def test_two_use_lists_can_name_same_origin(
+    tmp_path: Path, exports: str
+) -> None:
+    source = write_shift(
+        tmp_path,
+        "use origin, only: ik; use kinds, only: ik",
+        exports="use origin, only: ik",
+    )
+    source.write_text(
+        dedent(f"""\
+            module origin
+              {exports}
+            end module
+            """)
+        + source.read_text()
+    )
+    assert evaluate_ik(source) == 8
+    assert "+ 1.0)" in compile_shift(source)
+
+
+def test_kind_rejects_unavailable_integer_before_addition(
+    tmp_path: Path,
+) -> None:
+    source = write_shift(tmp_path, "integer, parameter :: ik = kind(1_3) + 1")
+    with pytest.raises(CompilationError, match="unsupported INTEGER kind 3"):
+        compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 0
+
+
+def test_kind_of_available_integer_can_select_literal(tmp_path: Path) -> None:
+    source = write_shift(tmp_path, "integer, parameter :: ik = kind(1_2) * 4")
+    assert "+ 1.0)" in compile_shift(source)
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 1
+
+
+def test_imported_initializer_checks_kind_before_substitution(
+    tmp_path: Path,
+) -> None:
+    source = write_shift(
+        tmp_path,
+        "use kinds, only: ik",
+        exports="integer, parameter :: ik = kind(1_3) + 1",
+    )
+    result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
+    assert result["selection"]["entries"] == 0
