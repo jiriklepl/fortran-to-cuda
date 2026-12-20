@@ -61,6 +61,10 @@ description's routine names and patterns match, such as `MPI_*`, and no name whe
 _Avoid_: external routine (a routine outside any module, which the sources may hold), library (a static or shared
 library that the linker takes)
 
+**Opaque call**:
+A call for which the compiler cannot rule out reaching other **Routines** in the application, even if it knows
+some possible targets. Such a call may change arrays that none of its **Actual arguments** name.
+
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
