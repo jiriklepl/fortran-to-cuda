@@ -826,11 +826,13 @@ class Resolver:
         self._unknown: dict[str, bool] = {}
         self._is_local: Callable[[str, str], bool] | None = None
         self._may_bring_intrinsic = may_bring_intrinsic_name
+        self._can_reexport: Callable[[Origins], bool] | None = None
 
     def copy_with_lookup_rules(
         self,
         *,
         is_local: Callable[[str, str], bool] | None = None,
+        can_reexport: Callable[[Origins], bool] | None = None,
         may_bring_intrinsic: Callable[
             [str, str], bool
         ] = may_bring_intrinsic_name,
@@ -843,6 +845,7 @@ class Resolver:
         """
         resolver = copy(self)
         resolver._is_local = is_local
+        resolver._can_reexport = can_reexport
         resolver._may_bring_intrinsic = may_bring_intrinsic
         resolver._offered = {}
         return resolver
@@ -1092,7 +1095,8 @@ class Resolver:
         listed: tuple[str, str] | None = None
         for brought in list_brought_from(imports, name):
             module, original = brought.module, brought.original_name
-            if self._uses_held(brought):
+            held = self._uses_held(brought)
+            if held:
                 found = self._find_offered_origins(
                     module, original, type_name=type_name
                 )
@@ -1111,6 +1115,11 @@ class Resolver:
 
             if found is None or (brought.listed and found.is_empty()):
                 return None
+
+            # An unresolved re-export need not hide another module's answer.
+            if held and self._can_reexport and not self._can_reexport(found):
+                found = _CYCLE if found.cyclic else _EMPTY
+
             origins = origins.join(found)
             if brought.listed and not self.means_intrinsic_module(brought):
                 if listed is not None and listed != (module, original):

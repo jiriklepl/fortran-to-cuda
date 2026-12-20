@@ -71,6 +71,7 @@ from compiler.scopes.resident_calls import (
     find_procedure,
     list_assigning_routines,
     list_given_procedures,
+    list_writable_actuals,
     may_be_ours,
 )
 from compiler.scopes.resident_facts import ExportFacts
@@ -495,16 +496,15 @@ class _ArrayUses:
         dummies: one where the object of a type-bound call is passed ahead of
         them.
         """
-        for value, dummy in bind_actuals(
+        for value in list_writable_actuals(
             find_procedure(self.analysis, procedure),
             list_children(arguments),
             first,
         ):
-            if dummy is None or dummy.intent != "in":
-                self.written.update(
-                    self.collect_named_arrays(value)
-                    | self.find_component_array(value)
-                )
+            self.written.update(
+                self.collect_named_arrays(value)
+                | self.find_component_array(value)
+            )
 
     def note_whole_arguments(
         self, arguments: Base | None, procedure: str | None = None

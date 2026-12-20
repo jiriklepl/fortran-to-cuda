@@ -74,8 +74,9 @@ _TOKEN = re.compile(
     + r"|::|/=|==|<=|>=|=>|\*\*|//|\S",
     re.IGNORECASE,
 )
-_CONTINUATION = r"&[ \t]*(?:![^\n]*)?\r?\n[ \t]*&?"
 _LINE_END = r"[ \t]*(?:![^\n]*)?\r?\n"
+_BETWEEN_LINES = rf"{_LINE_END}(?:(?![ \t]*!\$omp\b){_LINE_END})*+[ \t]*"
+_CONTINUATION = rf"&{_BETWEEN_LINES}&?"
 
 
 def _write_statement_pattern(code: str) -> str:
@@ -133,8 +134,9 @@ def _compile_anchors(anchor: str) -> Iterator[re.Pattern[str]]:
     if not statements:
         return
 
-    between = rf"{_LINE_END}(?:(?![ \t]*!\$omp\b){_LINE_END})*[ \t]*"
-    body = between.join(_write_statement_pattern(line) for line in statements)
+    body = _BETWEEN_LINES.join(
+        _write_statement_pattern(line) for line in statements
+    )
 
     prefix = r"^[ \t]*" if "\n" in anchor or anchor[0] in " \t" else ""
     suffix = _LINE_END if anchor.endswith("\n") else ""
