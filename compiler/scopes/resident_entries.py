@@ -19,6 +19,7 @@ from typing import Any
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, walk_ancestors
 from compiler.ir import CompilationError
+from compiler.resident.callees import OutsideCall
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import list_call_sites, list_called
@@ -316,7 +317,7 @@ def export_resident_entries(
     directory: Path,
     *,
     stays: Stays | None = None,
-    outside_calls: Mapping[str, bool] | None = None,
+    outside_calls: Mapping[str, set[OutsideCall]] | None = None,
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.

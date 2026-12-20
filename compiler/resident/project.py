@@ -29,6 +29,7 @@ from compiler.resident.array_statements import (
 )
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
+from compiler.resident.callees import OutsideCall
 from compiler.resident.change_summaries import (
     ChangeSummaries,
     summarize_changes,
@@ -1341,7 +1342,7 @@ class _Rewrites(NamedTuple):
     inlined: list[InlineRecord]
     passes: dict[str, _Outcome]
     selection: Selection
-    outside_calls: dict[str, bool]
+    outside_calls: dict[str, set[OutsideCall]]
 
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:

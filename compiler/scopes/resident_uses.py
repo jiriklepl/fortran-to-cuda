@@ -59,6 +59,10 @@ from compiler.frontend.syntax import (
     list_reference_parts,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import (
+    INTRINSIC_ROUTINES,
+    names_declared_intrinsic,
+)
 from compiler.scopes.associate_names import (
     find_leading_name,
     find_stand_in,
@@ -73,6 +77,7 @@ from compiler.scopes.resident_calls import (
     find_routine,
     list_assigning_routines,
     list_given_routines,
+    list_scope_nodes,
     list_writable_actuals,
     may_be_ours,
 )
@@ -592,15 +597,25 @@ class _ArrayUses:
 
     def _moves_allocation(self, call: Base) -> bool:
         """Note what MOVE_ALLOC may finalize and which allocation moves."""
-        if get_reference_name(call) != "move_alloc" or is_intrinsic_shadowed(
-            self.analysis, self.routine, "move_alloc"
+        if kind_of(get_designator(call)) == "Procedure_Designator":
+            return False
+
+        name = get_reference_name(call)
+        scope = find_source_scope(self.analysis, call, self.routine.scope)
+        declared = names_declared_intrinsic(
+            self.analysis.resolver, list_scope_nodes(scope), name, "move_alloc"
+        )
+        if not declared and (
+            name != "move_alloc"
+            or is_intrinsic_shadowed(self.analysis, self.routine, name)
         ):
             return False
 
         given = {
             name: value
             for value, name in pair_actuals(
-                ("from", "to", "stat", "errmsg"), list_actual_arguments(call)
+                INTRINSIC_ROUTINES["move_alloc"].dummies,
+                list_actual_arguments(call),
             )
             if name is not None
         }

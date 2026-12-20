@@ -89,6 +89,7 @@ from compiler.resident.callees import (
     Call,
     Callee,
     IntrinsicRoutine,
+    OutsideCall,
     OutsideCode,
     SourceRoutines,
     is_block_local,
@@ -96,6 +97,7 @@ from compiler.resident.callees import (
     list_changed_dummies,
     list_hidden_calls,
     list_value_dummies,
+    read_outside_call,
     read_redefinitions,
     read_source_routines,
     resolve_call,
@@ -599,6 +601,7 @@ class _Call(NamedTuple):
 
     # The local designator of an explicit call of Outside code.
     outside_name: str | None = None
+    outside_call: OutsideCall | None = None
 
     def calls_outside(self) -> bool:
         """Tell whether this call runs **Outside code**."""
@@ -792,12 +795,16 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         }
         # Host access needs the same distinction between described and
         # other Outside code after rewriting the callers.
-        self.outside_calls = {
-            call.outside_name: call.callee == DESCRIBED_OUTSIDE
-            for routine in routines
-            for call in routine.own_changes.calls
-            if call.outside_name is not None
-        }
+        self.outside_calls: dict[str, set[OutsideCall]] = {}
+        for routine in routines:
+            for call in routine.own_changes.calls:
+                if (
+                    call.outside_name is not None
+                    and call.outside_call is not None
+                ):
+                    self.outside_calls.setdefault(call.outside_name, set()).add(
+                        call.outside_call
+                    )
         self._called = {
             routine.qualified: frozenset(
                 call.callee
@@ -2003,6 +2010,7 @@ def _add_outside_call(
                 "Structure_Constructor",
             }
             else None,
+            read_outside_call(code, scopes.names.modules),
         )
     )
     interface = code.interface
