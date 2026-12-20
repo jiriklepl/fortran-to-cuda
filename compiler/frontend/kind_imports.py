@@ -43,7 +43,7 @@ def evaluate_integer_literal_kind(
     def read_scope(owner: Scope) -> KindScope:
         if owner.parent is None:
             return owner.kinds
-        return owner.kinds.with_literal_imports(
+        return owner.kinds.copy_with_literal_imports(
             read_scope(owner.parent), resolver, owner.node
         )
 

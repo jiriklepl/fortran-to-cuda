@@ -31,7 +31,9 @@ from compiler.frontend.syntax import (
     list_children,
 )
 from compiler.frontend.uses import (
-    IEEE_NAMES,
+    IEEE_ARITHMETIC_NAMES,
+    IEEE_EXCEPTIONS_NAMES,
+    IEEE_FEATURES_NAMES,
     ISO_FORTRAN_ENV_NAMES,
     read_use_statement,
 )
@@ -91,6 +93,10 @@ _LITERAL_KINDS = {
         "numeric_storage_size": 32,
         "atomic_int_kind": 4,
         "atomic_logical_kind": 4,
+        "current_team": 2,
+        "parent_team": 1,
+        "stat_locked": 1,
+        "stat_locked_other_image": 2,
         "real128": 16,
     },
     "iso_c_binding": {
@@ -123,6 +129,49 @@ _LITERAL_KINDS = {
         "c_int_fast64_t": 8,
         "c_int_fast128_t": 16,
     },
+}
+
+# GNU Fortran 16.2 omits some standard names from its intrinsic modules.
+_INTRINSIC_EXPORTS = {
+    "iso_fortran_env": ISO_FORTRAN_ENV_NAMES
+    - {"notify_type", "stat_unlocked_failed_image"},
+    "iso_c_binding": frozenset(
+        {
+            *_LITERAL_KINDS["iso_c_binding"],
+            "c_alert",
+            "c_associated",
+            "c_backspace",
+            "c_carriage_return",
+            "c_f_pointer",
+            "c_f_procpointer",
+            "c_form_feed",
+            "c_funloc",
+            "c_funptr",
+            "c_horizontal_tab",
+            "c_loc",
+            "c_new_line",
+            "c_null_char",
+            "c_null_funptr",
+            "c_null_ptr",
+            "c_ptr",
+            "c_sizeof",
+            "c_vertical_tab",
+            "f_c_string",
+        }
+    ),
+    "ieee_exceptions": IEEE_EXCEPTIONS_NAMES,
+    "ieee_arithmetic": IEEE_ARITHMETIC_NAMES
+    - {
+        "ieee_int",
+        "ieee_max",
+        "ieee_max_mag",
+        "ieee_min",
+        "ieee_min_mag",
+        "ieee_next_down",
+        "ieee_next_up",
+        "ieee_real",
+    },
+    "ieee_features": IEEE_FEATURES_NAMES,
 }
 
 # The scalar types of INTEGER and LOGICAL declarations, by type and kind: those
@@ -228,11 +277,7 @@ def make_kind_resolver(resolver: Resolver) -> Resolver:
     """Let known intrinsic exports hide host kinds, even if unsupported."""
 
     def exports_name(module: str, name: str) -> bool:
-        if module == "iso_fortran_env":
-            return name in ISO_FORTRAN_ENV_NAMES
-        if module == "iso_c_binding":
-            return name in _LITERAL_KINDS[module]
-        return name in IEEE_NAMES
+        return name in _INTRINSIC_EXPORTS[module]
 
     return resolver.copy_with_lookup_rules(may_bring_intrinsic=exports_name)
 
@@ -390,7 +435,7 @@ class KindScope:
             direct=self._direct._replace(node=node),
         )
 
-    def with_literal_imports(
+    def copy_with_literal_imports(
         self,
         parent: KindScope,
         resolver: Resolver,

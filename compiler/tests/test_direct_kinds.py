@@ -207,6 +207,10 @@ def test_invalid_integer_literal_kind_prevents_entry(
         ("ik", "use iso_fortran_env, only: ik => int8"),
         ("ik", "use iso_fortran_env, only: ik => character_storage_size"),
         ("ik", "use iso_fortran_env, only: ik => file_storage_size"),
+        ("ik", "use iso_fortran_env, only: ik => current_team"),
+        ("ik", "use iso_fortran_env, only: ik => parent_team"),
+        ("ik", "use iso_fortran_env, only: ik => stat_locked"),
+        ("ik", "use iso_fortran_env, only: ik => stat_locked_other_image"),
         ("ik", "use iso_c_binding, only: ik => c_int64_t"),
         ("ik", "use iso_c_binding, only: ik => c_int"),
     ],
@@ -341,14 +345,28 @@ def test_literal_rejects_ambiguous_or_hidden_import(
         compile_shift(source)
 
 
-def test_unknown_local_import_hides_host_kind(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("local", "name"),
+    [
+        ("use iso_fortran_env, only: ik => output_unit", "ik"),
+        ("use iso_c_binding", "c_null_char"),
+        ("use iso_c_binding", "c_null_ptr"),
+        ("use ieee_arithmetic", "ieee_positive_inf"),
+        ("use ieee_arithmetic", "ieee_overflow"),
+        ("use ieee_exceptions", "ieee_overflow"),
+    ],
+)
+def test_unknown_local_import_hides_host_kind(
+    tmp_path: Path, local: str, name: str
+) -> None:
     source = write_shift(
         tmp_path,
-        "integer, parameter :: ik = 8",
-        "use iso_fortran_env, only: ik => output_unit",
+        f"integer, parameter :: {name} = 8",
+        local,
+        f"x(i) + 1_{name}",
     )
     with pytest.raises(
-        CompilationError, match="unresolved INTEGER kind parameter ik"
+        CompilationError, match=f"unresolved INTEGER kind parameter {name}"
     ):
         compile_shift(source)
     result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
@@ -394,16 +412,25 @@ def test_extended_real_kind_selects_unavailable_integer_kind(
 
 @pytest.mark.parametrize(
     ("module", "name"),
-    [("iso_c_binding", "c_wp"), ("ieee_arithmetic", "ieee_wp")],
+    [
+        ("iso_c_binding", "c_wp"),
+        ("ieee_arithmetic", "ieee_wp"),
+        ("ieee_exceptions", "ieee_positive_inf"),
+        ("ieee_exceptions", "ieee_class"),
+        ("ieee_arithmetic", "ieee_datatype"),
+        ("ieee_arithmetic", "ieee_next_up"),
+        ("iso_fortran_env", "notify_type"),
+    ],
 )
-def test_intrinsic_prefix_preserves_host_kind(
-    tmp_path: Path, module: str, name: str
+@pytest.mark.parametrize("literal", ["1", "1.0"])
+def test_unexported_intrinsic_name_preserves_host_kind(
+    tmp_path: Path, module: str, name: str, literal: str
 ) -> None:
     source = write_shift(
         tmp_path,
         f"integer, parameter :: {name} = 8",
         f"use {module}",
-        f"x(i) + 1_{name}",
+        f"x(i) + {literal}_{name}",
     )
     assert "+ 1.0)" in compile_shift(source)
     result, _ = prepare_sources(tmp_path, (source,), ("k::*",))
