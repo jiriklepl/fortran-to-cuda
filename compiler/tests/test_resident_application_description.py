@@ -1063,6 +1063,7 @@ def test_directive_among_edits_of_main_program_becomes_code_in_resident_executab
             "host": {},
             "sequential": {},
             "accesses": {},
+            "gather_accesses": {},
             "leaves": [],
             "publishes": [],
         },
