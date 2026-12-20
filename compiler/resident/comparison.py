@@ -15,15 +15,12 @@ from compiler.resident.yields import (
     EntryKey,
     Yield,
     collect_entry_sequential,
+    collect_gather_statements,
     collect_reasons,
+    collect_statements,
     compare,
     compare_entries,
     list_added_entries,
-)
-
-# A pinned head without this module still exports the collector by this name.
-from compiler.resident.yields import (
-    _collect_access_statements as collect_access_statements,
 )
 
 
@@ -61,8 +58,8 @@ def collect_preparation(
         count_entry_keys(entries) if entries is not None else Counter(),
         entries,
         collect_reasons(selection) if selection is not None else {},
-        collect_access_statements(audit, gather=False),
-        collect_access_statements(audit, gather=True),
+        collect_statements(audit),
+        collect_gather_statements(audit),
     )
 
 

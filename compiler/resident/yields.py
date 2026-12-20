@@ -199,6 +199,20 @@ def _collect_access_statements(
     return statements
 
 
+def collect_statements(
+    audit: Iterable[Mapping[str, Any]],
+) -> dict[str, list[str]]:
+    """Collect host statements outside gathers by routine."""
+    return _collect_access_statements(audit, gather=False)
+
+
+def collect_gather_statements(
+    audit: Iterable[Mapping[str, Any]],
+) -> dict[str, list[str]]:
+    """Collect host statements in gathers by the routine that owns them."""
+    return _collect_access_statements(audit, gather=True)
+
+
 def compare(
     before: Yield,
     found: Yield,

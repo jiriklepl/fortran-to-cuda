@@ -935,6 +935,13 @@ def test_head_before_shared_reader_uses_its_own_yield_comparison(
         "better: list[str] = []",
         'better: list[str] = ["comparison from pinned head"]',
     )
+    # The earlier compiler exports only the public yield collectors.
+    repository.run_git(
+        "mv", "compiler/resident/yields.py", "compiler/resident/counts.py"
+    )
+    (repository.folder / "compiler/resident/yields.py").write_text(
+        "from compiler.resident.counts import *\n"
+    )
     head = repository.commit_all("Compare without the shared reporting module")
     repository.run_git("revert", "--no-edit", "HEAD")
 
