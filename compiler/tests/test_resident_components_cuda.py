@@ -3,12 +3,13 @@ Arrays that an object holds as allocatable components, at run time: the values
 are the native program's.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_program,
+)
 from compiler.tests.resident_components_support import (
     MAIN,
     PROCEDURES,
@@ -21,53 +22,23 @@ pytestmark = pytest.mark.cuda
 def test_profiles_kept_in_arrays_of_object_are_native_ones(
     tmp_path, resident_builder
 ):
-    module, source = PROFILING_SOURCE, MAIN
-    prepared = prepare(
-        ResidentProject((module, source), Selection(PROCEDURES)),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (PROFILING_SOURCE,),
+        {"profiled": MAIN},
+        PROCEDURES,
     )
     assert not prepared["selection"]["rejected"]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="profiled",
-        programs={"profiled": source},
+
+    values, trace = run_program(
+        binaries["profiled"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
     )
-
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr.splitlines()
-
-    values, trace = run("profiled", FORT_RUNTIME_TRACE="1")
     assert len(values.splitlines()) == 4
-    assert values == run("profiled-native")[0]
+    assert (
+        values == run_program(binaries["profiled-native"], cwd=tmp_path).output
+    )
 
     # Four steps of the field and of its two sums over the planes run on the
     # device.
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace
-        )
-        >= 8
-    )
+    assert count_launches(trace) >= 8

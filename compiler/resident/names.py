@@ -632,18 +632,6 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     the ``names`` that it names.
     """
     declared = read_declarations(node)
-    header = find_part(node, "Function_Stmt")
-    if header is not None:
-        # Both "real function f()" and "real function f() result(r)" give
-        # their result a type without a separate type declaration.
-        prefix = get_header_prefix(header)
-        for spec in (prefix, *list_children(prefix)):
-            if kind_of(spec) == "Intrinsic_Type_Spec":
-                declared[get_result_name(header)] = Declaration(
-                    str(spec), "", None, False
-                )
-                break
-
     elsewhere = _read_elsewhere(node)
     return _Scope(
         declarations=declared,
@@ -1119,7 +1107,25 @@ class Names:
         ):
             return None
 
+        # A header supplies the type to copy, but says nothing about
+        # attributes given separately (e.g. POINTER or DIMENSION).
+        # Leave the general lookup used for alias checks unchanged.
+        header = find_part(found.node, "Function_Stmt")
+        if header is not None and get_result_name(header) == found.name:
+            prefix = get_header_prefix(header)
+            for spec in (prefix, *list_children(prefix)):
+                if kind_of(spec) == "Intrinsic_Type_Spec":
+                    return Declaration(str(spec), "", None, False)
+
         return self.modules.read_declaring(found).declarations.get(found.name)
+
+    def declares(self, name: str) -> bool:
+        """Does this routine declare the variable, including its own result?"""
+        if name in self.own:
+            return True
+
+        header = find_part(self.node, "Function_Stmt")
+        return header is not None and get_result_name(header) == name
 
     def find(self, name: str) -> Declaration | None:
         """

@@ -3,8 +3,6 @@ A nest that reads the lists of the elements of a table, at run time: the
 values are the native program's, also after the host changes a list.
 """
 
-import os
-import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -13,21 +11,25 @@ import pytest
 
 from compiler.resident.project import (
     PreparedProject,
-    ResidentProject,
-    Selection,
-    prepare,
 )
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    BuiltPrograms,
+    build_programs,
+    count_events,
+    count_launches,
+    run_twins,
+)
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_list_gathers import (
     DUMMY_TABLE,
     ELEMENT_DRIVER_SOURCE,
     ELEMENT_WALLS_SOURCE,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
+    INTERPOLATIONS,
     WALLS,
     WALLS_HELPER_SOURCE,
     WALLS_RANK_TWO_SOURCE,
-    WALLS_SOURCE,
 )
 
 pytestmark = pytest.mark.cuda
@@ -65,72 +67,42 @@ def _run_interpolating(
     A ``driver``, the source of a module ``driver``, holds the selected
     ``interpolate`` in place of ``walls``.
     """
-    module = resolve_source(walls, tmp_path / "walls.f90")
-    program = resolve_source(program_text, tmp_path / "interpolating.f90")
-    modules, selected = (module,), "walls::interpolate"
+    modules = {"walls.f90": walls}
+    selected = "walls::interpolate"
     if driver is not None:
-        modules, selected = (module, driver), "driver::interpolate"
-    prepared = prepare(
-        ResidentProject(
-            (*modules, program), Selection((selected, *also_select))
-        ),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="interpolating",
-        programs={"interpolating": program},
+        modules[driver.name] = driver
+        selected = "driver::interpolate"
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        modules,
+        {"interpolating": program_text},
+        (selected, *also_select),
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result
-
-    traced = run("interpolating", FORT_RUNTIME_TRACE="1")
-    return _Run(
-        prepared,
-        traced.stdout,
-        run("interpolating-native").stdout,
-        traced.stderr.splitlines(),
-    )
+    return _run_program(tmp_path, prepared, binaries, "interpolating")
 
 
-def _count_launches(trace):
-    return sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in trace
-    )
+def _run_program(tmp_path, prepared, binaries, name):
+    traced, native = run_twins(binaries, name, tmp_path)
+    return _Run(prepared, traced.output, native.output, traced.trace)
+
+
+@pytest.fixture(scope="module", name="interpolations")
+def build_interpolations(resident_builder) -> BuiltPrograms:
+    return INTERPOLATIONS.build(resident_builder, "interpolations")
 
 
 def test_interpolations_from_gathered_lists_are_native_ones(
-    tmp_path, resident_builder
+    tmp_path, interpolations: BuiltPrograms
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE)
+    run = _run_program(tmp_path, *interpolations, "interpolating")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
 
     # The three calls run on the device, each from the lists as they are then.
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
@@ -175,7 +147,7 @@ def test_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
     assert [
         record["compiled"] for record in run.prepared["gathered_lists"]
     ] == [False]
-    assert _count_launches(run.trace) == 0
+    assert count_launches(run.trace) == 0
 
 
 def test_rank_two_table_interpolations_are_native_ones(
@@ -194,7 +166,7 @@ def test_rank_two_table_interpolations_are_native_ones(
     ] == [(["points%ip"], True)]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_multiline_list_reference_interpolations_are_native_ones(
@@ -215,7 +187,7 @@ def test_multiline_list_reference_interpolations_are_native_ones(
         for record in run.prepared["gathered_lists"]
     ] == [(["points%ip"], True)]
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_helper_list_read_interpolations_are_native_ones(
@@ -228,7 +200,7 @@ def test_helper_list_read_interpolations_are_native_ones(
         for record in run.prepared["gathered_lists"]
     ] == [(["points%ip"], True)]
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_nested_element_version_helper_lists_are_native_ones(
@@ -241,7 +213,7 @@ def test_nested_element_version_helper_lists_are_native_ones(
         for record in run.prepared["gathered_lists"]
     ] == [(["points%ip"], True)]
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_element_helper_of_another_source_interpolations_are_native(
@@ -263,24 +235,19 @@ def test_element_helper_of_another_source_interpolations_are_native(
         for record in run.prepared["gathered_lists"]
     ] == [(["pp%ip"], True)]
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
-
-
-def _count_uploads(trace):
-    return sum(line.startswith("FORT_SCOPED upload ") for line in trace)
+    assert count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_repeated_calls_without_list_change_upload_copies_once(
-    tmp_path, resident_builder
+    tmp_path, interpolations: BuiltPrograms
 ):
-    program = RESIDENT / "list_gathers/repeated_calls.f90"
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE, program)
+    run = _run_program(tmp_path, *interpolations, "repeated")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
+    assert count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
 
     # One upload each for u, points%n, start1, coef, and xi across all 10 calls.
-    assert _count_uploads(run.trace) == 5, "\n".join(
+    assert count_events(run.trace, "upload") == 5, "\n".join(
         line for line in run.trace if "upload" in line
     )
 
@@ -293,11 +260,11 @@ def test_refreshing_one_gather_does_not_invalidate_another(
     program = RESIDENT / "list_gathers/repeated.f90"
     run = _run_interpolating(tmp_path, resident_builder, walls, program)
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 12
+    assert count_launches(run.trace) == 12
 
     # Each gather uploads three copies twice. The entries share u and n,
     # and the write to points invalidates n once.
-    assert _count_uploads(run.trace) == 15
+    assert count_events(run.trace, "upload") == 15
 
 
 def test_host_mutations_in_one_stay_without_bound_element_field(
@@ -313,7 +280,7 @@ def test_host_mutations_in_one_stay_without_bound_element_field(
         also_select=("walls::run_stay",),
     )
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 4
+    assert count_launches(run.trace) == 4
 
 
 def test_dummy_table_refreshes_when_different_tables_passed(
@@ -322,7 +289,7 @@ def test_dummy_table_refreshes_when_different_tables_passed(
     program = RESIDENT / "list_gathers/two_tables.f90"
     run = _run_interpolating(tmp_path, resident_builder, DUMMY_TABLE, program)
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 2
+    assert count_launches(run.trace) == 2
 
 
 def test_table_built_anew_where_last_one_stood_is_gathered_again(
@@ -385,7 +352,7 @@ def test_table_built_anew_where_last_one_stood_is_gathered_again(
         in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
     assert run.values == run.native_values
-    assert _count_launches(run.trace) == 2
+    assert count_launches(run.trace) == 2
 
 
 def test_entry_writing_gathered_field_refuses_gather_and_matches_native(

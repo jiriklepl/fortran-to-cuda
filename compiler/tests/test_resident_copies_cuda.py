@@ -12,13 +12,16 @@ copy stands where the last one stood, and the domain must not take it for
 that one).
 """
 
-import os
 import shutil
-import subprocess
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_events,
+    count_launches,
+    run_twins,
+)
 from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.cuda
@@ -40,12 +43,13 @@ def test_arrays_handed_through_copies_get_native_results(
             pytest.skip(f"{compiler_name} unavailable")
         resident_builder = resident_builder.replace_fortran(fortran)
 
-    module, source = WORK, MAIN
-    project = ResidentProject(
-        (module, source), Selection(("work::*",), minimum_nests=2)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (WORK,),
+        {"main": MAIN},
+        ("work::*",),
+        minimum_nests=2,
     )
     assert [
         (row["procedure"], row["text"], row.get("tested"))
@@ -55,47 +59,12 @@ def test_arrays_handed_through_copies_get_native_results(
         ("work::step", "CALL spread(a(- 1 : 10 : 2, :), c)", None),
         ("work::strided", "CALL scale(y)", "is_contiguous(y)"),
     ]
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    results = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **variables},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        for name, variables in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
-    assert [result.returncode for result in results] == [0, 0], results[
-        0
-    ].stderr[-4000:]
-    assert results[0].stdout == results[1].stdout
-
-    def count_events(name):
-        return sum(
-            line.startswith(f"FORT_SCOPED {name} ")
-            for line in results[0].stderr.splitlines()
-        )
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # The entries ran.
     # Of the four steps' temporaries, the domain forgets those of the strided
     # columns and of the section, which entries bound; middle's call takes its
     # pointer, which needs none.
-    assert count_events("launch") + count_events("graph_kernel") > 0
-    assert count_events("retire") == 2 * 4
+    assert count_launches(device.trace) > 0
+    assert count_events(device.trace, "retire") == 2 * 4

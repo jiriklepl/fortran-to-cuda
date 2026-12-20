@@ -96,26 +96,29 @@ prepared = prepare(project, out / "prepared", fortran="gfortran")
 print(prepared["selection"])
 ```
 
-To build `box-native` and `box` with CUDA, continue in the same session.
-Match the compiler names and architecture to your toolchain.
-
-```python
-from compiler.resident.build import Toolchain, build
-
-build(
-    prepared,
-    out / "built",
-    name="box",
-    programs={"box": src / "main.f90"},
-    toolchain=Toolchain.resolve(
-        fortran="gfortran", cxx="g++-14", nvcc="nvcc", architecture="86"
-    ),
-)
-```
-
 For custom preparation, `ResidentProject.rewrites` acts on preprocessed sources before export.
 `edit(texts)` receives all sources after Entry calls are inserted and before directives expand.
 Return the changed texts and any new files. See [TOML equivalents](../docs/residency.md#source-edits).
+
+To prepare and build both executables from a TOML description, use the [CDU example](../benchmarks/cdu/cdu.toml).
+Match the compiler names and architecture to your toolchain.
+
+```python
+from pathlib import Path
+from compiler.resident import application
+from compiler.resident.build import Toolchain
+
+app = application.load(Path("benchmarks/cdu/cdu.toml"))
+out = Path("out/cdu")
+tools = Toolchain.resolve(
+    fortran="gfortran", cxx="g++-14", nvcc="nvcc", architecture="86"
+)
+prepared = application.prepare(
+    app, {}, out, variant="default", fortran=str(tools.fortran)
+)
+built = application.build(app, prepared, {}, out, toolchain=tools, jobs=2)
+print(built["binaries"])
+```
 
 ## Command line
 

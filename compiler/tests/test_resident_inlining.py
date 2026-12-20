@@ -9,9 +9,9 @@ import pytest
 
 from compiler.resident.inlining import inline_calls
 from compiler.resident.named_constants import collect_integer_constants
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    prepare_sources,
     require_fortran,
     run_before_and_after,
 )
@@ -302,19 +302,6 @@ INTRINSIC_USE = dedent("""\
     end module
     """)
 
-INTRINSIC_USE_MAIN = dedent("""\
-    program main
-      use config, only: run
-      integer :: v(1), u(1)
-      v = 0
-      u = 0
-      call run(0, v)
-      call run(99, u)
-      print '(i0, 1x, i0)', v(1), u(1)
-    end program
-    """)
-
-
 # The lower bound of `a` stands in `run` where `a(1)` is written as an element
 # of `u`.
 BOUND_USE = dedent("""\
@@ -338,17 +325,6 @@ BOUND_USE = dedent("""\
       end subroutine
     end module
     """)
-
-BOUND_USE_MAIN = dedent("""\
-    program main
-      use config, only: run
-      real :: u(2, 2)
-      u = 0
-      call run(u)
-      print '(4f4.1)', u
-    end program
-    """)
-
 
 # `size` in `run` is the function of `unrelated`, not the intrinsic one.
 FUNCTION_USE = dedent("""\
@@ -437,16 +413,6 @@ IMPLICIT_LOCAL = dedent("""\
     end module
     """)
 
-IMPLICIT_LOCAL_MAIN = dedent("""\
-    program main
-      use config, only: run
-      real :: v(2)
-      v = 0
-      call run(v)
-      print '(2f4.1)', v
-    end program
-    """)
-
 # The declaration of `t` stands in `run` for the local that `t` becomes.
 KIND_USE = dedent("""\
     module unrelated
@@ -471,61 +437,22 @@ KIND_USE = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("source", "main", "reason", "values"),
+    ("source", "reason"),
     [
-        (
-            CALLER_USE,
-            RUN_V_MAIN,
-            "the caller brings flag from unrelated",
-            ["2"],
-        ),
+        (CALLER_USE, "the caller brings flag from unrelated"),
         (
             INTRINSIC_USE,
-            INTRINSIC_USE_MAIN,
             "the sources do not show what error_unit means in the caller",
-            ["2", "1"],
         ),
-        (
-            BOUND_USE,
-            BOUND_USE_MAIN,
-            "the caller brings lo from unrelated",
-            ["5.0", "0.0", "5.0", "0.0"],
-        ),
-        (
-            FUNCTION_USE,
-            RUN_V_MAIN,
-            "the caller brings size from unrelated",
-            ["1"],
-        ),
-        (
-            CALL_USE,
-            RUN_V_MAIN,
-            "the caller brings f from unrelated",
-            ["2"],
-        ),
-        (
-            LITERAL_USE,
-            RUN_V_MAIN,
-            "the caller brings rk from unrelated",
-            ["1024"],
-        ),
-        (
-            IMPLICIT_LOCAL,
-            IMPLICIT_LOCAL_MAIN,
-            "its local x has no type declaration",
-            ["5.0", "1.5"],
-        ),
-        (
-            KIND_USE,
-            RUN_V_MAIN,
-            "the caller brings rk from unrelated",
-            ["1024"],
-        ),
+        (BOUND_USE, "the caller brings lo from unrelated"),
+        (FUNCTION_USE, "the caller brings size from unrelated"),
+        (CALL_USE, "the caller brings f from unrelated"),
+        (LITERAL_USE, "the caller brings rk from unrelated"),
+        (IMPLICIT_LOCAL, "its local x has no type declaration"),
+        (KIND_USE, "the caller brings rk from unrelated"),
     ],
 )
-def test_helper_name_caller_gives_another_meaning_keeps_call(
-    tmp_path, source, main, reason, values
-):
+def test_helper_name_caller_gives_another_meaning_keeps_call(source, reason):
     text, records = inline_calls(
         source,
         ["config::run"],
@@ -533,10 +460,7 @@ def test_helper_name_caller_gives_another_meaning_keeps_call(
         collect_integer_constants([source]),
     )
     assert records[0].get("reason") == reason
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        values,
-        values,
-    ]
+    assert text == source
 
 
 def write_named_by_caller(
@@ -734,17 +658,12 @@ CONVERTING_MAIN = dedent("""\
 
 def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
     fortran = require_fortran()
-    paths = []
-    for name, text in (("kinds.f90", KINDS), ("config.f90", CONVERTING)):
-        paths.append(tmp_path / name)
-        paths[-1].write_text(text)
 
-    prepared = prepare(
-        ResidentProject(
-            sources=tuple(paths),
-            selection=Selection(("config::run",), inline=("config::step",)),
-        ),
-        tmp_path / "prepared",
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"kinds.f90": KINDS, "config.f90": CONVERTING},
+        ("config::run",),
+        inline=("config::step",),
         fortran=fortran,
     )
     assert [record.get("inlined") for record in prepared["inlined"]] == [True]
@@ -978,11 +897,14 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     source = HALOS_PATH
 
     def prepare_and_summarize(name, **options):
-        project = ResidentProject(
-            sources=(source,),
-            selection=Selection(("halos::both", "halos::edge"), **options),
+        prepared, _ = prepare_sources(
+            tmp_path,
+            (source,),
+            ("halos::both", "halos::edge"),
+            **options,
+            output=name,
+            fortran=fortran,
         )
-        prepared = prepare(project, tmp_path / name, fortran=fortran)
         row = prepared["selection"]
         return prepared, (row["entries"], row["nests"], row["rejected"])
 
@@ -1131,12 +1053,12 @@ def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
-    source = RESIDENT / "inlining/filters.f90"
-    project = ResidentProject(
-        sources=(source,),
-        selection=Selection(("filters::filter5", "filters::gradient")),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "inlining/filters.f90",),
+        ("filters::filter5", "filters::gradient"),
+        fortran=fortran,
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
     # In place of the call, the line's statements work on elements of the
@@ -1155,7 +1077,7 @@ def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
         ("act", True),
         ("tmp", True),
     ]
-    text = (tmp_path / "prepared/sources/filters.f90").read_text()
+    text = prepared_texts["filters.f90"]
     assert "call line(" not in text
     assert "call differences(g, i, j, k)" in text
 
@@ -1194,12 +1116,8 @@ def prepare_step(tmp_path, source, callers, inline):
     assert text == source
     assert "reason" in records[0]
 
-    path = tmp_path / "config.f90"
-    path.write_text(source)
-    prepared = prepare(
-        ResidentProject((path,), Selection(callers, inline=inline)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"config.f90": source}, callers, inline=inline
     )
     assert "reason" in prepared["inlined"][0]
     directory = tmp_path / "prepared"
@@ -1321,9 +1239,7 @@ def test_inlining_uses_bounds_of_imported_array(tmp_path, declaration, setup):
         ("integer, allocatable :: a(:)", "allocate(a(0:1))"),
     ],
 )
-def test_block_array_with_nonliteral_bounds_keeps_call(
-    tmp_path, declaration, setup
-):
+def test_block_array_with_nonliteral_bounds_keeps_call(declaration, setup):
     source = dedent(f"""\
         module config
         implicit none
@@ -1347,15 +1263,6 @@ def test_block_array_with_nonliteral_bounds_keeps_call(
         end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use config, only: run
-          call run()
-        end program
-        """)
     text, records = inline_calls(source, ["config::run"], ["config::step"])
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        ["7", "0"],
-        ["7", "0"],
-    ]
+    assert text == source
     assert "reason" in records[0]

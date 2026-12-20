@@ -10,9 +10,10 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.named_constants import collect_integer_constants
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.storage import keep_automatic_arrays
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.source_paths import RESIDENT
 
 COLUMNS = dedent("""\
@@ -144,22 +145,15 @@ def test_unselected_routine_keeps_its_arrays():
 TRANSPORT = RESIDENT / "transport/transport.f90"
 
 
-def prepare_transport(directory, fortran):
-    module = TRANSPORT
-    selection = Selection(
-        ("transport::advect", "transport::take"), minimum_nests=3
-    )
-    return module, prepare(
-        ResidentProject((module,), selection),
-        directory / "prepared",
-        fortran=fortran,
-    )
-
-
 def test_step_with_automatic_array_shorter_reference_and_mask_becomes_entries(
     tmp_path,
 ):
-    _module, prepared = prepare_transport(tmp_path, require_fortran())
+    prepared, texts = prepare_sources(
+        tmp_path,
+        (TRANSPORT,),
+        ("transport::advect", "transport::take"),
+        minimum_nests=3,
+    )
     summary = prepared["selection"]
     assert summary["rejected"] == []
     assert [
@@ -177,7 +171,7 @@ def test_step_with_automatic_array_shorter_reference_and_mask_becomes_entries(
     assert [
         record.get("lowered") for record in prepared["array_statements"]
     ] == [True]
-    text = (tmp_path / "prepared/sources/transport.f90").read_text()
+    text = texts["transport.f90"]
 
     # The kept array is released where the bounds of a call differ, as a
     # statement of the domain.

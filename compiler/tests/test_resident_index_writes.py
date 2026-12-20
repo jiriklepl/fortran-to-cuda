@@ -9,27 +9,11 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.test_resident_index_reads import (
+from compiler.tests.resident_index_support import (
+    assert_nest_stays_on_host,
     prepare_source,
     read_entries,
 )
-
-
-def assert_nest_stays_on_host(prepared, tmp_path):
-    """
-    Require the nest prepared in ``tmp_path`` to stay on the host, for a
-    possible conflict between its iterations.
-
-    A loop inside the nest may be an entry of its own.
-    """
-    selection = prepared["selection"]
-    (refused,) = [*selection["rejected"], *selection.get("descended", ())]
-    assert "possible loop-carried conflict" in refused["reason"]
-    assert all(
-        "alternative_of" in entry["entry_nests"]
-        for entry in read_entries(tmp_path)
-    )
-
 
 # Each iteration adds to the element that its index value names.
 STEP = dedent("""\

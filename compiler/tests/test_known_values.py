@@ -16,6 +16,11 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import CompilationError, format_ir
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_twins,
+)
 from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
 from compiler.transforms.dead import drop_dead_assignments
@@ -206,56 +211,19 @@ def test_device_fills_masked_cells_as_source_does(
     tmp_path: Path,
     resident_builder,
 ) -> None:
-    import os
-    import subprocess
 
-    from compiler.resident.project import ResidentProject, Selection, prepare
-
-    module, source = MODULE, MAIN
-    project = ResidentProject(
-        (module, source), Selection(("cells::smooth",), minimum_nests=1)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (MODULE,),
+        {"main": MAIN},
+        ("cells::smooth",),
+        minimum_nests=1,
     )
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (1, [])
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
-    assert outputs[0].stdout == outputs[1].stdout
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in outputs[0].stderr.splitlines()
-        )
-        == 1
-    )
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1

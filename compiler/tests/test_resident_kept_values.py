@@ -5,8 +5,10 @@ array the routine keeps.
 
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.resident_kept_values_support import KEPT, KEPT_SOURCE, MAIN
 
 
@@ -160,12 +162,13 @@ def test_value_stays_variable_where_keeping_it_would_not_be_same_or_would_not_pa
 def test_nests_of_kept_value_are_entries_and_host_asks_only_where_it_names_it(
     tmp_path,
 ):
-    module, source = KEPT_SOURCE, MAIN
-    prepared = prepare(
-        ResidentProject(
-            (module, source), Selection(("kept::fix", "kept::grow"))
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        (
+            KEPT_SOURCE,
+            MAIN,
         ),
-        tmp_path / "prepared",
+        ("kept::fix", "kept::grow"),
         fortran="gfortran",
     )
     assert not prepared["selection"]["rejected"]
@@ -173,7 +176,7 @@ def test_nests_of_kept_value_are_entries_and_host_asks_only_where_it_names_it(
         (record["kept"], record["compiled"])
         for record in prepared["reductions"]
     ] == [(["mean"], True)]
-    text = (tmp_path / "prepared/sources/kept.f90").read_text()
+    text = prepared_texts["kept.f90"]
     fix = text[text.index("subroutine fix") : text.index("end subroutine")]
 
     # Where the rewritten nests run, one host statement asks for the value: the

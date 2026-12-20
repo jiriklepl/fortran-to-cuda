@@ -20,9 +20,10 @@ from compiler.resident.associations import Scopes
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names, Variable
 from compiler.resident.procedures import Procedure, list_procedures
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.result_functions import ResultFunctions
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 from compiler.tests.source_paths import LANGUAGE
 
 # A module that gives `x` a value of its own.
@@ -178,15 +179,14 @@ def test_routine_written_inside_hides_host_constant(tmp_path):
 
 
 def test_preparation_refuses_module_that_two_sources_hold(tmp_path):
-    fortran = require_fortran()
-    first, second = tmp_path / "first.f90", tmp_path / "second.f90"
-    first.write_text(MODULES)
-    second.write_text(USED_MODULE)
-    project = ResidentProject((first, second), Selection(("used::*",)))
     with pytest.raises(
         ValueError, match=r"module used is held by .*first\.f90.*second\.f90"
     ):
-        prepare(project, tmp_path / "prepared", fortran=fortran)
+        prepare_sources(
+            tmp_path,
+            {"first.f90": MODULES, "second.f90": USED_MODULE},
+            ("used::*",),
+        )
 
 
 # A generic name whose routine for REAL(8) changes a variable of its module.
