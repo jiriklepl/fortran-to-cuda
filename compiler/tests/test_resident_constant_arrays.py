@@ -82,6 +82,24 @@ def change_masks(old, new):
     return MASKS.replace(old, new)
 
 
+def test_internal_function_hides_only_arrays_it_declares():
+    source = change_masks(
+        "end subroutine",
+        dedent("""\
+            contains
+            logical function active()
+            integer :: use(1)
+            use(1) = 1
+            active = on(use(1))
+            end function
+            end subroutine"""),
+    )
+    _, records = fold(source)
+    by_name = {record["array"]: record for record in records}
+    assert by_name["on"].get("reason") == "an internal procedure names it"
+    assert by_name["use"].get("constant") == "1"
+
+
 def test_array_stays_where_something_else_could_give_it_value_or_uses_it_whole():
     for text, array, reason in (
         (

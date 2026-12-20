@@ -64,7 +64,6 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
-from compiler.resident.editing import find_top_level_parts
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Entity,
@@ -1416,7 +1415,7 @@ def _read_operand_type(
     if found is None:
         return None
 
-    declared, rank = found.declaration, _read_rank(found.declaration.bounds)
+    declared, rank = found.declaration, found.declaration.rank
     if kind == "Part_Ref":
         rank = _read_selected_rank(operand, rank, at, scopes)
     elif kind == "Data_Ref":
@@ -1427,7 +1426,7 @@ def _read_operand_type(
             if component is None or rank is None:
                 return None
             declared = component
-            rank += _read_rank(component.bounds) or 0
+            rank += component.rank or 0
     category = _categorize(declared.dtype)
     if category is None or rank is None:
         return None
@@ -1592,7 +1591,7 @@ def _read_dummy_type(dummy: str, names: Names) -> DummyType:
     type_and_kind = _read_type_and_kind(
         declared.dtype, names.find_module_variable
     )
-    rank = _read_rank(declared.bounds)
+    rank = declared.rank
     if type_and_kind is None or rank is None:
         return DummyType(None, optional)
     return DummyType(ArgumentType(type_and_kind, rank), optional)
@@ -1622,7 +1621,7 @@ def _read_argument_type(
     type_and_kind = _read_type_and_kind(
         found.declaration.dtype, declaring.find_visible_module_variable
     )
-    rank = _read_rank(found.declaration.bounds)
+    rank = found.declaration.rank
     if type_and_kind is None or rank is None:
         return None
     return ArgumentType(type_and_kind, rank)
@@ -1651,18 +1650,6 @@ def _read_type_and_kind(
     if entity is None or entity.module is None:
         return None
     return f"{base}({entity.module}::{entity.name})"
-
-
-def _read_rank(bounds: str | None) -> int | None:
-    """
-    Read the rank that the bounds of a declaration give: 0 for a scalar,
-    2 for ``0:n+1,size(a,2)``, None for an assumed-rank ``..``.
-    """
-    if bounds is None:
-        return 0
-    if ".." in bounds:
-        return None
-    return len(find_top_level_parts(bounds, ","))
 
 
 def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:

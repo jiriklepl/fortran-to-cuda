@@ -64,6 +64,7 @@ from compiler.scopes.numerical import (
     UNCERTAIN,
     find_known_access,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.section_operations import expand_full_sections
 
 # How the flags are named that stand for stored LOGICAL words in calls.
@@ -694,8 +695,7 @@ class Rewriter:
         base = target.items[0] if kind_of(target) == "Part_Ref" else target
         target_binding = self.analysis._find_binding(owner.scope, base)
         bounded = kind_of(target) == "Part_Ref" and any(
-            kind_of(index) == "Subscript_Triplet"
-            and any(child is not None for child in index.items)
+            kind_of(index) == "Subscript_Triplet" and not is_whole_axis(index)
             for index in list_children(target.items[1])
         )
         if bounded or (

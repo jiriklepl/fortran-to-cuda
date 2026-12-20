@@ -123,7 +123,6 @@ from compiler.resident.editing import (
     apply_edits,
     compile_name_pattern,
     find_closing_parenthesis,
-    find_top_level_parts,
     make_margin,
     read_code,
     read_comment,
@@ -2258,7 +2257,7 @@ def _find_scattered_sums(
             or holder is None
             or located.declaration.bounds is None
             or "*" in located.declaration.bounds
-            or len(find_top_level_parts(located.declaration.bounds, ",")) != 1
+            or located.declaration.rank != 1
             or _NOT_PLAIN.search(
                 f"{located.declaration.attributes} "
                 f"{holder.declaration.attributes}"
@@ -2885,7 +2884,7 @@ def _is_one_value(node: object, names: Names) -> bool:
         return (
             found is not None
             and found.bounds is not None
-            and len(find_top_level_parts(found.bounds, ",")) == len(subscripts)
+            and found.rank == len(subscripts)
             and all(
                 kind_of(item) != "Subscript_Triplet"
                 and _is_one_value(item, names)
@@ -3002,7 +3001,7 @@ def _find_small_array(
     accumulation of itself (``s = s + [x, y]``, ``s = max(s, x)``), and
     names the array nowhere else: ``mentions`` is how often it names it.
     """
-    bounds = read_constant_bounds(declared.bounds)
+    bounds = read_constant_bounds(declared)
     if (
         bounds is None
         or not 1

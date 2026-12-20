@@ -101,19 +101,19 @@ INPUT_OUTPUT_STATEMENTS = frozenset(
 
 
 def read_constant_bounds(
-    text: str | None,
+    declaration: Declaration,
 ) -> tuple[tuple[int, int], ...] | None:
     """
-    Read the bounds of an array declared with integer literals, per axis.
+    Read integer literal bounds, such as ((1, 2), (0, 3)) for w(2,0:3).
 
-    ``text`` is what ``Declaration.bounds`` holds. For ``2,0:3`` the bounds are
-    ``((1, 2), (0, 3))``. Returns None for any other declaration, such as ``n``
-    or ``:``, and for a scalar.
+    Return None for other bounds and for scalars.
     """
+    axes = declaration.axes
+    if not axes:
+        return None
+
     bounds: list[tuple[int, int]] = []
-    for axis in (text or ":").split(","):
-        lower, colon, upper = axis.partition(":")
-        lower, upper = (lower, upper) if colon else ("1", lower)
+    for lower, upper in axes:
         if not INTEGER_LITERAL.match(
             lower.strip()
         ) or not INTEGER_LITERAL.match(upper.strip()):
@@ -123,7 +123,15 @@ def read_constant_bounds(
     return tuple(bounds)
 
 
-class Declaration(NamedTuple):
+class DeclaredAxis(NamedTuple):
+    """Lower and upper expressions, with empty text for omitted bounds."""
+
+    lower: str
+    upper: str
+
+
+@dataclass(frozen=True)
+class Declaration:
     """
     What a type declaration says of one entity.
 
@@ -140,6 +148,36 @@ class Declaration(NamedTuple):
     bounds: str | None
     initialized: bool
 
+    @cached_property
+    def axes(self) -> tuple[DeclaredAxis, ...] | None:
+        """
+        Read one pair per axis, () for a scalar and None for assumed rank.
+
+        In w(n,0:*) the pairs are ("1", "n") and ("0", "*").
+        In w(:,0:) they are ("", "") and ("0", "").
+        """
+        if self.bounds is None:
+            return ()
+        if self.bounds == "..":
+            return None
+
+        axes: list[DeclaredAxis] = []
+        for first, last in find_top_level_parts(self.bounds, ","):
+            text = self.bounds[first:last]
+            parts = find_top_level_parts(text, ":")
+            if len(parts) == 1:
+                axes.append(DeclaredAxis("1", text))
+            else:
+                colon = parts[0][1]
+                axes.append(DeclaredAxis(text[:colon], text[colon + 1 :]))
+        return tuple(axes)
+
+    @property
+    def rank(self) -> int | None:
+        """Read the rank, 0 for a scalar and None for assumed rank."""
+        axes = self.axes
+        return None if axes is None else len(axes)
+
 
 def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
     """
@@ -151,8 +189,7 @@ def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
     """
     return (
         normalize(declaration.dtype).startswith("type(")
-        and declaration.bounds is not None
-        and len(find_top_level_parts(declaration.bounds, ",")) == 1
+        and declaration.rank == 1
     )
 
 

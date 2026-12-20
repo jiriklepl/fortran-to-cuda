@@ -408,6 +408,33 @@ def test_whole_section_that_if_statement_assigns_becomes_loop_inside_if_construc
     )
 
 
+@pytest.mark.parametrize(
+    ("operand", "whole"),
+    [("a", True), ("a(:)", True), ("a(1:)", False), ("a(::1)", False)],
+)
+def test_whole_section_matches_omitted_subscripts(tmp_path, operand, whole):
+    source = tmp_path / "columns.f90"
+    source.write_text(
+        GUARDED_SECTION.replace("a(:, :)", "a(:)").replace(
+            "a(:, j) = 0", f"a(:) = {operand} + 1"
+        )
+    )
+    exported = export_resident_entries(
+        [source], ["columns::clear"], tmp_path / "exported"
+    )
+    if whole:
+        (entry,) = exported["entries"]
+        assert (
+            "DO fort_section_index_1 =" in Path(entry["input_path"]).read_text()
+        )
+    else:
+        (kept,) = exported["rejected"]
+        assert (
+            kept["reason"]
+            == "nested array operation requires full section axes"
+        )
+
+
 RENAMED = dedent("""\
     module fields
     real(8) :: u(10)

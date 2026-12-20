@@ -24,8 +24,8 @@ from compiler.frontend.syntax import (
     get_parent,
     get_routine_name,
     kind_of,
-    list_children,
     list_prefix_specs,
+    list_written_in,
     parse_fortran,
     require_header,
     walk_ancestors,
@@ -184,14 +184,7 @@ def keep_automatic_arrays(
 
         # A loop of an internal routine names the arrays of its host that it
         # does not declare itself.
-        internal = find_part(scope.node, "Internal_Subprogram_Part")
-        for inner in list_children(internal) if internal is not None else ():
-            if kind_of(inner) not in {
-                "Subroutine_Subprogram",
-                "Function_Subprogram",
-            }:
-                continue
-
+        for inner in list_written_in(scope.node):
             own = {*read_declarations(inner), *list_dummy_names(inner)}
             in_loops |= {
                 str(name).lower()

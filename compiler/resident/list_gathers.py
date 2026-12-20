@@ -988,15 +988,9 @@ def _find_list_reads(
         field_located = names.locate_component(
             [table, component, str(field).lower()]
         )
-        table_rank = (
-            len(find_top_level_parts(table_declaration.bounds, ","))
-            if table_declaration is not None
-            and table_declaration.bounds is not None
-            else 0
-        )
         if (
             table_declaration is None
-            or table_rank != len(element_subscripts)
+            or table_declaration.rank != len(element_subscripts)
             or "pointer" in table_declaration.attributes
             or "*" in (table_declaration.bounds or "")
             or list_declaration is None
@@ -1010,7 +1004,7 @@ def _find_list_reads(
             _Lists(
                 table,
                 component,
-                table_rank,
+                len(element_subscripts),
                 "allocatable" in table_declaration.attributes,
                 "target" in table_declaration.attributes,
             ),

@@ -182,6 +182,13 @@ def read_do_statement(loop: Base) -> Base:
     return require_part(loop, DO_STATEMENT)
 
 
+def is_whole_axis(subscript: Base) -> bool:
+    """Tell whether a subscript is a colon alone: all of its dimension."""
+    return kind_of(subscript) == "Subscript_Triplet" and all(
+        part is None for part in subscript.items
+    )
+
+
 def list_subscripts_of(reference: Base) -> tuple[Base, ...]:
     """
     List the subscripts of a ``Part_Ref``.
