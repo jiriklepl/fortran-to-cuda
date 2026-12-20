@@ -17,6 +17,7 @@ from typing import NamedTuple
 import pytest
 
 from compiler.resident.build import fill_cache_entry
+from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.scoped_runtime_support import (
     SIZE,
     TOKEN,
@@ -205,9 +206,9 @@ def _build_entries(directory, scoped_cuda, fortran):
     (directory / "reports.json").write_text(json.dumps(reports))
 
 
-@pytest.fixture(scope="module")
-def generated(build_cache, scoped_cuda):
-    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
+@pytest.fixture(scope="module", name="generated")
+def build_generated_entries(build_cache, scoped_cuda):
+    fortran = find_fortran_compiler()
     if not fortran:
         pytest.skip("CUDA/Fortran toolchain unavailable")
 
@@ -307,7 +308,7 @@ def test_local_integer_setup_preserves_device_values_and_zero_trip_paths(
         mode,
     )
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.downloads == 0
     assert stats.launches == (int(count > 0) + int(limit > 1)) * mode
     scope.close()
@@ -337,7 +338,7 @@ def test_entry_rejects_mode_other_than_host_or_device(generated, mode):
     function = getattr(lib, reports["producer"]["scoped"]["entry"])
     assert function(scope.handle, mode, *handles, c.byref(n)) == 1
     assert lib.fort_scope_error() == b"unknown shared execution mode"
-    assert scope.stats().launches == scope.stats().allocations == 0
+    assert scope.read_stats().launches == scope.read_stats().allocations == 0
     scope.close()
     assert list(b) == [-99] * 16
 
@@ -362,7 +363,7 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     invoke(scope, reports, "producer", handles[:2], [n], mode)
     invoke(scope, reports, "consumer", handles, [n], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    before = scope.stats()
+    before = scope.read_stats()
     assert before.uploads == int(mode == 1)
     assert before.downloads == 0
     scope.cpu_begin(handles[1], make_access(flags=1))
@@ -370,14 +371,14 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     assert list(b) == expected_b
     scope.cpu_end(handles[1])
     invoke(scope, reports, "consumer", handles, [n], mode)
-    assert scope.stats().uploads == before.uploads
+    assert scope.read_stats().uploads == before.uploads
     scope.cpu_begin(handles[1], make_access(flags=3))
     for i in range(16):
         b[i] *= 10
     scope.cpu_end(handles[1])
     invoke(scope, reports, "consumer", handles, [n], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert (stats.uploads, stats.downloads, stats.allocations) == (
         (2, 1, 3) if mode == 1 else (0, 0, 0)
     )
@@ -459,7 +460,7 @@ def test_native_continuation_after_gpu_work_without_replay(
     assert reports["two_stage"]["scoped"]["parallel_regions"] == 2
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER", "2")
     invoke(scope, reports, "two_stage", handles, [n], 1)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.launches == 1
     assert stats.allocations == 2
     scope.close()
@@ -493,7 +494,7 @@ for identity,values in enumerate([a,b,out],1):
     handles.append(handle)
 scope.check(produce(scope.handle,1,*handles[:2],c.byref(n)))
 scope.check(consume(scope.handle,1,*handles,c.byref(n)))
-stats=scope.stats()
+stats=scope.read_stats()
 assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
 scope.close()
 assert list(b)==[3*i-2 for i in range(16)]
@@ -534,7 +535,7 @@ for mode in [0,1]:
     buffer=scope.register(array,[4,4],initialized=False)
     n=c.c_int(0)
     scope.check(function(scope.handle,mode,buffer,c.byref(n),c.cast(pointer,c.POINTER(c.c_int))))
-    stats=scope.stats()
+    stats=scope.read_stats()
     assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
     scope.close()
 """)
@@ -592,7 +593,7 @@ buffer=scope.register(array,[16])
 n,flag=c.c_int(16),c.c_bool(False)
 scope.check(function(scope.handle,{mode},buffer,c.byref(n),c.byref(flag),c.cast(pointer,c.POINTER(c.{scalar_type}))))
 scope.check(lib.fort_scope_wait(scope.handle))
-assert scope.stats().launches=={int(mode == 1)}
+assert scope.read_stats().launches=={int(mode == 1)}
 scope.close()
 assert list(array)==[8]*16
 assert libc.munmap(pointer,4096)==0
@@ -636,7 +637,9 @@ def test_entry_tests_condition_only_where_if_around_nest_holds(
         == status
     )
     scope.check(lib.fort_scope_wait(scope.handle))
-    assert scope.stats().launches == int(mode == 1 and run > 0 and not status)
+    assert scope.read_stats().launches == int(
+        mode == 1 and run > 0 and not status
+    )
     scope.close()
     assert list(a) == values
 
@@ -668,7 +671,7 @@ for mode in [0,1]:
     run=c.c_int(0)
     scope.check(function(scope.handle,mode,buffer,c.byref(run),c.cast(pointer,c.POINTER(c.c_int))))
     scope.check(lib.fort_scope_wait(scope.handle))
-    stats=scope.stats()
+    stats=scope.read_stats()
     assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
     scope.close()
     assert list(array)==list(range(1,9))
@@ -701,7 +704,7 @@ def test_entry_reads_scalar_that_nonempty_inner_loop_sets(generated, mode):
     )
     invoke(scope, reports, "inner_loop_scalar", [handle], [], mode)
     scope.check(lib.fort_scope_wait(scope.handle))
-    assert scope.stats().launches == mode
+    assert scope.read_stats().launches == mode
     scope.close()
     assert list(a) == [3, 4, 5, 6]
 
@@ -777,7 +780,7 @@ def test_fortran_generated_modules_with_changing_shapes(
             end program
             """)
     )
-    fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
+    fortran = find_fortran_compiler()
     target = tmp_path / "fortran-caller"
     _run(
         [

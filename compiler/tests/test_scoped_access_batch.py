@@ -45,10 +45,10 @@ def test_entry_downloads_all_resources_before_one_host_wait(runtime):
         for i in range(8):
             device[i] = identity * 100 + i
         scope.gpu_end(handle)
-    before = scope.stats()
+    before = scope.read_stats()
     handles = (TOKEN * len(arrays))(*(handle.value for _, handle in arrays))
     scope.check(runtime.entry_read(scope.handle, handles, len(handles)))
-    after = scope.stats()
+    after = scope.read_stats()
     assert after.downloads - before.downloads == len(arrays)
     assert after.waits - before.waits == 1
     assert [list(values) for values, _ in arrays] == [
@@ -70,7 +70,7 @@ def test_failed_batch_waits_for_downloads_it_queued(runtime, monkeypatch):
         scope.gpu_end(handle)
 
     # The second download cannot be planned after the first was queued.
-    before = scope.stats()
+    before = scope.read_stats()
     monkeypatch.setenv(
         "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
         str(before.uploads + before.downloads + 1),
@@ -78,7 +78,7 @@ def test_failed_batch_waits_for_downloads_it_queued(runtime, monkeypatch):
     bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
     assert begin(scope, bindings) == Status.RESOURCE
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
-    after = scope.stats()
+    after = scope.read_stats()
     assert after.downloads - before.downloads == 1
     assert after.waits - before.waits == 1
     (first, first_handle), (second, second_handle) = arrays
@@ -110,7 +110,7 @@ def test_failed_batch_whose_wait_fails_fails_context(runtime, monkeypatch):
         scope.gpu_end(handle)
 
     # The second download cannot be planned, and the wait for the first fails.
-    before = scope.stats()
+    before = scope.read_stats()
     monkeypatch.setenv(
         "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
         str(before.uploads + before.downloads + 1),
@@ -123,7 +123,7 @@ def test_failed_batch_whose_wait_fails_fails_context(runtime, monkeypatch):
 
     first = arrays[0][1]
     overwrite = make_access(flags=6)
-    assert scope.host_status(first, overwrite) == Status.EXECUTION
+    assert scope.begin_host_access(first, overwrite) == Status.EXECUTION
     assert begin(scope, bindings) == Status.EXECUTION
     assert runtime.fort_scope_close(scope.handle) == Status.EXECUTION
     scope.check(runtime.fort_scope_dispose_v1(scope.handle))
@@ -142,7 +142,7 @@ def test_failed_batch_waits_for_part_of_download_it_queued(
     scope.check(runtime.fort_scope_wait(scope.handle))
 
     # The section comes down in two copies, and the second cannot be made.
-    before = scope.stats()
+    before = scope.read_stats()
     monkeypatch.setenv(
         "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
         str(before.uploads + before.downloads + 1),
@@ -150,7 +150,7 @@ def test_failed_batch_waits_for_part_of_download_it_queued(
     section = make_access(read=[([0, 0, 0, 0], [1, 2, 2, 2])])
     assert begin(scope, pack((handle, section))) == Status.RESOURCE
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
-    after = scope.stats()
+    after = scope.read_stats()
     assert after.downloads - before.downloads == 1
     assert after.waits - before.waits == 1
     assert values[0] == 100
@@ -184,9 +184,9 @@ def test_invalid_late_binding_changes_no_resource(runtime, device, failure):
         expected = 3
     bindings = pack((first, first_read), final)
     outputs = (c.c_void_p * 2)(123, 456)
-    before = bytes(scope.stats())
+    before = bytes(scope.read_stats())
     assert begin(scope, bindings, device=device, outputs=outputs) == expected
-    assert bytes(scope.stats()) == before
+    assert bytes(scope.read_stats()) == before
     assert list(outputs) == [123, 456]
 
     # The first resource was not prematurely published.
@@ -197,7 +197,8 @@ def test_invalid_late_binding_changes_no_resource(runtime, device, failure):
     assert values[0] == 987
     scope.cpu_end(first)
     assert (
-        scope.host_status(second, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(second, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     scope.close()
 
@@ -216,11 +217,11 @@ def test_device_allocation_failure_retains_no_prepared_or_written_state(
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER", "1")
     assert begin(scope, bindings, device=True, outputs=outputs) == 4
     assert list(outputs) == [123, 456]
-    assert scope.stats().uploads == 0
-    assert scope.stats().allocations == 1
+    assert scope.read_stats().uploads == 0
+    assert scope.read_stats().allocations == 1
     for handle in (first, second):
         assert (
-            scope.host_status(handle, make_access(flags=1))
+            scope.begin_host_access(handle, make_access(flags=1))
             == Status.UNINITIALIZED
         )
         scope.cpu_begin(handle, make_access(flags=6))
@@ -245,7 +246,9 @@ def test_aggregate_budget_failure_allocates_nothing(runtime):
         == 4
     )
     assert list(outputs) == [123, 456]
-    assert scope.stats().allocations == scope.stats().upload_bytes == 0
+    assert (
+        scope.read_stats().allocations == scope.read_stats().upload_bytes == 0
+    )
     scope.close()
 
 
@@ -273,10 +276,12 @@ def test_cancellation_preserves_partial_definedness_and_maywrite_values(
     for handle in (first, second):
         scope.check(runtime.fort_scope_cancel_access(scope.handle, handle))
     assert (
-        scope.host_status(first, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(first, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     assert (
-        scope.host_status(second, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(second, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
 
     # Cancelled writes leave the GPU's latest values valid.
@@ -285,7 +290,8 @@ def test_cancellation_preserves_partial_definedness_and_maywrite_values(
     scope.gpu_end(first)
     scope.check(runtime.entry_cancel(scope.handle, second))
     assert (
-        scope.host_status(second, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(second, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     scope.close()
 
@@ -298,15 +304,15 @@ def test_empty_task_does_not_wait_and_host_overwrite_fences_pending_upload(
     values, handle = register(scope, 1, range(10, 18))
     pointer = scope.gpu_begin(handle, make_access(flags=1))
     scope.gpu_end(handle)
-    before = scope.stats().waits
+    before = scope.read_stats().waits
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
     scope.check(
         runtime.fort_scope_access_begin_v1(scope.handle, None, 0, 0, None)
     )
-    assert scope.stats().waits == before
+    assert scope.read_stats().waits == before
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
     scope.check(begin(scope, pack((handle, make_access(flags=6)))))
-    assert scope.stats().waits == before + 1
+    assert scope.read_stats().waits == before + 1
     values[0] = 555
     scope.cpu_end(handle)
     pointer = scope.gpu_begin(handle, make_access(flags=1))
@@ -344,7 +350,7 @@ def test_entry_read_aliases_and_repeated_begin_keep_valid_acquisition(
     aliases = (TOKEN * 3)(handle.value, handle.value, handle.value)
     scope.check(runtime.entry_read(scope.handle, aliases, 3))
     scope.check(runtime.entry_rebegin(scope.handle, handle))
-    assert scope.stats().allocations == scope.stats().waits == 0
+    assert scope.read_stats().allocations == scope.read_stats().waits == 0
     scope.close()
 
 
@@ -379,7 +385,7 @@ def test_retired_generation_is_rejected_before_any_transfer(runtime):
     old_values, old = register(scope, 2, range(20, 28))
     scope.check(runtime.fort_scope_unregister(scope.handle, old))
     current = scope.register(old_values, [8], identity=2, generation=2)
-    before = bytes(scope.stats())
+    before = bytes(scope.read_stats())
     outputs = (c.c_void_p * 2)()
     assert (
         begin(
@@ -390,7 +396,7 @@ def test_retired_generation_is_rejected_before_any_transfer(runtime):
         )
         == 2
     )
-    assert bytes(scope.stats()) == before
+    assert bytes(scope.read_stats()) == before
     scope.check(
         begin(
             scope,
@@ -429,7 +435,7 @@ def test_zero_size_resources_and_empty_tasks_do_not_allocate_or_wait(
     scope.gpu_end(handle)
     scope.check(begin(scope, pack((handle, make_access(flags=1)))))
     scope.cpu_end(handle)
-    assert bytes(scope.stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(Stats())
     scope.close()
 
 
@@ -450,5 +456,5 @@ def test_exported_bindings_are_canonical(runtime):
     assert count.value == 1
     assert bindings[0].buffer == handle.value
     assert bindings[0].access.flags == 1
-    assert scope.stats().allocations == scope.stats().waits == 0
+    assert scope.read_stats().allocations == scope.read_stats().waits == 0
     scope.close()

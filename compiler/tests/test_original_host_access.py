@@ -31,10 +31,10 @@ def test_unknown_original_host_reads_do_not_authorize_numerical_uploads(
     assert values[3] == 3
     scope.cpu_end(buffer)
     assert (
-        scope.device_status(buffer, make_access(flags=1))
+        scope.begin_device_access(buffer, make_access(flags=1))
         == Status.UNINITIALIZED
     )
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.uploads == stats.downloads == stats.allocations == 0
     scope.close()
 
@@ -58,19 +58,19 @@ def test_original_host_reads_publish_only_tracked_cells_and_keep_device_replica(
     assert list(host) == [-99, -99, 14, 21, 28, -99, -99, -99]
     scope.cpu_end(buffer)
     assert (
-        scope.device_status(buffer, make_access(flags=1))
+        scope.begin_device_access(buffer, make_access(flags=1))
         == Status.UNINITIALIZED
     )
     if forget:
         assert (
-            scope.device_status(buffer, make_access(read=cells))
+            scope.begin_device_access(buffer, make_access(read=cells))
             == Status.UNINITIALIZED
         )
     else:
         again = scope.gpu_begin(buffer, make_access(read=cells))
         assert [again[i] for i in range(2, 5)] == [14, 21, 28]
         scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == 0
     assert stats.download_bytes == 24
     scope.close()
@@ -94,13 +94,13 @@ def test_possible_writes_preserve_unknown_holes_and_invalidate_device_values(
     scope.cpu_end(buffer)
     assert list(host) == [17, -99, 2, 13, 4, -99, -99, -99]
     assert (
-        scope.device_status(buffer, make_access(read=[([0], [1])]))
+        scope.begin_device_access(buffer, make_access(read=[([0], [1])]))
         == Status.UNINITIALIZED
     )
     again = scope.gpu_begin(buffer, make_access(read=known))
     assert [again[i] for i in range(2, 5)] == [2, 13, 4]
     scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == stats.download_bytes == 24
     scope.close()
 
@@ -117,13 +117,13 @@ def test_only_proved_overwrites_define_previously_unknown_values(runtime):
     host[1], host[2] = 7, 9
     scope.cpu_end(buffer)
     assert (
-        scope.device_status(buffer, make_access(flags=1))
+        scope.begin_device_access(buffer, make_access(flags=1))
         == Status.UNINITIALIZED
     )
     device = scope.gpu_begin(buffer, make_access(read=cells))
     assert [device[1], device[2]] == [7, 9]
     scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == 16
     assert stats.download_bytes == 0
     scope.close()
@@ -149,7 +149,7 @@ def test_later_invalid_binding_cannot_publish_or_prepare_earlier_resource(
         != 0
     )
     assert list(host) == [-99] * 8
-    assert scope.stats().download_bytes == 0
+    assert scope.read_stats().download_bytes == 0
     begin_original_host_access(scope, buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99, -99, 7, 9, -99, -99, -99, -99]
@@ -167,11 +167,11 @@ def test_cancelled_original_host_write_cannot_publish_definition(runtime):
     )
     scope.check(runtime.fort_scope_cancel_access(scope.handle, buffer))
     assert (
-        scope.device_status(buffer, make_access(read=cells))
+        scope.begin_device_access(buffer, make_access(read=cells))
         == Status.UNINITIALIZED
     )
     begin_original_host_access(scope, buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99] * 8
-    assert scope.stats().uploads == scope.stats().downloads == 0
+    assert scope.read_stats().uploads == scope.read_stats().downloads == 0
     scope.close()

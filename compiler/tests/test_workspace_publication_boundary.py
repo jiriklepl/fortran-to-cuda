@@ -54,7 +54,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
     for generation in (1, 2):
         for handle in retired:
             assert (
-                scope.device_status(handle, make_access(flags=1))
+                scope.begin_device_access(handle, make_access(flags=1))
                 == Status.STALE
             )
         source = scope.register(
@@ -92,7 +92,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
             2 * values[2],
             before[3],
         ]
-        assert scope.stats().allocated_bytes == 0
+        assert scope.read_stats().allocated_bytes == 0
         retired.extend((source, target))
         scope.check(
             lib.fort_scope_domain_workspace_resize_v1(scope.handle, lease, 64)
@@ -109,7 +109,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
     if replace_storage:
         assert list(original_values) == [10, 20, 30, 40]
         assert list(original_output) == [-1, 40, 60, -4]
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == stats.download_bytes == 32
     assert stats.allocations == 4
     assert stats.allocated_bytes == 0

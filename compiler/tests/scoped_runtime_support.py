@@ -10,12 +10,13 @@ import subprocess
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 from compiler.emission.common.resources import read_scoped_runtime
 from compiler.resident.build import fill_cache_entry
+from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.source_paths import SCOPED
 
 RECTANGLE_LIMIT = read_scoped_runtime()[1]["rectangle_limit"]
@@ -276,6 +277,13 @@ def make_access(*, read=(), write=(), overwrite=(), flags=0):
     return result
 
 
+class Registration(NamedTuple):
+    """The status and buffer returned by a registration attempt."""
+
+    status: Status
+    buffer: TOKEN
+
+
 class Scope:
     def __init__(self, library):
         self.lib, self.handle = library, TOKEN()
@@ -287,9 +295,9 @@ class Scope:
 
     def register(self, values, shape, **options):
         """Register a REAL64 array and return its buffer."""
-        status, buffer = self.try_register(values, shape, **options)
-        self.check(status)
-        return buffer
+        registration = self.try_register(values, shape, **options)
+        self.check(registration.status)
+        return registration.buffer
 
     def try_register(
         self,
@@ -301,7 +309,7 @@ class Scope:
         initialized=True,
         lower=None,
         defined=None,
-    ):
+    ) -> Registration:
         """
         Register `values`, a REAL64 array of extents `shape`, and return the
         status and the buffer.
@@ -336,12 +344,12 @@ class Scope:
             # Only the defined sections hold values: the host defines them.
             effects = make_access(write=defined, overwrite=defined)
             self.references.append(effects)
-            status = self.host_status(buffer, effects)
+            status = self.begin_host_access(buffer, effects)
             if not status:
                 status = self.lib.fort_scope_host_end(self.handle, buffer)
-        return Status(status), buffer
+        return Registration(Status(status), buffer)
 
-    def device_status(self, buffer, effects) -> Status:
+    def begin_device_access(self, buffer, effects) -> Status:
         """Begin a device access and return its status unchecked."""
         return Status(
             self.lib.fort_scope_device_begin(
@@ -349,7 +357,7 @@ class Scope:
             )
         )
 
-    def host_status(self, buffer, effects) -> Status:
+    def begin_host_access(self, buffer, effects) -> Status:
         """Begin a host access and return its status unchecked."""
         return Status(
             self.lib.fort_scope_host_begin(
@@ -374,12 +382,12 @@ class Scope:
         self.check(self.lib.fort_scope_device_end(self.handle, buffer))
 
     def cpu_begin(self, buffer, effects):
-        self.check(self.host_status(buffer, effects))
+        self.check(self.begin_host_access(buffer, effects))
 
     def cpu_end(self, buffer):
         self.check(self.lib.fort_scope_host_end(self.handle, buffer))
 
-    def stats(
+    def read_stats(
         self,
         kind: type[
             Stats | Residency | GraphStats | QueueStats | CompletionStats
@@ -409,15 +417,28 @@ def begin(scope, bindings, *, device=False, outputs=None):
     )
 
 
-def register(scope, identity, values, **options):
+class RegisteredVector(NamedTuple):
+    """A REAL64 vector in host storage and its registered buffer."""
+
+    host: c.Array[c.c_double]
+    buffer: TOKEN
+
+
+def register(scope, identity, values, **options) -> RegisteredVector:
     """Register a REAL64 vector and return its host storage and buffer."""
     host = (c.c_double * len(values))(*values)
-    return host, scope.register(
-        host, [len(values)], identity=identity, **options
-    )
+    buffer = scope.register(host, [len(values)], identity=identity, **options)
+    return RegisteredVector(host, buffer)
 
 
-def execute(scope, bindings, worker, *, lease=0, workspace=0):
+class ExternalResult(NamedTuple):
+    """The status and report of an external call."""
+
+    status: int
+    report: Report
+
+
+def execute(scope, bindings, worker, *, lease=0, workspace=0) -> ExternalResult:
     """
     Run `worker` as an external call on the arrays of `bindings`.
 
@@ -430,7 +451,7 @@ def execute(scope, bindings, worker, *, lease=0, workspace=0):
     status = scope.lib.fort_scope_external_execute_v1(
         scope.handle, c.byref(descriptor), callback, None, c.byref(report)
     )
-    return status, report
+    return ExternalResult(status, report)
 
 
 def make_binding(handle, effects):
@@ -458,23 +479,21 @@ def make_kernel():
     )
 
 
-def reserve(scope, identity, *, initialized=False, size=8):
+def reserve(scope, identity, *, initialized=False, size=8) -> RegisteredVector:
     """
     Register an array of the `size` values 0 to `size` - 1 under the identity
     `identity`, and reserve its device storage.
 
     Return the host values and the handle.
     """
-    values, handle = register(
-        scope, identity, range(size), initialized=initialized
-    )
+    vector = register(scope, identity, range(size), initialized=initialized)
     pointer = c.c_void_p()
     scope.check(
         scope.lib.fort_scope_device_reserve_many_v1(
-            scope.handle, c.byref(handle), 1, c.byref(pointer)
+            scope.handle, c.byref(vector.buffer), 1, c.byref(pointer)
         )
     )
-    return values, handle
+    return vector
 
 
 def enqueue(scope, key, bindings, *, scalar=7):
@@ -702,7 +721,7 @@ class ScopedCudaRuntime:
         self, directory: Path, helper: Path, program: Path, *options: str
     ) -> Path:
         """Build both domain modules with this client's Fortran checks."""
-        fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
+        fortran = find_fortran_compiler()
         if not fortran:
             pytest.skip("CUDA/Fortran toolchain unavailable")
         openmp = "-fopenmp" in options

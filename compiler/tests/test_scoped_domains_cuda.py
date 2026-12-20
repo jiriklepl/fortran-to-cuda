@@ -14,8 +14,8 @@ from compiler.tests.scoped_runtime_support import run_client
 from compiler.tests.source_paths import SCOPED
 
 
-@pytest.fixture(scope="module")
-def domain_cuda_executable(tmp_path_factory, scoped_cuda):
+@pytest.fixture(scope="module", name="domain_cuda_executable")
+def build_domain_cuda_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("domain_cuda_executable")
     return scoped_cuda.build_scoped_client(directory, SCOPED / "domains.cu")
 

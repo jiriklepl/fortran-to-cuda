@@ -83,6 +83,13 @@ def _resolve_sources(
     return tuple(texts)
 
 
+class PreparedSources(NamedTuple):
+    """The prepared project and its resident source texts by file name."""
+
+    project: PreparedProject
+    texts: dict[str, str]
+
+
 def prepare_sources(
     directory: Path,
     texts: Mapping[str, str | Path] | Sequence[Path],
@@ -92,7 +99,7 @@ def prepare_sources(
     project_options=None,
     output="prepared",
     **selection,
-) -> tuple[PreparedProject, dict[str, str]]:
+) -> PreparedSources:
     """Prepare selected routines and read each source from its resident path."""
     directory.mkdir(parents=True, exist_ok=True)
     project = ResidentProject(
@@ -106,7 +113,9 @@ def prepare_sources(
         project, directory / output, fortran=fortran or require_fortran()
     )
     paths = (Path(source["resident"]) for source in prepared["sources"])
-    return prepared, {path.name: path.read_text() for path in paths}
+    return PreparedSources(
+        prepared, {path.name: path.read_text() for path in paths}
+    )
 
 
 class Run(NamedTuple):
@@ -170,7 +179,11 @@ def run_field(binary, directory, *arguments, **variables) -> FieldRun:
     )
 
 
-type BuiltPrograms = tuple[PreparedProject, dict[str, Path]]
+class BuiltPrograms(NamedTuple):
+    """The prepared project and its binaries by program name."""
+
+    project: PreparedProject
+    binaries: dict[str, Path]
 
 
 def build_programs(
@@ -207,7 +220,7 @@ def build_programs(
         fortran_options=fortran_options,
         native=native,
     )
-    return prepared, binaries
+    return BuiltPrograms(prepared, binaries)
 
 
 def build_and_run(
@@ -241,11 +254,18 @@ def run_twins(binaries, name, directory) -> Runs:
     )
 
 
-def _entry_files(prepared: PreparedProject, directory: Path):
+class _EntryFiles(NamedTuple):
+    """The relative path of one Entry and its generated files."""
+
+    directory: Path
+    files: dict[Path, bytes]
+
+
+def _read_entry_files(prepared: PreparedProject, directory: Path):
     """Keep Entry hashes and files, normalizing the preparation path."""
     root = directory / "prepared"
     return [
-        (
+        _EntryFiles(
             Path(entry).relative_to(root),
             {
                 file.relative_to(entry): file.read_bytes().replace(
@@ -259,7 +279,7 @@ def _entry_files(prepared: PreparedProject, directory: Path):
     ]
 
 
-def _program_audit(prepared: PreparedProject, name: str):
+def _list_program_findings(prepared: PreparedProject, name: str):
     """Compare the findings for this program, independent of its name."""
     return [
         {
@@ -279,10 +299,11 @@ class ProgramGroup(NamedTuple):
     module: Path | str
     routines: tuple[str, ...]
     programs: Mapping[str, Path | str]
+
     # Generated sources can all start with the same PROGRAM statement.
     original_name: str | None = None
 
-    def named_programs(self) -> Mapping[str, Path | str]:
+    def name_programs(self) -> Mapping[str, Path | str]:
         """Give generated programs distinct names for the shared preparation."""
         if self.original_name is None:
             return self.programs
@@ -298,13 +319,13 @@ class ProgramGroup(NamedTuple):
     def check_preparation(self, directory: Path) -> None:
         """Check each grouped program against a separate preparation."""
         sources = {
-            f"{name}.f90": text for name, text in self.named_programs().items()
+            f"{name}.f90": text for name, text in self.name_programs().items()
         }
         module = {"module.f90": self.module}
         grouped, texts = prepare_sources(
             directory, {**module, **sources}, self.routines
         )
-        entries = _entry_files(grouped, directory)
+        entries = _read_entry_files(grouped, directory)
         module_file = (
             self.module.name if isinstance(self.module, Path) else "module.f90"
         )
@@ -313,7 +334,7 @@ class ProgramGroup(NamedTuple):
             single, original = prepare_sources(
                 alone, {**module, "program.f90": program}, self.routines
             )
-            assert entries == _entry_files(single, alone), name
+            assert entries == _read_entry_files(single, alone), name
             assert texts[module_file] == original[module_file], name
             assert grouped["selection"] == single["selection"], name
             original_name = self.original_name or name
@@ -326,9 +347,9 @@ class ProgramGroup(NamedTuple):
                     .replace(f"origin='{name}.f90::", "origin='program.f90::")
                 )
                 assert restored == original["program.f90"], name
-            assert _program_audit(grouped, name) == _program_audit(
-                single, original_name
-            ), name
+            assert _list_program_findings(
+                grouped, name
+            ) == _list_program_findings(single, original_name), name
 
     def build(self, builder, key: str) -> BuiltPrograms:
         """Build once for all workers and return the shared binary paths."""
@@ -338,7 +359,7 @@ class ProgramGroup(NamedTuple):
                 directory,
                 builder,
                 {"module.f90": self.module},
-                self.named_programs(),
+                self.name_programs(),
                 self.routines,
                 name=key,
             )
@@ -349,7 +370,9 @@ class ProgramGroup(NamedTuple):
         entry = fill_cache_entry(builder.cache, key, fill)
         paths = json.loads((entry / "binaries.json").read_text())
         prepared = json.loads((entry / "prepared/prepared.json").read_text())
-        return prepared, {name: Path(path) for name, path in paths.items()}
+        return BuiltPrograms(
+            prepared, {name: Path(path) for name, path in paths.items()}
+        )
 
 
 def count_events(trace: Sequence[str], *kinds: str) -> int:

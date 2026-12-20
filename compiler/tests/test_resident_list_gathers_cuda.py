@@ -88,8 +88,8 @@ def _run_program(tmp_path, prepared, binaries, name):
     return _Run(prepared, traced.output, native.output, traced.trace)
 
 
-@pytest.fixture(scope="module")
-def interpolations(resident_builder) -> BuiltPrograms:
+@pytest.fixture(scope="module", name="interpolations")
+def build_interpolations(resident_builder) -> BuiltPrograms:
     return INTERPOLATIONS.build(resident_builder, "interpolations")
 
 

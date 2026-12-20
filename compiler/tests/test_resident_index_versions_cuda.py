@@ -96,8 +96,8 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
     return parts
 
 
-@pytest.fixture(scope="module")
-def calling(resident_builder):
+@pytest.fixture(scope="module", name="calling")
+def build_calling(resident_builder):
     programs = {
         name: CALLING.format(name=name, between=between)
         for name, between in {**BETWEEN, "nothing": ""}.items()
@@ -207,8 +207,8 @@ def test_write_through_device_access_between_calls_is_noticed(
     assert count_launches(device.trace) == 1, "\n".join(device.trace)
 
 
-@pytest.fixture(scope="module")
-def reading(resident_builder):
+@pytest.fixture(scope="module", name="reading")
+def build_reading(resident_builder):
     _, binaries = READ_PROGRAMS.build(resident_builder, "reading")
     return binaries
 

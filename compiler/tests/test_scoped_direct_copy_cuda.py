@@ -10,8 +10,8 @@ from compiler.tests.scoped_runtime_support import run_client
 from compiler.tests.source_paths import SCOPED
 
 
-@pytest.fixture(scope="module")
-def direct_executable(tmp_path_factory, scoped_cuda):
+@pytest.fixture(scope="module", name="direct_executable")
+def build_direct_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("direct_executable")
     return scoped_cuda.build_scoped_client(
         directory, SCOPED / "direct_copy.cu", options=("-O3",)

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -27,8 +28,18 @@ from compiler.tests.source_paths import RESIDENT
 pytestmark = pytest.mark.native
 
 
-@pytest.fixture(scope="module")
-def reference_domain(tmp_path_factory, reference_runtime):
+class ReferenceDomain(NamedTuple):
+    """The Fortran compiler, built domain modules and reference object."""
+
+    fortran: str
+    directory: Path
+    runtime_object: Path
+
+
+@pytest.fixture(scope="module", name="reference_domain")
+def build_reference_domain(
+    tmp_path_factory, reference_runtime
+) -> ReferenceDomain:
     """Compile the domain for use with the shared reference object."""
     fortran = require_fortran()
     directory = tmp_path_factory.mktemp("reference_domain")
@@ -43,10 +54,12 @@ def reference_domain(tmp_path_factory, reference_runtime):
             str(directory / f"{Path(source).stem}.o"),
         ]
         subprocess.run(command, check=True, capture_output=True, timeout=300)
-    return fortran, directory, reference_runtime / "runtime.o"
+    return ReferenceDomain(fortran, directory, reference_runtime / "runtime.o")
 
 
-def compile_program(reference_domain, directory: Path, program: Path) -> Path:
+def compile_program(
+    reference_domain: ReferenceDomain, directory: Path, program: Path
+) -> Path:
     """Compile a program with the domain; return the executable."""
     fortran, built, runtime_object = reference_domain
     executable = directory / "program"

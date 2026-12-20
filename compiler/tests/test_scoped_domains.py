@@ -36,7 +36,7 @@ def test_ordinal_query_is_metadata_only_and_stale_after_close(runtime):
         runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
     )
     assert ordinal.value == 3
-    assert bytes(scope.stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(Stats())
     scope.close()
     assert (
         runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
@@ -53,11 +53,12 @@ def test_storage_retirement_and_aba_never_reuse_handles_or_definitions(
     scope.check(runtime.fort_scope_retire_v1(scope.handle, old))
     new = scope.register(host, [4], generation=2, initialized=False)
     assert new.value != old.value
-    assert scope.device_status(old, make_access(flags=1)) == Status.STALE
+    assert scope.begin_device_access(old, make_access(flags=1)) == Status.STALE
     assert (
-        scope.device_status(new, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_device_access(new, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
-    assert scope.try_register(host, [4], generation=1)[0] == Status.STALE
+    assert scope.try_register(host, [4], generation=1).status == Status.STALE
     scope.close()
 
 
@@ -74,8 +75,11 @@ def test_workspace_claims_share_exact_payload_budget_and_hold_close(
     )
     host = (c.c_double * 8)(*range(8))
     handle = scope.register(host, [8])
-    assert scope.device_status(handle, make_access(flags=1)) == Status.RESOURCE
-    assert scope.stats().allocations == 0
+    assert (
+        scope.begin_device_access(handle, make_access(flags=1))
+        == Status.RESOURCE
+    )
+    assert scope.read_stats().allocations == 0
     scope.check(
         runtime.fort_scope_domain_workspace_resize_v1(scope.handle, lease, 32)
     )
@@ -110,8 +114,10 @@ def test_contexts_never_adopt_foreign_buffer_handles(runtime):
     # There is deliberately no global pointer-to-replica cache.
     handle = foreign.register(host, [2])
     assert handle.value != owned.value
-    assert foreign.host_status(owned, make_access(flags=1)) == Status.STALE
-    assert owner.host_status(handle, make_access(flags=1)) == Status.STALE
+    assert (
+        foreign.begin_host_access(owned, make_access(flags=1)) == Status.STALE
+    )
+    assert owner.begin_host_access(handle, make_access(flags=1)) == Status.STALE
 
     owner.close()
     foreign.close()
@@ -177,11 +183,14 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
     scope.cpu_begin(b, make_access(read=box))
     scope.cpu_end(b)
     assert list(output) == [-99, 3, 6, 9, 12, -99]
-    assert (scope.stats().upload_bytes, scope.stats().download_bytes) == (
+    assert (
+        scope.read_stats().upload_bytes,
+        scope.read_stats().download_bytes,
+    ) == (
         32,
         32,
     )
-    assert scope.stats().launches == 0, (
+    assert scope.read_stats().launches == 0, (
         "opaque provider kernel counts must not be fabricated"
     )
     scope.check(
@@ -220,7 +229,7 @@ def test_external_preflight_rejects_before_callback_and_preserves_prepared_acces
     assert status == expected
     assert (report.started, report.committed) == (0, 0)
     assert calls == []
-    assert scope.stats().allocations == 0
+    assert scope.read_stats().allocations == 0
     if invalid != "undefined":
         scope.gpu_begin(handle, effects)
         status, report = execute(
@@ -249,7 +258,8 @@ def test_external_checked_rejection_grants_no_output_definitions_and_allows_host
     assert status == report.status == 4
     assert (report.started, report.committed) == (0, 0)
     assert (
-        scope.host_status(handle, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(handle, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     scope.cpu_begin(handle, make_access(flags=6))
     for i in range(4):
@@ -359,7 +369,7 @@ def test_empty_external_request_never_touches_storage(runtime):
     scope.check(status)
     assert (report.status, report.started, report.committed) == (0, 0, 0)
     assert calls == []
-    assert bytes(scope.stats()) == bytes(Stats())
+    assert bytes(scope.read_stats()) == bytes(Stats())
     scope.close()
 
 

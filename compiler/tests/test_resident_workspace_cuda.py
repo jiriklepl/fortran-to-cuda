@@ -13,8 +13,8 @@ from compiler.tests.scoped_runtime_support import run_client
 from compiler.tests.source_paths import RESIDENT
 
 
-@pytest.fixture(scope="module")
-def workspace_program(tmp_path_factory, scoped_cuda) -> Path:
+@pytest.fixture(scope="module", name="workspace_program")
+def build_workspace_program(tmp_path_factory, scoped_cuda) -> Path:
     """Build the program of the domain's lent storage; return it."""
     tmp_path = tmp_path_factory.mktemp("workspace")
     return scoped_cuda.build_fortran_client(

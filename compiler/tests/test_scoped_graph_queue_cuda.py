@@ -13,8 +13,8 @@ from compiler.tests.scoped_runtime_support import run_client
 from compiler.tests.source_paths import SCOPED
 
 
-@pytest.fixture(scope="module")
-def cuda_queue_executable(tmp_path_factory, scoped_cuda):
+@pytest.fixture(scope="module", name="cuda_queue_executable")
+def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("cuda_queue_executable")
     return scoped_cuda.build_scoped_client(
         directory, SCOPED / "graphs/queue.cu"

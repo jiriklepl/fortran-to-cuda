@@ -8,8 +8,8 @@ from compiler.tests.scoped_runtime_support import read_evidence, run_client
 from compiler.tests.source_paths import SCOPED
 
 
-@pytest.fixture(scope="module")
-def cuda_runtime_executable(tmp_path_factory, scoped_cuda):
+@pytest.fixture(scope="module", name="cuda_runtime_executable")
+def build_cuda_runtime_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("cuda_runtime_executable")
     return scoped_cuda.build_scoped_client(
         directory,

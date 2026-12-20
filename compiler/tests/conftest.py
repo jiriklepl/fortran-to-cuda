@@ -93,21 +93,21 @@ def mpi_patterns(request: pytest.FixtureRequest) -> tuple[str, ...]:
     return request.param
 
 
-@pytest.fixture(scope="session")
-def reference_runtime(build_cache: Path) -> Path:
+@pytest.fixture(scope="session", name="reference_runtime")
+def build_reference_runtime(build_cache: Path) -> Path:
     """Return the directory containing the reference object and library."""
     return scoped.build_reference_runtime(build_cache)
 
 
-@pytest.fixture(scope="session")
-def runtime(reference_runtime: Path):
+@pytest.fixture(scope="session", name="runtime")
+def load_runtime(reference_runtime: Path):
     """Load one reference library for this worker."""
     return scoped.load_scoped_library(
         reference_runtime / "runtime.so", reference=True
     )
 
 
-@pytest.fixture(scope="session")
-def scoped_cuda(build_cache: Path) -> scoped.ScopedCudaRuntime:
+@pytest.fixture(scope="session", name="scoped_cuda")
+def build_scoped_cuda(build_cache: Path) -> scoped.ScopedCudaRuntime:
     """Share the scoped CUDA object among workers and their clients."""
     return scoped.build_cuda_runtime(build_cache)

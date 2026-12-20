@@ -27,12 +27,12 @@ def test_host_task_on_disjoint_resource_does_not_wait(runtime):
     device = scope.gpu_begin(gpu_buffer, make_access(flags=6))
     device[0] = 100
     scope.gpu_end(gpu_buffer)
-    before = scope.stats().waits
+    before = scope.read_stats().waits
     scope.cpu_begin(cpu_buffer, make_access(flags=3))
     host[0] = 999
     scope.cpu_end(cpu_buffer)
-    assert scope.stats().waits == before
-    assert scope.stats(CompletionStats).independent_host_tasks == 1
+    assert scope.read_stats().waits == before
+    assert scope.read_stats(CompletionStats).independent_host_tasks == 1
     scope.close()
 
 
@@ -45,7 +45,7 @@ def test_pending_upload_allows_host_reads_and_disjoint_writes_but_fences_overlap
     middle = [([2], [6])]
     scope.gpu_begin(handle, make_access(read=middle))
     scope.gpu_end(handle)
-    before = scope.stats().waits
+    before = scope.read_stats().waits
     scope.cpu_begin(handle, make_access(flags=1))
     assert list(host) == list(range(8))
     scope.cpu_end(handle)
@@ -53,20 +53,20 @@ def test_pending_upload_allows_host_reads_and_disjoint_writes_but_fences_overlap
     scope.cpu_begin(handle, make_access(write=first, overwrite=first))
     host[0], host[1] = -1, -2
     scope.cpu_end(handle)
-    assert scope.stats().waits == before
+    assert scope.read_stats().waits == before
     scope.cpu_begin(handle, make_access(write=middle, overwrite=middle))
-    assert scope.stats().waits == before + 1
+    assert scope.read_stats().waits == before + 1
     scope.check(runtime.fort_scope_cancel_access(scope.handle, handle))
 
     # Cancellation neither commits a numerical write nor discards a resident
     # mirror; the next identical device read needs no second upload.
-    before_uploads = scope.stats().uploads
+    before_uploads = scope.read_stats().uploads
     device = scope.gpu_begin(handle, make_access(read=middle))
     assert [device[i] for i in range(2, 6)] == [2, 3, 4, 5]
     scope.gpu_end(handle)
-    assert scope.stats().uploads == before_uploads
+    assert scope.read_stats().uploads == before_uploads
 
-    assert scope.stats(CompletionStats).event_waits == 1
+    assert scope.read_stats(CompletionStats).event_waits == 1
     scope.close()
 
 
@@ -79,12 +79,12 @@ def test_one_upload_batch_shares_completion_for_all_resources(runtime):
     scope.check(begin(scope, bindings, device=True, outputs=pointers))
     for _, handle in arrays:
         scope.gpu_end(handle)
-    assert scope.stats(CompletionStats).event_records == 1
+    assert scope.read_stats(CompletionStats).event_records == 1
     writes = pack(*[(handle, make_access(flags=6)) for _, handle in arrays])
-    before = scope.stats().waits
+    before = scope.read_stats().waits
     scope.check(begin(scope, writes))
-    assert scope.stats().waits == before + 1
-    assert scope.stats(CompletionStats).event_waits == 1
+    assert scope.read_stats().waits == before + 1
+    assert scope.read_stats(CompletionStats).event_waits == 1
     for _, handle in arrays:
         scope.check(runtime.fort_scope_cancel_access(scope.handle, handle))
     scope.close()
@@ -98,7 +98,7 @@ def test_host_only_tasks_need_no_completion_tokens(runtime):
         scope.cpu_begin(handle, make_access(flags=3))
         host[0] += 1
         scope.cpu_end(handle)
-    result = scope.stats(CompletionStats)
+    result = scope.read_stats(CompletionStats)
     assert (
         result.event_records
         == result.created_events
@@ -129,13 +129,13 @@ def test_readonly_fragmentation_reconciliation_preserves_original_mirror(
             scope.gpu_end(handle)
         scope.cpu_begin(handle, make_access(flags=1))
         scope.cpu_end(handle)
-        before = scope.stats().upload_bytes
+        before = scope.read_stats().upload_bytes
         device = scope.gpu_begin(handle, make_access(read=points))
         assert [device[lo[0]] for lo, _ in points] == [
             1000 + lo[0] for lo, _ in points
         ]
         scope.gpu_end(handle)
-        assert scope.stats().upload_bytes == before
+        assert scope.read_stats().upload_bytes == before
     else:
         device = scope.gpu_begin(handle, make_access(flags=6))
         for i in range(size):
@@ -149,12 +149,12 @@ def test_readonly_fragmentation_reconciliation_preserves_original_mirror(
             scope.cpu_end(handle)
         scope.gpu_begin(handle, make_access(flags=1))
         scope.gpu_end(handle)
-        before = scope.stats().download_bytes
+        before = scope.read_stats().download_bytes
         scope.cpu_begin(handle, make_access(read=points))
         assert [host[lo[0]] for lo, _ in points] == [
             2000 + lo[0] for lo, _ in points
         ]
         scope.cpu_end(handle)
-        assert scope.stats().download_bytes == before
-    assert scope.stats().reconciliations >= 1
+        assert scope.read_stats().download_bytes == before
+    assert scope.read_stats().reconciliations >= 1
     scope.close()

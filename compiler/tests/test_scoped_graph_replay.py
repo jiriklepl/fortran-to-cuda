@@ -48,7 +48,11 @@ def test_invalid_groups_fail_before_cuda(runtime, invalid):
         )
         == 1
     )
-    assert scope.stats(GraphStats).creations == scope.stats().launches == 0
+    assert (
+        scope.read_stats(GraphStats).creations
+        == scope.read_stats().launches
+        == 0
+    )
     scope.close()
 
 
@@ -68,10 +72,10 @@ def test_observation_batches_partial_defined_resources(runtime):
         scope.gpu_end(handle)
         arrays.append((host, handle))
     handles = (TOKEN * 3)(*(handle.value for _, handle in arrays))
-    before = scope.stats()
+    before = scope.read_stats()
     scope.check(runtime.fort_scope_observe_v1(scope.handle, handles, 3))
-    assert scope.stats().waits == before.waits + 1
-    assert scope.stats().downloads == before.downloads + 3
+    assert scope.read_stats().waits == before.waits + 1
+    assert scope.read_stats().downloads == before.downloads + 3
     for identity, (host, handle) in enumerate(arrays, 1):
         assert list(host) == [
             0,
@@ -81,7 +85,7 @@ def test_observation_batches_partial_defined_resources(runtime):
             7,
         ]
         assert (
-            scope.host_status(handle, make_access(flags=1))
+            scope.begin_host_access(handle, make_access(flags=1))
             == Status.UNINITIALIZED
         )
     scope.close()
@@ -95,7 +99,7 @@ def test_invalid_observation_does_not_publish_earlier_resource(runtime):
     device = scope.gpu_begin(handle, make_access(flags=3))
     device[0] = 1000
     scope.gpu_end(handle)
-    before = bytes(scope.stats())
+    before = bytes(scope.read_stats())
     for other, expected in [(2**63, 2), (handle.value, 3)]:
         assert (
             runtime.fort_scope_observe_v1(
@@ -103,7 +107,7 @@ def test_invalid_observation_does_not_publish_earlier_resource(runtime):
             )
             == expected
         )
-        assert bytes(scope.stats()) == before
+        assert bytes(scope.read_stats()) == before
         assert host[0] == 0
     scope.check(
         runtime.fort_scope_observe_v1(
@@ -122,23 +126,24 @@ def test_discard_and_retire_avoid_dead_value_publication(runtime):
     device = scope.gpu_begin(handle, make_access(flags=3))
     device[0] = 1000
     scope.gpu_end(handle)
-    before = scope.stats()
+    before = scope.read_stats()
     scope.check(runtime.fort_scope_discard_v1(scope.handle, handle))
-    assert scope.stats().downloads == before.downloads
-    assert scope.stats().waits == before.waits
+    assert scope.read_stats().downloads == before.downloads
+    assert scope.read_stats().waits == before.waits
     assert (
-        scope.host_status(handle, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(handle, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     device = scope.gpu_begin(handle, make_access(flags=6))
     for i in range(8):
         device[i] = 2000 + i
     scope.gpu_end(handle)
-    assert scope.stats().allocations == 1
+    assert scope.read_stats().allocations == 1
     scope.check(runtime.fort_scope_retire_v1(scope.handle, handle))
-    assert scope.stats().downloads == 0
-    assert scope.stats().allocated_bytes == 0
+    assert scope.read_stats().downloads == 0
+    assert scope.read_stats().allocated_bytes == 0
     assert list(host) == list(range(8))
-    assert scope.host_status(handle, make_access(flags=1)) == Status.STALE
+    assert scope.begin_host_access(handle, make_access(flags=1)) == Status.STALE
     scope.close()
 
 
@@ -153,11 +158,11 @@ def test_retirement_and_discard_reject_active_access_and_empty_observation_is_in
     assert runtime.fort_scope_discard_v1(scope.handle, handle) == 8
     assert runtime.fort_scope_retire_v1(scope.handle, handle) == 8
     scope.gpu_end(handle)
-    before = scope.stats().waits
+    before = scope.read_stats().waits
     scope.check(runtime.fort_scope_observe_v1(scope.handle, None, 0))
-    assert scope.stats().waits == before
+    assert scope.read_stats().waits == before
     scope.check(runtime.fort_scope_retire_v1(scope.handle, handle))
-    assert scope.stats().waits == before + 1
+    assert scope.read_stats().waits == before + 1
     scope.close()
 
 
@@ -178,16 +183,17 @@ def test_reservation_changes_only_storage(runtime):
         )
     )
     assert pointer.value == again.value
-    assert scope.stats().allocations == 1
-    assert scope.stats().uploads == scope.stats().downloads == 0
+    assert scope.read_stats().allocations == 1
+    assert scope.read_stats().uploads == scope.read_stats().downloads == 0
     assert (
-        scope.host_status(handle, make_access(flags=1)) == Status.UNINITIALIZED
+        scope.begin_host_access(handle, make_access(flags=1))
+        == Status.UNINITIALIZED
     )
     scope.close()
 
 
-@pytest.fixture(scope="module")
-def simulated_cuda(tmp_path_factory):
+@pytest.fixture(scope="module", name="simulated_cuda")
+def build_simulated_cuda(tmp_path_factory):
     compiler = shutil.which("g++")
     if not compiler:
         pytest.skip("g++ unavailable")
