@@ -123,6 +123,7 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_header_binding,
     get_literal_kind,
+    get_parent,
     get_reference_name,
     get_result_name,
     is_declared_pure,
@@ -436,6 +437,10 @@ class _Handing(NamedTuple):
     # find as many in its text.
     call_count: int
 
+    # A refusal also covers nested calls, which would otherwise be
+    # rewritten in a later round.
+    refused_count: int = 0
+
 
 class _HandingStatement(NamedTuple):
     """A statement whose calls hand elements."""
@@ -516,21 +521,27 @@ def _list_handing(
             written.lower(), _Handing(written, callee, handed, 0)
         )
         if before.handed != handed:
-            records.append(
-                _make_record(
-                    scope,
-                    callee,
-                    first,
-                    handed,
-                    "one statement hands it different elements",
-                )
+            reason = "one statement hands it different elements"
+            records.extend(
+                _make_record(scope, callee, first, before.handed, reason)
+                for _ in range(before.refused_count)
             )
+            records.append(_make_record(scope, callee, first, handed, reason))
             calls[written.lower()] = _Handing(written, callee, [], 0)
-        elif not _is_inside_call_of(call, written, statement):
-            # ``_write_calls_of_version`` rewrites the outer one of two nested
-            # calls: the inner one calls the version in the next round.
+        else:
+            # Only outer calls are rewritten in this round.
+            nested = _is_inside_call_of(call, written, statement)
+
+            # A component such as s%weighted(...) keeps the statement from
+            # being rewritten but gets no refusal for the routine weighted.
+            parent = get_parent(call)
+            component = (
+                kind_of(parent) == "Data_Ref"
+                and list_children(parent)[0] is not call
+            )
             calls[written.lower()] = before._replace(
-                call_count=before.call_count + 1
+                call_count=before.call_count + (0 if nested else 1),
+                refused_count=before.refused_count + (0 if component else 1),
             )
     return list(found.values())
 
@@ -872,11 +883,13 @@ def _version_handing(
             _write_calls_of_version(changed, handing, handing.written, caller)
             version = ensure(handing.callee, handing.handed)
         except Unchanged as error:
-            records.append({**record, "reason": str(error)})
+            record["reason"] = str(error)
+            records.extend(record.copy() for _ in range(handing.refused_count))
             continue
 
         changed = _write_calls_of_version(changed, handing, version, caller)
-        records.append({**record, "version": version})
+        record["version"] = version
+        records.extend(record.copy() for _ in range(handing.call_count))
     return Edit(first, last, changed) if changed != original else None
 
 

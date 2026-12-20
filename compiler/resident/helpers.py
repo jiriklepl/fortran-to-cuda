@@ -87,6 +87,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+from collections import Counter
 from collections.abc import (
     Callable,
     Collection,
@@ -1792,15 +1793,17 @@ def _make_optional_versions(
         for statement, found in references.values():
             first, last = read_line_span(statement)
             changed = lines[first - 1 : last]
-            for callee, absent, optional in {
-                (item.callee.qualified, item.absent): (
-                    item.callee,
-                    item.absent,
-                    item.optional,
-                )
-                for item in found
-                if item.absent
-            }.values():
+            outcomes: dict[tuple[str, frozenset[str]], VersionRecord] = {}
+            for item in found:
+                if not item.absent:
+                    continue
+
+                callee, absent = item.callee, item.absent
+                key = callee.qualified, absent
+                if key in outcomes:
+                    records.append(outcomes[key].copy())
+                    continue
+
                 name = callee.qualified.rsplit("::", 1)[-1]
                 record = {
                     "caller": qualified,
@@ -1808,17 +1811,16 @@ def _make_optional_versions(
                     "line": first,
                     "absent": sorted(absent),
                 }
+                outcomes[key] = record
+                records.append(record)
                 if (
                     len(
                         {item.absent for item in found if item.callee is callee}
                     )
                     > 1
                 ):
-                    records.append(
-                        {
-                            **record,
-                            "reason": "one statement leaves out different arguments of it",
-                        }
+                    record["reason"] = (
+                        "one statement leaves out different arguments of it"
                     )
                     continue
 
@@ -1826,15 +1828,15 @@ def _make_optional_versions(
                     scope, statement, name, callee, resolver
                 )
                 if reason is not None:
-                    records.append({**record, "reason": reason})
+                    record["reason"] = reason
                     continue
 
                 try:
                     version = versioning.ensure_version(
-                        callee, absent, optional
+                        callee, absent, item.optional
                     )
                 except (Unchanged, ValueError) as error:
-                    records.append({**record, "reason": str(error)})
+                    record["reason"] = str(error)
                     continue
 
                 reference = compile_name_pattern(name, r"(?=\s*\()")
@@ -1844,7 +1846,7 @@ def _make_optional_versions(
                     + "\n"
                     for line in changed
                 ]
-                records.append({**record, "version": version})
+                record["version"] = version
 
             if changed != lines[first - 1 : last]:
                 edits.append(Edit(first, last, changed))
@@ -2511,27 +2513,30 @@ def _rewrite(step: _Step) -> _Rewrite | None:
     return None
 
 
-class _CallKey(NamedTuple):
-    """
-    What tells the record of one call that leaves out optional arguments from
-    that of another, whatever line the call stands on.
-    """
+class _RecordKey(NamedTuple):
+    """One rewrite, or one of several calls with the same outcome."""
 
-    caller: str
-    callee: str
-    absent: tuple[str, ...]
-    has_version: bool
-
-    # The name of the version the call calls now, or 0 for a call that stays.
-    version: str | int
+    outcome: str
+    occurrence: int
 
 
-def _make_record_key(record: Mapping[str, object]) -> str:
+def _make_record_key(
+    record: Mapping[str, object], counts: Counter[str], index: int
+) -> _RecordKey:
     """
-    Make the key of a record: all it says but the line, which may move as the
-    text is rewritten.
+    A call that stays keeps its place among like calls even when its line
+    moves. Count them afresh in each round. Calls rewritten to use versions
+    are seen only once, even when nested calls take separate rounds.
     """
-    return repr({key: record[key] for key in sorted(record) if key != "line"})
+    if "version" in record:
+        return _RecordKey("version", index)
+
+    outcome = repr(
+        {key: record[key] for key in sorted(record) if key != "line"}
+    )
+    if "caller" in record:
+        counts[outcome] += 1
+    return _RecordKey(outcome, counts[outcome])
 
 
 def prepare_helpers(
@@ -2568,8 +2573,8 @@ def prepare_helpers(
     if not also and not selected.may_hold(text):
         return text, []
 
-    by_call: dict[_CallKey, VersionRecord] = {}
-    by_element: dict[str, ElementVersionRecord] = {}
+    by_call: dict[_RecordKey, VersionRecord] = {}
+    by_element: dict[_RecordKey, ElementVersionRecord] = {}
     if versions is None:
         versions = {}
 
@@ -2581,24 +2586,13 @@ def prepare_helpers(
             text, selected, versions, also, others
         )
 
-        # A call that stays is seen again in every round, at a line that may
-        # have moved.
-        by_element.update(
-            (_make_record_key(record), record) for record in handing
-        )
-        by_call.update(
-            (
-                _CallKey(
-                    record["caller"],
-                    record["callee"],
-                    tuple(record["absent"]),
-                    "version" in record,
-                    record.get("version") or 0,
-                ),
-                record,
-            )
-            for record in found
-        )
+        counts: Counter[str] = Counter()
+        for element in handing:
+            key = _make_record_key(element, counts, len(by_element))
+            by_element[key] = element
+        for call in found:
+            key = _make_record_key(call, counts, len(by_call))
+            by_call[key] = call
 
         if not any("version" in record for record in [*found, *handing]):
             break
@@ -2904,7 +2898,7 @@ def prepare_helpers_across[Source: Hashable](
     versions: dict[Source, dict[VersionKey, str]] = {
         source: {} for source in texts
     }
-    records: dict[Source, dict[str, HelperRecord]] = {
+    records: dict[Source, dict[_RecordKey, HelperRecord]] = {
         source: {} for source in texts
     }
 
@@ -2912,10 +2906,12 @@ def prepare_helpers_across[Source: Hashable](
         # A source is rewritten again when another reaches more of it: what
         # stays is found again, on a line that may have moved.
         for record in found:
-            records[source].setdefault(_make_record_key(record), record)
+            key = _make_record_key(record, counts[source], len(records[source]))
+            records[source].setdefault(key, record)
 
     pending = set(texts)
     for _round in range(_ROUNDS):
+        counts = {source: Counter[str]() for source in texts}
         for source in [item for item in texts if item in pending]:
             texts[source], found = prepare_helpers(
                 texts[source],
