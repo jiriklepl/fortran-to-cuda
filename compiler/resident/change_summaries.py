@@ -784,6 +784,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
         }
+
         # Host access needs the same distinction between described and
         # other Outside code after rewriting the callers.
         self.outside_calls: dict[str, set[OutsideCall]] = {}
@@ -796,6 +797,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                     self.outside_calls.setdefault(call.outside_name, set()).add(
                         call.outside_call
                     )
+
         self._called = {
             routine.qualified: frozenset(
                 call.callee
