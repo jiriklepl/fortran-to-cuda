@@ -16,17 +16,11 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
-
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 
 OBJECTS = RESIDENT / "precise_fallbacks/objects.f90"
 
@@ -37,16 +31,12 @@ def objects(tmp_path_factory):
 
     # The function is called where it stands, as host code: what it changes is
     # the statement's.
-    prepared = prepare(
-        ResidentProject(
-            (OBJECTS,),
-            Selection(("objects::step",)),
-            follow=False,
-        ),
-        directory / "prepared",
-        fortran=require_fortran(),
-    )
-    return prepared, (directory / "prepared/sources/objects.f90").read_text()
+    return prepare_sources(
+        directory,
+        (OBJECTS,),
+        ("objects::step",),
+        project_options={"follow": False},
+    ).select_source("objects.f90")
 
 
 def find_access_before(text, statement):
@@ -196,21 +186,14 @@ RENAMED = dedent("""\
 
 
 def test_field_keeps_array_name_used_by_routine(tmp_path):
-    for name, text in (
-        ("points", RENAMED[: RENAMED.index("module mover")]),
-        ("mover", RENAMED[RENAMED.index("module mover") :]),
-    ):
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepare(
-        ResidentProject(
-            (tmp_path / "points.f90", tmp_path / "mover.f90"),
-            Selection(("mover::move",)),
-            follow=False,
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    split = RENAMED.index("module mover")
+    _, prepared_texts = prepare_sources(
+        tmp_path,
+        {"points.f90": RENAMED[:split], "mover.f90": RENAMED[split:]},
+        ("mover::move",),
+        project_options={"follow": False},
     )
-    text = (tmp_path / "prepared/sources/mover.f90").read_text()
+    text = prepared_texts["mover.f90"]
 
     # The entry writes through index values: where they repeat, its statements
     # run on the host, and read the field under the name the USE gives the array

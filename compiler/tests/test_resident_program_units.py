@@ -4,13 +4,13 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
+    RELAX,
+    RELAX_SELECTION,
     find_fortran_compiler,
-    make_relax_project,
-    require_fortran,
+    prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -21,9 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_external_routine_is_prepared_like_module_routine(tmp_path):
-    source = tmp_path / "legacy.f90"
-    source.write_text(
-        dedent("""\
+    text = dedent("""\
             subroutine relax(a, b, n, total)
             integer, intent(in) :: n
             real(8), intent(inout) :: a(n)
@@ -43,18 +41,14 @@ def test_external_routine_is_prepared_like_module_routine(tmp_path):
             !$omp end parallel do
             end subroutine
             """)
-    )
-    project = ResidentProject(
-        (source,), Selection(("$external::relax",), minimum_nests=4)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=require_fortran()
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"legacy.f90": text}, ("$external::relax",), minimum_nests=4
     )
 
     # The stencil, and the three nests of the sum; the directives are gone as in
     # a module procedure.
     assert prepared["selection"] == {"entries": 3, "nests": 4, "rejected": []}
-    text = (tmp_path / "prepared/sources/legacy.f90").read_text()
+    text = prepared_texts["legacy.f90"]
     assert "!$omp" not in text
     assert text.count("call resident_require(fort_device_run(") == 3
     assert [
@@ -80,9 +74,7 @@ def test_passes_find_external_routines_and_named_main_programs():
 
 
 def test_main_program_with_its_time_loop_is_prepared(tmp_path):
-    prepared = prepare(
-        make_relax_project(), tmp_path / "prepared", fortran=require_fortran()
-    )
+    prepared, texts = prepare_sources(tmp_path, (RELAX,), RELAX_SELECTION)
 
     # Three initial assignments in one entry, the sweep, the three nests of each
     # maximum (in the program and in the external routine), the copy and the
@@ -110,7 +102,7 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
         (item["text"], item["arrays"], item["access"])
         for item in prepared["audit"]
     ] == [("u(n, n) = 0.5_rp * (u(n, n) + v(n - 1, n))", ["u", "v"], "arrays")]
-    text = (tmp_path / "prepared/sources/relax.f90").read_text()
+    text = texts["relax.f90"]
     sweeps = text[
         text.index("do sweep = 1, sweeps") : text.index("open(newunit=unit")
     ]

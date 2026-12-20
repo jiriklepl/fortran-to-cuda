@@ -8,10 +8,9 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.array_statements import lower_array_statements
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
-    require_fortran,
+    prepare_sources,
 )
 
 HEAD = """module work
@@ -71,11 +70,7 @@ def test_whole_array_statement_becomes_nest_over_assigned_array():
 
 
 def prepare_assignment(tmp_path, bounds):
-    fortran = require_fortran()
-
-    source = tmp_path / "work.f90"
-    source.write_text(
-        dedent(f"""\
+    source = dedent(f"""\
         module work
           implicit none
         contains
@@ -86,9 +81,10 @@ def prepare_assignment(tmp_path, bounds):
           end subroutine
         end module
         """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::run",)
     )
-    project = ResidentProject((source,), Selection(("work::run",)))
-    return prepare(project, tmp_path / "prepared", fortran=fortran)
+    return prepared
 
 
 @pytest.mark.parametrize("bounds", ["2*n", "0:2*n", "max(2*n,m)", "m"])
@@ -593,14 +589,9 @@ MASKED = dedent("""\
 def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
-    fortran = require_fortran()
-
-    source = tmp_path / "masked.f90"
-    source.write_text(MASKED)
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("masked::solve",))
+    prepared, _ = prepare_sources(
+        tmp_path, {"masked.f90": MASKED}, ("masked::solve",)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
     # Both statements are nests that compile, beside the routine's own.

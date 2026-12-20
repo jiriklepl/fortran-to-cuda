@@ -1,17 +1,8 @@
 
-#include "scoped_runtime.h"
-#include <cuda_runtime.h>
+#include "client.cuh"
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
-void check(int status) {
-    if(status) { std::fprintf(stderr,"status=%d: %s\n",status,fort_scope_error()); std::abort(); }
-}
-void gpu(cudaError_t status) {
-    if(status!=cudaSuccess) { std::fprintf(stderr,"CUDA: %s\n",cudaGetErrorString(status)); std::abort(); }
-}
 __global__ void produce(const double *a,double *b,unsigned long long delay) {
     const int i=int(threadIdx.x)+1;
     if(i>=9) return;
@@ -36,9 +27,9 @@ void eviction(fort_scope_t context) {
     int previous=-1; void *raw=nullptr; check(fort_scope_gpu_enter(context,&previous,&raw));
     const auto stream=static_cast<cudaStream_t>(raw);
     fort_scope_access rw{}; rw.flags=FORT_SCOPE_READ_ALL|FORT_SCOPE_WRITE_ALL;
-    fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+    auto read = read_all();
     void *pointer=nullptr; check(fort_scope_device_begin(context,handles[0],&rw,&pointer));
-    increment<<<1,8,0,stream>>>(static_cast<double *>(pointer)); gpu(cudaGetLastError());
+    increment<<<1,8,0,stream>>>(static_cast<double *>(pointer)); check_cuda(cudaGetLastError());
     check(fort_scope_note_launch(context)); check(fort_scope_device_end(context,handles[0]));
     check(fort_scope_device_begin(context,handles[1],&read,&pointer)); check(fort_scope_device_end(context,handles[1]));
     check(fort_scope_device_reserve_many_v1(context,&handles[2],1,&pointer));
@@ -50,8 +41,8 @@ void eviction(fort_scope_t context) {
     check(fort_scope_device_begin(context,handles[0],&read,&pointer));
     // Independent diagnostic readback verifies the dirty allocation survived;
     // it does not publish/alter the runtime's host mirror or its byte counters.
-    double observed[8]; gpu(cudaMemcpyAsync(observed,pointer,64,cudaMemcpyDeviceToHost,stream));
-    gpu(cudaStreamSynchronize(stream)); check(fort_scope_device_end(context,handles[0]));
+    double observed[8]; check_cuda(cudaMemcpyAsync(observed,pointer,64,cudaMemcpyDeviceToHost,stream));
+    check_cuda(cudaStreamSynchronize(stream)); check(fort_scope_device_end(context,handles[0]));
     for(int i=0;i<8;++i) assert(observed[i]==1100+i && host[0][i]==100+i);
     check(fort_scope_stats_get(context,&counters));
     assert(counters.upload_bytes==128 && counters.download_bytes==0 && counters.allocations==3);
@@ -87,15 +78,12 @@ int external(void *opaque,const fort_scope_external_view_v1 *views,size_t count,
     if(cudaGetLastError()!=cudaSuccess || p.fail) return FORT_SCOPE_EXECUTION;
     return FORT_SCOPE_OK;
 }
-fort_scope_stats stats(fort_scope_t context) {
-    fort_scope_stats out{}; check(fort_scope_stats_get(context,&out)); return out;
-}
 void finish_provider(Provider &provider) {
     if(provider.stream) {
-        cudaEvent_t event=nullptr; gpu(cudaEventCreateWithFlags(&event,cudaEventDisableTiming));
-        gpu(cudaEventRecord(event,provider.stream)); gpu(cudaEventSynchronize(event)); gpu(cudaEventDestroy(event));
+        cudaEvent_t event=nullptr; check_cuda(cudaEventCreateWithFlags(&event,cudaEventDisableTiming));
+        check_cuda(cudaEventRecord(event,provider.stream)); check_cuda(cudaEventSynchronize(event)); check_cuda(cudaEventDestroy(event));
     }
-    gpu(cudaFree(provider.workspace)); provider.workspace=nullptr;
+    check_cuda(cudaFree(provider.workspace)); provider.workspace=nullptr;
 }
 int main(int argc,char **argv) {
     assert(argc==2); const bool empty=!std::strcmp(argv[1],"empty");
@@ -105,16 +93,16 @@ int main(int argc,char **argv) {
         fort_scope_external_call_v1 call{1,0,nullptr,0,0,0}; fort_scope_external_report_v1 report{};
         check(fort_scope_external_execute_v1(context,&call,nullptr,nullptr,&report));
         assert(!report.started && !report.committed);
-        const auto s=stats(context);
+        const auto s=read_stats(context);
         assert(!s.allocations && !s.upload_bytes && !s.download_bytes);
         check(fort_scope_close(context)); std::puts("EMPTY_OK"); return 0;
     }
-    int devices=0; if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    if (!has_device()) return 77;
     if(!std::strcmp(argv[1],"eviction")) { eviction(context); return 0; }
     const bool failure=!std::strcmp(argv[1],"poison"), rejection=!std::strcmp(argv[1],"reject");
     check(fort_scope_set_device_budget(context,272));
     uint64_t lease=0; check(fort_scope_domain_workspace_reserve_v1(context,32,&lease));
-    Provider provider; gpu(cudaMalloc(&provider.workspace,32));
+    Provider provider; check_cuda(cudaMalloc(&provider.workspace,32));
     provider.fail=failure; provider.reject=rejection;
     double a[10],b[10],out[10];
     for(int i=0;i<10;++i) { a[i]=i+1; b[i]=-100-i; out[i]=-200-i; }
@@ -135,17 +123,17 @@ int main(int argc,char **argv) {
     fort_scope_access read{0,1,&interior,0,nullptr,0,nullptr};
     fort_scope_access overwrite{0,0,nullptr,1,&interior,1,&interior};
     fort_scope_plan_binding bindings[2]={{handles[0],read},{handles[1],overwrite}};
-    int khz=0; gpu(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0));
+    int khz=0; check_cuda(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0));
     auto delay=static_cast<unsigned long long>(khz)*20;
     void *arguments[3]={&pa,&pb,&delay}; size_t widths[3]={sizeof(pa),sizeof(pb),sizeof(delay)};
     fort_scope_graph_task_v1 task{{1,0,reinterpret_cast<const void *>(produce),{1,1,1},{32,1,1},0,arguments,3},bindings,2};
     check(fort_scope_graph_enqueue_v1(context,19,&task,widths));
     fort_scope_graph_queue_stats_v1 queued{}; check(fort_scope_graph_queue_stats_get_v1(context,&queued));
     assert(queued.accepted_tasks==1 && queued.pending_tasks==1);
-    assert(!stats(context).launches && !stats(context).upload_bytes);
+    assert(!read_stats(context).launches && !read_stats(context).upload_bytes);
     // Submission publishes nothing.
     check(fort_scope_graph_flush_v1(context));
-    assert(stats(context).launches==1 && stats(context).upload_bytes==64 && !stats(context).download_bytes);
+    assert(read_stats(context).launches==1 && read_stats(context).upload_bytes==64 && !read_stats(context).download_bytes);
     for(int i=0;i<10;++i) assert(a[i]==i+1 && b[i]==-100-i && out[i]==-200-i);
 
     register_all(); // Registering the same arrays again keeps their handles and values.
@@ -153,17 +141,17 @@ int main(int argc,char **argv) {
     assert(!queued.pending_tasks && queued.submissions==1);
     // A readonly producer leaves its host mirror valid. B's GPU-written
     // interior needs exactly this reached 8-byte probe, which feeds consume.
-    fort_scope_access all_read{}; all_read.flags=FORT_SCOPE_READ_ALL;
+    auto all_read = read_all();
     const auto physical_a=handles[0],physical_b=handles[1];
     check(fort_scope_host_begin(context,physical_a,&all_read));
     for(int i=0;i<10;++i) assert(a[i]==i+1);
-    check(fort_scope_host_end(context,physical_a)); assert(!stats(context).download_bytes);
+    check(fort_scope_host_end(context,physical_a)); assert(!read_stats(context).download_bytes);
     size_t probe_lo[]={4},probe_hi[]={5}; fort_scope_section probe{probe_lo,probe_hi};
     fort_scope_access probe_read{0,1,&probe,0,nullptr,0,nullptr};
     check(fort_scope_host_begin(context,physical_b,&probe_read));
     assert(b[4]==10); provider.coefficient=a[4]+b[4];
     check(fort_scope_host_end(context,physical_b));
-    assert(stats(context).download_bytes==8 && stats(context).upload_bytes==64);
+    assert(read_stats(context).download_bytes==8 && read_stats(context).upload_bytes==64);
 
     fort_scope_external_binding_v1 external_bindings[2]={
         {physical_b,FORT_SCOPE_REAL64,1,8,read},{handles[2],FORT_SCOPE_REAL64,1,8,overwrite}};
@@ -171,7 +159,7 @@ int main(int argc,char **argv) {
     fort_scope_external_report_v1 report{};
     const int result=fort_scope_external_execute_v1(context,&call,external,&provider,&report);
     assert(provider.calls==1);
-    assert(stats(context).upload_bytes==64 && stats(context).download_bytes==8 && stats(context).allocations==3);
+    assert(read_stats(context).upload_bytes==64 && read_stats(context).download_bytes==8 && read_stats(context).allocations==3);
     if(failure) {
         assert(result==FORT_SCOPE_EXECUTION && report.started==1 && !report.committed);
         assert(fort_scope_wait(context)==FORT_SCOPE_EXECUTION);
@@ -193,7 +181,7 @@ int main(int argc,char **argv) {
         for(int i=1;i<9;++i) out[i]=b[i]+provider.coefficient;
         check(fort_scope_host_end(context,physical_b)); check(fort_scope_host_end(context,handles[2]));
     } else assert(result==0 && report.started==1 && report.committed==1);
-    assert(stats(context).launches==1); // Opaque provider kernel counts are unknown, never invented.
+    assert(read_stats(context).launches==1); // Opaque provider kernel counts are unknown, never invented.
     if(!rejection) for(int i=0;i<10;++i) assert(out[i]==-200-i);
     finish_provider(provider);
     check(fort_scope_domain_workspace_release_v1(context,lease));

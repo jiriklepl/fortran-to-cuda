@@ -13,7 +13,6 @@ import pytest
 
 from compiler.driver.options import CheckedTuples
 from compiler.ir import CompilationError
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compile_resident_entry,
@@ -23,7 +22,10 @@ from compiler.scopes.resident_splice import (
     _write_index_check_block,
     write_entry_call_block,
 )
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 from compiler.tests.source_paths import RESIDENT
 
 STRUCTURES = RESIDENT / "structures"
@@ -387,15 +389,12 @@ def test_all_tuples_of_array_are_checked_in_one_mask(exported, tmp_path):
 def test_component_of_type_that_another_extends_is_field_of_extending_type_too(
     tmp_path,
 ):
-    source = STRUCTURES / "extended.f90"
-    result = prepare(
-        ResidentProject((source,), Selection(("sources::add_sources",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path, (STRUCTURES / "extended.f90",), ("sources::add_sources",)
     )
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (1, [])
-    text = (tmp_path / "prepared/sources/extended.f90").read_text()
+    text = prepared_texts["extended.f90"]
 
     # The names the constructs gave the list and its components are written out,
     # and each component is bound where it stands in an element, whichever type

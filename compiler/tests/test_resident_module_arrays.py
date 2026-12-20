@@ -8,14 +8,14 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import (
+    PreparedSource,
     find_fortran_compiler,
-    require_fortran,
+    prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -28,28 +28,25 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def prepared(tmp_path_factory):
     directory = tmp_path_factory.mktemp("module-arrays")
-    source = RESIDENT / "module_arrays/state.f90"
 
     # The calls are judged where they stand, as those of host routines that
     # cannot be followed.
-    project = ResidentProject(
-        (source,),
-        Selection(
-            (
-                "work::step",
-                "work::finish",
-                "work::maybe",
-                "work::unless_empty",
-                "state::relax",
-            )
+    record, prepared_texts = prepare_sources(
+        directory,
+        (RESIDENT / "module_arrays/state.f90",),
+        (
+            "work::step",
+            "work::finish",
+            "work::maybe",
+            "work::unless_empty",
+            "state::relax",
         ),
-        follow=False,
+        project_options={"follow": False},
     )
-    record = prepare(project, directory / "prepared", fortran=require_fortran())
-    text = Path(record["sources"][0]["resident"]).read_text()
+    text = prepared_texts["state.f90"]
 
     # The routines of the second module, where the calls are.
-    return record, text[text.index("module work") :]
+    return PreparedSource(record, text[text.index("module work") :])
 
 
 def test_call_gets_module_arrays_used_by_host_routine(prepared):
@@ -175,9 +172,7 @@ def test_entry_binds_renamed_module_array_under_name_its_nest_uses(
 def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes_it_every_value(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        dedent("""\
+    text = dedent("""\
             module walls
             type point
             integer :: xi
@@ -204,11 +199,8 @@ def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes
             end subroutine
             end module
             """)
-    )
-    record = prepare(
-        ResidentProject((source,), Selection(("walls::relax",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    record, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::relax",)
     )
 
     # The statement of the routine itself, and the one of the routine it
@@ -221,7 +213,7 @@ def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes
         ("walls::relax", "points(1) % flux = 0", ["points%flux"]),
         ("walls::show", "total = total + points(2) % flux", ["points%flux"]),
     ]
-    text = Path(record["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
 
     # The device has the newest values of the field.
     # A statement that reads them gets the field, which the domain knows by
@@ -252,17 +244,17 @@ def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes
 def test_short_module_array_that_nests_only_read_is_given_to_entry_as_its_values(
     tmp_path,
 ):
-    source = RESIDENT / "module_arrays/flow.f90"
-    prepared = prepare(
-        ResidentProject((source,), Selection(("flow::step",), minimum_nests=2)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "module_arrays/flow.f90",),
+        ("flow::step",),
+        minimum_nests=2,
     )
 
     # The array has no place on the device, so the condition on it in host code
     # needs nothing.
     assert prepared["audit"] == []
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["flow.f90"]
     first = text[text.index("block") : text.index("end block")]
     assert "bind_real64(a," in first
     assert "(kinds," not in first
@@ -390,21 +382,16 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
 ):
     def prepare_cells(name, public):
         directory = tmp_path / name
-        directory.mkdir()
-        (directory / "fields.f90").write_text(CELLS.format(public=public))
-        result = prepare(
-            ResidentProject(
-                (directory / "fields.f90",), Selection(("fields::clear",))
-            ),
-            directory / "prepared",
-            fortran=require_fortran(),
-        )
-        summary = result["selection"]
-        return summary, (directory / "prepared/sources/fields.f90").read_text()
+        return prepare_sources(
+            directory,
+            {"fields.f90": CELLS.format(public=public)},
+            ("fields::clear",),
+        ).select_source("fields.f90")
 
     # The module lets others use the array: the block that calls the entry does,
     # under a name no other has.
-    summary, text = prepare_cells("public", ", mask")
+    result, text = prepare_cells("public", ", mask")
+    summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (1, [])
     assert "      use cells, only: fort_cells_mask => mask\n" in text
     assert (
@@ -419,7 +406,8 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
 
     # The module keeps it to itself: nothing outside can hand it to an entry,
     # and the nest stays with the host.
-    summary, text = prepare_cells("private", "")
+    result, text = prepare_cells("private", "")
+    summary = result["selection"]
     assert [item["reason"] for item in summary["rejected"]] == [
         "a variable of a procedure the nest calls has no name here: cells::mask"
     ]
@@ -431,13 +419,12 @@ def test_host_gets_module_component_changed_by_called_routine(
 ):
     # bump, of another module, changes state%total, which the entry of init
     # keeps; step does not see state.
-    source = RESIDENT / "module_arrays/objects.f90"
-    prepare(
-        ResidentProject((source,), Selection(("first::init", "second::step"))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    _, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "module_arrays/objects.f90",),
+        ("first::init", "second::step"),
     )
-    text = (tmp_path / "prepared/sources/objects.f90").read_text()
+    text = prepared_texts["objects.f90"]
     step = text[text.index("subroutine step") :]
     assert "use types, only: fort_types_state => state" in step
     assert step.index(
@@ -450,14 +437,10 @@ def test_host_gets_module_component_changed_by_called_routine(
 def test_host_code_names_element_field_of_another_module_through_its_array(
     tmp_path,
 ):
-    source = RESIDENT / "module_arrays/forces.f90"
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("forces::buoyancy", "forces::buoyancy::apply")),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path,
+        (RESIDENT / "module_arrays/forces.f90",),
+        ("forces::buoyancy", "forces::buoyancy::apply"),
     )
     assert prepared["selection"]["entries"] == 1
 
@@ -466,7 +449,7 @@ def test_host_code_names_element_field_of_another_module_through_its_array(
     # It is asked for by where its first value stands, as a field of the
     # routine's own module is: a section of the array would be handed on as a
     # copy.
-    text = (tmp_path / "prepared/sources/forces.f90").read_text()
+    text = prepared_texts["forces.f90"]
     host = text[text.index("      else\n") :]
     assert "use gases, only: fort_gases_species => species\n" in host
     assert "fort_host3 = allocated(fort_gases_species)\n" in host

@@ -11,12 +11,10 @@ from typing import NamedTuple
 import pytest
 
 from compiler.scopes.resident_entries import export_resident_entries
-from compiler.tests.test_resident_index_reads import (
+from compiler.tests.resident_index_support import (
+    assert_nest_stays_on_host,
     prepare_source,
     read_entries,
-)
-from compiler.tests.test_resident_index_writes import (
-    assert_nest_stays_on_host,
 )
 
 # Only the first two iterations add, through index values of which there are

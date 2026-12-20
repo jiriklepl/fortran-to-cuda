@@ -10,60 +10,58 @@ import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
+from compiler.tests.scoped_runtime_support import (
+    RUNTIME,
+    Status,
+)
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_scoped_runtime import Status
-
-RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
 pytestmark = pytest.mark.native
 
 
-@pytest.fixture(scope="module")
-def reference_domain(tmp_path_factory):
-    """Compile the domain and the reference backend once; return both."""
-    compiler = shutil.which("g++")
-    if not compiler:
-        pytest.skip("g++ unavailable")
+class ReferenceDomain(NamedTuple):
+    """The Fortran compiler, built domain modules and reference object."""
+
+    fortran: str
+    directory: Path
+    runtime_object: Path
+
+
+@pytest.fixture(scope="module", name="reference_domain")
+def build_reference_domain(
+    tmp_path_factory, reference_runtime
+) -> ReferenceDomain:
+    """Compile the domain for use with the shared reference object."""
     fortran = require_fortran()
     directory = tmp_path_factory.mktemp("reference_domain")
-    for command in (
-        [
-            compiler,
-            "-std=c++17",
-            "-DFORT_SCOPE_CPU_TEST",
-            "-x",
-            "c++",
+    for source in ("scoped_memory.f90", "resident_domain.f90"):
+        command = [
+            fortran,
             "-c",
-            str(RUNTIME / "scoped_runtime.cu"),
+            str(RUNTIME / source),
+            "-J",
+            str(directory),
             "-o",
-            str(directory / "runtime.o"),
-        ],
-        *(
-            [
-                fortran,
-                "-c",
-                str(RUNTIME / source),
-                "-J",
-                str(directory),
-                "-o",
-                str(directory / f"{Path(source).stem}.o"),
-            ]
-            for source in ("scoped_memory.f90", "resident_domain.f90")
-        ),
-    ):
+            str(directory / f"{Path(source).stem}.o"),
+        ]
         subprocess.run(command, check=True, capture_output=True, timeout=300)
-    return fortran, directory
+    return ReferenceDomain(fortran, directory, reference_runtime / "runtime.o")
 
 
-def compile_program(reference_domain, directory: Path, program: Path) -> Path:
+def compile_program(
+    reference_domain: ReferenceDomain, directory: Path, program: Path
+) -> Path:
     """Compile a program with the domain; return the executable."""
-    fortran, built = reference_domain
+    fortran, built, runtime_object = reference_domain
     executable = directory / "program"
     subprocess.run(
         [
@@ -71,14 +69,9 @@ def compile_program(reference_domain, directory: Path, program: Path) -> Path:
             "-I",
             str(built),
             str(program),
-            *(
-                str(built / name)
-                for name in (
-                    "scoped_memory.o",
-                    "resident_domain.o",
-                    "runtime.o",
-                )
-            ),
+            str(built / "scoped_memory.o"),
+            str(built / "resident_domain.o"),
+            str(runtime_object),
             "-lstdc++",
             "-lpthread",
             "-o",
@@ -402,13 +395,8 @@ REGISTRATION = dedent("""\
 def test_stand_in_registration_binds_array_past_default_integer_count(
     reference_domain, tmp_path
 ):
-    module = HEAT
-    prepare(
-        ResidentProject((module,), Selection(PROCEDURES)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = (tmp_path / "prepared/sources/heat.f90").read_text()
+    _, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
+    text = prepared_texts["heat.f90"]
     step = text[text.index("subroutine step") :].split("end subroutine", 1)[0]
     lines = step.splitlines()
 

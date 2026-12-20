@@ -4,17 +4,15 @@ others, at run time: the values are the native program's, on the device where
 no read meets the write of another iteration and on the host where one does.
 """
 
-import os
-import subprocess
-from pathlib import Path
 from textwrap import dedent
-from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import FORTRAN_OPTIONS
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.resident_application_support import (
+    build_and_run,
+    count_launches,
+)
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
     CALLER_LOOP,
@@ -221,86 +219,6 @@ ADDING = dedent("""\
     """)
 
 
-class Run(NamedTuple):
-    """What a program printed, and the trace of its runtime."""
-
-    output: str
-    trace: list[str]
-
-
-class Runs(NamedTuple):
-    """The runs of a program and of its native twin."""
-
-    # With the trace of the runtime.
-    device: Run
-
-    native: Run
-
-
-def run_program(binary: Path, **variables) -> Run:
-    """Run a binary in its own directory, with the variables set."""
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
-    result = subprocess.run(
-        [str(binary)],
-        cwd=binary.parent,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr[-4000:]
-    return Run(result.stdout, result.stderr.splitlines())
-
-
-def build_and_run(
-    tmp_path,
-    resident_builder,
-    module_text,
-    program_text,
-    *routines,
-    fortran_options=FORTRAN_OPTIONS,
-):
-    """
-    Build the program, with ``routines`` selected, and its native twin, with
-    the ``fortran_options``, and run both.
-
-    Returns the runs of both.
-    """
-    module = resolve_source(module_text, tmp_path / "module.f90")
-    program = resolve_source(program_text, tmp_path / "program.f90")
-    prepared = prepare(
-        ResidentProject((module, program), Selection(routines)),
-        tmp_path / "prepared",
-        fortran=resident_builder.get_fortran(),
-    )
-    binaries = resident_builder(
-        prepared,
-        tmp_path / "built",
-        name="program",
-        programs={"program": program},
-        fortran_options=fortran_options,
-    )
-    return Runs(
-        device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
-        native=run_program(binaries["program-native"]),
-    )
-
-
-def list_launches(trace: list[str]) -> list[str]:
-    """List the lines of a trace that launch a kernel."""
-    return [
-        line
-        for line in trace
-        if line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-    ]
-
-
 def test_reads_beside_index_writes_are_native_ones(tmp_path, resident_builder):
     device, native = build_and_run(
         tmp_path, resident_builder, FILL, MAIN, "walls::fill"
@@ -310,8 +228,7 @@ def test_reads_beside_index_writes_are_native_ones(tmp_path, resident_builder):
 
     # The first call, whose points read their own cells, runs on the device.
     # The second, whose point 3 reads the cell that point 2 writes, on the host.
-    launches = list_launches(device.trace)
-    assert len(launches) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_nest_that_only_reads_array_runs_after_one_that_writes_it(
@@ -328,8 +245,7 @@ def test_nest_that_only_reads_array_runs_after_one_that_writes_it(
     assert device.output == native.output
 
     # Each nest runs on the device, in a launch of its own.
-    launches = list_launches(device.trace)
-    assert len(launches) == 2, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 2, "\n".join(device.trace[-40:])
 
 
 def test_read_that_its_iteration_skips_keeps_nest_on_device(
@@ -342,8 +258,7 @@ def test_read_that_its_iteration_skips_keeps_nest_on_device(
     assert device.output == native.output
 
     # A point whose left is 0 does not check it: the nest runs on the device.
-    launches = list_launches(device.trace)
-    assert len(launches) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 @pytest.mark.parametrize(
@@ -361,8 +276,7 @@ def test_nest_that_changes_what_its_check_reads_keeps_native_values(
 
     # A check before the nest would pass, and the reads of cell 4 race the
     # write of point 1: the nest runs on the host.
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 @pytest.mark.parametrize(
@@ -392,8 +306,7 @@ def test_reads_that_entry_moves_keep_native_values(
     # The one that reads runs there in the first round.
     # In the second, its check runs again after the move, and its reads race
     # the writes of other points: it runs on the host.
-    launches = list_launches(device.trace)
-    assert len(launches) == 3, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 3, "\n".join(device.trace[-40:])
 
 
 # The program that changes what each module of ``UNKEYED`` reads.
@@ -425,8 +338,7 @@ def test_read_through_what_check_does_not_key_keeps_native_values(
 
     # A check kept from the first call would pass the second, whose reads race
     # the writes of other points: the nest runs on the host.
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 @pytest.mark.parametrize("keyed", KEYED_FLAGS.values(), ids=list(KEYED_FLAGS))
@@ -446,8 +358,7 @@ def test_read_under_condition_that_host_changes_keeps_native_values(
     # on the device.
     # The second checks again, and its reads race the writes of other points: it
     # runs on the host.
-    launches = list_launches(device.trace)
-    assert len(launches) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_writes_beside_read_that_host_moves_keep_native_values(
@@ -468,8 +379,7 @@ def test_writes_beside_read_that_host_moves_keep_native_values(
     # on the device.
     # The second checks again, and two points add to each cell: it runs on the
     # host.
-    launches = list_launches(device.trace)
-    assert len(launches) == 1, "\n".join(device.trace[-40:])
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
 def test_forwarded_scalar_that_drops_fraction_keeps_native_values(
@@ -483,8 +393,7 @@ def test_forwarded_scalar_that_drops_fraction_keeps_native_values(
 
     # A check that reads the value with its fraction would look at cell
     # 2i + 1, which no point writes: the nest runs on the host.
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 def test_name_that_construct_declares_keeps_native_values(
@@ -503,8 +412,7 @@ def test_name_that_construct_declares_keeps_native_values(
     # A check that takes the name for the integer would keep its answer from
     # the first call, while the offset goes from 0 to 1: the nest runs on the
     # host.
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 # The reader of a field of an array with the TARGET attribute ran on the host
@@ -533,8 +441,7 @@ def test_reads_that_pointer_moves_keep_native_values(
 
     # A check kept from the first round would pass the second, whose reads race
     # the writes of other points: the routine that reads runs on the host.
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 CALLING_IN_LOOP = RESIDENT / "index_reads/calling_in_loop/main.f90"
@@ -552,8 +459,7 @@ def test_caller_loop_keeps_scalar_checked_nest_on_host(
         "walls::fill",
     )
     assert device.output == native.output
-    launches = list_launches(device.trace)
-    assert not launches, "\n".join(device.trace[-40:])
+    assert not count_launches(device.trace), "\n".join(device.trace[-40:])
 
 
 # Three calls: disjoint reads (device), own-iteration read (device), and
@@ -568,7 +474,7 @@ def test_read_one_loop_deeper_than_write_runs_and_falls_back(
         tmp_path, resident_builder, DEEPER_READ, DEEPER_READING, "walls::fill"
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 2
+    assert count_launches(device.trace) == 2
 
 
 HELPER_NEAR = (
@@ -596,7 +502,7 @@ def test_helper_read_runs_and_falls_back(tmp_path, resident_builder):
         tmp_path, resident_builder, HELPER_NEAR, HELPER_NEAR_MAIN, "walls::fill"
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 2
+    assert count_launches(device.trace) == 2
 
 
 def test_helper_loop_read_with_non_one_lower_bound_runs_and_falls_back(
@@ -610,4 +516,4 @@ def test_helper_loop_read_with_non_one_lower_bound_runs_and_falls_back(
         "walls::fill",
     )
     assert device.output == native.output
-    assert len(list_launches(device.trace)) == 2
+    assert count_launches(device.trace) == 2

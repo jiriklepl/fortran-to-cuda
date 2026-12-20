@@ -19,7 +19,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
@@ -27,7 +27,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from compiler.emission.numerical_contract import CUDA_OPTIONS, HOST_OPTIONS
-from compiler.resident.files import write_record
+from compiler.resident.files import read_identity, write_record
 from compiler.runtime import RESIDENT_SOURCES
 
 if TYPE_CHECKING:
@@ -76,6 +76,7 @@ NATIVE, RESIDENT, OUTPUT = "native", "resident", "build"
 # The folder of the runtime's sources beside this package, and of their copy in
 # a build.
 RUNTIME_FOLDER = "runtime"
+_RUNTIME_SOURCE = Path(__file__).resolve().parents[1] / RUNTIME_FOLDER
 
 # The **Runtime library**: the name of its project and library, the target that
 # imports it into an application's project, and its directory in a build
@@ -253,7 +254,20 @@ def write_cmake_lists(
         "cmake_minimum_required(VERSION 3.24)",
         f"project({name} LANGUAGES C CXX Fortran CUDA)",
         "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+        # By default, CMake searches PATH for missing CUDA libraries on
+        # each configure.
+        # OpenMP and the application's libraries may need PATH.
+        "if(DEFINED CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)",
+        '  set(_ftc_find_env "${CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH}")',
+        "endif()",
+        "set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH OFF)",
         "find_package(CUDAToolkit REQUIRED)",
+        "if(DEFINED _ftc_find_env)",
+        '  set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH "${_ftc_find_env}")',
+        "  unset(_ftc_find_env)",
+        "else()",
+        "  unset(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)",
+        "endif()",
         "find_package(OpenMP REQUIRED)",
         *prologue,
     ]
@@ -606,6 +620,7 @@ def build_runtime_library(
     fortran_options: Sequence[str],
     definitions: Sequence[str],
     strict_fp: bool,
+    source: Path = _RUNTIME_SOURCE,
 ) -> RuntimeLibrary:
     """
     Compile the **Runtime library** with an application's options.
@@ -616,7 +631,6 @@ def build_runtime_library(
     starts from the toolchain's (``configure_toolchain``). Without one, it is
     compiled in ``directory/runtime-library``.
     """
-    source = Path(__file__).resolve().parents[1] / RUNTIME_FOLDER
 
     def write_project(runtime: Path) -> str:
         return write_cmake_lists(
@@ -797,102 +811,77 @@ def list_resident_sources(
     return sources
 
 
-def build(
-    prepared: PreparedProject,
+def build_project(
     directory: Path,
-    *,
     name: str,
-    programs: Mapping[str, Path],
+    libraries: Sequence[Library],
+    executables: Sequence[Executable],
+    *,
     toolchain: Toolchain,
-    jobs: int = 2,
-    native: bool = True,
-    fortran_options: Sequence[str] = FORTRAN_OPTIONS,
-    strict_fp: bool = True,
-    cache: Path | None = None,
-) -> dict[str, Path]:
+    jobs: int,
+    cache: Path | None,
+    definitions: Sequence[str],
+    fortran_options: Sequence[str],
+    strict_fp: bool,
+    include_directories: Iterable[Path],
+    gpu_link: Sequence[str] = (),
+    prologue: Iterable[str] = (),
+    source_options: Mapping[Path, Sequence[str]] = _NO_SOURCE_OPTIONS,
+) -> Path:
     """
-    Build the prepared application into ``directory/build``.
+    Build the targets in ``directory/build`` and return that directory.
 
-    ``programs`` maps an executable name to the original source of its main
-    program, which must be one of the project's sources. Each program is built
-    resident under that name and, with ``native``, from the original sources as
-    ``<name>-native``. The **Runtime library** comes from the **Build cache**
-    ``cache``, where given. Returns the paths of the executables by name.
+    Link the resident objects with the **Runtime library** before the
+    application's additional GPU dependencies.
     """
     directory = directory.resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    runtime = snapshot_directory(
-        Path(__file__).resolve().parents[1] / RUNTIME_FOLDER,
-        directory / RUNTIME_FOLDER,
-    )
-    known = {
-        str(Path(item["original"]).resolve()): Path(item["resident"])
-        for item in prepared["sources"]
-        if item["original"] is not None
-    }
-    mains = {
-        target: str(source.resolve()) for target, source in programs.items()
-    }
-    missing = [source for source in mains.values() if source not in known]
-    if missing:
-        raise ValueError(
-            "Program sources are not project sources: " + ", ".join(missing)
-        )
+    runtime = snapshot_directory(_RUNTIME_SOURCE, directory / RUNTIME_FOLDER)
+
+    # Sources must stay unchanged while the runtime compiles too.
+    sources = {path for lib in libraries for path in lib.sources}
+    sources.update(executable.source for executable in executables)
+    inputs = {path: read_identity(path)["sha256"] for path in sources}
 
     library = build_runtime_library(
         directory,
+        source=runtime,
         cache=cache,
         toolchain=toolchain,
         jobs=jobs,
         fortran_options=fortran_options,
-        definitions=prepared["defines"],
+        definitions=definitions,
         strict_fp=strict_fp,
     )
 
-    libraries = [
-        Library(
-            RESIDENT,
-            tuple(list_resident_sources(prepared, programs=mains.values())),
-            link=("CUDA::cudart", library.target),
-        )
-    ]
-    executables = [
-        Executable(target, known[source], RESIDENT)
-        for target, source in mains.items()
-    ]
-    if native:
-        libraries.append(
-            Library(
-                NATIVE,
-                tuple(
-                    Path(path) for path in known if path not in mains.values()
-                ),
-            )
-        )
-        executables += [
-            Executable(target + "-native", Path(source), NATIVE)
-            for target, source in mains.items()
-        ]
-
-    include = sorted({Path(path).parent for path in known}) + [runtime]
-    (directory / "CMakeLists.txt").write_text(
-        write_cmake_lists(
-            name,
-            libraries,
-            executables,
-            include_directories=include,
-            definitions=tuple(prepared["defines"]),
-            fortran_options=fortran_options,
-            prologue=library.prologue,
-            strict_fp=strict_fp,
-        )
+    text = write_cmake_lists(
+        name,
+        [
+            replace(lib, link=(*lib.link, library.target, *gpu_link))
+            if lib.name == RESIDENT
+            else lib
+            for lib in libraries
+        ],
+        executables,
+        include_directories=(*include_directories, runtime),
+        definitions=definitions,
+        fortran_options=fortran_options,
+        prologue=(*library.prologue, *prologue),
+        source_options=source_options,
+        strict_fp=strict_fp,
     )
+    (directory / "CMakeLists.txt").write_text(text)
+
     output = configure_and_compile(
         directory,
         toolchain=toolchain,
         jobs=jobs,
         checks_from=library.checks_from,
     )
-    return {
-        executable.name: output / executable.name for executable in executables
-    }
+
+    if any(
+        read_identity(path)["sha256"] != digest
+        for path, digest in inputs.items()
+    ):
+        raise ValueError("Build source changed during compilation")
+
+    return output

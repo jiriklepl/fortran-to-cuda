@@ -11,8 +11,10 @@ import pytest
 
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import serialize_openmp
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 from compiler.tests.source_paths import RESIDENT
 
 STRIPS_SOURCE = RESIDENT / "cache_forms/tiles.f90"
@@ -400,12 +402,7 @@ def test_rewritten_nest_computes_what_original_did(tmp_path):
 def test_preparation_compiles_nests_and_records_what_it_took_back(
     tmp_path,
 ):
-    source = STRIPS_SOURCE
-    prepared = prepare(
-        ResidentProject((source,), Selection(("tiles::diff",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, (STRIPS_SOURCE,), ("tiles::diff",))
     summary = prepared["selection"]
     assert (summary["nests"], summary["rejected"]) == (2, [])
     assert [
