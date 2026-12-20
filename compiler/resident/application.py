@@ -310,7 +310,7 @@ from compiler.resident.anchors import (
     find_unique_span,
     strip_inline_comment,
 )
-from compiler.resident.build import NATIVE, Toolchain
+from compiler.resident.build import NATIVE, RUNTIME_FOLDER, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import (
     RoutineBody,
@@ -362,13 +362,8 @@ _SCOPE = ("builds", "option")
 PHASE_CLOCK = "phase_clock.f90"
 
 # What a build's directory holds: the copies of the inputs, the preparation, the
-# runtime, the description's own files, and the records of each step.
-APPLICATION, RESIDENT, RUNTIME, OWN = (
-    "application",
-    "resident",
-    "runtime",
-    "own",
-)
+# description's own files, and the records of each step.
+APPLICATION, RESIDENT, OWN = "application", "resident", "own"
 SOURCE_INPUTS, HOST_ACCESSES, BUILT = (
     "source-inputs.json",
     "host-accesses.json",
@@ -2454,11 +2449,9 @@ def build(
     from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
         Library,
-        build_runtime_library,
-        configure_and_compile,
+        build_project,
         list_resident_sources,
         snapshot_directory,
-        write_cmake_lists,
         write_cmake_path,
     )
 
@@ -2481,9 +2474,6 @@ def build(
         set(application.inputs) - set(paths),
     )
     paths.update(more)
-    runtime = snapshot_directory(
-        Path(__file__).resolve().parents[1] / RUNTIME, directory / RUNTIME
-    )
 
     # The application's own files, as the build compiles them.
     places = _Places(
@@ -2500,7 +2490,7 @@ def build(
         )
 
     if application.clocked:
-        extra.append(runtime / PHASE_CLOCK)
+        extra.append(directory / RUNTIME_FOLDER / PHASE_CLOCK)
 
     # The sources of each object library: the main program is in neither.
     native = [
@@ -2521,17 +2511,8 @@ def build(
     if program.parent not in include:
         include.append(program.parent)
 
-    definitions = application.variants[prepared["variant"]]
-    library = build_runtime_library(
+    output = build_project(
         directory,
-        cache=cache,
-        toolchain=toolchain,
-        jobs=jobs,
-        fortran_options=application.build.fortran_options,
-        definitions=definitions,
-        strict_fp=strict_fp,
-    )
-    text = write_cmake_lists(
         application.name,
         [
             Library(
@@ -2541,13 +2522,7 @@ def build(
                 **make_native_options(application.build, strict_fp),
             ),
             Library(
-                RESIDENT_OBJECTS,
-                tuple(resident),
-                link=(
-                    NATIVE_LIBRARIES,
-                    library.target,
-                    *application.build.gpu.link,
-                ),
+                RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES,)
             ),
         ],
         [
@@ -2556,34 +2531,17 @@ def build(
             )
             for index, (name, source) in enumerate(mains.items())
         ],
-        include_directories=(*include, runtime),
-        definitions=definitions,
+        toolchain=toolchain,
+        jobs=jobs,
+        cache=cache,
+        include_directories=include,
+        definitions=application.variants[prepared["variant"]],
         fortran_options=application.build.fortran_options,
-        prologue=[
-            *library.prologue,
-            *_write_prologue(application, paths, write_cmake_path),
-        ],
+        gpu_link=application.build.gpu.link,
+        prologue=_write_prologue(application, paths, write_cmake_path),
         source_options=_collect_source_options(application, prepared, places),
         strict_fp=strict_fp,
     )
-    (directory / "CMakeLists.txt").write_text(text)
-
-    # The digests of what is compiled, which must not change while it is.
-    inputs = {
-        str(path): read_identity(path)["sha256"]
-        for path in {*native, *resident, *mains.values()}
-    }
-    output = configure_and_compile(
-        directory,
-        toolchain=toolchain,
-        jobs=jobs,
-        checks_from=library.checks_from,
-    )
-    if any(
-        read_identity(path)["sha256"] != digest
-        for path, digest in inputs.items()
-    ):
-        raise ValueError("Build source changed during compilation")
 
     result: Built
     result = {
