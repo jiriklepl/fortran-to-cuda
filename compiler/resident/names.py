@@ -1760,9 +1760,13 @@ class Names:
                 f"{name} is a pointer and may share storage with another array"
             )
 
-        if "*" in found.bounds:
+        dimensions = find_top_level_parts(found.bounds, ",")
+        first, last = dimensions[-1]
+        dimension = found.bounds[first:last]
+        start, end = find_top_level_parts(dimension, ":")[-1]
+        if dimension[start:end].strip() == "*":
             raise Unchanged(f"{name} has no declared extent")
-        return len(find_top_level_parts(found.bounds, ","))
+        return len(dimensions)
 
     def is_allocatable(self, name: str) -> bool:
         """
