@@ -297,8 +297,7 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
         action = "before"
         """)
 
-    # A stay that an edit opens in a routine ends with it, unless an edit ends
-    # it there.
+    # Preparation supplies automatic ends once the routines are known.
     opened = load_description(
         place
         + dedent("""\
@@ -308,7 +307,6 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
     ).edits
     assert [(edit.lines, edit.procedure_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
-        (("!$fort end stay",), "work"),
     ]
     ended = dedent("""\
         [[edit]]
@@ -396,6 +394,169 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
             report = "phases"
             """)
     ).clocked
+
+
+def prepare_stays(tmp_path, edits):
+    (tmp_path / "m.f90").write_text(
+        dedent("""\
+            module m
+            contains
+              subroutine run(a, n, steps)
+                integer n, steps, t
+                real(8) a(n)
+                do t = 1, steps
+                  call step(a, n)
+                end do
+              end subroutine run
+
+              subroutine step(a, n)
+                integer n, i
+                real(8) a(n)
+                call solve(a, n)
+                do i = 1, n
+                  a(i) = 0.5d0 * a(i) + 1
+                end do
+                call output(a, n)
+              end subroutine step
+            end module m
+            """)
+    )
+    (tmp_path / "main.f90").write_text("program p\nend program\n")
+    description = tmp_path / "app.toml"
+    description.write_text(
+        dedent("""\
+            name = "stays"
+            sources = ["*.f90"]
+            program = "main.f90"
+            [variants.default]
+            """)
+        + edits
+    )
+    prepared = prepare(
+        load(description),
+        {},
+        tmp_path / "build",
+        variant="default",
+        fortran=require_fortran(),
+    )
+    return next(
+        Path(row["resident"]).read_text()
+        for row in prepared["sources"]
+        if (row["original"] or "").endswith("m.f90")
+    )
+
+
+@pytest.mark.parametrize(
+    "closing",
+    [
+        'procedure = "step"\ncall = "output"',
+        'file = "m.f90"\nprocedure = "step"\ncall = "output"',
+        'call = "output"',
+        'at = "call output(a, n)"',
+    ],
+)
+def test_stay_ends_once_in_routine_of_edit(tmp_path, closing):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "run"
+            at = "do t = 1, steps"
+            directive = "stay"
+            [[edit]]
+            file = "m.f90"
+            procedure = "step"
+            call = "solve"
+            directive = "stay"
+            [[edit]]
+            directive = "end stay"
+            """)
+        + closing,
+    )
+    outer, inner = text.split("end subroutine run")
+    for routine in (outer, inner):
+        assert routine.count("call resident%begin_stay(") == 1
+        assert routine.count("call resident%end_stay()") == 1
+    assert outer.index("end do") < outer.index("call resident%end_stay()")
+    assert (
+        inner.index("end do")
+        < inner.index("call resident%end_stay()")
+        < inner.index("call output")
+    )
+
+
+@pytest.mark.parametrize(
+    ("closing", "message"),
+    [
+        ('call = "step"', "no edit ends it in m::step"),
+        (
+            'file = "other.f90"\nprocedure_end = "step"',
+            "no edit ends it in m::step",
+        ),
+        ('call = "output"', "in 2 sources"),
+        ('procedure_end = "step"', "in 2 sources"),
+        (
+            'file = "m.f90"\nprocedure_end = "step"\naction = "after"',
+            "outside any routine",
+        ),
+    ],
+)
+def test_stay_without_named_routine_needs_unique_end_in_same_routine(
+    tmp_path, closing, message
+):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            module other
+            contains
+              subroutine step
+                call output()
+              end subroutine
+            end module
+            """)
+    )
+    with pytest.raises(ValueError, match=message):
+        prepare_stays(
+            tmp_path,
+            dedent("""\
+                [[edit]]
+                call = "solve"
+                directive = "stay"
+                [[edit]]
+                directive = "end stay"
+                """)
+            + closing,
+        )
+
+
+def test_automatic_end_uses_source_found_by_opening_call(tmp_path):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            module other
+            contains
+              subroutine step
+                call other_work()
+              end subroutine
+            end module
+            """)
+    )
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "step"
+            call = "solve"
+            directive = "stay"
+            [[edit]]
+            call = "other_work"
+            directive = "stay"
+            [[edit]]
+            file = "other.f90"
+            procedure_end = "step"
+            directive = "end stay"
+            """),
+    )
+    assert text.count("call resident%end_stay()") == 1
+    assert text.index("call output") < text.index("call resident%end_stay()")
 
 
 def test_edit_says_who_gets_it(tmp_path):

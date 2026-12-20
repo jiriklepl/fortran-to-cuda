@@ -421,6 +421,25 @@ _OPENING = re.compile(
 )
 
 
+def locate_directives(text: str, lines: Iterable[int]) -> dict[int, str]:
+    """Map each directive line inside a routine to its innermost routine."""
+    scopes = [
+        (read_line_span(scope.node), scope.qualified)
+        for scope in list_procedures(parse_fortran(text))
+    ]
+    holders = {}
+    for line in lines:
+        around = [
+            (last - first, qualified)
+            for (first, last), qualified in scopes
+            if first <= line <= last
+        ]
+        if around:
+            holders[line] = min(around)[1]
+
+    return holders
+
+
 def find_stay_holders(texts: Iterable[str]) -> Stays:
     """
     Find the routines of ``texts`` that hold a directive opening a stay, by
@@ -440,17 +459,9 @@ def find_stay_holders(texts: Iterable[str]) -> Stays:
         if not openings:
             continue
 
-        scopes = [
-            (read_line_span(scope.node), scope.qualified)
-            for scope in list_procedures(parse_fortran(text))
-        ]
+        holders = locate_directives(text, (line for line, _ in openings))
         for line, name in openings:
-            around = [
-                (last - first, qualified)
-                for (first, last), qualified in scopes
-                if first <= line <= last
-            ]
-            if around:
-                (entering if name == "enter" else staying).add(min(around)[1])
+            if line in holders:
+                (entering if name == "enter" else staying).add(holders[line])
 
     return Stays(frozenset(entering), frozenset(staying))
