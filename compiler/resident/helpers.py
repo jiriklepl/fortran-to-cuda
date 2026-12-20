@@ -84,7 +84,6 @@ that the edits of a description know it by.
 
 from __future__ import annotations
 
-import copy
 import math
 import re
 from collections import Counter
@@ -97,7 +96,6 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import product
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -119,7 +117,6 @@ from compiler.frontend.syntax import (
     list_children,
     list_dummy_argument_names,
     list_entity_names,
-    parse_alone,
     parse_fortran,
     parse_fortran_once,
     walk_ancestors,
@@ -134,6 +131,11 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
+)
+from compiler.resident.elements import (
+    ELEMENT_OPERATIONS,
+    list_element_places,
+    rewrite_element,
 )
 from compiler.resident.procedures import (
     LOOP,
@@ -961,62 +963,7 @@ def _write_counted_loop(
     return None
 
 
-# The kinds of nodes that an expression which works element by element is made
-# of, besides names and references: arithmetic operators, parentheses, numbers,
-# and the names and argument lists of intrinsic functions.
-_OPERATIONS = {
-    "Level_2_Expr",
-    "Level_2_Unary_Expr",
-    "Add_Operand",
-    "Mult_Operand",
-    "Parenthesis",
-    "Level_3_Expr",
-    "Actual_Arg_Spec_List",
-    "Actual_Arg_Spec",
-    "Real_Literal_Constant",
-    "Int_Literal_Constant",
-    "Signed_Real_Literal_Constant",
-    "Signed_Int_Literal_Constant",
-    "Intrinsic_Name",
-}
-
-
-def _subscript_arrays(
-    value: object, arrays: Collection[str], subscripts: str
-) -> object:
-    """
-    Write an expression of whole arrays as the expression of their elements at
-    ``subscripts``.
-
-    For the arrays ``a`` and ``b`` and the subscripts ``2,1``, ``2 * b``
-    becomes ``2 * b(2, 1)``. ``value`` is a node of the parse tree, or the
-    items of one, and is not changed itself. A reference that has subscripts
-    already stays as it is.
-    """
-    if isinstance(value, (tuple, list)):
-        return type(value)(
-            _subscript_arrays(part, arrays, subscripts) for part in value
-        )
-
-    if not isinstance(value, Base):
-        return value
-
-    if kind_of(value) == "Name":
-        return (
-            parse_alone(Fortran2003.Part_Ref, f"{value}({subscripts})")
-            if str(value).lower() in arrays
-            else value
-        )
-
-    if kind_of(value) == "Part_Ref":
-        return value
-
-    result = copy.copy(value)
-    if hasattr(value, "items"):
-        result.items = tuple(
-            _subscript_arrays(part, arrays, subscripts) for part in value.items
-        )
-    return result
+_OPERATIONS = ELEMENT_OPERATIONS | {"Actual_Arg_Spec", "Intrinsic_Name"}
 
 
 # Intrinsic functions whose second argument is the kind of the result.
@@ -1055,6 +1002,13 @@ def _write_element_assignments(
         and (bounds := read_constant_bounds(item.bounds)) is not None
     }
     scalars = {name for name, item in declared.items() if item.bounds is None}
+
+    def read_term(term: Base) -> str | Base | None:
+        if kind_of(term) == "Name":
+            return str(term) if str(term).lower() in shapes else term
+        if kind_of(term) == "Part_Ref":
+            return term
+        return None
 
     def is_elemental(
         value: object, bounds: tuple[tuple[int, int], ...]
@@ -1160,18 +1114,12 @@ def _write_element_assignments(
             continue
 
         margin = read_indent(lines[first - 1])
-        arrays = set(shapes)
-        places = product(
-            *(range(lower, upper + 1) for lower, upper in reversed(bounds))
-        )
         return Edit(
             first,
             last,
             [
-                f"{margin}{_subscript_arrays(target, arrays, place)} = {_subscript_arrays(value, arrays, place)}\n"
-                for place in (
-                    ",".join(map(str, reversed(item))) for item in places
-                )
+                f"{margin}{rewrite_element(target, place, read_term)} = {rewrite_element(value, place, read_term)}\n"
+                for place in list_element_places(bounds)
             ],
         )
     return None

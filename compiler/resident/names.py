@@ -42,10 +42,12 @@ from compiler.frontend.syntax import (
     find_part,
     get_array_specs,
     get_extended_type,
+    get_header_prefix,
     get_keyword_argument,
     get_literal_kind,
     get_module_name,
     get_reference_name,
+    get_result_name,
     kind_of,
     list_children,
     list_common_blocks,
@@ -355,6 +357,9 @@ class _Scope(NamedTuple):
     scope gives a meaning that is no variable, such as a routine.
     """
 
+    # Type declarations before attributes from separate statements.
+    declarations: dict[str, Declaration]
+
     variables: dict[str, Declaration | None]
     imports: list[Import]
     types: dict[str, DerivedType]
@@ -627,8 +632,21 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     the ``names`` that it names.
     """
     declared = read_declarations(node)
+    header = find_part(node, "Function_Stmt")
+    if header is not None:
+        # Both "real function f()" and "real function f() result(r)" give
+        # their result a type without a separate type declaration.
+        prefix = get_header_prefix(header)
+        for spec in (prefix, *list_children(prefix)):
+            if kind_of(spec) == "Intrinsic_Type_Spec":
+                declared[get_result_name(header)] = Declaration(
+                    str(spec), "", None, False
+                )
+                break
+
     elsewhere = _read_elsewhere(node)
     return _Scope(
+        declarations=declared,
         variables={
             **dict.fromkeys(names.named),
             **declared,
@@ -1061,7 +1079,8 @@ class Names:
         self.qualified = scope.qualified
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
-        self.own = read_declarations(scope.node)
+        self.own = self.scopes[0].declarations
+        self.scope = scope
         header = read_header(scope.node)
 
         # The arrays of a main program live as long as the run, like a module's.
@@ -1080,6 +1099,27 @@ class Names:
                 find_part(scope.node, "Specification_Part")
             )
         )
+
+    def find_host_declaration(
+        self, name: str, statement: Base
+    ) -> Declaration | None:
+        """
+        Read the type declaration in this routine or its hosts at a statement.
+
+        A type spec copied into the routine may rely on names it cannot see
+        if a BLOCK or a different module declares the variable.
+        """
+        found = self.resolver.find_declared(
+            self.scope.list_scopes_at(statement), name
+        )
+        if (
+            found is None
+            or found.node is None
+            or kind_of(found.node) == "Block_Construct"
+        ):
+            return None
+
+        return self.modules.read_declaring(found).declarations.get(found.name)
 
     def find(self, name: str) -> Declaration | None:
         """
