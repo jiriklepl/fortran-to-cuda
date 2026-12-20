@@ -2318,7 +2318,15 @@ STRETCHING_CALLER = dedent("""\
 
 
 def test_generic_name_in_another_source_gets_no_pruned_copy():
-    texts = {"stretching": STRETCHING, "example": STRETCHING_CALLER}
+    # If reached, stretch would have its ASSOCIATE written out.
+    source = STRETCHING.replace(
+        "x = 2 * x",
+        dedent("""\
+            associate (value => x)
+              value = 2 * value
+            end associate"""),
+    )
+    texts = {"stretching": source, "example": STRETCHING_CALLER}
     prepared, records = prepare_helpers_across(texts, ["example::step"])
     assert [record.get("reason") for _source, record in records] == [
         "stretch is a generic name of stretching, which may mean another "

@@ -187,6 +187,25 @@ def packs_array(code):
     return "_gfortran_internal_pack" in code or "__builtin_malloc" in code
 
 
+def test_copy_and_pointer_numbers_advance_past_separate_highest_suffixes(
+    tmp_path,
+):
+    source = WORK.replace(
+        "    call scale(y)",
+        indent(
+            dedent("""\
+                integer :: fort_copy1, FORT_COPY3, fort_contig6
+                integer :: old_fort_copy8, fort_contig9_old
+                call scale(y)"""),
+            "    ",
+        ),
+    )
+    _, text = prepare_work(tmp_path, "call middle(a)", work=source)
+    middle = find_routine(text, "middle")
+    assert "call scale(fort_copy4)" in middle
+    assert "call scale(fort_contig7)" in middle
+
+
 def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
     tmp_path,
 ):
