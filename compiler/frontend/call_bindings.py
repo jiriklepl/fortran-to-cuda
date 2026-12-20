@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import (
-    Misplaced,
     MisplacedArgument,
     match_actuals_to_dummies,
 )
@@ -90,14 +89,6 @@ _DESCRIPTOR_ATTRIBUTES = frozenset(
     }
 )
 
-# What is wrong with a source call whose actual argument is not in its place.
-_MISPLACED = {
-    Misplaced.UNKNOWN_KEYWORD: "unknown source-call keyword: ",
-    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional source-call argument follows a keyword",
-    Misplaced.TOO_MANY: "too many source-call arguments",
-    Misplaced.DUPLICATE: "duplicate source-call argument: ",
-}
-
 
 def _arrange(
     callee: Routine, original: Sequence[Any]
@@ -116,7 +107,7 @@ def _arrange(
     try:
         values = match_actuals_to_dummies(callee.arguments, original)
     except MisplacedArgument as error:
-        raise CompilationError(_MISPLACED[error.reason] + error.name) from error
+        raise CompilationError(error.describe(callee.qualified)) from error
 
     for dummy in callee.arguments:
         binding = callee.scope.bindings.get(dummy)

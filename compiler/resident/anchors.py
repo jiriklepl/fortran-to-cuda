@@ -1,14 +1,14 @@
 """
 Find places in Fortran source text: anchors, routines and calls.
 
-An anchor is a piece of the original text. It is matched exactly when it
-occurs once, and otherwise by its tokens, so reformatting and comment edits
-do not lose it. Every lookup must identify exactly one place.
+An anchor identifies one place by its exact text. Only if that text is
+absent do we try its tokens, ignoring layout and ordinary comments.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Program
@@ -19,6 +19,14 @@ from compiler.frontend.syntax import (
     find_parent_of_kind,
     get_item_span,
     get_routine_name,
+)
+from compiler.resident.editing import (
+    CHARACTER_LITERAL,
+    LITERAL_OR_COMMENT,
+    NAME_NUMBER_OR_OPERATOR,
+    find_closing_parenthesis,
+    mask_source,
+    read_indent,
 )
 
 
@@ -55,378 +63,103 @@ def parse_fortran(text: str) -> Program:
         return syntax.parse_fortran(_sanitize_for_parse(text))
 
 
-def strip_inline_comment(line: str) -> tuple[str, str]:
-    """
-    Split a Fortran line into (code, comment) respecting quotes and !$omp.
-
-    For ``x = 1 ! one``: ``("x = 1 ", "! one")``. A ``!`` inside a character
-    constant starts no comment, and a line with an ``!$omp`` directive is all
-    code.
-    """
-    in_single = False
-    in_double = False
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < len(line) and line[i + 1] == "'":
-                i += 2
-                continue
-
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            if in_double and i + 1 < len(line) and line[i + 1] == '"':
-                i += 2
-                continue
-
-            in_double = not in_double
-        elif ch == "!" and not in_single and not in_double:
-            if line[i:].lower().startswith("!$omp"):
-                return line, ""
-            return line[:i], line[i:]
-
-        i += 1
-    return line, ""
-
-
-def list_logical_lines(text: str) -> list[str]:
-    """
-    List the lines of ``text`` with Fortran's ``&`` continuations joined.
-
-    These three lines:
-
-        call compute_flux( &
-          a, &
-          b, c)   ! fluxes first
-
-    become one, ``call compute_flux( a, b, c)``. A line that is not continued
-    keeps its indentation and its comment.
-    """
-    raw_lines = text.splitlines()
-    logical: list[str] = []
-    current = ""
-    continuing = False
-    for raw in raw_lines:
-        code, comment = strip_inline_comment(raw)
-        stripped = code.rstrip()
-
-        # A continuation line may open with an `&` of its own.
-        if continuing:
-            lead = stripped.lstrip()
-            if lead.startswith("&"):
-                lead = lead[1:]
-            piece = lead
-        else:
-            piece = stripped
-
-        has_cont = piece.endswith("&")
-        if has_cont:
-            piece = piece[:-1].rstrip()
-
-        if continuing:
-            current = (
-                f"{current} {piece}".strip()
-                if current and piece
-                else (current or piece)
-            )
-        else:
-            current = piece + ("" if has_cont else comment)
-
-        if has_cont:
-            continuing = True
-        else:
-            logical.append(current)
-            current = ""
-            continuing = False
-
-    if continuing or current:
-        logical.append(current)
-    return logical
-
-
-# The tokens of a Fortran line.
-# Where two alternatives match, the one written first wins.
-_TOKEN_SPEC = re.compile(
-    r"""
-    (?P<string>'(?:''|[^'])*'|"(?:""|[^"])*")
-    | (?P<omp>!\$omp\b[^\n]*)
-    | (?P<comment>![^\n]*)
-    | (?P<dotop>\.[a-z_]+\.)
-    | (?P<two>::|/=|==|<=|>=|=>|\*\*|//)
-    | (?P<word>[a-z_][a-z0-9_]*)
-    | (?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[ed][+-]?\d+)?(?:_[a-z0-9_]+)?)
-    | (?P<punct>[()\[\],=+\-*/%:])
-    | (?P<ws>\s+)
-    | (?P<other>.)
-    """,
-    re.IGNORECASE | re.VERBOSE,
+# Keep each literal, name and number intact.
+# A compound keyword such as END DO may appear as one word or two.
+_TOKEN = re.compile(
+    CHARACTER_LITERAL.pattern
+    + r"|!\$omp\b"
+    + r"|(?P<compound>end\s*(?:do|if|subroutine|function|module|block|select|associate|type)|else\s*if)\b"
+    + "|"
+    + NAME_NUMBER_OR_OPERATOR.pattern
+    + r"|::|/=|==|<=|>=|=>|\*\*|//|\S",
+    re.IGNORECASE,
 )
-
-# The words that make one keyword with the word before them, by that word:
-# `end do`, `else if`.
-_COMPOUND_NEXT = {
-    "end": {
-        "do",
-        "if",
-        "subroutine",
-        "function",
-        "module",
-        "block",
-        "select",
-        "associate",
-        "type",
-    },
-    "else": {"if"},
-}
+_LINE_END = r"[ \t]*(?:![^\n]*)?\r?\n"
+_BETWEEN_LINES = rf"{_LINE_END}(?:(?![ \t]*!\$omp\b){_LINE_END})*+[ \t]*"
+_CONTINUATION = rf"&{_BETWEEN_LINES}&?"
 
 
-# A character of a name or a number.
-_WORD = re.compile(r"\w")
+def _write_statement_pattern(code: str) -> str:
+    """Write a pattern matching a statement across blanks and continuations."""
+    parts: list[str] = []
+    previous_word = False
+    for found in _TOKEN.finditer(code):
+        value = found.group()
+        word = value[0].isalnum() or value[0] == "_"
+        if parts:
+            repeat = "+" if word and previous_word else "*"
+            parts.append(rf"(?:\s|{_CONTINUATION})" + repeat)
 
+        token = re.escape(value)
+        if found.lastgroup == "compound":
+            token = re.sub(r"(?i)^(end|else)\s*", r"\1\\s*", value)
+        if word:
+            token = rf"(?<!\w){token}(?!\w)"
 
-def _tokenize_line(
-    line: str, *, preserve_comments: bool
-) -> list[tuple[str, str]]:
-    """
-    Tokenize one logical Fortran line into (kind, raw_text) pairs.
-
-    The kinds are the groups of ``_TOKEN_SPEC``, without the blanks. A keyword
-    of two words is one ``compound`` token however it is written: ``end do``
-    and ``enddo`` both give ``("compound", "end:do")``.
-    """
-    tokens: list[tuple[str, str]] = []
-    raw_tokens: list[tuple[str, str]] = []
-    for match in _TOKEN_SPEC.finditer(line):
-        kind = match.lastgroup
-
-        # Every alternative of the pattern is a named group.
-        assert kind is not None
-
-        value = match.group()
-        if kind == "ws":
-            continue
-
-        if kind == "comment" and not preserve_comments:
-            continue
-
-        raw_tokens.append((kind, value))
-
-    i = 0
-    while i < len(raw_tokens):
-        kind, value = raw_tokens[i]
-        if (
-            kind == "word"
-            and value.lower() in _COMPOUND_NEXT
-            and i + 1 < len(raw_tokens)
-        ):
-            nkind, nval = raw_tokens[i + 1]
-            if (
-                nkind == "word"
-                and nval.lower() in _COMPOUND_NEXT[value.lower()]
-            ):
-                tokens.append(("compound", f"{value.lower()}:{nval.lower()}"))
-                i += 2
-                continue
-
-        if kind == "word" and value.lower() in {
-            "enddo",
-            "endif",
-            "endsubroutine",
-            "endfunction",
-            "endmodule",
-            "endblock",
-            "endselect",
-            "endassociate",
-            "endtype",
-            "elseif",
-        }:
-            prefix = "else" if value.lower().startswith("else") else "end"
-            suffix = value.lower()[len(prefix) :]
-            tokens.append(("compound", f"{prefix}:{suffix}"))
-            i += 1
-            continue
-
-        tokens.append((kind, value))
-        i += 1
-    return tokens
-
-
-def _build_token_regex(kind: str, value: str) -> str:
-    if kind == "compound":
-        prefix, suffix = value.split(":", 1)
-        return rf"\b{re.escape(prefix)}\s*{re.escape(suffix)}\b"
-
-    if kind == "omp":
-        sub = [
-            _build_token_regex(k, v)
-            for k, v in _tokenize_line(value[5:], preserve_comments=False)
-        ]
-        return r"!\$omp" + (r"\s+" + r"\s*".join(sub) if sub else r"")
-
-    if kind == "comment":
-        body = " ".join(value[1:].split())
-        if not body:
-            return r"![^\n]*"
-
-        words = [re.escape(part) for part in body.split()]
-        return r"!\s*" + r"\s+".join(words)
-
-    if kind in {"word", "number"}:
-        return rf"\b{re.escape(value)}\b"
-    return re.escape(value)
-
-
-def _build_line_regex(tokens: list[tuple[str, str]]) -> str:
-    if not tokens:
-        return ""
-
-    parts = [_build_token_regex(tokens[0][0], tokens[0][1])]
-    wordlike = {"word", "number", "compound", "dotop"}
-
-    # What may stand between two tokens: blanks, and a continuation with the
-    # comment after its `&`.
-    # Two tokens that would read as one word need at least one of them.
-    sep_opt = r"(?:\s|&\s*(?:![^\n]*)?\r?\n\s*&?)*"
-    sep_req = r"(?:\s|&\s*(?:![^\n]*)?\r?\n\s*&?)+"
-    for (pk, _), (ck, cv) in zip(tokens, tokens[1:], strict=False):
-        sep = sep_req if (pk in wordlike and ck in wordlike) else sep_opt
-        parts.append(sep + _build_token_regex(ck, cv))
+        parts.append(token)
+        previous_word = word
     return "".join(parts)
 
 
-def _compute_comment_mask(text: str) -> list[bool]:
-    """
-    Compute for each character of ``text`` whether it is inside a comment.
-
-    An ``!$omp`` directive is no comment.
-    """
-    mask = [False] * len(text)
-    in_single = False
-    in_double = False
-    in_comment = False
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\n":
-            in_single = False
-            in_double = False
-            in_comment = False
-            i += 1
-            continue
-
-        if in_comment:
-            mask[i] = True
-            i += 1
-            continue
-
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < n and text[i + 1] == "'":
-                i += 2
-                continue
-
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            if in_double and i + 1 < n and text[i + 1] == '"':
-                i += 2
-                continue
-
-            in_double = not in_double
-        elif ch == "!" and not in_single and not in_double:
-            if not text[i:].lower().startswith("!$omp"):
-                in_comment = True
-                mask[i] = True
-
-        i += 1
-    return mask
+_LAYOUT = re.compile(
+    LITERAL_OR_COMMENT.pattern + rf"|(?P<join>{_CONTINUATION})|\n",
+    LITERAL_OR_COMMENT.flags,
+)
 
 
-def _find_token_matches(
-    text: str, anchor: str, *, preserve_comments: bool
-) -> list[tuple[int, int]]:
-    logical = list_logical_lines(anchor)
-    stmt_regexes: list[str] = []
-    for line in logical:
-        tokens = _tokenize_line(line, preserve_comments=preserve_comments)
-        if tokens:
-            stmt_regexes.append(_build_line_regex(tokens))
+def _list_statements(anchor: str) -> Iterator[str]:
+    """Split at line ends outside literals and join continued statements."""
+    parts: list[str] = []
+    offset = 0
+    for found in _LAYOUT.finditer(anchor):
+        parts.append(anchor[offset : found.start()])
+        offset = found.end()
+        if found.lastgroup == "join":
+            parts.append(" ")
+        elif found.group() == "\n":
+            if line := "".join(parts).strip():
+                yield line
+            parts.clear()
+        elif found.lastgroup != "comment":
+            parts.append(found.group())
 
-    if not stmt_regexes:
-        return []
-
-    has_nl = "\n" in anchor
-    whole_line = has_nl or anchor[:1] in {" ", "\t"}
-    if len(stmt_regexes) == 1:
-        body = stmt_regexes[0]
-    else:
-        between = r"[ \t]*(?:![^\n]*)?\r?\n(?:\s*(?:![^\n]*)?\r?\n)*[ \t]*"
-        body = between.join(stmt_regexes)
-
-    if whole_line:
-        prefix = r"(?im)^[ \t]*"
-        suffix = r"[ \t]*(?:![^\n]*)?\r?\n" if anchor.endswith("\n") else r""
-    else:
-        prefix = r"(?im)"
-        suffix = r""
-
-    pattern = re.compile(prefix + body + suffix)
-    anchor_has_comment = anchor.lstrip().startswith(
-        "!"
-    ) and not anchor.lstrip().lower().startswith("!$omp")
-    mask = None if anchor_has_comment else _compute_comment_mask(text)
-
-    matches: list[tuple[int, int]] = []
-    for m in pattern.finditer(text):
-        start, end = m.span()
-        if mask is not None and start < len(mask) and mask[start]:
-            continue
-
-        # Ensure inline expression anchors do not match starting inside a
-        # comment.
-        if (
-            mask is not None
-            and not whole_line
-            and any(mask[pos] for pos in range(start, end))
-        ):
-            continue
-
-        matches.append((start, end))
-    return matches
+    parts.append(anchor[offset:])
+    if line := "".join(parts).strip():
+        yield line
 
 
-def _find_exact_matches(text: str, anchor: str) -> list[tuple[int, int]]:
-    """
-    Find where the text of ``anchor`` stands in ``text`` as it is written.
+def _compile_anchors(anchor: str) -> Iterator[re.Pattern[str]]:
+    """Match the anchor's code, ignoring ordinary comments and layout."""
+    statements = list(_list_statements(anchor))
+    if not statements:
+        return
 
-    It counts only as code: not as a part of longer names, and not inside a
-    comment unless the anchor has a comment itself. Each match is the offset
-    of its first character and of the one after its last.
-    """
-    if not anchor:
-        return []
-
-    commented = any(
-        strip_inline_comment(line)[1].strip() for line in anchor.splitlines()
+    body = _BETWEEN_LINES.join(
+        _write_statement_pattern(line) for line in statements
     )
-    mask = None if commented else _compute_comment_mask(text)
-    found: list[tuple[int, int]] = []
-    start = text.find(anchor)
-    while start != -1:
-        end = start + len(anchor)
-        inside_name = (
-            _WORD.match(anchor[0])
-            and start > 0
-            and _WORD.match(text[start - 1])
-        ) or (
-            _WORD.match(anchor[-1])
-            and end < len(text)
-            and _WORD.match(text[end])
-        )
-        if not inside_name and not (mask is not None and mask[start]):
-            found.append((start, end))
 
-        start = text.find(anchor, start + 1)
-    return found
+    prefix = r"^[ \t]*" if "\n" in anchor or anchor[0] in " \t" else ""
+    suffix = _LINE_END if anchor.endswith("\n") else ""
+    yield re.compile(prefix + body + suffix, re.IGNORECASE | re.MULTILINE)
+
+    # A routine or module may omit its name at END.
+    end = re.fullmatch(
+        r"(end\s*(?:subroutine|function|module))\s+([a-z_]\w*)",
+        "\n".join(statements),
+        re.IGNORECASE,
+    )
+    if end:
+        unnamed = _write_statement_pattern(end[1]) + r"(?=[ \t]*(?:!|;|$))"
+        yield re.compile(
+            prefix + unnamed + suffix, re.IGNORECASE | re.MULTILINE
+        )
+
+
+def _compile_exact(anchor: str) -> re.Pattern[str]:
+    """Match the original text outside longer names."""
+    before = r"\b" if re.match(r"\w", anchor[0]) else ""
+    after = r"\b" if re.match(r"\w", anchor[-1]) else ""
+    return re.compile(before + re.escape(anchor) + after)
 
 
 class AmbiguousAnchor(ValueError):
@@ -437,60 +170,37 @@ def find_unique_span(
     text: str, anchor: str, *, message: str | None = None
 ) -> tuple[int, int]:
     """
-    Find the one place in ``text`` that ``anchor`` names.
+    Return the original source span of a unique anchor.
 
-    Returns the offset of its first character and of the one after its last.
-    The anchor's own text counts where it stands as code: not inside a
-    comment, unless the anchor is one, and not as a part of longer names.
-    Where that text is not found, the anchor's tokens are matched, so that
-    formatting and comment edits do not lose it: the anchor
-    ``IF ( a>0 ) THEN   ! positive only`` finds the statement
-    ``if (a > 0) then``.
-
-    Raises ValueError, with ``message`` if one is given, unless exactly one
-    place matches.
+    Only an exact match may distinguish statements by comment. Where none
+    matches exactly, try the code alone with layout changes. Raise ValueError
+    with the supplied message for a missing or ambiguous anchor.
     """
-    exact = _find_exact_matches(text, anchor)
-    if len(exact) == 1:
-        return exact[0]
+    masked = mask_source(text)
 
-    if len(exact) > 1:
-        raise AmbiguousAnchor(
-            message
-            or f"Expected exactly one occurrence of the anchor: {anchor!r}"
-        )
+    def find_matches(pattern: re.Pattern[str]) -> list[tuple[int, int]]:
+        matches: list[tuple[int, int]] = []
+        offset = 0
+        while found := pattern.search(text, offset):
+            # A match may start at a quote or comment marker, as for CDU's
+            # warm-up line, but not inside a literal or comment.
+            first = found.start() + len(read_indent(found.group()))
+            if first == found.end() or masked[first] == text[first]:
+                matches.append(found.span())
 
-    has_plain_comment = any(
-        strip_inline_comment(line)[1].strip() for line in anchor.splitlines()
-    )
-    if has_plain_comment:
-        matches = _find_token_matches(text, anchor, preserve_comments=True)
-        if len(matches) == 1:
-            return matches[0]
+            # Count overlaps, e.g. both occurrences of a+a in a+a+a.
+            offset = found.start() + 1
+        return matches
 
-    matches = _find_token_matches(text, anchor, preserve_comments=False)
+    matches = find_matches(_compile_exact(anchor)) if anchor else []
+    if not matches:
+        for pattern in _compile_anchors(anchor):
+            matches = find_matches(pattern)
+            if matches:
+                break
+
     if len(matches) == 1:
         return matches[0]
-
-    # Allow optional trailing routine/module name on END SUBROUTINE / END MODULE
-    # anchors.
-    end_match = re.fullmatch(
-        r"\s*end\s*(subroutine|function|module)\s+[a-z_][a-z0-9_]*\s*\n?",
-        anchor,
-        re.IGNORECASE,
-    )
-    if end_match:
-        stripped_anchor = re.sub(
-            r"(end\s*(?:subroutine|function|module))\s+[a-z_][a-z0-9_]*",
-            r"\1",
-            anchor,
-            flags=re.IGNORECASE,
-        )
-        matches = _find_token_matches(
-            text, stripped_anchor, preserve_comments=False
-        )
-        if len(matches) == 1:
-            return matches[0]
 
     error = AmbiguousAnchor if matches else ValueError
     raise error(
@@ -608,182 +318,48 @@ def find_routine_span(
     raise error(f"Expected one complete original {name} procedure")
 
 
-def split_top_level_args(arg_str: str) -> list[str]:
-    """
-    Split the text between the parentheses of a call into its arguments.
-
-    For ``a, f(b, c), d(1:2)``: ``["a", "f(b, c)", "d(1:2)"]``. Continuations
-    are dropped, and every run of blanks becomes one blank.
-    """
-    args: list[str] = []
-    cur: list[str] = []
-    depth = 0
-    in_single = False
-    in_double = False
-    i = 0
-    while i < len(arg_str):
-        ch = arg_str[i]
-        if ch == "'" and not in_double:
-            in_single = not in_single
-            cur.append(ch)
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-            cur.append(ch)
-        elif not in_single and not in_double:
-            if ch in "([":
-                depth += 1
-                cur.append(ch)
-            elif ch in ")]":
-                depth = max(0, depth - 1)
-                cur.append(ch)
-            elif ch == "&":
-                # Skip the continuation marker, the rest of its line, and an `&`
-                # that leads the next line.
-                rest = arg_str[i + 1 :]
-                nl = rest.find("\n")
-                if nl != -1:
-                    i += 1 + nl
-                    after = arg_str[i + 1 :].lstrip(" \t")
-                    skip = len(arg_str[i + 1 :]) - len(after)
-                    if after.startswith("&"):
-                        skip += 1
-                    i += skip
-            elif ch == "," and depth == 0:
-                args.append(" ".join("".join(cur).split()))
-                cur = []
-                i += 1
-                continue
-            else:
-                cur.append(ch)
-        else:
-            cur.append(ch)
-
-        i += 1
-
-    tail = " ".join("".join(cur).split())
-    if tail or args:
-        args.append(tail)
-    return args
-
-
 class CallSpan(NamedTuple):
-    """
-    A CALL statement in a text: where it starts and ends, its text, and its
-    arguments.
-    """
+    """Where a CALL statement starts and ends, and its original text."""
 
     start: int
     end: int
     text: str
-    arguments: list[str]
+
+
+# Blanks and continuations between the name, subscripts and components.
+_GAP = re.compile(rf"[ \t]*(?:{_CONTINUATION}[ \t]*)*")
+
+
+def _skip_gap(masked: str, offset: int) -> int:
+    """Skip any blanks and continuations after a name or closing parenthesis."""
+    gap = _GAP.match(masked, offset)
+    assert gap is not None
+    return gap.end()
 
 
 def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
     """
-    Find all non-comment ``call <callee_name>(...)`` occurrences in ``text``.
+    Find CALL statements naming a routine, including those after IF.
 
-    A call without arguments ends with the name: ``call start ! now`` gives
-    the text ``call start``. A call of a procedure that an object of the name
-    binds, such as ``call cells%update(x)`` or ``call cells(i)%update(x)``
-    for the name ``cells``, is not a call of the name.
+    A call without arguments ends with the name. A call to a binding such
+    as ``call cells(i)%update(x)`` is no call to ``cells``.
     """
-    mask = _compute_comment_mask(text)
+    masked = mask_source(text)
     pattern = re.compile(
-        rf"(?im)(?:^[ \t]*|(?<=\))[ \t]*)call\s+{re.escape(callee_name)}(?![\w%])"
+        rf"(?im)(?:^|(?<=\)))[ \t]*call\s+{re.escape(callee_name)}(?!\w)"
     )
     results: list[CallSpan] = []
-    n = len(text)
-    for m in pattern.finditer(text):
-        call_start = m.start()
-        if call_start < len(mask) and mask[call_start]:
-            continue
-
-        pos = m.end()
-
-        # Skip whitespace and line continuations between callee name and '('
-        while pos < n:
-            if text[pos] in " \t":
-                pos += 1
-            elif text[pos] == "&":
-                nl = text.find("\n", pos)
-                if nl == -1:
-                    pos = n
-                else:
-                    pos = nl + 1
-                    while pos < n and text[pos] in " \t&":
-                        pos += 1
-            else:
-                break
-
-        if pos >= n or text[pos] != "(":
-            # A call without arguments ends with the routine's name.
-            results.append(
-                CallSpan(call_start, m.end(), text[call_start : m.end()], [])
-            )
-            continue
-
-        depth = 0
-        in_single = False
-        in_double = False
-        in_comment = False
-        arg_start = pos + 1
-        end_pos = None
-        i = pos
-        while i < n:
-            ch = text[i]
-            if ch == "\n":
-                in_comment = False
-                i += 1
+    for found in pattern.finditer(masked):
+        start, end = found.span()
+        following = _skip_gap(masked, end)
+        if masked.startswith("(", following):
+            closing = find_closing_parenthesis(masked, following)
+            if closing is None:
                 continue
 
-            if in_comment:
-                i += 1
-                continue
+            end = closing + 1
+            following = _skip_gap(masked, end)
 
-            if ch == "'" and not in_double:
-                if in_single and i + 1 < n and text[i + 1] == "'":
-                    i += 2
-                    continue
-
-                in_single = not in_single
-            elif ch == '"' and not in_single:
-                if in_double and i + 1 < n and text[i + 1] == '"':
-                    i += 2
-                    continue
-
-                in_double = not in_double
-            elif not in_single and not in_double:
-                if ch == "!":
-                    in_comment = True
-                elif ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end_pos = i + 1
-                        break
-
-            i += 1
-
-        if end_pos is None or text[end_pos:].lstrip(" \t").startswith("%"):
-            # Unclosed, or a call of a procedure that an element of the array
-            # binds: call cells(i)%update(...).
-            continue
-
-        args = split_top_level_args(text[arg_start : end_pos - 1])
-        results.append(
-            CallSpan(call_start, end_pos, text[call_start:end_pos], args)
-        )
+        if not masked.startswith("%", following):
+            results.append(CallSpan(start, end, text[start:end]))
     return results
-
-
-def find_call_span(text: str, callee_name: str) -> CallSpan:
-    """
-    Find the one ``call <callee_name>(...)`` statement of ``text``.
-
-    Raises ValueError when ``text`` holds none or more than one.
-    """
-    matches = find_all_calls(text, callee_name)
-    if len(matches) != 1:
-        raise ValueError(f"Expected one call to {callee_name}")
-    return matches[0]

@@ -469,7 +469,9 @@ def test_unsupported_constructs_have_source_locations(
     [
         ("a(:),n", "whole variables"),
         ("a,n+1", "whole variables"),
-        ("a,b=n", "names argument b wrongly"),
+        ("a,b=n", "duplicate argument b in call to helper"),
+        ("X=a,n", "unknown keyword X in call to helper"),
+        ("a,n,n,b=a", "too many arguments in call to helper"),
         ("n,n", "type or rank mismatch"),
         ("a", "wrong number"),
     ],

@@ -2059,10 +2059,16 @@ def test_helper_preserves_scalar_arithmetic_and_logical_guard(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "source", HELPER_UNCHECKABLE.values(), ids=list(HELPER_UNCHECKABLE)
+    ("case", "source"), HELPER_UNCHECKABLE.items(), ids=list(HELPER_UNCHECKABLE)
 )
-def test_uncheckable_helper_read_keeps_nest_on_host(tmp_path, source):
+def test_uncheckable_helper_read_keeps_nest_on_host(tmp_path, case, source):
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
     assert rejected["reason"]
+    reason = {
+        "array section actual": "array call arguments must be positional whole variables",
+        "modified value scalar dummy": "cannot write INTENT(IN) variable k",
+        "module scalar modified by caller": "inline scalar effects must remain in the original owner: walls::offset",
+    }.get(case, "RAW possible loop-carried conflict")
+    assert reason in rejected["reason"]

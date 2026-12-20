@@ -55,6 +55,7 @@ from typing import NamedTuple, NotRequired
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.syntax import (
     get_reference_name,
     kind_of,
@@ -872,25 +873,12 @@ def _read_arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
     keyword that is not among ``keywords``, an argument given twice, or a
     positional argument that has no place.
     """
-    found: dict[str, Base] = {}
-    for index, item in enumerate(list_actual_arguments(call)):
-        if kind_of(item) == "Actual_Arg_Spec":
-            keyword, value = str(item.items[0]).lower(), item.items[1]
-        elif index < len(keywords) and not found.keys() - set(keywords[:index]):
-            keyword, value = keywords[index], item
-        else:
-            raise Unchanged(
-                "an intrinsic has arguments it does not take: "
-                + collapse_blanks(call)
-            )
-
-        if keyword not in keywords or keyword in found:
-            raise Unchanged(
-                "an intrinsic has arguments it does not take: "
-                + collapse_blanks(call)
-            )
-
-        found[keyword] = value
+    found = map_actual_arguments(keywords, list_actual_arguments(call))
+    if found is None:
+        raise Unchanged(
+            "an intrinsic has arguments it does not take: "
+            + collapse_blanks(call)
+        )
     return found
 
 

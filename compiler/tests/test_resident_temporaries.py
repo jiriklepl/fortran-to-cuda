@@ -5,6 +5,7 @@ allocation in every call.
 
 from textwrap import dedent
 
+import pytest
 from fparser.two.Fortran2003 import Allocate_Stmt, Deallocate_Stmt
 from fparser.two.utils import walk
 
@@ -71,6 +72,27 @@ def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(
     # released.
     assert result["audit"] == []
     assert "resident%release(" not in text
+
+
+@pytest.mark.parametrize(
+    ("argument", "lent"), [("old", True), ("x=old", False)]
+)
+def test_only_positional_call_allows_lent_storage(tmp_path, argument, lent):
+    source = write_smooth(f"call consume({argument})")
+    helper = dedent("""\
+        subroutine consume(x)
+        real(8), intent(in) :: x(:,:,:)
+        end subroutine
+        end module
+        """)
+    result, _ = prepare_sources(
+        tmp_path,
+        {SOURCE.name: source.replace("end module", helper)},
+        ("smooth::twice",),
+    )
+    assert [item["name"] for item in result["temporaries"]] == (
+        ["old"] if lent else []
+    )
 
 
 def test_host_code_that_reads_lent_array_asks_whether_pointer_is_there(

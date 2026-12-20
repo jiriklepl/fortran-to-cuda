@@ -699,43 +699,39 @@ def test_call_whose_element_no_version_can_take_stays(
     assert prepared["selection"]["entries"] == 0
 
 
+BOUND = RESIDENT / "element_versions/walls.f90"
+
+
 def test_routine_with_c_name_gets_no_version(tmp_path):
     # A version would have the same C name.
-    walls = dedent("""\
-        module walls
-        use iso_c_binding, only: c_double, c_int
-        implicit none
-        type, bind(c) :: point
-          integer(c_int) :: xi, yj, zk
-          real(c_double) :: dist
-        end type
-        type(point), allocatable :: points(:)
-        real(8), allocatable :: u(:,:,:), w(:)
-        contains
-        function weighted(p, f) result(r) bind(c, name='weighted_c')
-          type(point), intent(in) :: p
-          real(c_double), intent(in) :: f
-          real(c_double) :: r
-          r = p%dist * f
-        end function
-
-        subroutine sample()
-          integer :: i
-          do i = 1, size(points)
-            w(i) = weighted(points(i), u(1, 1, 1))
-          end do
-        end subroutine
-        end module
-        """)
     prepared, prepared_texts = prepare_sources(
-        tmp_path, {"walls.f90": walls}, ("walls::sample",)
+        tmp_path, [BOUND], ("walls::sample",)
     )
     records = _list_handed_calls(prepared)
     assert [record["reason"] for record in records] == [
         "the header of walls::weighted gives it a C name that a version "
         "would share"
     ]
-    assert "weighted_fort_" not in prepared_texts["walls.f90"]
+    text = prepared_texts["walls.f90"]
+    assert (
+        "function weighted(p, f) result(r) bind(c, name='weighted_c')" in text
+    )
+    assert "weighted_fort_" not in text
+
+
+def test_element_version_keeps_unnamed_binding_and_stays_on_host(tmp_path):
+    source = BOUND.read_text().replace("bind(c, name='weighted_c')", "bind(c)")
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": source}, ("walls::sample",)
+    )
+    records = _list_handed_calls(prepared)
+    text = prepared_texts["walls.f90"]
+    assert "function weighted(p, f) result(r) bind(c)" in text
+    assert "function weighted_fort_1(p, f) result(r) bind(c)" in text
+    assert [record["version"] for record in records] == ["weighted_fort_1"]
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "BIND function suffixes are unsupported" in rejected["reason"]
 
 
 # Points of another module.

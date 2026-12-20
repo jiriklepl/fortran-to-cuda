@@ -14,7 +14,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import reduce
 from types import MappingProxyType
-from typing import NamedTuple, overload
+from typing import NamedTuple
 
 import islpy as isl
 
@@ -46,6 +46,7 @@ from compiler.ir import (
     block_writes,
     list_referenced_symbols,
     statement_reads,
+    substitute_reads,
     walk_expr,
 )
 from compiler.ir.integers import (
@@ -675,50 +676,6 @@ class _AffineRegionModel:
                     conservative=conservative,
                 )
         return self.region
-
-
-@overload
-def resolve_definitions(
-    expression: ArrayAccess, definitions: Mapping[Symbol, Expr]
-) -> ArrayAccess: ...
-@overload
-def resolve_definitions(
-    expression: Expr, definitions: Mapping[Symbol, Expr]
-) -> Expr: ...
-def resolve_definitions(
-    expression: Expr, definitions: Mapping[Symbol, Expr]
-) -> Expr:
-    """
-    Replace every scalar of the expression that has a definition by it.
-
-    With ``k`` defined as ``i + 1``, ``a(k)`` becomes ``a(i + 1)``.
-    """
-    if isinstance(expression, Reference):
-        return definitions.get(expression.symbol, expression)
-
-    if isinstance(expression, Unary):
-        return replace(
-            expression,
-            operand=resolve_definitions(expression.operand, definitions),
-        )
-
-    if isinstance(expression, Binary):
-        return replace(
-            expression,
-            left=resolve_definitions(expression.left, definitions),
-            right=resolve_definitions(expression.right, definitions),
-        )
-
-    if isinstance(expression, (IntrinsicCall, ArrayAccess)):
-        name = (
-            "arguments" if isinstance(expression, IntrinsicCall) else "indices"
-        )
-        values = tuple(
-            resolve_definitions(value, definitions)
-            for value in getattr(expression, name)
-        )
-        return replace(expression, **{name: values})
-    return expression
 
 
 @dataclass(frozen=True)
@@ -1359,7 +1316,7 @@ class _EventModel:
 
         symbol = target.symbol
         scalars.available.add(symbol)
-        resolved = resolve_definitions(statement.value, scalars.definitions)
+        resolved = substitute_reads(statement.value, scalars.definitions)
         scalars.drop_readers({symbol})
         scalars.definitions[symbol] = make_conversion(
             resolved,
@@ -1550,7 +1507,7 @@ class _EventModel:
             ):
                 for access in accesses:
                     resolved = tuple(
-                        resolve_definitions(expr, event.expressions)
+                        substitute_reads(expr, event.expressions)
                         for expr in access.indices
                     )
                     values = tuple(

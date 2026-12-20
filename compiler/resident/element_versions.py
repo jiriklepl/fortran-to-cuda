@@ -113,8 +113,9 @@ from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import Comment, Name
-from fparser.two.utils import Base, FortranSyntaxError, walk
+from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_parent_of_kind,
@@ -131,7 +132,6 @@ from compiler.frontend.syntax import (
     list_actual_arguments,
     list_children,
     list_prefix_specs,
-    parse_fortran_once,
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
@@ -157,10 +157,8 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     TypeDeclaration,
-    find_line_span,
     is_derived_array_of_rank_one,
     list_dummy_names,
-    map_actual_arguments,
     normalize,
     read_called_name,
     read_header,
@@ -169,7 +167,7 @@ from compiler.resident.procedures import (
 )
 from compiler.resident.versions import (
     find_reason_against_version,
-    rename_in_copy,
+    write_version,
 )
 
 # The attributes that keep a dummy argument from standing for an element: the
@@ -396,7 +394,9 @@ def _fits_default_integer(index: Base, caller: _Caller) -> bool:
                 if name in {"size", "lbound", "ubound"}
                 else ("a", "kind")
             )
-            arguments = map_actual_arguments(index, dummies)
+            arguments = map_actual_arguments(
+                dummies, list_actual_arguments(index)
+            )
             return arguments is not None and "kind" not in arguments
 
         return name in {"abs", "max", "min", "mod", "modulo", "sign"} and all(
@@ -985,7 +985,7 @@ def _list_handed_elements(
     Raises ``Unchanged`` where neither an index nor fields can be passed.
     """
     dummies = list_dummy_names(callee.node)
-    actuals = map_actual_arguments(call, dummies)
+    actuals = map_actual_arguments(dummies, list_actual_arguments(call))
     if actuals is None:
         return []
 
@@ -1118,19 +1118,7 @@ def write_element_version(
                 "a quote, where it is no name"
             )
 
-    # The header, which names the version.
     header = read_header(node)
-    header_first, header_last = read_line_span(header)
-    header_text = "".join(lines[header_first - 1 : header_last])
-    renamed = re.sub(
-        r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
-        lambda found: found.group(1) + name,
-        header_text,
-        count=1,
-    )
-    if renamed == header_text:
-        raise Unchanged(f"the header of {callee.qualified} is not found")
-
     binding = get_header_binding(header)
     if binding is not None and binding.name is not None:
         raise Unchanged(
@@ -1142,32 +1130,21 @@ def write_element_version(
     arrays = {item.dummy: item.array for item in handed}
     dummies_pattern = compile_name_pattern(sorted(arrays))
     fields = handed[0].fields
-    if fields:
-        dummy = handed[0].dummy
-        if len(compile_name_pattern(dummy).findall(renamed)) != 1:
-            raise Unchanged(f"{callee.qualified} repeats {dummy} in its header")
-        renamed = compile_name_pattern(dummy).sub(
-            ", ".join(field.dummy for field in fields), renamed
-        )
-    output = [renamed]
-    covered = header_last
-    for statement in list_children(find_part(node, "Specification_Part")):
-        span = (
-            find_line_span(statement)
-            if kind_of(statement) != "Comment"
-            else None
-        )
-        if span is None:
-            continue
 
-        first, last = span
-        output += lines[covered : first - 1]
-        covered = last
-        declaration = (
-            TypeDeclaration.read(statement)
-            if kind_of(statement) == "Type_Declaration_Stmt"
-            else None
-        )
+    def replace_dummy(dummies: str) -> str:
+        if not fields:
+            return dummies
+
+        dummy = handed[0].dummy
+        first, last = read_line_span(header)
+        pattern = compile_name_pattern(dummy)
+        if len(pattern.findall(Code(lines[first - 1 : last]).masked)) != 1:
+            raise Unchanged(f"{callee.qualified} repeats {dummy} in its header")
+        return pattern.sub(", ".join(field.dummy for field in fields), dummies)
+
+    def declare_elements(
+        declaration: TypeDeclaration | None, original: Sequence[str]
+    ) -> list[str] | None:
         kept, indices = (
             declaration.split(arrays) if declaration is not None else ([], [])
         )
@@ -1176,19 +1153,17 @@ def write_element_version(
         if any(
             dummies_pattern.search(text)
             for text in (
-                map(str, kept)
-                if indices
-                else map(read_code, lines[first - 1 : last])
+                map(str, kept) if indices else map(read_code, original)
             )
         ):
             raise Unchanged(
                 f"{callee.qualified} names the dummy in its specification part"
             )
         if not indices:
-            output += lines[first - 1 : last]
-            continue
+            return None
 
-        indent = read_indent(lines[first - 1])
+        output: list[str] = []
+        indent = read_indent(original[0])
         if declaration is not None and kept:
             output.append(declaration.write_line(indent, kept))
         for entity in indices:
@@ -1202,21 +1177,9 @@ def write_element_version(
                     f"{indent}integer, value, intent(in) :: {entity}\n"
                 )
 
-    # Each line so far was written once, for the statement it was read with,
-    # and the version stands after the last line.
-    whole = Code([*lines[routine_first - 1 : covered], lines[routine_last - 1]])
-    if ";" in whole.masked:
-        raise Unchanged(
-            f"{callee.qualified} has a header, a declaration or an END "
-            "statement that shares a line with another statement"
-        )
+        return output
 
-    # The statements, which name the element where the routine names the dummy.
-    execution = find_part(node, "Execution_Part")
-    rest = list(lines[covered:routine_last])
-    if execution is not None:
-        start, stop = read_line_span(execution)
-        body = lines[start - 1 : stop]
+    def write_body(execution: Base, body: list[str]) -> list[str]:
         statements = Code(body).read_plain()
 
         # A dummy before ``=``, but for ``==`` and ``=>``, is a keyword or is
@@ -1252,23 +1215,17 @@ def write_element_version(
                 body,
                 {dummy: f"{array}({dummy})" for dummy, array in arrays.items()},
             )
-        rest = [
-            *lines[covered : start - 1],
-            *rewritten,
-            *lines[stop:routine_last],
-        ]
+        return rewritten
 
-    version = rename_in_copy([*output, *rest], callee, name)
-
-    # A word that the code has as no name, ``then`` or ``do``, may be the
-    # dummy's name all the same: the version writes an element there.
-    try:
-        parse_fortran_once("".join(version))
-    except FortranSyntaxError:
-        raise Unchanged(
-            f"a version of {callee.qualified} would not parse"
-        ) from None
-    return version
+    return write_version(
+        callee,
+        lines,
+        name,
+        kind="element",
+        dummies=replace_dummy,
+        declaration=declare_elements,
+        body=write_body,
+    )
 
 
 def _find_reason_in_routine(
@@ -1470,16 +1427,14 @@ def _write_calls_of_version(
     plain = code.read_plain()
     cursor = 0
     rewritten = 0
-    for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
-        # After ``%``, with blanks between or none, the name is a component.
-        if found.start() < cursor or plain[: found.start()].rstrip().endswith(
-            "%"
-        ):
+    pattern = compile_name_pattern(written, r"\s*\(")
+    for found, opening, closing in code.list_references(
+        pattern, text=plain, skip_components=True
+    ):
+        if found.start() < cursor:
             continue
 
         rewritten += 1
-        opening = found.end() - 1
-        closing = find_closing_parenthesis(plain, opening)
         if closing is None:
             raise Unchanged(
                 f"a call of {written} is not closed in its statement"

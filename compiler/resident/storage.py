@@ -27,6 +27,7 @@ from compiler.frontend.syntax import (
     list_children,
     list_prefix_specs,
     parse_fortran,
+    require_header,
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
@@ -588,11 +589,7 @@ def _describes_external(body: Base) -> bool:
     if str(block.content[0]).lower().startswith("abstract"):
         return False
 
-    header = next(
-        item
-        for item in body.content
-        if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
+    header = require_header(body)
     host = next(
         (
             node

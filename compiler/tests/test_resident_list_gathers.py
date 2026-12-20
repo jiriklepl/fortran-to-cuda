@@ -900,6 +900,54 @@ def test_gathers_lists_read_inside_helper():
     ) in changed
 
 
+def test_gathered_version_leaves_binding_to_original():
+    source = WALLS_HELPER.replace("result(s)", "bind(c) result(s)")
+    changed, records = _gather_one(source, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "function interp(p) bind(c) result(s)" in changed
+    assert changed.count("bind(c)") == 1
+    assert "function interp_fort_gath1(p, " in changed
+    assert changed.count("result(s)") == 2
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (
+            "result(s)",
+            "result(s) bind(c, name='interp_c')",
+            "has a BIND(C, NAME=...) clause and cannot be versioned",
+        ),
+        (
+            "end function",
+            dedent("""\
+                contains
+                  pure subroutine other
+                  end subroutine
+                end function"""),
+            "holds internal routines and cannot be versioned",
+        ),
+        (
+            "result(s)\n  integer",
+            "result(s); integer",
+            "has a header sharing a line with another statement",
+        ),
+        (
+            ":: p\n  integer",
+            ":: p; integer",
+            "has a declaration or END statement sharing a line with another statement",
+        ),
+    ],
+)
+def test_gathering_keeps_helper_without_version(old, new, reason):
+    source = WALLS_HELPER.replace(old, new)
+    changed, records = _gather_one(source, ["walls::interpolate"])
+    assert changed == source
+    assert [record.get("reason") for record in records] == [
+        f"walls::interp {reason}"
+    ]
+
+
 def test_gathers_lists_read_in_direct_and_nested_helpers():
     for call in ("first_coef(i)", "twice_first_coef(i)"):
         source = WALLS.replace("w(i) = s", f"w(i) = s + {call}").replace(
@@ -1587,6 +1635,18 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
     assert (
         f"use walls, only: {version}\n" in (sources / "driver.f90").read_text()
     )
+
+
+def test_element_and_gathered_versions_keep_trailing_header_comment(tmp_path):
+    suffix = "result(s)  ! no bind(c) here"
+    texts = {
+        "walls": ELEMENT_WALLS.replace("result(s)", suffix),
+        "driver": ELEMENT_DRIVER,
+    }
+    prepared, _ = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
+    assert prepared["selection"]["entries"] == 1
+    walls = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert walls.count(suffix) == 3
 
 
 # The point's Helper hands it on to the Helper beside it that reads its list,

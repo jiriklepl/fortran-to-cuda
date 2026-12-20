@@ -23,6 +23,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.component_bindings import find_component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    find_do_counter,
     find_parent_begun_by,
     get_reference_name,
     kind_of,
@@ -41,8 +42,8 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     SUBSCRIPTS,
     collect_inquired_arguments,
+    find_do_variable,
     list_subscripts_of,
-    read_counted_loop,
     write_text_of,
 )
 from compiler.scopes.segments import list_loop_body, read_directive
@@ -69,7 +70,7 @@ def _carries(loop: Base) -> bool:
     there, as in a sweep through planes that each use the one before. A body
     that calls routines is not looked into.
     """
-    variable, _bounds = read_counted_loop(loop)
+    variable = find_do_variable(loop)
     if variable is None or walk(loop, Call_Stmt):
         return False
 
@@ -79,7 +80,7 @@ def _carries(loop: Base) -> bool:
 
     assignments = list(walk(loop, Assignment_Stmt))
     inner = [
-        read_counted_loop(item)
+        find_do_counter(item)
         for item in walk(loop)
         if kind_of(item) == DO_CONSTRUCT and item is not loop
     ]
@@ -99,13 +100,15 @@ def _carries(loop: Base) -> bool:
                 depends.add(str(target).lower())
                 grown = True
 
-        for name, bounds in inner:
+        for counter in inner:
             if (
-                name is not None
-                and name not in depends
-                and any(collect_names(bound) & depends for bound in bounds)
+                counter is not None
+                and counter.name not in depends
+                and any(
+                    collect_names(bound) & depends for bound in counter.limits
+                )
             ):
-                depends.add(name)
+                depends.add(counter.name)
                 grown = True
 
     # The subscripts of every reference to an array, by the array's name.
@@ -234,11 +237,11 @@ def write_runs_condition(
         if kind_of(loop) != DO_CONSTRUCT:
             return None
 
-        variable, bounds = read_counted_loop(loop)
-        if variable is None or len(bounds) != 2:
+        counter = find_do_counter(loop)
+        if counter is None or counter.step is not None:
             return None
 
-        for bound in bounds:
+        for bound in counter.limits:
             inquired = collect_inquired_arguments(bound)
 
             # The list of a table's element that is asked for its size: no value
@@ -289,7 +292,10 @@ def write_runs_condition(
                 if access is not None and access.binding.rank:
                     return None
 
-        lower, upper = write_text_of(bounds[0]), write_text_of(bounds[1])
+        lower, upper = (
+            write_text_of(counter.lower),
+            write_text_of(counter.upper),
+        )
         if lower.isdigit() and upper.isdigit() and int(upper) >= int(lower):
             # A loop that always runs: there is nothing to ask.
             return None
@@ -351,7 +357,7 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
 
 def _is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     analysis = facts.analysis
-    variable = read_counted_loop(loop)[0]
+    variable = find_do_variable(loop)
     if is_over_parts(facts, routine, loop):
         return False
 
@@ -406,7 +412,7 @@ def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     stands in it binds the part of each iteration: a nest that took the loop in
     would bind the whole array, and the domain would forget the parts.
     """
-    variable = read_counted_loop(loop)[0]
+    variable = find_do_variable(loop)
     if variable is None:
         return False
     return facts.answers(

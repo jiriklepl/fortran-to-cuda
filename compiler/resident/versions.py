@@ -23,41 +23,46 @@ It computes what the routine computes only where:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Literal
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_part,
+    get_header_binding,
+    get_result_name,
     get_routine_name,
     has_result_clause,
     kind_of,
     list_children,
+    parse_fortran_once,
 )
 from compiler.resident.editing import (
     INDENT,
     Code,
     Edit,
+    compile_name_pattern,
+    read_code,
     read_indent,
     rename_in_lines,
 )
-from compiler.resident.names import Unchanged
+from compiler.resident.names import Unchanged, keeps_values
 from compiler.resident.procedures import (
     Procedure,
+    TypeDeclaration,
+    find_line_span,
     has_entry_statement,
-    read_declarations,
     read_header,
     read_line_span,
 )
 
-# What the declaration of a pointer at a routine keeps it by: SAVE, or the
-# ``=>`` of ``procedure(step), pointer :: taken => null()``.
-_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
+Routine = Procedure
 
 
-def find_reason_against_version(routine: Procedure) -> str | None:
+def find_reason_against_version(routine: Routine) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
     ``walls::weighted has an ENTRY statement``.
@@ -66,15 +71,163 @@ def find_reason_against_version(routine: Procedure) -> str | None:
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-    if _keeps_values(routine.node):
+    if keeps_values(routine.node):
         return f"{routine.qualified} keeps values between calls"
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
     return None
 
 
+type _Kind = Literal["pruned", "element", "gathered"]
+
+
+def _write_header(
+    routine: Routine,
+    lines: Sequence[str],
+    name: str,
+    kind: _Kind,
+    dummies: Callable[[str], str],
+) -> str:
+    """Rewrite the name and dummy list outside comments and literals."""
+    header = read_header(routine.node)
+    code = Code(lines)
+    if kind == "gathered" and ";" in code.masked:
+        raise Unchanged(
+            f"{routine.qualified} has a header sharing a line with another "
+            "statement"
+        )
+
+    original = get_routine_name(header)
+
+    # Element versions can keep a continuation before the opening parenthesis.
+    opening = r"[\s&]*\(" if kind == "element" else r"\s*\("
+    match = re.search(
+        rf"(?i)\b(?:subroutine|function)\s+(?P<name>{re.escape(original)})"
+        rf"{opening}(?P<args>[^)]*)\)",
+        code.masked,
+    )
+    if match is None:
+        if kind == "pruned":
+            raise Unchanged("the statements name an absent dummy")
+        if kind == "gathered":
+            raise Unchanged(f"cannot rewrite header of {routine.qualified}")
+        raise Unchanged(f"the header of {routine.qualified} is not found")
+
+    # Only element versions keep an unnamed binding.
+    # Lowering still rejects their BIND suffix.
+    binding = get_header_binding(header)
+    suffix = code.text[match.end() :]
+    if binding is not None and kind != "element":
+        suffix = (
+            f" result({get_result_name(header)})"
+            if kind_of(header) == "Function_Stmt" and has_result_clause(header)
+            else ""
+        )
+    elif kind != "pruned":
+        suffix += code.comments[-1]
+
+    return (
+        code.text[: match.start("name")]
+        + name
+        + code.text[match.end("name") : match.start("args")]
+        + dummies(match.group("args"))
+        + ")"
+        + suffix
+        + "\n"
+    )
+
+
+def write_version(
+    routine: Routine,
+    lines: Sequence[str],
+    name: str,
+    *,
+    kind: _Kind,
+    dummies: Callable[[str], str],
+    body: Callable[[Base, list[str]], list[str]],
+    declaration: Callable[
+        [TypeDeclaration | None, Sequence[str]], list[str] | None
+    ]
+    | None = None,
+    uses: Sequence[str] = (),
+    extra: Sequence[str] = (),
+    absent: frozenset[str] = frozenset(),
+) -> list[str]:
+    """
+    Write a Version with new dummy arguments, declarations and statements.
+
+    Keep a specification statement when declaration returns None.
+    Insert uses before the specification part and extra declarations after it.
+    Raise Unchanged if the Version cannot be written or parsed.
+    """
+    node = routine.node
+    first, last = read_line_span(node)
+    start, covered = read_line_span(read_header(node))
+    header = lines[start - 1 : covered]
+    output = [_write_header(routine, header, name, kind, dummies), *uses]
+    for statement in list_children(find_part(node, "Specification_Part")):
+        if kind_of(statement) == "Comment":
+            continue
+        span = find_line_span(statement)
+        if span is None:
+            continue
+
+        output.extend(lines[covered : span[0] - 1])
+        covered = span[1]
+        if kind == "pruned" and kind_of(statement) == "Optional_Stmt":
+            continue
+
+        original = lines[span[0] - 1 : covered]
+        rewritten = None
+        if declaration is not None:
+            declared = (
+                TypeDeclaration.read(statement)
+                if kind_of(statement) == "Type_Declaration_Stmt"
+                else None
+            )
+            rewritten = declaration(declared, original)
+        output.extend(original if rewritten is None else rewritten)
+    output.extend(extra)
+
+    if (
+        kind != "pruned"
+        and ";" in Code([*lines[first - 1 : covered], lines[last - 1]]).masked
+    ):
+        if kind == "gathered":
+            raise Unchanged(
+                f"{routine.qualified} has a declaration or END statement "
+                "sharing a line with another statement"
+            )
+        raise Unchanged(
+            f"{routine.qualified} has a header, a declaration or an END "
+            "statement that shares a line with another statement"
+        )
+
+    execution = find_part(node, "Execution_Part")
+    if execution is not None:
+        start, stop = read_line_span(execution)
+        output.extend(lines[covered : start - 1])
+        output.extend(body(execution, list(lines[start - 1 : stop])))
+        covered = stop
+    output.extend(lines[covered:last])
+    version = rename_in_copy(output, routine, name)
+    if absent:
+        used = compile_name_pattern(sorted(absent))
+        if any(used.search(read_code(line)) for line in version[1:]):
+            raise Unchanged("the statements name an absent dummy")
+
+    try:
+        parse_fortran_once("".join(version))
+    except FortranSyntaxError:
+        what = "copy" if kind == "pruned" else "version"
+        raise Unchanged(
+            f"a {what} of {routine.qualified} would not parse"
+        ) from None
+    return version
+
+
 def rename_in_copy(
-    copy: Sequence[str], routine: Procedure, name: str
+    copy: Sequence[str], routine: Routine, name: str
 ) -> list[str]:
     """
     Write the lines of a copy of a routine with the copy's name ``name``
@@ -125,37 +278,7 @@ def rename_in_copy(
     return renamed
 
 
-def _keeps_values(node: Base) -> bool:
-    """
-    Tell whether a routine keeps values of its own between calls.
-
-    It does where a variable of its, or of a BLOCK of its, has SAVE or a
-    declaration that gives it a value, and where it holds a SAVE or a DATA
-    statement.
-    A pointer at a routine counts as a variable.
-    """
-    scopes = [node]
-    for item in walk(node):
-        kind = kind_of(item)
-        if kind in {"Save_Stmt", "Data_Stmt"} or (
-            kind == "Procedure_Declaration_Stmt"
-            and _KEPT_POINTER.search(str(item))
-        ):
-            return True
-        if kind == "Block_Construct":
-            scopes.append(item)
-
-    return any(
-        re.search(r"\bsave\b", declared.attributes)
-        or (declared.initialized and "parameter" not in declared.attributes)
-        for scope in scopes
-        for declared in read_declarations(scope).values()
-    )
-
-
-def declare_public(
-    lines: Sequence[str], callee: Procedure, version: str
-) -> Edit:
+def declare_public(lines: Sequence[str], callee: Routine, version: str) -> Edit:
     """
     Declare a **Version** of a module routine PUBLIC, right before the
     module's CONTAINS: ``public :: weighted_fort_1``.
@@ -170,7 +293,7 @@ def declare_public(
     )
 
 
-def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
+def _names_outside_use_statements(scope: Routine, name: str) -> bool:
     """
     Tell whether a routine names ``name``, in lower case, anywhere but in its
     USE statements.
@@ -188,9 +311,7 @@ def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
     )
 
 
-def add_use(
-    used: list[str], scope: Procedure, module: str, version: str
-) -> None:
+def add_use(used: list[str], scope: Routine, module: str, version: str) -> None:
     """
     Add to ``used`` the USE statement that brings ``version`` from ``module``.
 
@@ -206,7 +327,7 @@ def add_use(
         used.append(use)
 
 
-def check_module_usable(scope: Procedure, module: str) -> None:
+def check_module_usable(scope: Routine, module: str) -> None:
     """
     Raise ``Unchanged`` where a routine could not use the module of a version
     it calls: where it names the module otherwise, as a variable ``walls``

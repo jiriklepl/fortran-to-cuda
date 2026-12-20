@@ -19,7 +19,6 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.utils import Base, FortranSyntaxError
 
 from compiler.frontend.arguments import (
-    Misplaced,
     MisplacedArgument,
     find_sole_actual,
     match_actuals_to_dummies,
@@ -31,11 +30,11 @@ from compiler.frontend.kinds import (
     is_double_literal,
 )
 from compiler.frontend.syntax import (
+    find_entity_shape,
     find_part,
     get_first_line,
     get_header_binding,
     get_header_prefix,
-    get_keyword,
     get_module_name,
     get_reference_name,
     get_result_name,
@@ -43,7 +42,9 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_dummy_argument_names,
+    list_written_in,
     open_file_reader,
+    require_header,
     run_parser,
     walk_ancestors,
 )
@@ -138,18 +139,6 @@ _COMPARISONS = {
 
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
-
-# The subprograms a module or a routine contains.
-_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
-# What is wrong with a reference to an intrinsic whose argument is not in its
-# place.
-_MISPLACED = {
-    Misplaced.UNKNOWN_KEYWORD: "unknown keyword {name} for intrinsic {intrinsic}",
-    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional argument after keyword for intrinsic {intrinsic}",
-    Misplaced.TOO_MANY: "wrong number of arguments for intrinsic {intrinsic}",
-    Misplaced.DUPLICATE: "duplicate argument {name} for intrinsic {intrinsic}",
-}
 
 
 @dataclass(frozen=True)
@@ -264,15 +253,6 @@ class _Routine:
 
     # True for a routine declared PURE or ELEMENTAL.
     pure: bool = False
-
-
-def _read_header(node: Base) -> Base:
-    """Read the SUBROUTINE or FUNCTION statement of a subprogram."""
-    return next(
-        child
-        for child in node.content
-        if kind_of(child) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
 
 
 def _walk_nodes(nodes: object) -> Iterator[object]:
@@ -562,9 +542,7 @@ class _DeclarationAttributes:
     # None when the statement has no INTENT.
     intent: str | None
 
-    # The shape of the DIMENSION attribute, such as `(:)` or `(3)`.
-    # None when the statement has no DIMENSION.
-    dimensions: Base | None
+    dimension: Base | None
 
     # True when the statement has CONTIGUOUS, which only an array may have.
     contiguous: bool
@@ -907,12 +885,7 @@ class _Lowerer:
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part")
             )
-            for subprogram in list_children(
-                find_part(module, "Module_Subprogram_Part")
-            ):
-                if kind_of(subprogram) not in _SUBPROGRAMS:
-                    continue
-
+            for subprogram in list_written_in(module):
                 annotated = any(
                     kind_of(child) == "Comment"
                     and str(child).strip().lower() == "! kernel"
@@ -927,7 +900,7 @@ class _Lowerer:
         parent: tuple[str, str] | None,
         annotated: bool = False,
     ) -> None:
-        statement = _read_header(node)
+        statement = require_header(node)
         name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
@@ -938,9 +911,8 @@ class _Lowerer:
         if annotated:
             self.annotated.add(key)
 
-        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
-            if kind_of(child) in _SUBPROGRAMS:
-                self.register_routine(child, module, key)
+        for child in list_written_in(node):
+            self.register_routine(child, module, key)
 
     def get_routine(
         self,
@@ -983,7 +955,7 @@ class _Lowerer:
         a pure Routine with the dummy argument `x`, the result `twice`, the
         declarations of `x` and `twice`, and one statement.
         """
-        statement = _read_header(node)
+        statement = require_header(node)
         name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
@@ -1069,34 +1041,22 @@ class _Lowerer:
 
         A header with an unsupported suffix is rejected.
         """
-        if kind_of(statement) != "Function_Stmt":
-            self.check_subroutine_suffix(statement)
-            return None
+        self.check_header_suffix(statement)
+        return (
+            get_result_name(statement)
+            if kind_of(statement) == "Function_Stmt"
+            else None
+        )
 
-        self.check_function_suffix(statement)
-        return get_result_name(statement)
-
-    def check_subroutine_suffix(self, statement: Base) -> None:
-        """
-        Reject a subroutine's BIND clause, its only suffix: `bind(c)` in
-        `subroutine scale(x) bind(c)`.
-        """
+    def check_header_suffix(self, statement: Base) -> None:
+        """Reject BIND in a routine header, including `result(y) bind(c)`."""
         if get_header_binding(statement) is not None:
-            raise self.make_error(
-                "BIND and other subroutine suffixes are unsupported", statement
+            message = (
+                "BIND function suffixes are unsupported"
+                if kind_of(statement) == "Function_Stmt"
+                else "BIND and other subroutine suffixes are unsupported"
             )
-
-    def check_function_suffix(self, statement: Base) -> None:
-        """
-        Reject a function's BIND clause, such as `bind(c)` in
-        `function twice(x) bind(c)`.
-
-        `result(y)` is accepted, but not `result(y) bind(c)`.
-        """
-        if get_header_binding(statement) is not None:
-            raise self.make_error(
-                "BIND function suffixes are unsupported", statement
-            )
+            raise self.make_error(message, statement)
 
     def read_prefix(self, statement: Base) -> _RoutinePrefix:
         """
@@ -1297,7 +1257,7 @@ class _Lowerer:
         `intent(in), dimension(:)` in `real(8), intent(in), dimension(:) :: a`.
         """
         intent: str | None = None
-        dimensions = None
+        dimension = None
         contiguous = False
         constant = False
         by_value = False
@@ -1311,7 +1271,7 @@ class _Lowerer:
 
                     intent = str(attribute.items[1]).lower()
                 case "Dimension_Attr_Spec", _:
-                    dimensions = attribute.items[1]
+                    dimension = attribute
                 case "Attr_Spec", "CONTIGUOUS":
                     contiguous = True
                 case "Attr_Spec", "TARGET":
@@ -1331,7 +1291,7 @@ class _Lowerer:
         return _DeclarationAttributes(
             dtype=dtype,
             intent=intent,
-            dimensions=dimensions,
+            dimension=dimension,
             contiguous=contiguous,
             constant=constant,
             by_value=by_value,
@@ -1364,16 +1324,12 @@ class _Lowerer:
                 node,
             )
 
-        if attributes.dimensions is not None and entity_dimensions is not None:
+        if attributes.dimension is not None and entity_dimensions is not None:
             raise self.make_error(
                 f"duplicate array dimensions for {name}", node
             )
 
-        shape = (
-            entity_dimensions
-            if entity_dimensions is not None
-            else attributes.dimensions
-        )
+        shape = find_entity_shape(entity, attributes.dimension)
         rank = 0
         bounds: tuple[tuple[int, int], ...] = ()
         if shape is not None:
@@ -2789,44 +2745,15 @@ class _Lowerer:
         Keyword arguments must come after the positional ones, and every dummy
         argument must get exactly one actual argument.
         """
-        actual_nodes = getattr(argument_list, "items", ())
-        keywords = [
-            keyword
-            for node in actual_nodes
-            if (keyword := get_keyword(node)) is not None
-        ]
-
-        # Keyword arguments, after the positional ones, name the dummies they
-        # are for.
-        if keywords and any(
-            get_keyword(node) is None
-            for node in actual_nodes[len(actual_nodes) - len(keywords) :]
-        ):
-            raise CompilationError(
-                f"positional argument cannot follow keyword argument in call to {callee.name}",
-                location,
-            )
+        actual_nodes = list_children(argument_list)
 
         try:
             ordered = match_actuals_to_dummies(callee.arguments, actual_nodes)
         except MisplacedArgument as error:
-            if not keywords:
-                raise CompilationError(
-                    f"call to {callee.name} has the wrong number of arguments",
-                    location,
-                ) from error
-
-            # More positional arguments than dummies leave the first keyword no
-            # dummy to name.
-            wrong = (
-                keywords[0]
-                if error.reason is Misplaced.TOO_MANY
-                else error.name
-            )
             raise CompilationError(
-                f"call to {callee.name} names argument {wrong.lower()} wrongly",
-                location,
+                error.describe(callee.name), location
             ) from error
+
         if len(ordered) != len(callee.arguments):
             raise CompilationError(
                 f"call to {callee.name} has the wrong number of arguments",
@@ -3879,7 +3806,7 @@ class _Lowerer:
         if signature is None:
             raise CompilationError(f"unsupported intrinsic {name}", location)
 
-        source: tuple[Any, ...] = getattr(argument_list, "items", ())
+        source = list_children(argument_list)
         dummies = signature.keywords
         if name in _EXTREMA:
             dummies = tuple(f"a{index + 1}" for index in range(len(source)))
@@ -3888,10 +3815,7 @@ class _Lowerer:
             given = match_actuals_to_dummies(dummies, source)
         except MisplacedArgument as error:
             raise CompilationError(
-                _MISPLACED[error.reason].format(
-                    name=error.name.lower(), intrinsic=name.upper()
-                ),
-                location,
+                error.describe(name, intrinsic=True), location
             ) from error
 
         arguments: list[Any] = [given.get(dummy) for dummy in dummies]
@@ -4904,7 +4828,7 @@ def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
         ):
             continue
 
-        statement = _read_header(node)
+        statement = require_header(node)
 
         # Each subroutine is lowered as an entry, by a lowerer of its own.
         reason = None

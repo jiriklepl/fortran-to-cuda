@@ -950,11 +950,11 @@ def _add_loop_subscripts(
     # The loops' dimensions after the array's own are added to what is there.
     appended = own == list(range(len(own)))
     suffix = ", ".join(entry for entry in layout if entry is not None)
-    for match in compile_name_pattern(name).finditer(code.masked):
-        following = code.skip_blanks(match.end())
+    pattern = compile_name_pattern(name)
+    for match, following, closing in code.list_references(pattern):
         inquiry = find_called_before(code.masked, match.start())
         if code.masked[following : following + 1] == "(":
-            closing = code.find_closing(following)
+            closing = code.require_closing(closing)
             if appended:
                 code.change(closing, closing, ", " + suffix)
                 continue
@@ -1117,7 +1117,9 @@ def _extend(
                 continue
 
             chain = Loop(loop).list_chain()
-            controls = [level for level in chain if level.counter is not None]
+            controls = [
+                level.counter for level in chain if level.counter is not None
+            ]
             plan.depths.append(len(chain))
             first, last = read_line_span(loop)
             indent = read_indent(lines[first - 1])
@@ -1125,10 +1127,8 @@ def _extend(
             # The dimension that each loop gives the arrays, by the loop's
             # variable: ``1:m`` for ``do j = 1, m``.
             carried = {
-                str(
-                    level.variable
-                ): f"{collapse_blanks(level.limits[0])}:{collapse_blanks(level.limits[1])}"
-                for level in controls
+                counter.name: f"{collapse_blanks(counter.lower)}:{collapse_blanks(counter.upper)}"
+                for counter in controls
             }
             ranks = {name: len(chosen[name]) for name in mine}
             layouts = _choose_layouts(loop, ranks, list(carried))
@@ -1156,7 +1156,7 @@ def _extend(
             rewritten = code.write_lines()
             kept = sorted(
                 (private.named[id(loop)] - set(mine))
-                | {str(level.variable) for level in controls}
+                | {counter.name for counter in controls}
             )
             rewritten[0] = PRIVATE_MARKER.sub(
                 lambda _match, kept=kept: write_private_marker(kept),
@@ -1341,7 +1341,7 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
             continue
 
         for declaration in list_type_declarations(scope.node):
-            if declaration.split(logical)[1]:
+            if declaration.split(logical).selected:
                 first, last = read_line_span(declaration.statement)
                 entities = ", ".join(map(str, declaration.entities))
                 edits.append(
@@ -1406,10 +1406,10 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
 
             first, last = read_line_span(loop)
             code = Code(lines[first - 1 : last])
-            for match in compile_name_pattern(
-                sorted(logical), r"\s*\("
-            ).finditer(code.masked):
-                closing = code.find_closing(match.end() - 1)
+            pattern = compile_name_pattern(sorted(logical), r"\s*\(")
+            for match, _opening, closing in code.list_references(pattern):
+                closing = code.require_closing(closing)
+
                 following = code.skip_blanks(closing + 1)
                 if (
                     code.masked[following : following + 1] == "="

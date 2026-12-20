@@ -39,6 +39,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
@@ -48,9 +49,13 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_statement_of,
+    get_actual_value,
+    get_bound_name,
+    get_call_receiver,
+    get_designator,
     get_item_span,
     kind_of,
-    list_children,
+    list_actual_arguments,
 )
 from compiler.scopes.associate_names import find_associated_array
 from compiler.scopes.numerical import find_known_access
@@ -170,18 +175,6 @@ class _Handed(NamedTuple):
     copy_in: bool
     copy_back: bool
     optional: bool
-
-
-class _Association(NamedTuple):
-    """An actual argument and the dummy argument of the callee it is for."""
-
-    # The place of the actual argument among those of the call, from zero.
-    position: int
-
-    value: Base
-
-    # None where the callee has no binding for the dummy.
-    dummy: Binding | None
 
 
 def _takes_copies(dummy: Binding) -> bool:
@@ -354,78 +347,25 @@ def _is_simply_contiguous(
     )
 
 
-def _list_arguments(node: Base) -> list[tuple[str | None, Base]]:
-    """
-    List the actual arguments of a call or a reference.
-
-    Each comes with its keyword in lower case, or with None if it has none.
-    """
-    listed = node.items[1]
-    found: list[tuple[str | None, Base]] = []
-    for item in (
-        ()
-        if listed is None
-        else list_children(listed)
-        if kind_of(listed).endswith("_List")
-        else (listed,)
-    ):
-        if (
-            kind_of(item) in {"Actual_Arg_Spec", "Component_Spec"}
-            and item.items[0] is not None
-        ):
-            found.append((str(item.items[0]).lower(), item.items[1]))
-        else:
-            found.append((None, item))
-    return found
-
-
-def _associate_arguments(
-    callee: Routine, node: Base, first: int = 0
-) -> list[_Association] | None:
-    """
-    Pair each actual argument of a call with the callee's dummy it is for.
-
-    None where they do not fit: the call has more arguments than the callee has
-    dummies, or a keyword that names none of them.
-
-    ``first`` is the place of the first actual argument among the dummies: one
-    where the object of a type-bound call is passed ahead of them.
-    """
-    dummies = callee.arguments[first:]
-    found: list[_Association] = []
-    for position, (keyword, value) in enumerate(_list_arguments(node)):
-        if keyword is None:
-            if position >= len(dummies):
-                return None
-
-            keyword = dummies[position]
-        elif keyword not in dummies:
-            return None
-
-        found.append(
-            _Association(position, value, callee.scope.bindings.get(keyword))
-        )
-    return found
-
-
 def _find_reached_procedures(
     facts: ExportFacts, routine: Routine, node: Base, names: Iterable[str]
-) -> Iterator[tuple[str, list[_Association]]]:
+) -> Iterator[tuple[Routine, dict[str, Base]]]:
     """
     Find each routine that a call or a reference may reach.
 
-    Yields its name, with the actual arguments and the dummies they are for. One
-    that the arguments do not fit is left out. ``names`` are the routines that a
-    call may reach other than through a type-bound procedure.
+    Yield each routine whose arguments fit, with actual arguments by dummy
+    name. ``names`` covers calls other than through a type binding.
     """
     analysis = facts.analysis
-    designator = node.items[0]
+    designator = get_designator(node)
     if kind_of(designator) == "Procedure_Designator":
+        receiver = get_call_receiver(designator)
+        assert receiver is not None
         targets = (
             find_bound_targets(
                 facts,
-                find_object_type(analysis, routine, designator.items[0]),
-                str(designator.items[2]).lower(),
+                find_object_type(analysis, routine, receiver),
+                get_bound_name(designator),
             )
             or set()
         )
@@ -433,15 +373,15 @@ def _find_reached_procedures(
     else:
         reached = [(name, 0) for name in sorted(set(names))]
 
+    actuals = list_actual_arguments(node)
     for name, first in reached:
         callee = find_procedure(analysis, name)
-        associated = (
-            _associate_arguments(callee, node, first)
-            if callee is not None
-            else None
-        )
+        if callee is None:
+            continue
+
+        associated = map_actual_arguments(callee.arguments[first:], actuals)
         if associated is not None:
-            yield name, associated
+            yield callee, associated
 
 
 def _find_handing_calls(
@@ -470,13 +410,15 @@ def _find_handing_calls(
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: list[str] = []
             handed: dict[int, _Handed] = {}
-            for callee, associated in _find_reached_procedures(
+            for target, associated in _find_reached_procedures(
                 facts, routine, site.node, site.names
             ):
+                callee = target.qualified
                 if callee not in wanted:
                     continue
 
-                for position, value, dummy in associated:
+                for position, (key, value) in enumerate(associated.items()):
+                    dummy = target.scope.bindings.get(key)
                     if dummy is None or not _takes_copies(dummy):
                         continue
 
@@ -593,8 +535,8 @@ def _build_call_record(
     if kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
     if any(
-        kind_of(value) == "Alt_Return_Spec"
-        for _keyword, value in _list_arguments(node)
+        kind_of(get_actual_value(item)) == "Alt_Return_Spec"
+        for item in list_actual_arguments(node)
     ):
         leave.append("the call has alternate returns")
 

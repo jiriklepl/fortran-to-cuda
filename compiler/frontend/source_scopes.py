@@ -18,14 +18,15 @@ from fparser.two.utils import Base
 
 from compiler.frontend.kinds import KindScope, KindValue
 from compiler.frontend.resolver import (
-    Access,
-    Brought,
     Declared,
-    Import,
     Resolver,
-    list_brought_from,
 )
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_shape,
+    kind_of,
+    list_children,
+)
 from compiler.ir import CompilationError, FileLine, SourceLocation
 
 
@@ -173,10 +174,6 @@ class Scope:
     # routine.
     hidden: set[str] = field(default_factory=lambda: set())
 
-    # The USE statements of modules that the sources hold, or that may bring
-    # any name (see ``resolver.Resolver.may_bring_any_name``).
-    imports: list[Import] = field(default_factory=lambda: [])
-
     # The names to which two USE statements of intrinsic modules give
     # different routines.
     ambiguous_imports: set[str] = field(default_factory=lambda: set())
@@ -185,11 +182,6 @@ class Scope:
         default_factory=lambda: {}
     )
     issues: list[str] = field(default_factory=lambda: [])
-
-    # What a module lets the scopes that use it see.
-    access: Access = field(
-        default_factory=lambda: Access(public=True, named={})
-    )
 
     externals: set[str] = field(default_factory=lambda: set())
     procedure_arguments: set[str] = field(default_factory=lambda: set())
@@ -288,21 +280,8 @@ class Component:
         The dimensions the entity is declared with: its own, else those of a
         DIMENSION attribute.
         """
-        dimension = next(
-            (
-                item.items[1]
-                for item in self.attributes
-                if kind_of(item) == "Dimension_Component_Attr_Spec"
-            ),
-            None,
-        )
-        return tuple(
-            list_children(
-                self.entity.items[1]
-                if self.entity.items[1] is not None
-                else dimension
-            )
-        )
+        shape = find_entity_shape(self.entity, find_dimension(self.attributes))
+        return tuple(list_children(shape))
 
 
 @dataclass(frozen=True)
@@ -328,33 +307,6 @@ class ComponentSchema:
         return (
             self.private or "private" in component.flags
         ) and scope.module != self.scope.module
-
-
-def is_exported(scope: Scope, name: str) -> bool:
-    """
-    Tell whether a module makes one of its names accessible to the scopes that
-    use it.
-    """
-    return scope.access.shows(name.lower())
-
-
-def list_use_sources(scope: Scope, name: str) -> tuple[Brought, ...] | None:
-    """
-    List where the USE statements of a scope may take a name from, as
-    ``resolver.list_brought_from`` lists them.
-
-    Returns None where the imports of the name are ambiguous: two statements
-    list it for two entities of modules, as ``(module, name)``, or for two
-    routines of intrinsic modules.
-    """
-    if name in scope.ambiguous_imports:
-        return None
-
-    brought = tuple(list_brought_from(scope.imports, name))
-    listed = {
-        (item.module, item.original_name) for item in brought if item.listed
-    }
-    return None if len(listed) > 1 else brought
 
 
 class Lookup[Found]:

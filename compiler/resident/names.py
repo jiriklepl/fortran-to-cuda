@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from itertools import dropwhile
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from fparser.two.utils import Base, walk
 
@@ -28,6 +29,7 @@ from compiler.frontend.resolver import (
     Declared,
     Import,
     NodeCache,
+    Origins,
     Resolution,
     Resolver,
     ScopeNames,
@@ -42,10 +44,12 @@ from compiler.frontend.syntax import (
     find_part,
     get_array_specs,
     get_extended_type,
+    get_header_prefix,
     get_keyword_argument,
     get_literal_kind,
     get_module_name,
     get_reference_name,
+    get_result_name,
     kind_of,
     list_children,
     list_common_blocks,
@@ -68,7 +72,7 @@ from compiler.resident.procedures import (
     normalize,
     read_chain_scope_name,
     read_declarations,
-    read_header,
+    read_unit_name,
 )
 
 # Intrinsic functions whose result for arrays is the function of each element.
@@ -342,6 +346,56 @@ class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
     value: Offered
 
 
+# SAVE or an initializer such as taken => null() keeps a pointer to a routine.
+_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
+
+
+def declaration_keeps_value(
+    declared: Declaration,
+    *,
+    query: Literal["variable", "version", "finalization"],
+) -> bool:
+    """Tell whether a declaration alone keeps storage between calls.
+
+    Variable analysis conservatively counts every initializer and mention
+    of SAVE. Versions can copy named constants. Finalization checks the
+    normalized attributes of variables only.
+    """
+    attributes = declared.attributes
+    if query == "variable":
+        return declared.initialized or "save" in attributes
+    if query == "finalization":
+        attributes = normalize(attributes)
+
+    return bool(re.search(r"\bsave\b", attributes)) or (
+        declared.initialized and "parameter" not in attributes
+    )
+
+
+def keeps_values(node: Base) -> bool:
+    """
+    Tell whether copying a routine would split storage between calls.
+
+    Include its BLOCKs and initialized pointers to routines.
+    """
+    scopes = [node]
+    for item in walk(node):
+        kind = kind_of(item)
+        if kind in {"Save_Stmt", "Data_Stmt"} or (
+            kind == "Procedure_Declaration_Stmt"
+            and _KEPT_POINTER.search(str(item))
+        ):
+            return True
+        if kind == "Block_Construct":
+            scopes.append(item)
+
+    return any(
+        declaration_keeps_value(declared, query="version")
+        for scope in scopes
+        for declared in read_declarations(scope).values()
+    )
+
+
 class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
@@ -354,6 +408,9 @@ class _Scope(NamedTuple):
     A name without a type declaration is None too, and so is a name that the
     scope gives a meaning that is no variable, such as a routine.
     """
+
+    # Type declarations before attributes from separate statements.
+    declarations: dict[str, Declaration]
 
     variables: dict[str, Declaration | None]
     imports: list[Import]
@@ -395,6 +452,26 @@ class _Scope(NamedTuple):
     # The first INCLUDE line of the scope's own, whose file may add attributes
     # (see ``resolver.ScopeNames``).
     include: str | None
+
+    # A main program or a scope with a SAVE statement.
+    saves_all: bool
+
+    def keeps_value(self, declared: Declaration) -> bool:
+        """Tell whether this scope or declaration keeps the variable."""
+        return self.saves_all or declaration_keeps_value(
+            declared, query="variable"
+        )
+
+    def find_one_call_local(self, name: str) -> Declaration | None:
+        """Exclude unknown storage and separate attributes."""
+        declared = self.variables.get(name)
+        if (
+            declared is None
+            or name in self.attributed
+            or self.keeps_value(declared)
+        ):
+            return None
+        return declared
 
 
 def compute_once[Key, Value](
@@ -629,6 +706,10 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     declared = read_declarations(node)
     elsewhere = _read_elsewhere(node)
     return _Scope(
+        saves_all=kind_of(node) == "Main_Program"
+        or find_part(find_part(node, "Specification_Part"), "Save_Stmt")
+        is not None,
+        declarations=declared,
         variables={
             **dict.fromkeys(names.named),
             **declared,
@@ -989,7 +1070,12 @@ def read_path(reference: Base) -> list[str] | None:
 
 
 def read_scope_name(
-    found: Declared, resolver: Resolver, chain: Sequence[Base], qualified: str
+    found: Declared,
+    resolver: Resolver,
+    chain: Sequence[Base],
+    qualified: str,
+    *,
+    name_block_after_routine: bool = False,
 ) -> str:
     """
     Read the name of the scope where the resolver found a name, asked in the
@@ -1001,7 +1087,7 @@ def read_scope_name(
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.
     Raises ``ValueError`` for a scope that is none of these, such as a
-    BLOCK construct.
+    BLOCK construct, unless naming that BLOCK after its routine.
     """
     if found.module is not None:
         return found.module
@@ -1009,6 +1095,9 @@ def read_scope_name(
     node = resolver.find_declaring_node(found)
     if kind_of(node) == "Module":
         return get_module_name(node)
+
+    if name_block_after_routine and kind_of(node) == "Block_Construct":
+        return qualified
 
     for place, scope in enumerate(chain):
         if scope is node:
@@ -1043,7 +1132,74 @@ def list_kind_names(selector: Base) -> list[str]:
     ]
 
 
-class Names:
+@dataclass(eq=False)
+class VisibleNames:
+    """Names visible in a unit or routine and any enclosing BLOCKs."""
+
+    chain: tuple[Base, ...]
+    qualified: str
+    modules: Modules
+    blocks: tuple[Base, ...] = ()
+
+    @staticmethod
+    def look_in_unit(chain: Sequence[Base], modules: Modules) -> VisibleNames:
+        """Look in a module, or a submodule and its ancestors."""
+        return VisibleNames(tuple(chain), read_unit_name(chain[0]), modules)
+
+    def list_scopes(self) -> tuple[Base, ...]:
+        """List scopes, innermost first."""
+        return self.blocks + self.chain
+
+    def find_meaning(self, name: str) -> Resolution:
+        """Find what this name means here."""
+        return self.modules.resolver.find_meaning(self.list_scopes(), name)
+
+    def find_origins(self, name: str) -> Origins | None:
+        """Find each meaning this name may have here."""
+        return self.modules.resolver.find_origins(self.list_scopes(), name)
+
+    def find_visible_module_variable(self, name: str) -> Entity | None:
+        """Find a visible module variable, including names brought by BLOCKs."""
+        found = self.modules.resolver.find_visible_declaration(
+            self.list_scopes(), name
+        )
+        if found is None:
+            return None
+
+        scope = self.modules.read_declaring(found)
+        module = found.module or scope.module
+        if module is None or scope.variables.get(found.name) is None:
+            return None
+        return Entity(module, found.name)
+
+    def read_scope_name(self, found: Declared) -> str:
+        """Read the name of the scope where a name was found."""
+        return read_scope_name(
+            found, self.modules.resolver, self.chain, self.qualified
+        )
+
+    def enter_declaring(self, origin: Declared) -> VisibleNames:
+        """Look up names where a declaration gets its meaning."""
+        return self.enter(self.modules.resolver.find_declaring_node(origin))
+
+    def enter(self, node: Base) -> VisibleNames:
+        """Look up names from an enclosing scope or a module."""
+        if node in self.blocks:
+            blocks = self.blocks[self.blocks.index(node) :]
+            return VisibleNames(
+                self.chain, self.qualified, self.modules, blocks
+            )
+        if node in self.chain:
+            place = self.chain.index(node)
+            return VisibleNames(
+                self.chain[place:],
+                read_chain_scope_name(self.chain, self.qualified, place),
+                self.modules,
+            )
+        return self.look_in_unit((node,), self.modules)
+
+
+class Names(VisibleNames):
     """
     What the scopes of one routine declare, and what reaches them from
     modules.
@@ -1054,32 +1210,62 @@ class Names:
     dummies: set[str]
 
     def __init__(self, scope: Procedure, modules: Modules):
-        self.modules, self.resolver = modules, modules.resolver
-
-        # Innermost first: the routine, then its hosts.
-        self.chain = scope.chain
-        self.qualified = scope.qualified
+        super().__init__(scope.chain, scope.qualified, modules)
+        self.resolver = modules.resolver
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
-        self.own = read_declarations(scope.node)
-        header = read_header(scope.node)
-
-        # The arrays of a main program live as long as the run, like a module's.
-        self.program = kind_of(header) == "Program_Stmt"
-
-        # A main program has no arguments.
+        self.own = self.scopes[0].declarations
+        self.scope = scope
         self.dummies = set(list_dummy_names(scope.node))
-
         self.node = scope.node
 
-        # Whether a SAVE statement may keep any variable of the routine from
-        # one call to the next.
-        self.saving = any(
-            kind_of(statement) == "Save_Stmt"
-            for statement in list_children(
-                find_part(scope.node, "Specification_Part")
-            )
+    def look_at(self, at: Base) -> VisibleNames:
+        """Look up names from enclosing BLOCKs out to the routine and hosts."""
+        blocks = tuple(self.scope.list_blocks_at(at))
+        return (
+            VisibleNames(self.chain, self.qualified, self.modules, blocks)
+            if blocks
+            else self
         )
+
+    def find_host_declaration(
+        self, name: str, statement: Base
+    ) -> Declaration | None:
+        """
+        Read the type declaration in this routine or its hosts at a statement.
+
+        A type spec copied into the routine may rely on names it cannot see
+        if a BLOCK or a different module declares the variable.
+        """
+        found = self.resolver.find_declared(
+            self.scope.list_scopes_at(statement), name
+        )
+        if (
+            found is None
+            or found.node is None
+            or kind_of(found.node) == "Block_Construct"
+        ):
+            return None
+
+        # A header supplies the type to copy, but says nothing about
+        # attributes given separately (e.g. POINTER or DIMENSION).
+        # Leave the general lookup used for alias checks unchanged.
+        header = find_part(found.node, "Function_Stmt")
+        if header is not None and get_result_name(header) == found.name:
+            prefix = get_header_prefix(header)
+            for spec in (prefix, *list_children(prefix)):
+                if kind_of(spec) == "Intrinsic_Type_Spec":
+                    return Declaration(str(spec), "", None, False)
+
+        return self.modules.read_declaring(found).declarations.get(found.name)
+
+    def declares(self, name: str) -> bool:
+        """Does this routine declare the variable, including its own result?"""
+        if name in self.own:
+            return True
+
+        header = find_part(self.node, "Function_Stmt")
+        return header is not None and get_result_name(header) == name
 
     def find(self, name: str) -> Declaration | None:
         """
@@ -1258,7 +1444,7 @@ class Names:
         objects are.
         """
         found = (
-            self.resolver.find_meaning(self.chain, group)
+            self.find_meaning(group)
             if block is None
             else self.resolver.find_in_scope(block, group)
         )
@@ -1295,7 +1481,7 @@ class Names:
         that name.
         """
         found = (
-            self.resolver.find_meaning(self.chain, group)
+            self.find_meaning(group)
             if block is None
             else self.resolver.find_in_scope(block, group)
         )
@@ -1338,7 +1524,7 @@ class Names:
             return UNKNOWN
 
         there = self.resolver.find_meaning(self.chain[place:], name)
-        here = self.resolver.find_meaning(self.chain, name)
+        here = self.find_meaning(name)
         if not (
             isinstance(there, Declared)
             and isinstance(here, Declared)
@@ -1379,7 +1565,7 @@ class Names:
         array.
         Returns None where no scope names the name.
         """
-        return self._read_named(self.resolver.find_meaning(self.chain, name))
+        return self._read_named(self.find_meaning(name))
 
     def _find_declared(self, name: str) -> Declared | None:
         """
@@ -1427,17 +1613,10 @@ class Names:
         Returns UNKNOWN where the sources do not show what the name means, and
         None where no scope names it.
         """
-        found = self.resolver.find_meaning(self.chain, name)
+        found = self.find_meaning(name)
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def read_scope_name(self, found: Declared) -> str:
-        """
-        Read the name of the scope where the resolver found a name (see
-        ``read_scope_name``).
-        """
-        return read_scope_name(found, self.resolver, self.chain, self.qualified)
 
     def find_exposure(self, name: str) -> str | None:
         """
@@ -1801,29 +1980,18 @@ class Names:
         storage, a value or an attribute, such as SAVE, DATA or TARGET (see
         ``_Scope``).
         """
-        found = self.scopes[0].variables.get(name)
-        lasting = (
+        found = self.scopes[0].find_one_call_local(name)
+        if (
             found is None
-            or name in self.scopes[0].attributed
             or name in self.dummies
-            or self.keeps_value(found)
             or _LASTING.search(found.attributes)
-        )
-        return None if lasting else found
+        ):
+            return None
+        return found
 
     def keeps_value(self, declared: Declaration) -> bool:
-        """
-        Tell whether a variable of the routine's own keeps its value from one
-        call to the next.
-
-        It does in a main program, by SAVE, or by an initial value.
-        """
-        return (
-            self.program
-            or self.saving
-            or declared.initialized
-            or "save" in declared.attributes
-        )
+        """Tell whether this routine keeps a variable between calls."""
+        return self.scopes[0].keeps_value(declared)
 
     def is_private(self, name: str) -> bool:
         """

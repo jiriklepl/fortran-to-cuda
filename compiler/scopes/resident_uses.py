@@ -9,7 +9,7 @@ statements, to say which arrays the host must hold current values of.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import NamedTuple, TypedDict
 
@@ -21,7 +21,6 @@ from fparser.two.Fortran2003 import (
     Deallocate_Stmt,
     Function_Reference,
     Name,
-    Nonlabel_Do_Stmt,
     Part_Ref,
     Read_Stmt,
     Structure_Constructor,
@@ -29,6 +28,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import pair_actuals
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
@@ -50,7 +50,6 @@ from compiler.frontend.syntax import (
     get_argument_list,
     get_assignment_target,
     get_designator,
-    get_keyword_argument,
     get_reference_name,
     kind_of,
     list_actual_arguments,
@@ -65,12 +64,14 @@ from compiler.scopes.associate_names import (
 )
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
+    bind_actuals,
     find_bound_targets,
     find_first_dummy,
     find_object_type,
     find_procedure,
     list_assigning_routines,
     list_given_procedures,
+    list_writable_actuals,
     may_be_ours,
 )
 from compiler.scopes.resident_facts import ExportFacts
@@ -83,12 +84,14 @@ from compiler.scopes.resident_records import (
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     DERIVED_TYPE,
+    DO_STATEMENT,
     EXISTS,
     FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
     UNRESOLVED,
     collect_allocation_shapes,
+    collect_assigned_names,
     collect_inquired_arguments,
     collect_other_names,
     collect_pointer_objects,
@@ -238,25 +241,11 @@ def check_lists_as_bound(
 
     # What the nests may change: the variables of their loops, the names they
     # assign, and every name in a CALL statement.
-    changed = {
-        str(statement.items[1].items[1][0]).lower()
-        for node in nodes
-        for statement in walk(node, Nonlabel_Do_Stmt)
-        if statement.items[1] is not None
-        and statement.items[1].items[1] is not None
-    }
-    changed |= {
-        str(statement.items[0]).lower()
-        for node in nodes
-        for statement in walk(node, Assignment_Stmt)
-        if kind_of(statement.items[0]) == "Name"
-    }
-    changed |= {
-        str(name).lower()
-        for node in nodes
-        for call in walk(node, Call_Stmt)
-        for name in walk(call, Name)
-    }
+    changed = collect_assigned_names(
+        nodes,
+        loops=DO_STATEMENT,
+        passed=lambda call: (str(name).lower() for name in walk(call, Name)),
+    )
 
     for _resource, access in sorted(lists.items()):
         subscripts = {
@@ -507,14 +496,15 @@ class _ArrayUses:
         dummies: one where the object of a type-bound call is passed ahead of
         them.
         """
-        for value, dummy in _associate_arguments(
-            find_procedure(self.analysis, procedure), arguments, first
+        for value in list_writable_actuals(
+            find_procedure(self.analysis, procedure),
+            list_children(arguments),
+            first,
         ):
-            if dummy is None or dummy.intent != "in":
-                self.written.update(
-                    self.collect_named_arrays(value)
-                    | self.find_component_array(value)
-                )
+            self.written.update(
+                self.collect_named_arrays(value)
+                | self.find_component_array(value)
+            )
 
     def note_whole_arguments(
         self, arguments: Base | None, procedure: str | None = None
@@ -530,8 +520,8 @@ class _ArrayUses:
         does, and counts as one.
         """
         analysis = self.analysis
-        for value, dummy in _associate_arguments(
-            find_procedure(analysis, procedure), arguments
+        for value, dummy in bind_actuals(
+            find_procedure(analysis, procedure), list_children(arguments)
         ):
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
@@ -613,12 +603,11 @@ class _ArrayUses:
             return False
 
         given = {
-            (
-                str(item.items[0]).lower()
-                if kind_of(item) == "Actual_Arg_Spec"
-                else ("from", "to")[place]
-            ): (item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
-            for place, item in enumerate(list_actual_arguments(call)[:2])
+            name: value
+            for value, name in pair_actuals(
+                ("from", "to"), list_actual_arguments(call)[:2]
+            )
+            if name is not None
         }
         if not (
             self._is_whole_array(given.get("from"))
@@ -1137,39 +1126,6 @@ def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
             }
         )
     )
-
-
-def _associate_arguments(
-    callee: Routine | None, arguments: Base | None, first: int = 0
-) -> Iterator[tuple[Base, Binding | None]]:
-    """
-    Pair each actual argument with the dummy argument of ``callee`` it is for.
-
-    Yields the actual argument without its keyword, and the dummy where it is
-    known, else None. ``first`` is the position of the first actual argument
-    among the dummies.
-
-    For ``call scale(a, n=m)`` and ``subroutine scale(arr, n)``: ``a`` with
-    ``arr``, and ``m`` with ``n``.
-    """
-    for position, argument in enumerate(list_children(arguments), first):
-        keyword_argument = get_keyword_argument(argument)
-        if keyword_argument is not None:
-            dummy_name, value = keyword_argument.name, keyword_argument.value
-        else:
-            dummy_name = (
-                callee.arguments[position]
-                if callee is not None and position < len(callee.arguments)
-                else None
-            )
-            value = argument
-
-        yield (
-            value,
-            callee.scope.bindings.get(dummy_name)
-            if callee is not None and dummy_name is not None
-            else None,
-        )
 
 
 def collect_array_uses(

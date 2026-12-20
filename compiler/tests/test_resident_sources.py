@@ -10,8 +10,8 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
-    find_call_span,
     find_routine_span,
     find_unique_span,
     parse_fortran,
@@ -21,6 +21,12 @@ from compiler.resident.procedures import Selected
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
+)
+from compiler.scopes.resident_syntax import (
+    DO_STATEMENT,
+    collect_assigned_names,
+    collect_assigned_scalars,
+    find_target_base,
 )
 from compiler.tests.resident_application_support import (
     prepare_sources,
@@ -87,13 +93,48 @@ def test_anchor_survives_reformatting_and_comments_but_must_be_unique():
     ) == (2, 8)
 
 
+def test_only_exact_anchor_distinguishes_statements_by_comment():
+    text = dedent("""\
+        x = 1 ! first
+        x = 1 ! second
+        """)
+    assert find_unique_span(text, "x = 1 ! second") == (14, 28)
+    with pytest.raises(AmbiguousAnchor, match="which assignment"):
+        find_unique_span(text, "X=1 ! second\n", message="which assignment")
+
+
+def test_layout_changes_keep_directive_continuation_and_unnamed_end():
+    source = dedent("""\
+        !$OMP parallel do
+        do i = 1, n
+          call log(0., & ! first
+            & 'can''t!')
+        end do
+        end subroutine
+        """)
+    anchor = dedent("""\
+        !$omp parallel   do
+        DO i=1,n
+        CALL log(0.,'can''t!')
+        ENDDO
+        """)
+    start, end = find_unique_span(source, anchor)
+    assert source[start:end] == source.removesuffix("end subroutine\n")
+    start, end = find_unique_span(source, "ENDSUBROUTINE run\n")
+    assert source[start:end] == "end subroutine\n"
+
+
+def test_overlapping_anchors_are_ambiguous_even_after_reformatting():
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span("a + a + a", "A+A")
+
+
 def test_parse_locates_routines_and_calls():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
-    call = find_call_span(STEP, "compute_flux")
+    (call,) = find_all_calls(STEP, "compute_flux")
     assert STEP[call.start : call.end] == call.text
-    assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
 
     # A call without arguments ends with its name, whatever follows on the line;
@@ -117,9 +158,28 @@ def test_parse_locates_routines_and_calls():
         "call cells(n)"
     ]
 
-    assert find_call_span(text, "stop").text == "  call stop"
+    (stop,) = find_all_calls(text, "stop")
+    assert stop.text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
+
+
+def test_calls_skip_comments_and_quoted_text_and_keep_continued_literals():
+    text = dedent("""\
+        ! call log(0)
+        print *, ') call log(1)'
+        call log('a&
+        &)!b', n)
+        if (ok) call log & ! )
+          & ("x""!)", & ! )
+             f(g(i), 'a'')!')) ! end
+        """)
+    continued, nested = find_all_calls(text, "log")
+    assert text[continued.start : continued.end] == "call log('a&\n&)!b', n)"
+    assert (
+        text[nested.start : nested.end]
+        == text[text.index(" call log &") : text.index(" ! end")]
+    )
 
 
 def test_routine_is_found_among_preprocessor_lines():
@@ -468,3 +528,137 @@ def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
               a(i) = 2 * a(i)
             end do""")
     )
+
+
+def test_assignments_count_loop_variables_and_optionally_call_arguments():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step(y)
+          integer :: i, x, y
+          do i = 1, 4
+            x = i
+            call visit(y)
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {"x", "i"}
+    assert collect_assigned_scalars([tree], passed=True) == {"x", "i", "y"}
+
+
+def test_uncounted_loop_has_no_variable_and_component_write_names_base():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step
+          do while (ready)
+            points(i)%x = 0
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {None}
+    assert collect_assigned_names(
+        [tree], target=find_target_base, loops=DO_STATEMENT
+    ) == {"points"}
+
+
+def test_named_end_across_continuation_precedes_unnamed_end():
+    source = dedent("""\
+        subroutine task()
+        end subroutine &
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert source[start:end] == "end subroutine &\n  & task\n"
+
+
+def test_named_end_skips_blank_and_comment_lines_before_continuation():
+    source = dedent("""\
+        subroutine task()
+        end subroutine & ! note
+
+          ! continued name
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert start == source.index("end subroutine")
+    assert end == source.index("subroutine other")
+
+
+def test_reformatted_anchor_keeps_continued_literal():
+    source = dedent("""\
+        call log('a&
+        &)!b', n)
+        """)
+    assert find_unique_span(source, source.replace("call", "CALL")) == (
+        0,
+        len(source),
+    )
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_comment_between_literal_lines_keeps_both_calls_visible(quote):
+    source = dedent(f"""\
+        call update()
+        call log({quote}a&
+          ! don't edit "this
+        &b{quote})
+        call update()
+        """)
+    assert [call.text for call in find_all_calls(source, "update")] == [
+        "call update()",
+        "call update()",
+    ]
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+
+
+def test_apostrophe_in_preprocessor_message_keeps_both_calls_visible():
+    source = dedent("""\
+        call update()
+        #ifdef INVALID
+        #error don't compile
+        #endif
+        call update()
+        """)
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+    assert len(find_all_calls(source, "update")) == 2
+
+
+@pytest.mark.parametrize("remark", [")", "isn't a directive"])
+def test_inline_omp_comment_does_not_change_call_span(remark):
+    source = dedent(f"""\
+        call log(1,& !$omp {remark}
+         & 2)""")
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        dedent("""\
+            call log('a&
+            #define MSG 3
+            &)!b', 1)"""),
+        dedent("""\
+            call log('a&
+            #define MSG \\
+              42
+            &)b', 1)"""),
+        dedent("""\
+            call log('a&
+            #ifdef DEBUG
+            &debug&
+            #endif
+            &)!b', 1)"""),
+    ],
+)
+def test_preprocessor_lines_inside_continued_literal_keep_full_call(source):
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source

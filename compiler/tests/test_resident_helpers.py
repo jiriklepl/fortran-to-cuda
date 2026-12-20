@@ -33,6 +33,18 @@ WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
 WALLS = WALLS_SOURCE.read_text()
 
 
+def test_duplicate_argument_gets_no_pruned_copy():
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    call = "call scale(a(i), x=b(i))"
+    text, records = prepare_helpers(
+        source.read_text().replace("call scale(a(i))", call), ["work::run"]
+    )
+
+    assert call in text
+    assert "call scale_fort_1(b(i))" in text
+    assert len(records) == 1
+
+
 def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
     source = RESIDENT / "helpers/repeated_calls/optional.f90"
     prepared, _ = prepare_sources(tmp_path, (source,), ("work::run",))
@@ -2096,6 +2108,32 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
 
     # A copy would rename the keyword, which `keep` does not take.
     assert prepared == text
+
+
+@pytest.mark.parametrize("uses_factor", [False, True])
+def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
+    scaled = dedent(f"""\
+        real(8) & ! function scaled(fake)
+          function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+          scaled = multiply()
+        contains
+          real(8) function multiply()
+            multiply = x * {"factor" if uses_factor else "2"}
+          end function
+        end function scaled
+        """)
+    text = _write_scaled_module("    a(i) = scaled(a(i))", scaled)
+    prepared, (record,) = prepare_helpers(text, ["example::step"])
+    if uses_factor:
+        assert record.get("reason") == "the statements name an absent dummy"
+        assert prepared == text
+    else:
+        assert record.get("version") == "scaled_fort_1"
+        assert "function scaled_fort_1(x)" in prepared
+        assert "scaled_fort_1 = multiply()" in prepared
+        assert prepared.count("function multiply()") == 2
 
 
 def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
