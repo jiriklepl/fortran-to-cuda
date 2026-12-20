@@ -888,6 +888,7 @@ def write_keyword_callback_solver(case):
             associate(part => {CALLBACK_ARRAYS[case.array]})
               {statement}
             end associate""")
+
     callback = dedent("""\
         subroutine work(q, d)
           interface
