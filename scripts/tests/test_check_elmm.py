@@ -9,7 +9,6 @@ Two tests prepare CDU, to run the command on a real application.
 """
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -29,8 +28,9 @@ from scripts.check_elmm import (
     compare_preparations,
     read_preparation,
 )
+from scripts.tests.git_support import ROOT
+from scripts.tests.git_support import Repository as GitRepository
 
-ROOT = Path(__file__).resolve().parents[2]
 # The command, relative to a repository.
 CHECK_SCRIPT = Path("scripts/check_elmm.py")
 CDU = "benchmarks/cdu/cdu.toml"
@@ -430,38 +430,11 @@ def test_entry_without_spans_is_incomplete_preparation(tmp_path):
         read_preparation(base)
 
 
-def read_environment() -> dict[str, str]:
-    """
-    Read this process's environment without git's variables.
-
-    The suite may run inside the pre-push hook, where GIT_DIR names another
-    repository.
-    """
-    return {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("GIT_")
-    }
-
-
-class Repository:
+class Repository(GitRepository):
     """
     A repository with the compiler, the descriptions of benchmarks and the
     tiny application.
     """
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-
-    def run_git(self, *arguments: str) -> str:
-        """Run git in the repository and return what it printed."""
-        return subprocess.run(
-            ["git", "-C", str(self.folder), *arguments],
-            capture_output=True,
-            text=True,
-            check=True,
-            env=read_environment(),
-        ).stdout.strip()
 
     def replace(self, path: str, old: str, new: str) -> None:
         """Replace `old`, which the file at `path` holds, with `new`."""
@@ -469,37 +442,10 @@ class Repository:
         assert old in file.read_text()
         file.write_text(file.read_text().replace(old, new, 1))
 
-    def commit(self, message: str) -> str:
-        """Commit every file and return the commit's id."""
-        self.run_git("add", "--all")
-        self.run_git("commit", "-q", "-m", message)
-        return self.run_git("rev-parse", "HEAD")
-
     def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        """Run the command in the repository with `arguments`."""
-        return subprocess.run(
-            [sys.executable, str(self.folder / CHECK_SCRIPT), *arguments],
-            cwd=self.folder,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=read_environment(),
+        return self.run_script(
+            sys.executable, self.folder / CHECK_SCRIPT, *arguments
         )
-
-
-def init_repository(folder: Path) -> Repository:
-    """Set up a Git repository with its own commit identity."""
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main", str(folder)],
-        check=True,
-        env=read_environment(),
-    )
-
-    repository = Repository(folder)
-    repository.run_git("config", "user.name", "Test")
-    repository.run_git("config", "user.email", "test@example.com")
-    repository.run_git("config", "commit.gpgsign", "false")
-    return repository
 
 
 def make_repository(folder: Path) -> Repository:
@@ -507,7 +453,8 @@ def make_repository(folder: Path) -> Repository:
     Make a repository whose one commit holds the compiler, the benchmarks, the
     tiny application and the command.
     """
-    repository = init_repository(folder)
+    repository = Repository(folder)
+    repository.init()
     shutil.copytree(
         ROOT / "compiler",
         folder / "compiler",
@@ -525,7 +472,7 @@ def make_repository(folder: Path) -> Repository:
         Path("scripts/git_tools.py"),
     ):
         shutil.copy(ROOT / path, folder / path)
-    repository.commit("base")
+    repository.commit_all("base")
     return repository
 
 
@@ -593,7 +540,7 @@ def test_selected_head_with_moved_nests_exits_2_with_entries_listed(
         "benchmarks/cdu/src/cdu.f90", "\n", "\n! One line more.\n"
     )
     base = repository.run_git("rev-parse", "HEAD")
-    head = repository.commit("Move the nests one line down")
+    head = repository.commit_all("Move the nests one line down")
 
     # Neither the later commit nor local compiler changes may participate.
     repository.replace(
@@ -601,7 +548,7 @@ def test_selected_head_with_moved_nests_exits_2_with_entries_listed(
         "def load(",
         "raise RuntimeError()\n\ndef load(",
     )
-    repository.commit("Break input validation")
+    repository.commit_all("Break input validation")
     (repository.folder / "compiler/resident/yields.py").write_text(
         "raise RuntimeError()\n"
     )
@@ -634,7 +581,7 @@ def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
         "def main(",
         "raise SystemExit(5)\n\n\ndef main(",
     )
-    base = repository.commit("Fail every preparation")
+    base = repository.commit_all("Fail every preparation")
     repository.run_git("revert", "--no-edit", "HEAD")
 
     report = tmp_path / "report"
@@ -666,7 +613,7 @@ def test_missing_packages_exits_3_naming_revision_and_report(
         "shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)",
         "",
     )
-    base = repository.commit("Prepare yields without packages.json")
+    base = repository.commit_all("Prepare yields without packages.json")
     repository.run_git("revert", "--no-edit", "HEAD")
 
     report = tmp_path / "report"
@@ -700,7 +647,8 @@ def make_empty_folder(folder: Path) -> Path:
 
 def make_other_checkout(folder: Path) -> Path:
     """Make a git checkout that no pinned revision is in."""
-    repository = init_repository(folder)
+    repository = Repository(folder)
+    repository.init()
     repository.run_git("commit", "-q", "--allow-empty", "-m", "other")
     return folder
 
@@ -788,7 +736,7 @@ def check_application(
 def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     base = repository.run_git("rev-parse", "HEAD")
     repository.replace(TINY_SOURCE, "\n", "\n! Move the nests.\n")
-    repository.commit("Move the nests")
+    repository.commit_all("Move the nests")
     first = tmp_path / "first"
     check_application(repository, first, base=base, status=OTHER_ENTRIES)
     original = (first / "base/preparation").resolve()
@@ -802,7 +750,7 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     ).is_file()
 
     repository.replace(TINY_SOURCE, "\n", "\n! Move again.\n")
-    repository.commit("Move again")
+    repository.commit_all("Move again")
     second = tmp_path / "second"
     out = check_application(repository, second, base=base, status=OTHER_ENTRIES)
     assert "Reusing base" in out
@@ -828,7 +776,7 @@ def add_input(repository, description, source):
     checkout = Repository(make_other_checkout(source))
     sources = (repository.folder / description).parent / "src"
     shutil.copytree(sources, source / "src")
-    pin = checkout.commit("Add the sources")
+    pin = checkout.commit_all("Add the sources")
 
     repository.replace(description, '"src/', '"input:src/')
     with (repository.folder / description).open("a") as file:
@@ -841,7 +789,7 @@ def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
     source = tmp_path / "input"
     checkout = add_input(repository, TINY, source)
     pin = checkout.run_git("rev-parse", "HEAD")
-    repository.commit("Take the sources from a checkout")
+    repository.commit_all("Take the sources from a checkout")
     options = ("--input", f"input={source}")
 
     check_application(repository, tmp_path / "first", *options)
@@ -917,7 +865,7 @@ def test_description_and_variant_each_select_new_preparation(
         file.write("\n[variants.other]\ndefines = []\n")
     other = "tiny/other.toml"
     shutil.copyfile(repository.folder / TINY, repository.folder / other)
-    repository.commit("Offer two descriptions and variants")
+    repository.commit_all("Offer two descriptions and variants")
 
     check_application(repository, tmp_path / "first")
     changed = check_application(
@@ -939,7 +887,7 @@ def test_interrupted_preparation_with_records_is_never_reused(
         "    main()\n",
         "    main()\n    raise KeyboardInterrupt\n",
     )
-    repository.commit("Interrupt after writing all the records")
+    repository.commit_all("Interrupt after writing all the records")
     for name in ("first", "retry"):
         report = tmp_path / name
         out = check_application(repository, report, status=CANNOT_COMPARE)
@@ -967,7 +915,7 @@ def test_changed_external_header_prevents_reuse(
     header.touch()
     monkeypatch.setenv("CPATH", str(tmp_path))
     repository.replace(TINY_SOURCE, "\n", "\n#include <options.h>\n")
-    repository.commit("Include an external header")
+    repository.commit_all("Include an external header")
     check_application(repository, tmp_path / "first")
     header.write_text("#error invalid options\n")
     check_application(repository, tmp_path / "second", status=CANNOT_COMPARE)
@@ -979,9 +927,9 @@ def test_cached_base_still_requires_clean_input(repository, tmp_path):
     checkout = add_input(repository, TINY, source)
     with (repository.folder / TINY).open("a") as file:
         file.write("clean = true\n")
-    base = repository.commit("Require a clean checkout")
+    base = repository.commit_all("Require a clean checkout")
     repository.replace(TINY, "clean = true", "clean = false")
-    repository.commit("Allow local edits")
+    repository.commit_all("Allow local edits")
     options = ("--input", f"input={source}")
     check_application(repository, tmp_path / "first", *options, base=base)
 
@@ -1002,7 +950,7 @@ def test_cached_base_still_requires_clean_input(repository, tmp_path):
 def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
     with (repository.folder / "compiler/resident/yields.py").open("a") as file:
         file.write("\ndel read_preparation\n")
-    head = repository.commit("Omit a comparison helper")
+    head = repository.commit_all("Omit a comparison helper")
     repository.run_git("revert", "--no-edit", "HEAD")
     result = repository.run_check(
         "--base",

@@ -10,10 +10,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from scripts import check_standards
+from scripts.tests.git_support import ROOT, read_environment
+from scripts.tests.git_support import Repository as GitRepository
+
 CHECK_SCRIPT = ROOT / "scripts" / "check_standards.py"
 
 # Each source has one violation of one rule.
@@ -31,71 +35,28 @@ SOURCE = "\\n".join(["subroutine f(a)", "end subroutine f"])
 SUMMARY_HEADER = "rule                          violations  files\n"
 
 
-class Repository:
+class Repository(GitRepository):
     """An empty repository with this repository's settings."""
 
-    def __init__(self, folder: Path):
-        self.folder = folder
-
-    def run_git(self, *arguments: str) -> str:
-        """Run git in the repository and return what it printed."""
-        return subprocess.run(
-            ["git", "-C", str(self.folder), *arguments],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-
-    def write(self, path: str, text: str | bytes) -> None:
-        """Write `text` to the file at `path` in the repository."""
-        file = self.folder / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(text, bytes):
-            file.write_bytes(text)
-        else:
-            file.write_text(text)
-
-    def stage(self, path: str, text: str | bytes) -> None:
-        """Write `text` to `path` and stage it."""
-        self.write(path, text)
-        self.run_git("add", path)
-
-    def commit(self) -> str:
-        """Commit staged changes and return the commit's id."""
-        self.run_git(
-            "-c",
-            "user.name=Tester",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "Change modules",
-        )
-        return self.run_git("rev-parse", "HEAD").strip()
-
     def run_check(
-        self, *arguments: str, folder: str = "."
+        self, *arguments: str, folder: str = ".", base: str | None = None
     ) -> subprocess.CompletedProcess[str]:
         """Run the check with `arguments` from `folder` of the repository."""
-        return subprocess.run(
-            [sys.executable, str(CHECK_SCRIPT), *arguments],
-            cwd=self.folder / folder,
-            capture_output=True,
-            text=True,
-            check=False,
+        return self.run_script(
+            sys.executable,
+            CHECK_SCRIPT,
+            *arguments,
+            folder=folder,
+            env={"STANDARDS_BASE": base} if base else None,
         )
 
 
 @pytest.fixture
-def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repository:
-    """Set up a repository outside any repository this suite runs in."""
-    for name in list(os.environ):
-        if name.startswith("GIT_"):
-            monkeypatch.delenv(name)
-    monkeypatch.delenv("STANDARDS_BASE", raising=False)
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+def repository(tmp_path: Path) -> Repository:
+    repository = Repository(tmp_path)
+    repository.init()
     shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
-    return Repository(tmp_path)
+    return repository
 
 
 @pytest.mark.parametrize(
@@ -111,9 +72,7 @@ def test_invalid_arguments_exit_2(repository: Repository, arguments: list[str]):
     assert result.stdout == ""
 
 
-def test_all_reads_working_folder(
-    repository: Repository, monkeypatch: pytest.MonkeyPatch
-):
+def test_all_reads_working_folder(repository: Repository):
     repository.stage("compiler/edited.py", "answer = 42\n")
     repository.stage("compiler/deleted.py", "answer = 42\n")
     repository.stage("compiler/tests/old.py", LONG_COMMENT)
@@ -134,8 +93,7 @@ def test_all_reads_working_folder(
     assert result.stdout == "compiler/fixed.py:1: wrap at 80 columns\n"
 
     # `--all` ignores the base of the incremental check.
-    monkeypatch.setenv("STANDARDS_BASE", base)
-    result = repository.run_check("--all")
+    result = repository.run_check("--all", base=base)
 
     assert result.returncode == 1, result.stderr
     assert result.stdout.splitlines() == [
@@ -231,13 +189,9 @@ def test_unparsable_previous_text_exits_2(repository: Repository):
     assert "Traceback" not in result.stderr
 
 
-def test_unknown_base_exits_2(
-    repository: Repository, monkeypatch: pytest.MonkeyPatch
-):
+def test_unknown_base_exits_2(repository: Repository):
     repository.stage("compiler/long.py", LONG_COMMENT)
-    monkeypatch.setenv("STANDARDS_BASE", "no-such-revision")
-
-    result = repository.run_check()
+    result = repository.run_check(base="no-such-revision")
 
     assert result.returncode == 2, result.stderr
     assert "Traceback" not in result.stderr
@@ -466,9 +420,7 @@ def test_commit_unknown_revision_exits_2(
     assert "Traceback" not in result.stderr
 
 
-def test_base_flag_checks_staged_and_overrides_env(
-    repository: Repository, monkeypatch: pytest.MonkeyPatch
-):
+def test_base_flag_checks_staged_and_overrides_env(repository: Repository):
     repository.stage("compiler/code.py", LONG_COMMENT)
     with_violation = repository.commit()
     repository.stage("compiler/code.py", "answer = 1\n")
@@ -476,23 +428,18 @@ def test_base_flag_checks_staged_and_overrides_env(
     repository.stage("compiler/code.py", LONG_COMMENT)
 
     # STANDARDS_BASE already contains the violation, --base does not.
-    monkeypatch.setenv("STANDARDS_BASE", with_violation)
-    result = repository.run_check("--base", clean_base)
+    result = repository.run_check("--base", clean_base, base=with_violation)
 
     assert result.returncode == 1, result.stderr
     assert result.stdout == "compiler/code.py:1: wrap at 80 columns\n"
 
 
-def test_commit_uses_standards_base_env(
-    repository: Repository, monkeypatch: pytest.MonkeyPatch
-):
+def test_commit_uses_standards_base_env(repository: Repository):
     repository.stage("compiler/code.py", "answer = 1\n")
     base = repository.commit()
     repository.stage("compiler/code.py", LONG_COMMENT)
     topic = repository.commit()
-    monkeypatch.setenv("STANDARDS_BASE", base)
-
-    result = repository.run_check("--commit", topic)
+    result = repository.run_check("--commit", topic, base=base)
 
     assert result.returncode == 1, result.stderr
     assert result.stdout == "compiler/code.py:1: wrap at 80 columns\n"
@@ -729,3 +676,258 @@ def test_moving_module_into_tests_exposes_articles(repository: Repository):
 
     assert result.returncode == 1, result.stderr
     assert "compiler/tests/test_loops.py:1: drop articles" in result.stdout
+
+
+MODULE = "compiler/tests/example.py"
+
+
+def test_only_new_findings_fail_locally_and_in_ci(repository: Repository):
+    base = repository.commit("Old violation", **{MODULE: LONG_COMMENT})
+    moved = "answer = 42\n" + LONG_COMMENT
+    repository.stage(MODULE, moved)
+    result = repository.run_check()
+    assert result.returncode == 0, result.stdout
+
+    repository.stage(MODULE, moved + LONG_COMMENT)
+    repository.write(MODULE, moved)
+    staged = repository.run_check()
+    repository.commit()
+    ci = repository.run_check(base=base)
+    for result in (staged, ci):
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == f"{MODULE}:3: wrap at 80 columns\n"
+
+
+def corrections(source: str) -> dict[int, str]:
+    with pytest.MonkeyPatch.context() as local:
+        local.chdir(ROOT)
+        vocabulary = check_standards.read_vocabulary(
+            whole_folder=True, commit=None
+        )
+        assert vocabulary is not None
+        return {
+            f.line: f.correction
+            for f in check_standards.check_source(
+                source, MODULE, vocabulary=vocabulary
+            )
+        }
+
+
+def test_suggest_getters_for_identifiable_node_fields():
+    result = corrections(
+        """\
+from fparser.two.Fortran2003 import Call_Stmt, Function_Stmt
+from fparser.two.utils import Base, walk
+
+
+def inspect(call: Base, entity: Base, statement: Function_Stmt):
+    name = call.items[0]
+    bounds = entity.items[1]
+    suffix = statement.items[3]
+    return name, bounds, suffix
+
+
+def visit(tree, declaration):
+    for node in walk(tree, Call_Stmt):
+        print(node.items[0])
+    for entity in declaration.entities:
+        print(entity.items[1])
+    print([call.items[0] for call in walk(tree, Call_Stmt)])
+    print([entity.items[1] for entity in declaration.entities])
+""",
+    )
+    assert result == {
+        6: "use get_designator(call)",
+        7: "use find_entity_bounds(entity)",
+        8: "use get_header_suffix(statement)",
+        14: "use get_designator(node)",
+        16: "use find_entity_bounds(entity)",
+        17: "use get_designator(call)",
+        18: "use find_entity_bounds(entity)",
+    }
+
+
+def test_allow_getters_and_unrelated_reads():
+    result = corrections(
+        """\
+from fparser.two.utils import Base
+
+
+def get_designator(call: Base):
+    return call.items[0]
+
+
+def find_entity_bounds(entity: Base):
+    return entity.items[1]
+
+
+def inspect(call: Base, entity: Base, node: Base):
+    print(get_designator(call), find_entity_bounds(entity))
+    print(node.items[0], entity.items[2], call.items[1:])
+
+
+def inspect_other(call: object, entity: object):
+    print(call.items[0], entity.items[1])
+""",
+    )
+    assert not result
+
+
+def test_suggest_dedent_for_multiline_fortran():
+    result = corrections(
+        r'''source = "\n".join(["subroutine entry(a)", "real :: a", "end subroutine entry"])
+program = "PROGRAM demo\nprint *, 1\nEND PROGRAM demo"
+name = "entry"
+routine = f"""
+    subroutine {name}(a)
+    end subroutine {name}
+"""
+func = "\n".join(["real(8) function f(x)", "real(8) :: x", "end function f"])
+''',
+    )
+    for line in (1, 2, 4, 8):
+        assert result[line].startswith("use a multiline dedent(")
+
+
+def test_allow_dedent_and_ordinary_multiline_text():
+    result = corrections(
+        r'''"""
+Example:
+subroutine entry(a)
+end subroutine entry
+"""
+
+from textwrap import dedent
+
+name = "entry"
+source = dedent(f"""\
+    subroutine {name}(a)
+    real :: a
+    end subroutine {name}
+    """)
+fixed = dedent(f"""\
+    subroutine entry(a)
+    real :: a
+    end subroutine entry
+    ! {name}
+    """)
+text = """
+An ordinary string about a function.
+The end of the function.
+"""
+message = "\n".join(["subroutine entry(a)", "missing end subroutine"])
+error = "\n".join(["Program failed", "missing input", "End program"])
+''',
+    )
+    assert not result
+
+
+def test_local_base_does_not_identify_call():
+    result = corrections(
+        """\
+class Base:
+    items = (1, 2)
+
+
+def inspect(call: Base):
+    return call.items[0]
+""",
+    )
+    assert not result
+
+
+def test_replacing_one_routine_with_another_is_new_finding():
+    old = '''source = """
+subroutine first()
+end subroutine first
+"""
+'''
+    module = check_standards.Module(
+        MODULE, old.replace("first", "second").encode(), old.encode()
+    )
+    (finding,) = check_standards.find_new(module)
+    assert finding.line == 1
+    assert finding.correction.startswith("use a multiline dedent(")
+
+
+def test_glossary_phrases_in_names():
+    allowed = """\
+runtime_libraries = []
+cuda_kernel = parameter = version = subheading = 1
+example = "procedure"
+"""
+    assert not corrections(allowed)
+    result = corrections(
+        allowed
+        + "\n\nclass ModuleDefinition:\n    helper_VERSIONS: list[str]\n"
+    )
+    assert result == {7: 'use Pruned copy instead of "helper_VERSIONS"'}
+
+
+class GlossaryExample(NamedTuple):
+    source: str
+    line: int
+    word: str
+    term: str
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        GlossaryExample('"""Read\nthe Heading.\n"""\n', 2, "Heading", "Header"),
+        GlossaryExample("# Read the headings.\n", 1, "headings", "Header"),
+        GlossaryExample("def test_heading(): ...\n", 1, "heading", "Header"),
+        GlossaryExample(
+            "class ModuleDefinition:\n    procedure: str\n",
+            2,
+            "procedure",
+            "Routine",
+        ),
+        GlossaryExample(
+            "helper_versions = []\n", 1, "helper_versions", "Pruned copy"
+        ),
+    ],
+)
+def test_glossary_in_staged_changes_and_ci(
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    example: GlossaryExample,
+):
+    for name in os.environ.keys() - read_environment().keys():
+        monkeypatch.delenv(name)
+    monkeypatch.chdir(repository.folder)
+    clean = '"""Parallel region, CUDA kernel and Runtime library."""\n'
+    repository.stage("GLOSSARY.md", (ROOT / "GLOSSARY.md").read_text())
+    repository.stage(MODULE, clean)
+    assert check_standards.check(whole_folder=False, summary=False) == 0
+    base = repository.commit()
+
+    expected = f'{MODULE}:{example.line}: use {example.term} instead of "{example.word}"\n'
+    repository.stage(MODULE, example.source)
+    repository.write(MODULE, clean)
+    repository.write("GLOSSARY.md", "")
+    assert check_standards.check(whole_folder=False, summary=False) == 1
+    assert capsys.readouterr().out == expected
+
+    tip = repository.commit()
+    repository.stage(MODULE, clean)
+    repository.stage("GLOSSARY.md", "")
+    assert (
+        check_standards.check(
+            whole_folder=False, summary=False, base=base, commit=tip
+        )
+        == 1
+    )
+    assert capsys.readouterr().out == expected
+
+
+def test_glossary_leaves_other_meanings_to_review():
+    result = corrections(
+        '''"""Link the shared library and check the numerical requirements."""
+
+# Find the place to edit each piece of the constant expression.
+library = "shared"
+''',
+    )
+    assert not result

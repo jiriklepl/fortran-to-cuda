@@ -2,7 +2,6 @@
 `scripts/check_rebase.py` and its flags, run on temporary repositories.
 """
 
-import os
 import shutil
 import subprocess
 import sys
@@ -10,38 +9,14 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from scripts.tests.git_support import ROOT, read_environment
+from scripts.tests.git_support import Repository as GitRepository
+
 SCRIPT = ROOT / "scripts" / "check_rebase.py"
 
 
-class Repository:
+class Repository(GitRepository):
     """A scratch git repository for exercising `check_rebase.py`."""
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-
-    def run_git(self, *arguments: str) -> str:
-        """Run git in the repository and return stripped stdout."""
-        return subprocess.run(
-            ["git", "-C", str(self.folder), *arguments],
-            capture_output=True,
-            text=True,
-            check=True,
-            env=read_environment(),
-        ).stdout.strip()
-
-    def write(self, path: str, text: str) -> None:
-        """Write `text` to `path` inside the repository."""
-        file = self.folder / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
-
-    def commit(self, path: str, text: str, message: str = "Change file") -> str:
-        """Write `text` to `path`, commit it, and return commit SHA."""
-        self.write(path, text)
-        self.run_git("add", path)
-        self.run_git("commit", "-q", "-m", message)
-        return self.run_git("rev-parse", "HEAD")
 
     def merge(
         self,
@@ -59,8 +34,7 @@ class Repository:
             env=read_environment(),
         )
         for path, text in (edits or {}).items():
-            self.write(path, text)
-            self.run_git("add", path)
+            self.stage(path, text)
         if message is None:
             self.run_git("commit", "-q", "--no-edit")
         else:
@@ -69,39 +43,16 @@ class Repository:
 
     def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         """Run `check_rebase.py` with `arguments` in the repository."""
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
-            cwd=self.folder,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=read_environment(),
-        )
-
-
-def read_environment() -> dict[str, str]:
-    """Return environment without git hook variables or STANDARDS_BASE."""
-    return {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("GIT_") and name != "STANDARDS_BASE"
-    }
+        return self.run_script(sys.executable, SCRIPT, *arguments)
 
 
 @pytest.fixture
 def repository(tmp_path: Path) -> Repository:
     """Create a repository on `main` with an initial commit."""
     folder = tmp_path / "repo"
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main", str(folder)],
-        check=True,
-        env=read_environment(),
-    )
     repo = Repository(folder)
-    repo.run_git("config", "user.name", "Tester")
-    repo.run_git("config", "user.email", "test@example.com")
-    repo.run_git("config", "commit.gpgsign", "false")
-    repo.commit("README.md", "init\n", "Initial commit")
+    repo.init()
+    repo.commit_file("README.md", "init\n", "Initial commit")
     return repo
 
 
@@ -143,7 +94,7 @@ def test_unrelated_histories_exit_2(repository: Repository):
     old_tip = repository.run_git("rev-parse", "HEAD")
     repository.run_git("checkout", "-q", "--orphan", "unrelated")
     repository.run_git("rm", "-rfq", ".")
-    repository.commit("other.md", "unrelated\n", "Orphan commit")
+    repository.commit_file("other.md", "unrelated\n", "Orphan commit")
 
     result = repository.run_check(old_tip)
 
@@ -157,19 +108,19 @@ def build_renamed_key_branch(repo: Repository) -> str:
 
     Returns the old tip before rebasing.
     """
-    repo.commit("compiler/project.py", "def read(entry):\n    return 1\n")
+    repo.commit_file("compiler/project.py", "def read(entry):\n    return 1\n")
     start = repo.run_git("rev-parse", "HEAD")
-    repo.commit(
+    repo.commit_file(
         "compiler/schema.py", 'KEY = "entry_nests"\n', "Rename schema key"
     )
 
     repo.run_git("switch", "-q", "-c", "topic", start)
-    repo.commit(
+    repo.commit_file(
         "compiler/project.py",
         'def read(entry):\n    return entry["region"]\n',
         "Read entry region",
     )
-    repo.commit("compiler/other.py", "OTHER = 1\n", "Add unrelated file")
+    repo.commit_file("compiler/other.py", "OTHER = 1\n", "Add unrelated file")
     return repo.merge(
         "main",
         edits={
@@ -200,13 +151,13 @@ def test_reports_dropped_merge_edit_as_missing(repository: Repository):
 def test_folded_merge_edit_exits_0_and_names_commit(repository: Repository):
     old_tip = build_renamed_key_branch(repository)
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    first_rebased = repository.commit(
+    first_rebased = repository.commit_file(
         "compiler/project.py",
         'def read(entry):\n    return entry["entry_nests"]\n',
         "Read entry nests",
     )
     first_short = first_rebased[:7]
-    second_rebased = repository.commit(
+    second_rebased = repository.commit_file(
         "compiler/other.py", "OTHER = 1\n", "Add unrelated file"
     )
 
@@ -220,12 +171,12 @@ def test_folded_merge_edit_exits_0_and_names_commit(repository: Repository):
 
 
 def test_hunk_without_matching_commit_belongs_to_tip(repository: Repository):
-    repository.commit("app.py", "a = 1\n", "Add app")
+    repository.commit_file("app.py", "a = 1\n", "Add app")
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("main_only.py", "m = 1\n", "Advance main")
+    repository.commit_file("main_only.py", "m = 1\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    repository.commit("topic_only.py", "t = 1\n", "Add topic file")
+    repository.commit_file("topic_only.py", "t = 1\n", "Add topic file")
     old_tip = repository.merge(
         "main",
         edits={"app.py": "a = 1\nextra = 2\n"},
@@ -233,7 +184,7 @@ def test_hunk_without_matching_commit_belongs_to_tip(repository: Repository):
     )
 
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    tip = repository.commit("topic_only.py", "t = 1\n", "Add topic file")
+    tip = repository.commit_file("topic_only.py", "t = 1\n", "Add topic file")
 
     result = repository.run_check(old_tip)
 
@@ -244,12 +195,12 @@ def test_hunk_without_matching_commit_belongs_to_tip(repository: Repository):
 
 
 def test_handles_conflicted_merge(repository: Repository):
-    repository.commit("app.py", "value = 0\n", "Add app")
+    repository.commit_file("app.py", "value = 0\n", "Add app")
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("app.py", "value = 10\n", "Change value on main")
+    repository.commit_file("app.py", "value = 10\n", "Change value on main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    repository.commit("app.py", "value = 20\n", "Change value on topic")
+    repository.commit_file("app.py", "value = 20\n", "Change value on topic")
     old_tip = repository.merge(
         "main",
         edits={"app.py": "value = 30\n"},
@@ -257,7 +208,7 @@ def test_handles_conflicted_merge(repository: Repository):
     )
 
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    missing_tip = repository.commit(
+    missing_tip = repository.commit_file(
         "app.py", "value = 20\n", "Change value on topic"
     )
     missing_result = repository.run_check(old_tip)
@@ -268,7 +219,7 @@ def test_handles_conflicted_merge(repository: Repository):
     assert missing_tip[:7] in missing_result.stdout
 
     repository.run_git("switch", "-q", "-c", "rebased-fixed", "main")
-    fixed_tip = repository.commit(
+    fixed_tip = repository.commit_file(
         "app.py", "value = 30\n", "Change value on topic"
     )
     fixed_result = repository.run_check(old_tip)
@@ -280,14 +231,16 @@ def test_handles_conflicted_merge(repository: Repository):
 
 
 def test_checks_non_main_merge_on_stacked_branch(repository: Repository):
-    repository.commit("shared.py", "def read(entry):\n    return 0\n")
+    repository.commit_file("shared.py", "def read(entry):\n    return 0\n")
     start = repository.run_git("rev-parse", "HEAD")
 
     repository.run_git("switch", "-q", "-c", "parent-branch", start)
-    parent_tip = repository.commit("parent.py", "PARENT = 1\n", "Parent work")
+    parent_tip = repository.commit_file(
+        "parent.py", "PARENT = 1\n", "Parent work"
+    )
 
     repository.run_git("switch", "-q", "-c", "stacked", start)
-    repository.commit(
+    repository.commit_file(
         "shared.py",
         'def read(entry):\n    return entry["old"]\n',
         "Read old key",
@@ -299,7 +252,7 @@ def test_checks_non_main_merge_on_stacked_branch(repository: Repository):
     )
 
     repository.run_git("switch", "-q", "-c", "rebased", parent_tip)
-    first_rebased = repository.commit(
+    first_rebased = repository.commit_file(
         "shared.py",
         'def read(entry):\n    return entry["old"]\n',
         "Read old key",
@@ -320,10 +273,10 @@ def test_branch_without_merges_and_matching_tip_prints_nothing(
     repository: Repository,
 ):
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("main.py", "MAIN = 1\n", "Advance main")
+    repository.commit_file("main.py", "MAIN = 1\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    old_tip = repository.commit("topic.py", "TOPIC = 1\n", "Topic work")
+    old_tip = repository.commit_file("topic.py", "TOPIC = 1\n", "Topic work")
     repository.run_git("rebase", "-q", "main")
 
     result = repository.run_check(old_tip)
@@ -336,13 +289,13 @@ def test_branch_without_merges_reports_only_tip_difference(
     repository: Repository,
 ):
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("main.py", "MAIN = 1\n", "Advance main")
+    repository.commit_file("main.py", "MAIN = 1\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    old_tip = repository.commit("topic.py", "TOPIC = 1\n", "Topic work")
+    old_tip = repository.commit_file("topic.py", "TOPIC = 1\n", "Topic work")
 
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    repository.commit("topic.py", "TOPIC = 2\n", "Replayed topic work")
+    repository.commit_file("topic.py", "TOPIC = 2\n", "Replayed topic work")
 
     result = repository.run_check(old_tip)
 
@@ -358,12 +311,14 @@ def test_tip_difference_does_not_fail_when_merge_edits_present(
 ):
     old_tip = build_renamed_key_branch(repository)
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    repository.commit(
+    repository.commit_file(
         "compiler/project.py",
         'def read(entry):\n    return entry["entry_nests"]\n',
         "Read entry nests",
     )
-    repository.commit("compiler/other.py", "OTHER = 2\n", "Adjusted other file")
+    repository.commit_file(
+        "compiler/other.py", "OTHER = 2\n", "Adjusted other file"
+    )
 
     result = repository.run_check(old_tip)
 
@@ -385,19 +340,21 @@ def seed_settings(repo: Repository) -> None:
 def test_each_names_commit_failing_standards_in_export(repository: Repository):
     seed_settings(repository)
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("README.md", "updated\n", "Advance main")
+    repository.commit_file("README.md", "updated\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    old_tip = repository.commit("compiler/code.py", "x = 1\n", "Clean commit")
+    old_tip = repository.commit_file(
+        "compiler/code.py", "x = 1\n", "Clean commit"
+    )
 
     repository.run_git("switch", "-q", "-c", "rebased", "main")
     long_comment = "# " + "x" * 79 + "\n"
-    bad_commit = repository.commit(
+    bad_commit = repository.commit_file(
         "compiler/code.py", long_comment + "x = 1\n", "Introduce long comment"
     )
     # The new base still lacks this violation, even after the first commit.
-    still_bad = repository.commit("README.md", "updated again\n")
-    good_tip = repository.commit(
+    still_bad = repository.commit_file("README.md", "updated again\n")
+    good_tip = repository.commit_file(
         "compiler/code.py", "x = 1\n", "Fix long comment"
     )
     # Dirty working folder should not hide the committed failure.
@@ -420,14 +377,16 @@ def test_each_names_commit_failing_standards_in_export(repository: Repository):
 def test_each_names_all_commits_failing_ruff(repository: Repository):
     seed_settings(repository)
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("README.md", "updated\n", "Advance main")
+    repository.commit_file("README.md", "updated\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    old_tip = repository.commit("mod.py", "VALUE = 1\n", "Clean module")
+    old_tip = repository.commit_file("mod.py", "VALUE = 1\n", "Clean module")
 
     repository.run_git("switch", "-q", "-c", "rebased", "main")
-    lint_bad = repository.commit("mod.py", "import os\nVALUE = 1\n", "Lint bad")
-    format_bad = repository.commit("mod.py", "VALUE=1\n", "Format bad")
+    lint_bad = repository.commit_file(
+        "mod.py", "import os\nVALUE = 1\n", "Lint bad"
+    )
+    format_bad = repository.commit_file("mod.py", "VALUE=1\n", "Format bad")
 
     result = repository.run_check(old_tip, "--each")
 
@@ -440,28 +399,28 @@ def test_each_names_all_commits_failing_ruff(repository: Repository):
 
 def test_each_runs_only_changed_test_modules(repository: Repository):
     seed_settings(repository)
-    repository.commit(
+    repository.commit_file(
         "compiler/tests/test_untouched.py",
         "def test_always_fails():\n    assert 1 == 2\n",
         "Add failing untouched test",
     )
-    repository.commit(
+    repository.commit_file(
         "compiler/tests/test_touched.py",
         "def test_initial():\n    assert True\n",
         "Add touched test",
     )
     start = repository.run_git("rev-parse", "HEAD")
-    repository.commit("README.md", "updated\n", "Advance main")
+    repository.commit_file("README.md", "updated\n", "Advance main")
 
     repository.run_git("switch", "-q", "-c", "topic", start)
-    old_tip = repository.commit(
+    old_tip = repository.commit_file(
         "compiler/tests/test_touched.py",
         "def test_pass():\n    assert True\n",
         "Update touched test",
     )
 
     repository.run_git("switch", "-q", "-c", "rebased-pass", "main")
-    repository.commit(
+    repository.commit_file(
         "compiler/tests/test_touched.py",
         "def test_pass():\n    assert True\n",
         "Update touched test",
@@ -472,7 +431,7 @@ def test_each_runs_only_changed_test_modules(repository: Repository):
     assert "test_untouched" not in passing.stdout
 
     repository.run_git("switch", "-q", "-c", "rebased-fail", "main")
-    failing_commit = repository.commit(
+    failing_commit = repository.commit_file(
         "compiler/tests/test_touched.py",
         "def test_fail():\n    assert 1 == 2\n",
         "Break touched test",
@@ -487,7 +446,7 @@ def test_each_runs_only_changed_test_modules(repository: Repository):
 
 def test_each_requires_glossary_even_when_base_lacks_it(repository: Repository):
     repository.run_git("switch", "-q", "-c", "topic")
-    tip = repository.commit("mod.py", "VALUE = 1\n")
+    tip = repository.commit_file("mod.py", "VALUE = 1\n")
 
     result = repository.run_check(tip, "--each")
 

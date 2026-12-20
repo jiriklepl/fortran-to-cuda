@@ -6,7 +6,6 @@ pinned pyright with the tracked settings, from this suite's Python.
 """
 
 import importlib.util
-import os
 import shutil
 import subprocess
 import sys
@@ -15,7 +14,9 @@ from textwrap import dedent
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from scripts.tests.git_support import ROOT
+from scripts.tests.git_support import Repository as GitRepository
+
 CHECK_SCRIPT = ROOT / "scripts" / "check_pyright.py"
 
 # The tests that compare two revisions run pyright.
@@ -31,33 +32,11 @@ def find_count() -> int:
 """
 
 
-class Repository:
+class Repository(GitRepository):
     """A repository with this repository's settings and one commit."""
 
-    def __init__(self, folder: Path):
-        self.folder = folder
-
-    def run_git(self, *arguments: str) -> str:
-        """Run git in the repository and return what it printed."""
-        return subprocess.run(
-            ["git", "-C", str(self.folder), *arguments],
-            capture_output=True,
-            text=True,
-            check=True,
-            env=read_environment(),
-        ).stdout.strip()
-
-    def write(self, path: str, text: str) -> None:
-        """Write `text` to the file at `path` in the repository."""
-        file = self.folder / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(dedent(text))
-
-    def commit(self, message: str) -> str:
-        """Commit every file and return the commit's id."""
-        self.run_git("add", "--all")
-        self.run_git("commit", "-q", "-m", message)
-        return self.run_git("rev-parse", "HEAD")
+    def write(self, path: str, text: str | bytes) -> None:
+        super().write(path, dedent(text) if isinstance(text, str) else text)
 
     def write_base_files(self) -> None:
         """Write the settings and a `compiler/code.py` that has an error."""
@@ -74,46 +53,17 @@ class Repository:
         self, *arguments: str, python: str = sys.executable
     ) -> subprocess.CompletedProcess[str]:
         """Run the check with `arguments`, such as a base, using `python`."""
-        return subprocess.run(
-            [python, str(CHECK_SCRIPT), *arguments],
-            cwd=self.folder,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=read_environment(),
-        )
-
-
-def read_environment() -> dict[str, str]:
-    """
-    Read this process's environment without git's variables.
-
-    The suite may run inside the pre-push hook, where GIT_DIR names another
-    repository.
-    """
-    return {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("GIT_")
-    }
+        return self.run_script(python, CHECK_SCRIPT, *arguments)
 
 
 @pytest.fixture
 def repository(tmp_path: Path) -> Repository:
     """A repository whose `compiler/code.py` returns a wrong result."""
     folder = tmp_path / "repository"
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main", str(folder)],
-        check=True,
-        env=read_environment(),
-    )
-
     repository = Repository(folder)
-    repository.run_git("config", "user.name", "Test")
-    repository.run_git("config", "user.email", "test@example.com")
-    repository.run_git("config", "commit.gpgsign", "false")
+    repository.init()
     repository.write_base_files()
-    repository.commit("base")
+    repository.commit_all("base")
     return repository
 
 
@@ -282,7 +232,7 @@ def test_unstaged_rename_keeps_its_errors(repository):
 @needs_pyright
 def test_error_in_stub_module_fails(repository):
     repository.write("compiler/shapes.pyi", "SIZE: int\n")
-    repository.commit("stub")
+    repository.commit_all("stub")
     repository.write("compiler/shapes.pyi", 'SIZE: int = "3"\n')
 
     result = repository.run_check("HEAD")
@@ -302,7 +252,7 @@ def test_error_in_importing_module_fails(repository):
         COUNT: int = SIZE
         """,
     )
-    repository.commit("importer")
+    repository.commit_all("importer")
     repository.write("compiler/sizes.py", 'SIZE: str = "3"\n')
 
     result = repository.run_check("HEAD")
@@ -332,7 +282,7 @@ def test_base_without_settings_reads_same_stubs(repository):
             return walk(None, Name)
         """,
     )
-    base = repository.commit("before the check")
+    base = repository.commit_all("before the check")
     shutil.copy(ROOT / "pyproject.toml", repository.folder / "pyproject.toml")
     shutil.copytree(ROOT / "typings", repository.folder / "typings")
     repository.write(
@@ -377,7 +327,7 @@ def branch_before_fix(repository: Repository) -> None:
             return "name"
         """,
     )
-    repository.commit("feature")
+    repository.commit_all("feature")
     repository.run_git("switch", "-q", "main")
     repository.write(
         "compiler/code.py",
@@ -386,7 +336,7 @@ def branch_before_fix(repository: Repository) -> None:
             return 3
         """,
     )
-    repository.commit("fix")
+    repository.commit_all("fix")
     repository.run_git("switch", "-q", "feature")
 
 
@@ -416,10 +366,10 @@ def test_exact_base_counts_fix_after_branching(repository):
 def test_merging_base_moves_merge_base(repository):
     repository.run_git("switch", "-q", "-c", "feature")
     repository.write("compiler/sizes.py", "SIZE: int = 3\n")
-    repository.commit("feature")
+    repository.commit_all("feature")
     repository.run_git("switch", "-q", "main")
     repository.write("compiler/names.py", "NAME: str = 3\n")
-    repository.commit("names")
+    repository.commit_all("names")
     repository.run_git("switch", "-q", "feature")
     repository.run_git("merge", "-q", "--no-edit", "main")
     repository.write("compiler/names.py", "NAME: str = 3\nSIZE = 3\n")
@@ -435,7 +385,7 @@ def test_merging_base_moves_merge_base(repository):
 def test_exact_base_needs_no_common_ancestor(repository):
     repository.run_git("switch", "-q", "--orphan", "other")
     repository.write_base_files()
-    repository.commit("other")
+    repository.commit_all("other")
     repository.write("compiler/code.py", WRONG_RESULT + "\n\nSIZE = 3\n")
 
     result = repository.run_check("--exact", "main")
@@ -488,7 +438,7 @@ def test_unborn_head_fails_setup(repository):
 def test_unrelated_base_fails_setup(repository):
     repository.run_git("switch", "-q", "--orphan", "other")
     repository.write("README.md", "Words.\n")
-    repository.commit("other")
+    repository.commit_all("other")
 
     result = repository.run_check("main")
 
