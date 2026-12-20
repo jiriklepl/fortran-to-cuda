@@ -17,6 +17,8 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import (
     ASSOCIATING,
+    CALLBACKS,
+    CUDA_CALLBACKS,
     READ_ASSOCIATED_COMPONENT,
     write_activating_solver,
     write_block_solver,
@@ -31,6 +33,7 @@ from compiler.tests.test_resident_components import (
     write_imported_solver,
     write_indirect_function_solver,
     write_indirect_solver,
+    write_keyword_callback_solver,
     write_labelled_solver,
     write_nested_solver,
     write_parent_solver,
@@ -235,6 +238,20 @@ def check_component_sum(binaries, expected, launches):
         )
         assert count_launches(device.trace) == launches, "\n".join(device.trace)
         assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
+
+
+@pytest.mark.parametrize(
+    "case", CALLBACKS.select(sample=CUDA_CALLBACKS), ids="-".join
+)
+def test_callback_keywords_component_sum(tmp_path, resident_builder, case):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"solver.f90": write_keyword_callback_solver(case)},
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::*",),
+    )
+    check_component_sum(binaries, ["4", "2"], case.count_expected_launches())
 
 
 def build_solver(tmp_path, resident_builder, solver):
