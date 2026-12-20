@@ -1634,22 +1634,8 @@ extern "C" int fort_scope_layout_get(fort_scope_t h, fort_buffer_t b, fort_scope
         *out = {static_cast<uint32_t>(a.extents.size()), a.type, a.element_bytes, a.host, a.extents.data(), a.lower.data(), a.generation};
     });
 }
-extern "C" int fort_scope_host_begin(fort_scope_t h, fort_buffer_t b, const fort_scope_access *a) {
-    return with(h, [&](Context &c) {
-        require(a, FORT_SCOPE_ARGUMENT, "invalid access descriptor");
-        const fort_scope_plan_binding binding{b, *a};
-        begin_accesses(c, &binding, 1, false, nullptr);
-    });
-}
 extern "C" int fort_scope_host_end(fort_scope_t h, fort_buffer_t b) {
     return with(h, [&](Context &c) { end(c, buffer(c,b), false); });
-}
-extern "C" int fort_scope_device_begin(fort_scope_t h, fort_buffer_t b, const fort_scope_access *a, void **out) {
-    return with(h, [&](Context &c) {
-        require(out && a, FORT_SCOPE_ARGUMENT, "missing device pointer output or access descriptor");
-        const fort_scope_plan_binding binding{b, *a};
-        begin_accesses(c, &binding, 1, true, out);
-    });
 }
 extern "C" int fort_scope_access_begin_v1(fort_scope_t h, const fort_scope_plan_binding *bindings,
                                            size_t count, int device, void **devices) {

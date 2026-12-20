@@ -2,6 +2,7 @@
 program test
   use iso_c_binding
   use fort_scoped_memory
+  use scoped_client
   use fort_resident_domain
   implicit none
   interface

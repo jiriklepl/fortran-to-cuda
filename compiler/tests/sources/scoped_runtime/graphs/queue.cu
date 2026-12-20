@@ -131,18 +131,18 @@ int main(int argc,char **argv) {
         const auto allocations=f.stats().allocations;
         auto read = read_all();
         for(int round=0;round<16;++round) {
-            check(fort_scope_host_begin(f.context,f.a,&read)); check(fort_scope_host_end(f.context,f.a));
+            check(begin_access(f.context,f.a,&read)); check(fort_scope_host_end(f.context,f.a));
             enqueue(f,0); check(fort_scope_graph_flush_v1(f.context));
-            check(fort_scope_host_begin(f.context,f.a,&read));
+            check(begin_access(f.context,f.a,&read));
             for(int i=0;i<8;++i) assert(f.host_a[i]==i);
             check(fort_scope_host_end(f.context,f.a));
             assert(f.stats().upload_bytes==64 && !f.stats().download_bytes && f.stats().allocations==allocations);
         }
         f.observe(f.b); assert(f.stats().download_bytes==64);
         for(int round=0;round<16;++round) {
-            check(fort_scope_host_begin(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+            check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
             enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
-            check(fort_scope_host_begin(f.context,f.b,&read));
+            check(begin_access(f.context,f.b,&read));
             for(int i=0;i<8;++i) assert(f.host_b[i]==i+2);
             check(fort_scope_host_end(f.context,f.b));
             assert(f.stats().upload_bytes==64 && f.stats().download_bytes==64 && f.stats().allocations==allocations);
@@ -157,29 +157,29 @@ int main(int argc,char **argv) {
         enqueue(f,0); f.observe(f.b);
         auto read=fort_scope_access{}; read.flags=FORT_SCOPE_READ_ALL;
         const auto original=f.stats();
-        check(fort_scope_host_begin(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+        check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
         enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
         assert(f.stats().upload_bytes==original.upload_bytes && f.stats().download_bytes==original.download_bytes);
         f.observe(f.out);
         for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
         size_t lo[1]={0},hi[1]={2}; fort_scope_section first{lo,hi};
         fort_scope_access writes{0,0,nullptr,1,&first,1,&first};
-        check(fort_scope_host_begin(f.context,f.b,&writes)); f.host_b[0]=-1; f.host_b[1]=-2;
+        check(begin_access(f.context,f.b,&writes)); f.host_b[0]=-1; f.host_b[1]=-2;
         check(fort_scope_host_end(f.context,f.b));
         const auto before=f.stats(); enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
         assert(f.stats().upload_bytes==before.upload_bytes+2*sizeof(double));
-        check(fort_scope_host_begin(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+        check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
         assert(f.stats().download_bytes==before.download_bytes);
         f.observe(f.out); assert(f.host_out[0]==-3 && f.host_out[1]==-6);
     } else if(mode=="host_mirror") {
         auto write=fort_scope_access{}; write.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL;
         auto read=fort_scope_access{}; read.flags=FORT_SCOPE_READ_ALL;
-        check(fort_scope_host_begin(f.context,f.a,&write));
+        check(begin_access(f.context,f.a,&write));
         for(int i=0;i<8;++i) f.host_a[i]=100+i;
         check(fort_scope_host_end(f.context,f.a));
         enqueue(f,0); check(fort_scope_graph_flush_v1(f.context));
         const auto before=f.stats(); assert(before.upload_bytes==64 && !before.download_bytes);
-        check(fort_scope_host_begin(f.context,f.a,&read));
+        check(begin_access(f.context,f.a,&read));
         for(int i=0;i<8;++i) assert(f.host_a[i]==100+i);
         check(fort_scope_host_end(f.context,f.a));
         assert(f.stats().upload_bytes==before.upload_bytes && f.stats().download_bytes==before.download_bytes);
@@ -215,7 +215,7 @@ int main(int argc,char **argv) {
         task.kernel.arguments=args; task.kernel.argument_count=3;
         check(fort_scope_graph_enqueue_v1(f.context,300,&task,sizes));
         auto overwrite = overwrite_all();
-        check(fort_scope_host_begin(f.context,f.a,&overwrite));
+        check(begin_access(f.context,f.a,&overwrite));
         cudaEvent_t marker=nullptr; assert(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming)==cudaSuccess);
         assert(cudaEventRecord(marker,static_cast<cudaStream_t>(raw))==cudaSuccess);
         assert(cudaEventQuery(marker)==cudaErrorNotReady); // The kernel is still running.
@@ -264,7 +264,7 @@ int main(int argc,char **argv) {
         for(int i=0;i<8;++i) assert(f.host_b[i]==i+2 && f.host_out[i]==3*(i+2));
         assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
         auto read = read_all(); void *pointer=nullptr;
-        check(fort_scope_device_begin(f.context,f.b,&read,&pointer));
+        check(begin_access(f.context,f.b,&read,&pointer));
         check(fort_scope_device_end(f.context,f.b)); assert(pointer==f.pb);
         check(f.observe_all());
         assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
@@ -286,7 +286,7 @@ int main(int argc,char **argv) {
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_x,extent,lower,1};
         check(fort_scope_register(f.context,99,1,&layout,1,&x));
         auto native = overwrite_all();
-        check(fort_scope_host_begin(f.context,x,&native)); host_x[0]=77; check(fort_scope_host_end(f.context,x));
+        check(begin_access(f.context,x,&native)); host_x[0]=77; check(fort_scope_host_end(f.context,x));
         if(mode!="queue_off") assert(f.stats().pending_tasks==2u*repetitions);
         if(mode=="resource_fallback") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);
         if(mode=="launch_failure") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);

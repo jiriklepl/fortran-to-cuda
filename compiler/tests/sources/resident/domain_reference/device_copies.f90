@@ -1,6 +1,7 @@
 program device_copies
   use iso_c_binding
   use fort_scoped_memory
+  use scoped_client
   use fort_resident_domain
   implicit none
   interface
@@ -21,7 +22,7 @@ program device_copies
   do k = 1, 64
     call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
     handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
-    call resident_require(fort_scope_device_begin(owner%context, handle, whole, device))
+    call resident_require(begin_access(owner%context, handle, whole, device))
     call resident_require(fort_scope_device_end(owner%context, handle))
     call owner%work_done(values)
   enddo

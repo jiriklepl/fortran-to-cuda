@@ -1,6 +1,7 @@
 program caller
   use iso_c_binding
   use fort_scoped_memory
+  use scoped_client
   implicit none
   real(c_double), target :: host(-2:5)
   real(c_double), pointer :: device(:)
@@ -20,17 +21,17 @@ program caller
                           c_loc(extents), c_loc(lower), 1_c_int64_t)
   call check(fort_scope_register(context,1_c_int64_t,1_c_int64_t,layout,1_c_int,buffer))
   effects%flags=ior(FORT_SCOPE_READ_ALL,FORT_SCOPE_WRITE_ALL)
-  call check(fort_scope_device_begin(context,buffer,effects,pointer))
+  call check(begin_access(context,buffer,effects,pointer))
   call c_f_pointer(pointer,device,[8])
   device=device+10
   call check(fort_scope_device_end(context,buffer))
   effects%flags=FORT_SCOPE_READ_ALL
-  call check(fort_scope_host_begin(context,buffer,effects))
+  call check(begin_access(context,buffer,effects))
   do i=-2,5
     if (host(i)/=real(i+10,c_double)) error stop 'incorrect mirror'
   end do
   call check(fort_scope_host_end(context,buffer))
-  call check(fort_scope_device_begin(context,buffer,effects,pointer))
+  call check(begin_access(context,buffer,effects,pointer))
   call check(fort_scope_device_end(context,buffer))
   call check(fort_scope_stats_get_v2(context,stats))
   if (stats%uploads/=1 .or. stats%downloads/=1) error stop 'redundant copies'

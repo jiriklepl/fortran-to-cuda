@@ -187,6 +187,10 @@ python -m compiler --emit-scoped-runtime --json --output-dir out/scoped
 | `fort_scoped_memory.f90` | Compile before its Fortran users |
 | `scoped_runtime.cu` | Compile once per executable with `-Xcompiler=-fopenmp` |
 
+Runtime ABI 2 requires rebuilding all clients. The `fort_scoped_memory` module declares context
+and buffer management, Host access, observation, Write versions, budgets, workspace and external calls.
+See [caller-owned domains](../docs/residency.md#caller-owned-domains) for migration and failure handling.
+
 See [runtime and memory](../docs/residency.md) for directives and resource limits,
 or [caller-owned domains](../docs/residency.md#caller-owned-domains) for external device code.
 

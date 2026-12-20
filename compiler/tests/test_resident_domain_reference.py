@@ -24,7 +24,7 @@ from compiler.tests.scoped_runtime_support import (
     RUNTIME,
     Status,
 )
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, SCOPED
 
 pytestmark = pytest.mark.native
 
@@ -44,15 +44,19 @@ def build_reference_domain(
     """Compile the domain for use with the shared reference object."""
     fortran = require_fortran()
     directory = tmp_path_factory.mktemp("reference_domain")
-    for source in ("scoped_memory.f90", "resident_domain.f90"):
+    for source in (
+        RUNTIME / "scoped_memory.f90",
+        RUNTIME / "resident_domain.f90",
+        SCOPED / "client.f90",
+    ):
         command = [
             fortran,
             "-c",
-            str(RUNTIME / source),
+            str(source),
             "-J",
             str(directory),
             "-o",
-            str(directory / f"{Path(source).stem}.o"),
+            str(directory / f"{source.stem}.o"),
         ]
         subprocess.run(command, check=True, capture_output=True, timeout=300)
     return ReferenceDomain(fortran, directory, reference_runtime / "runtime.o")
@@ -72,6 +76,7 @@ def compile_program(
             str(program),
             str(built / "scoped_memory.o"),
             str(built / "resident_domain.o"),
+            str(built / "client.o"),
             str(runtime_object),
             "-lstdc++",
             "-lpthread",

@@ -28,16 +28,16 @@ void eviction(fort_scope_t context) {
     const auto stream=static_cast<cudaStream_t>(raw);
     fort_scope_access rw{}; rw.flags=FORT_SCOPE_READ_ALL|FORT_SCOPE_WRITE_ALL;
     auto read = read_all();
-    void *pointer=nullptr; check(fort_scope_device_begin(context,handles[0],&rw,&pointer));
+    void *pointer=nullptr; check(begin_access(context,handles[0],&rw,&pointer));
     increment<<<1,8,0,stream>>>(static_cast<double *>(pointer)); check_cuda(cudaGetLastError());
     check(fort_scope_note_launch(context)); check(fort_scope_device_end(context,handles[0]));
-    check(fort_scope_device_begin(context,handles[1],&read,&pointer)); check(fort_scope_device_end(context,handles[1]));
+    check(begin_access(context,handles[1],&read,&pointer)); check(fort_scope_device_end(context,handles[1]));
     check(fort_scope_device_reserve_many_v1(context,&handles[2],1,&pointer));
     fort_scope_stats_v2 counters{}; check(fort_scope_stats_get_v2(context,&counters));
     assert(counters.upload_bytes==128 && counters.download_bytes==0 && counters.allocations==3);
     assert(counters.evictions==1 && counters.dirty_evictions==0);
     for(int i=0;i<8;++i) assert(host[0][i]==100+i);
-    check(fort_scope_device_begin(context,handles[0],&read,&pointer));
+    check(begin_access(context,handles[0],&read,&pointer));
     // Independent diagnostic readback verifies the dirty allocation survived;
     // it does not publish/alter the runtime's host mirror or its byte counters.
     double observed[8]; check_cuda(cudaMemcpyAsync(observed,pointer,64,cudaMemcpyDeviceToHost,stream));
@@ -142,12 +142,12 @@ int main(int argc,char **argv) {
     // interior needs exactly this reached 8-byte probe, which feeds consume.
     auto all_read = read_all();
     const auto physical_a=handles[0],physical_b=handles[1];
-    check(fort_scope_host_begin(context,physical_a,&all_read));
+    check(begin_access(context,physical_a,&all_read));
     for(int i=0;i<10;++i) assert(a[i]==i+1);
     check(fort_scope_host_end(context,physical_a)); assert(!read_stats(context).download_bytes);
     size_t probe_lo[]={4},probe_hi[]={5}; fort_scope_section probe{probe_lo,probe_hi};
     fort_scope_access probe_read{0,1,&probe,0,nullptr,0,nullptr};
-    check(fort_scope_host_begin(context,physical_b,&probe_read));
+    check(begin_access(context,physical_b,&probe_read));
     assert(b[4]==10); provider.coefficient=a[4]+b[4];
     check(fort_scope_host_end(context,physical_b));
     assert(read_stats(context).download_bytes==8 && read_stats(context).upload_bytes==64);
@@ -175,8 +175,8 @@ int main(int argc,char **argv) {
         assert(result==FORT_SCOPE_RESOURCE && !report.started && !report.committed);
         // A checked prework decline permits typed host recovery. Complete
         // only the writes actually performed by this fallback operation.
-        check(fort_scope_host_begin(context,physical_b,&read));
-        check(fort_scope_host_begin(context,handles[2],&overwrite));
+        check(begin_access(context,physical_b,&read));
+        check(begin_access(context,handles[2],&overwrite));
         for(int i=1;i<9;++i) out[i]=b[i]+provider.coefficient;
         check(fort_scope_host_end(context,physical_b)); check(fort_scope_host_end(context,handles[2]));
     } else assert(result==0 && report.started==1 && report.committed==1);

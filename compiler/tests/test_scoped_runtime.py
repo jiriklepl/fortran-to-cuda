@@ -471,6 +471,7 @@ def test_fortran_public_interface_and_negative_bounds(runtime, tmp_path):
         "-std=f2018",
         "-fcheck=all",
         str(RUNTIME / "scoped_memory.f90"),
+        str(SCOPED / "client.f90"),
         str(source),
         runtime._name,
         "-Wl,-rpath," + str(Path(runtime._name).parent),

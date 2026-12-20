@@ -175,6 +175,16 @@ The runtime no longer exports `fort_scope_stats_get` or the separate v1 completi
 and graph queue statistics getters. Queue submissions and graph submissions have separate counters.
 With tracing enabled, close and disposal each emit one `statistics` evidence record per context.
 
+For one buffer, pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1`.
+It replaces `fort_scope_host_begin` and `fort_scope_device_begin`. Use `fort_scope_graph_flush_v1`
+to submit without waiting, `fort_scope_wait` to wait and `fort_scope_graph_queue_cancel_v1`
+to cancel unsubmitted work while keeping the context open.
+
+The Fortran module also drops `fort_scope_stats`, `fort_scope_stats_get`, `fort_scope_forget_definition`,
+`fort_scope_device_end`, `fort_scope_cancel_access`, `fort_scope_gpu_enter`, `fort_scope_gpu_leave`,
+`fort_scope_note_launch` and `fort_scope_execution_error`. Direct Fortran clients can declare
+`bind(C)` interfaces from the C header. See the [example client](../compiler/tests/sources/scoped_runtime/client.f90).
+
 A serial caller owns array handles, scalar control flow, activation and native effects. C scalar pointers
 correspond to Fortran reference arguments. Binding a reference need not read it.
 A scalar protected by a conditional or possibly empty Sequential loop can keep its worker native while

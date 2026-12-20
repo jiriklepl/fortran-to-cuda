@@ -77,7 +77,7 @@ int main(int argc,char **argv) {
         check(fort_scope_forget_definition(f.context,f.b));
         assert(f.stats().download_bytes==before.download_bytes && f.stats().waits==before.waits);
         auto read = read_all();
-        assert(fort_scope_host_begin(f.context,f.b,&read)==FORT_SCOPE_UNINITIALIZED);
+        assert(begin_access(f.context,f.b,&read)==FORT_SCOPE_UNINITIALIZED);
         check(fort_scope_close(f.context));
         for(int i=0;i<8;++i) {
             assert(f.host_b[i]==i+2);
@@ -182,7 +182,7 @@ int main(int argc,char **argv) {
     else assert(graph.creations==1 && graph.replays==1 && graph.parameter_updates==2);
     if(partial) {
         auto read = read_all();
-        assert(fort_scope_host_begin(f.context,f.out,&read)==FORT_SCOPE_UNINITIALIZED);
+        assert(begin_access(f.context,f.out,&read)==FORT_SCOPE_UNINITIALIZED);
     }
     // Dead intermediate and old output need no publication at retirement.
     const auto before=f.stats().download_bytes;

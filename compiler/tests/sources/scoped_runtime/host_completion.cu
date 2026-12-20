@@ -33,7 +33,7 @@ struct Fixture {
         fort_scope_stats_v2 s{}; check(fort_scope_stats_get_v2(context,&s)); return s;
     }
     void start_delay() {
-        auto write=overwrite_all(); check(fort_scope_device_begin(context,a,&write,reinterpret_cast<void **>(&pa)));
+        auto write=overwrite_all(); check(begin_access(context,a,&write,reinterpret_cast<void **>(&pa)));
         delayed<<<1,1,0,stream>>>(pa,1,cycles); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(context)); check(fort_scope_device_end(context,a));
     }
@@ -50,7 +50,7 @@ int main(int argc,char **argv) {
         fort_scope_t c=0; fort_buffer_t b=0; double host[8]{};
         size_t extent[1]={8}; int64_t lower[1]={0}; fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host,extent,lower,1};
         check(fort_scope_create(0,&c)); check(fort_scope_register(c,1,1,&layout,1,&b));
-        for(int i=0;i<5;++i) { auto read=read_all(); check(fort_scope_host_begin(c,b,&read)); check(fort_scope_host_end(c,b)); }
+        for(int i=0;i<5;++i) { auto read=read_all(); check(begin_access(c,b,&read)); check(fort_scope_host_end(c,b)); }
         fort_scope_stats_v2 s{}; check(fort_scope_stats_get_v2(c,&s));
         assert(!s.created_events && !s.event_records && !s.event_waits && !s.stream_waits && s.independent_host_tasks==5);
         check(fort_scope_close(c)); return 0;
@@ -60,44 +60,44 @@ int main(int argc,char **argv) {
     if(!std::strcmp(mode,"independent")) {
         f.start_delay(); f.mark(); const auto before=f.stats().waits;
         auto access=read_all(); access.flags|=FORT_SCOPE_WRITE_ALL;
-        check(fort_scope_host_begin(f.context,f.x,&access));
+        check(begin_access(f.context,f.x,&access));
         f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
         assert(f.stats().waits==before); f.pending();
         assert(f.completions().independent_host_tasks==1);
     } else if(!std::strcmp(mode,"overlap")) {
         f.start_delay();
         auto read=read_all(),write=overwrite_all();
-        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
-        check(fort_scope_device_begin(f.context,f.a,&write,reinterpret_cast<void **>(&f.pa)));
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.a,&write,reinterpret_cast<void **>(&f.pa)));
         delayed_read<<<1,1,0,f.stream>>>(f.px,f.pa,2*f.cycles); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_device_end(f.context,f.a));
         f.mark(); const auto before=f.stats().waits;
-        check(fort_scope_host_begin(f.context,f.x,&write));
+        check(begin_access(f.context,f.x,&write));
         assert(f.stats().waits==before+1); f.pending();
         f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
         check(fort_scope_observe_v1(f.context,&f.a,1));
         assert(f.host_a[0]==10); // The host edit followed the pending DMA read.
-        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
         double copied=0; check_cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
     } else if(!std::strcmp(mode,"disjoint") || !std::strcmp(mode,"read_mirror")) {
         f.start_delay();
         size_t lo[1]={2},hi[1]={6}; fort_scope_section middle{lo,hi};
         fort_scope_access reads{0,1,&middle,0,nullptr,0,nullptr};
-        check(fort_scope_device_begin(f.context,f.x,&reads,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&reads,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); f.mark();
         const auto before=f.stats();
         if(!std::strcmp(mode,"disjoint")) {
             size_t first_lo[1]={0},first_hi[1]={2}; fort_scope_section first{first_lo,first_hi};
             fort_scope_access writes{0,0,nullptr,1,&first,1,&first};
-            check(fort_scope_host_begin(f.context,f.x,&writes));
+            check(begin_access(f.context,f.x,&writes));
             f.host_x[0]=99; f.host_x[1]=98;
-        } else { auto all=read_all(); check(fort_scope_host_begin(f.context,f.x,&all)); }
+        } else { auto all=read_all(); check(begin_access(f.context,f.x,&all)); }
         check(fort_scope_host_end(f.context,f.x));
         assert(f.stats().waits==before.waits); f.pending();
         check(fort_scope_wait(f.context));
-        check(fort_scope_device_begin(f.context,f.x,&reads,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&reads,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); assert(f.stats().uploads==before.uploads);
         double copied=0; check_cuda(cudaMemcpy(&copied,f.px+2,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==12);
     } else if(!std::strcmp(mode,"downloads")) {
@@ -123,7 +123,7 @@ int main(int argc,char **argv) {
         // The download of x queues behind the delay and the marker, and the copy of a after it fails.
         f.start_delay();
         auto read=read_all(),write=overwrite_all();
-        check(fort_scope_device_begin(f.context,f.x,&write,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&write,reinterpret_cast<void **>(&f.px)));
         delayed<<<1,1,0,f.stream>>>(f.px,22,0); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context)); check(fort_scope_device_end(f.context,f.x));
         f.mark(); const auto before=f.stats();
@@ -134,18 +134,18 @@ int main(int argc,char **argv) {
         assert(fort_scope_access_begin_v1(f.context,bindings,2,0,nullptr)==FORT_SCOPE_RESOURCE);
         unsetenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER");
         assert(f.stats().downloads==before.downloads+1);
-        check(fort_scope_host_begin(f.context,f.x,&write));
+        check(begin_access(f.context,f.x,&write));
         // The overwrite is granted only after everything queued ahead of the download has run.
         assert(cudaEventQuery(f.marker)==cudaSuccess);
         assert(f.host_x[0]==22);
         f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
         check(fort_scope_wait(f.context)); assert(f.host_x[0]==99);
-        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
         double copied=0; check_cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
     } else if(!std::strcmp(mode,"observe_all")) {
         auto read=read_all();
-        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x));
         f.start_delay();
         const auto before=f.stats();
@@ -153,9 +153,9 @@ int main(int argc,char **argv) {
         assert(f.host_a[0]==1 && f.host_x[0]==10);
         const auto observed=f.stats();
         assert(observed.downloads==before.downloads+1);
-        check(fort_scope_device_begin(f.context,f.a,&read,reinterpret_cast<void **>(&f.pa)));
+        check(begin_access(f.context,f.a,&read,reinterpret_cast<void **>(&f.pa)));
         check(fort_scope_device_end(f.context,f.a));
-        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x));
         check(f.observe_all());
         assert(f.stats().uploads==before.uploads && f.stats().downloads==observed.downloads);
@@ -163,9 +163,9 @@ int main(int argc,char **argv) {
     } else if(!std::strcmp(mode,"reuse")) {
         auto read=read_all(),write=overwrite_all();
         for(int round=0;round<3;++round) {
-            check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+            check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
             check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
-            check(fort_scope_host_begin(f.context,f.x,&write)); f.host_x[0]=round;
+            check(begin_access(f.context,f.x,&write)); f.host_x[0]=round;
             check(fort_scope_host_end(f.context,f.x));
         }
         const auto s=f.completions(); assert(s.event_records==3 && s.created_events==1 && s.reused_events==2);

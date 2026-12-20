@@ -13,16 +13,16 @@ void odd_byte_stripes(){
   fort_scope_layout layout{3,FORT_SCOPE_BYTES,1,host.data(),shape,lower,1};check(fort_scope_register(c,1,1,&layout,1,&buffer));
   int previous=0;void *raw=nullptr;check(fort_scope_gpu_enter(c,&previous,&raw));auto stream=static_cast<cudaStream_t>(raw);
   auto overwrite = overwrite_all();
-  unsigned char *device=nullptr;check(fort_scope_device_begin(c,buffer,&overwrite,reinterpret_cast<void **>(&device)));
+  unsigned char *device=nullptr;check(begin_access(c,buffer,&overwrite,reinterpret_cast<void **>(&device)));
   fill_bytes<<<(n+255)/256,256,0,stream>>>(device,n);check_cuda(cudaGetLastError());check(fort_scope_note_launch(c));check(fort_scope_device_end(c,buffer));
   size_t lo[20][3],hi[20][3];fort_scope_section sections[20];
   for(size_t k=0;k<20;++k){lo[k][0]=k*6+1;lo[k][1]=lo[k][2]=0;hi[k][0]=k*6+2;hi[k][1]=b;hi[k][2]=d;sections[k]={lo[k],hi[k]};}
-  fort_scope_access reads{0,20,sections,0,nullptr,0,nullptr};check(fort_scope_host_begin(c,buffer,&reads));check(fort_scope_host_end(c,buffer));
+  fort_scope_access reads{0,20,sections,0,nullptr,0,nullptr};check(begin_access(c,buffer,&reads));check(fort_scope_host_end(c,buffer));
   for(size_t i=0;i<n;++i){size_t x=i%a;bool selected=x>=1&&x<=115&&(x-1)%6==0;assert(host[i]==(selected?i%251+1:0));}
   fort_scope_stats_v2 first{};check(fort_scope_stats_get_v2(c,&first));assert(first.downloads==20&&first.download_bytes==20*b*d);
-  fort_scope_access writes{0,0,nullptr,20,sections,20,sections};check(fort_scope_host_begin(c,buffer,&writes));
+  fort_scope_access writes{0,0,nullptr,20,sections,20,sections};check(begin_access(c,buffer,&writes));
   for(size_t i=0;i<n;++i){size_t x=i%a;if(x>=1&&x<=115&&(x-1)%6==0)host[i]=255-i%251;}
-  check(fort_scope_host_end(c,buffer));check(fort_scope_device_begin(c,buffer,&reads,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,buffer));check(fort_scope_wait(c));
+  check(fort_scope_host_end(c,buffer));check(begin_access(c,buffer,&reads,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,buffer));check(fort_scope_wait(c));
   check_cuda(cudaMemcpy(got.data(),device,n,cudaMemcpyDeviceToHost));
   for(size_t i=0;i<n;++i){size_t x=i%a;bool selected=x>=1&&x<=115&&(x-1)%6==0;assert(got[i]==(selected?255-i%251:i%251+1));}
   fort_scope_stats_v2 final{};check(fort_scope_stats_get_v2(c,&final));assert(final.uploads==20&&final.upload_bytes==20*b*d);
@@ -39,11 +39,11 @@ int main(int argc,char **argv){
   check(fort_scope_register(c,1,1,&layout,1,&b));
   int previous=0;void *raw=nullptr;check(fort_scope_gpu_enter(c,&previous,&raw));auto stream=static_cast<cudaStream_t>(raw);
   auto write_all = overwrite_all();
-  double *device=nullptr;check(fort_scope_device_begin(c,b,&write_all,reinterpret_cast<void **>(&device)));
+  double *device=nullptr;check(begin_access(c,b,&write_all,reinterpret_cast<void **>(&device)));
   fill<<<(N+255)/256,256,0,stream>>>(device);check_cuda(cudaGetLastError());check(fort_scope_note_launch(c));check(fort_scope_device_end(c,b));
   size_t lo[]={3,3,2},hi[]={131,67,68};fort_scope_section interior{lo,hi};
   fort_scope_access overwrite{0,0,nullptr,1,&interior,1,&interior};
-  check(fort_scope_host_begin(c,b,&overwrite));
+  check(begin_access(c,b,&overwrite));
   for(size_t z=2;z<68;++z)for(size_t y=3;y<67;++y)for(size_t x=3;x<131;++x)host[x+X*(y+Y*z)]=-42;
   check(fort_scope_host_end(c,b));
   check(fort_scope_observe_v1(c,&b,1));auto first=read_stats(c);
@@ -53,17 +53,17 @@ int main(int argc,char **argv){
   auto read = read_all();
   // Upload the newer interior once, then both mirrors survive arbitrarily
   // interleaved read-only consumers without extra transfers.
-  check(fort_scope_device_begin(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));check(fort_scope_wait(c));
+  check(begin_access(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));check(fort_scope_wait(c));
   auto mirrored=read_stats(c);
-  for(int n=0;n<20;++n){check(fort_scope_host_begin(c,b,&read));check(fort_scope_host_end(c,b));check(fort_scope_device_begin(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));}
+  for(int n=0;n<20;++n){check(begin_access(c,b,&read));check(fort_scope_host_end(c,b));check(begin_access(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));}
   auto after=read_stats(c);assert(after.uploads==mirrored.uploads&&after.downloads==mirrored.downloads);
   size_t lows[6][3]={{0,0,0},{131,0,0},{3,0,0},{3,67,0},{3,3,0},{3,3,68}};
   size_t highs[6][3]={{3,Y,Z},{X,Y,Z},{131,3,Z},{131,Y,Z},{131,67,2},{131,67,Z}};
   fort_scope_section faces[6];for(int n=0;n<6;++n)faces[n]={lows[n],highs[n]};
-  fort_scope_access halo_write{0,0,nullptr,6,faces,6,faces};check(fort_scope_host_begin(c,b,&halo_write));
+  fort_scope_access halo_write{0,0,nullptr,6,faces,6,faces};check(begin_access(c,b,&halo_write));
   for(size_t z=0;z<Z;++z)for(size_t y=0;y<Y;++y)for(size_t x=0;x<X;++x)if(halo(x,y,z)){size_t i=x+X*(y+Y*z);host[i]=2000000.0+i;}
   check(fort_scope_host_end(c,b));auto before=read_stats(c);
-  check(fort_scope_device_begin(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));check(fort_scope_wait(c));
+  check(begin_access(c,b,&read,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));check(fort_scope_wait(c));
   auto uploaded=read_stats(c);assert(uploaded.upload_bytes-before.upload_bytes==bytes);assert(uploaded.uploads-before.uploads==6);
   check_cuda(cudaMemcpy(got.data(),device,N*sizeof(double),cudaMemcpyDeviceToHost));assert(got==host);
   check(fort_scope_gpu_leave(c,previous));check(fort_scope_close(c));std::puts("exact direct copies accepted");

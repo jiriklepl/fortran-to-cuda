@@ -724,6 +724,7 @@ def test_fortran_generated_modules_with_changing_shapes(
             program caller
               use iso_c_binding
               use fort_scoped_memory
+              use scoped_client
               use {reports["producer"]["scoped"]["fortran_module"]}, only: produce=>run
               use {reports["consumer"]["scoped"]["fortran_module"]}, only: consume=>run
               implicit none
@@ -789,6 +790,7 @@ def test_fortran_generated_modules_with_changing_shapes(
             "-fcheck=all",
             "-I",
             str(directory),
+            str(SCOPED / "client.f90"),
             str(source),
             str(directory / "generated.so"),
             "-Wl,-rpath," + str(directory),

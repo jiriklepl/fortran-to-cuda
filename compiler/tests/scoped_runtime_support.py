@@ -309,18 +309,17 @@ class Scope:
     def begin_device_access(self, buffer, effects) -> Status:
         """Begin a device access and return its status unchecked."""
         return Status(
-            self.lib.fort_scope_device_begin(
-                self.handle, buffer, c.byref(effects), c.byref(c.c_void_p())
+            begin(
+                self,
+                pack((buffer, effects)),
+                device=True,
+                outputs=c.byref(c.c_void_p()),
             )
         )
 
     def begin_host_access(self, buffer, effects) -> Status:
         """Begin a host access and return its status unchecked."""
-        return Status(
-            self.lib.fort_scope_host_begin(
-                self.handle, buffer, c.byref(effects)
-            )
-        )
+        return Status(begin(self, pack((buffer, effects))))
 
     def gpu_begin(self, buffer, effects):
         """
@@ -329,8 +328,11 @@ class Scope:
         """
         pointer = c.c_void_p()
         self.check(
-            self.lib.fort_scope_device_begin(
-                self.handle, buffer, c.byref(effects), c.byref(pointer)
+            begin(
+                self,
+                pack((buffer, effects)),
+                device=True,
+                outputs=c.byref(pointer),
             )
         )
         return c.cast(pointer, c.POINTER(c.c_double))
@@ -489,13 +491,6 @@ def load_scoped_library(path: Path | str, *, reference: bool = False) -> c.CDLL:
         "forget_definition": [TOKEN, TOKEN],
         "set_device_budget": [TOKEN, SIZE],
         "layout_get": [TOKEN, TOKEN, c.POINTER(Layout)],
-        "device_begin": [
-            TOKEN,
-            TOKEN,
-            c.POINTER(Access),
-            c.POINTER(c.c_void_p),
-        ],
-        "host_begin": [TOKEN, TOKEN, c.POINTER(Access)],
         "device_end": [TOKEN, TOKEN],
         "host_end": [TOKEN, TOKEN],
         "cancel_access": [TOKEN, TOKEN],
@@ -686,6 +681,7 @@ class ScopedCudaRuntime:
         for source in (
             RUNTIME / "scoped_memory.f90",
             RUNTIME / "resident_domain.f90",
+            SCOPED / "client.f90",
             program,
         ):
             target = source.stem + ".o"
