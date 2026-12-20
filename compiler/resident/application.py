@@ -334,15 +334,7 @@ from compiler.resident.project import (
     Selection,
 )
 from compiler.resident.project import prepare as prepare_project
-from compiler.resident.yields import (
-    HOST_ACCESSES,
-    RESIDENT,
-    Yield,
-    collect_preparation,
-    compute_yield,
-    print_comparison,
-    read_preparation,
-)
+from compiler.resident.yields import Yield, compute_yield
 from compiler.scopes.segments import parse_license, write_license_line
 
 # Where an edit puts what it brings, relative to its place.
@@ -361,8 +353,12 @@ PHASE_CLOCK = "phase_clock.f90"
 
 # What a build's directory holds: the copies of the inputs, the preparation, the
 # description's own files, and the records of each step.
-APPLICATION, OWN = "application", "own"
-SOURCE_INPUTS, BUILT = "source-inputs.json", "built.json"
+APPLICATION, RESIDENT, OWN = "application", "resident", "own"
+SOURCE_INPUTS, HOST_ACCESSES, BUILT = (
+    "source-inputs.json",
+    "host-accesses.json",
+    "built.json",
+)
 
 # The interface target of what both object libraries of a build link.
 NATIVE_LIBRARIES = "native_libraries"
@@ -2129,9 +2125,11 @@ def prepare(
             + ", ".join(application.variants)
         )
 
-    # Before the work, not after it.
+    # Check the earlier record before trying to create the new directory.
     before = None
     if earlier is not None:
+        from compiler.resident.comparison import read_preparation
+
         try:
             before = read_preparation(earlier, earlier=True)
         except ValueError as error:
@@ -2224,6 +2222,11 @@ def prepare(
     )
 
     if earlier is not None and before is not None:
+        from compiler.resident.comparison import (
+            collect_preparation,
+            print_comparison,
+        )
+
         found = collect_preparation(
             result["yields"], packages, prepared["selection"], prepared["audit"]
         )

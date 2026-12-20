@@ -144,7 +144,7 @@ class Numbered:
         self.prefix, self.taken = prefix, 0
 
     @classmethod
-    def after(cls, prefix: str, text: str, *shared: str) -> Numbered:
+    def start_after(cls, prefix: str, text: str, *shared: str) -> Numbered:
         """
         Start after the highest suffix of this prefix or any sharing its count.
 
@@ -500,14 +500,14 @@ def find_closing_parenthesis(text: str, opening: int) -> int | None:
 def find_top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     """
     Find the parts of ``text`` that ``separator`` divides outside parentheses
-    and brackets.
+    and brackets, ignoring character literals.
 
     A part is given by the place it begins at and the place after its end:
     a comma divides ``f(a, b), c`` into ``(0, 7)`` and ``(8, 10)``.
     """
     parts: list[tuple[int, int]] = []
     depth = start = 0
-    for place, character in enumerate(text):
+    for place, character in enumerate(mask_literals(text)):
         depth += (character in "([") - (character in ")]")
         if character == separator and depth == 0:
             parts.append((start, place))

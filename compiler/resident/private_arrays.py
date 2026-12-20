@@ -131,6 +131,7 @@ from compiler.resident.procedures import (
     read_header_margin,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.segments import (
     PRIVATE_MARKER,
     read_private_names,
@@ -879,10 +880,7 @@ def _choose_layouts(
                 continue
 
             layout = tuple(
-                None
-                if kind_of(item) == "Subscript_Triplet"
-                and normalize(item) == ":"
-                else normalize(item)
+                None if is_whole_axis(item) else normalize(item)
                 for item in subscripts
             )
             named = [entry for entry in layout if entry is not None]

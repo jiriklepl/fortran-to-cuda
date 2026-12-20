@@ -318,8 +318,8 @@ class _Names:
     """
 
     def __init__(self, text: str) -> None:
-        self.temporaries = Numbered.after(Prefix.COPY, text)
-        self.pointers = Numbered.after(Prefix.CONTIGUOUS, text)
+        self.temporaries = Numbered.start_after(Prefix.COPY, text)
+        self.pointers = Numbered.start_after(Prefix.CONTIGUOUS, text)
 
 
 class _Rewriting(NamedTuple):
