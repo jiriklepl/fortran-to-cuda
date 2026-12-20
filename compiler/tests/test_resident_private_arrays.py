@@ -67,6 +67,12 @@ def write_line_source(
     )
 
 
+@pytest.mark.parametrize("bounds", ["*", "0:*", ":", "0:"])
+def test_private_array_needs_explicit_bounds(bounds):
+    source = write_line_source(bounds=bounds)
+    assert expand_private_arrays(source, ["lines::smooth"]) == (source, [])
+
+
 def test_renamed_unit_step_allows_openmp_private_arrays_to_expand():
     constants = dedent("""\
         module sizes

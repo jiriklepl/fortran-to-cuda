@@ -71,6 +71,7 @@ from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
+    is_whole_axis,
     list_subscripts_of,
     normalize_text_of,
     write_text_of,
@@ -299,7 +300,7 @@ def _find_handed_part(
         return None
 
     rank = sum(not is_one_index(analysis, scope, item) for item in subscripts)
-    section = not all(_is_colon(item) for item in subscripts)
+    section = not all(is_whole_axis(item) for item in subscripts)
     if (
         not rank
         or section
@@ -308,13 +309,6 @@ def _find_handed_part(
     ):
         return None
     return _Actual(section, binding, name, rank)
-
-
-def _is_colon(subscript: Base) -> bool:
-    """Tell whether a subscript is a colon alone: all of its dimension."""
-    return kind_of(subscript) == "Subscript_Triplet" and all(
-        part is None for part in subscript.items
-    )
 
 
 def _is_simply_contiguous(
@@ -338,7 +332,7 @@ def _is_simply_contiguous(
 
     last = triplets[-1]
     return (
-        all(_is_colon(item) for item in subscripts[:last])
+        all(is_whole_axis(item) for item in subscripts[:last])
         and subscripts[last].items[2] is None
         and all(
             is_one_index(analysis, scope, item)

@@ -55,7 +55,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -103,6 +103,7 @@ from compiler.resident.procedures import (
     read_declarations,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.segments import read_private_names
 
 from .calls import find_reason_in_caller
@@ -380,29 +381,19 @@ def _read_lower_bounds(
     its actual argument, such as ``a(:,0:)``: None is returned unless every
     extent is the actual's.
     """
-    attributes, bounds = declaration.attributes, declaration.bounds
-    if bounds is None:
+    axes = declaration.axes
+    if not axes:
         return None
 
     lowers: list[str] = []
-    for axis, (first, last) in enumerate(find_top_level_parts(bounds, ","), 1):
-        colons = find_top_level_parts(bounds[first:last], ":")
-        if len(colons) > 2 or (
-            assumed
-            and (len(colons) != 2 or bounds[colons[1][0] + first : last])
-        ):
+    for axis, (lower, upper) in enumerate(axes, 1):
+        if assumed and upper:
             return None
 
-        lower = (
-            bounds[first:last][colons[0][0] : colons[0][1]]
-            if len(colons) == 2
-            else ""
-        )
         if (
             not lower
-            and len(colons) == 2
             and not assumed
-            and re.search(r"\b(allocatable|pointer)\b", attributes)
+            and re.search(r"\b(allocatable|pointer)\b", declaration.attributes)
         ):
             lower = f"lbound({name},{axis})"
         lowers.append(lower or "1")
@@ -455,7 +446,7 @@ def _place_dummy(
 
         for axis, item in enumerate(given):
             if kind_of(item) == "Subscript_Triplet":
-                if any(part is not None for part in item.items):
+                if not is_whole_axis(item):
                     raise Unchanged(
                         f"{value} is less than whole lines of {base}"
                     )
@@ -736,7 +727,7 @@ def _read_argument_declarations(
                 or kind_of(found.node) == "Block_Construct"
             )
             and declaration.bounds is not None
-            and read_constant_bounds(declaration.bounds) is None
+            and read_constant_bounds(declaration) is None
         ):
             raise Unchanged(f"the bounds of {name} are not literals")
 
@@ -768,10 +759,11 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
-            declaration = declaration._replace(
+            declaration = replace(
+                declaration,
                 bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
                     "\n"
-                )
+                ),
             )
         bounds = declaration.bounds
         value = collapse_blanks(actual)

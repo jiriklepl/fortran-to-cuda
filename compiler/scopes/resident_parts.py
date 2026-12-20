@@ -40,6 +40,7 @@ from compiler.scopes.resident_syntax import (
     SUBSCRIPTS,
     collect_assigned_scalars,
     collect_other_names,
+    is_whole_axis,
     list_subscripts_of,
     normalize_text_of,
     write_text_of,
@@ -75,11 +76,7 @@ def is_whole_part(
     subscripts = list_subscripts_of(reference)
 
     # For each dimension, whether the section takes all of it.
-    whole = [
-        kind_of(item) == "Subscript_Triplet"
-        and all(part is None for part in item.items)
-        for item in subscripts
-    ]
+    whole = [is_whole_axis(item) for item in subscripts]
     if all(whole):
         return True
 

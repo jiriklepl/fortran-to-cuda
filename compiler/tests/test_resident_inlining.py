@@ -799,6 +799,16 @@ LINES = dedent("""\
     """)
 
 
+@pytest.mark.parametrize("attribute", ["allocatable", "pointer"])
+def test_deferred_shape_uses_actual_arguments_lower_bound(attribute):
+    source = LINES.replace(
+        "real, intent(inout) :: u(0:, -2:, :)",
+        f"real, {attribute}, intent(inout) :: u(:, :, :)",
+    )
+    text, _ = inline_calls(source, ["halos::sweep"], ["*::line"])
+    assert "u(fort_inl1_i - (-1) + (lbound(u,1)), j, k)" in text
+
+
 def test_dummy_that_takes_its_shape_from_call_is_written_as_elements_it_stands_for():
     text, records = inline_calls(LINES, ["halos::sweep"], ["*::line"])
 

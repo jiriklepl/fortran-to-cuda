@@ -96,6 +96,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_namelist_group,
     kind_of,
+    list_written_in,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -115,6 +116,7 @@ from compiler.resident.editing import (
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
+    DeclaredAxis,
     Loop,
     Procedure,
     Rewrite,
@@ -325,40 +327,6 @@ def _collect_changed_names(
                 found.update(list_names_in(item))
             elif kind == "Part_Ref" and not names.is_array(str(item.items[0])):
                 found.update(list_names_in(item.items[1]))
-    return found
-
-
-class _Dimension(NamedTuple):
-    """The texts of the lower and the upper bound of a dimension."""
-
-    lower: str
-    upper: str
-
-
-def _read_dimensions(bounds: str) -> list[_Dimension] | None:
-    """
-    Read the dimensions of an array from the bounds of its declaration.
-
-    For ``0:n, m`` those are ``0`` to ``n`` and ``1`` to ``m``.
-    Returns None unless every dimension has explicit bounds, which ``:``,
-    ``0:`` and ``*`` are not.
-    """
-    found: list[_Dimension] = []
-    for first, last in find_top_level_parts(bounds, ","):
-        text = bounds[first:last]
-        sides = find_top_level_parts(text, ":")
-        if len(sides) > 2 or not text or "*" in text.split(":")[-1][:1]:
-            return None
-
-        lower, upper = (
-            (text[: sides[0][1]], text[sides[1][0] :])
-            if len(sides) == 2
-            else ("1", text)
-        )
-        if not lower or not upper or upper == "*":
-            return None
-
-        found.append(_Dimension(lower, upper))
     return found
 
 
@@ -660,7 +628,6 @@ class _Private:
             _count_names(execution),
             _count_names(self.specification),
         )
-        internal = find_part(scope.node, "Internal_Subprogram_Part")
 
         # What the internal routines name of this one's, and what they may
         # change: not what they declare.
@@ -668,16 +635,12 @@ class _Private:
         self.changed = _collect_changed_names(
             execution.content, scope, self.names
         )
-        for item in internal.content if internal is not None else ():
-            if kind_of(item) in {
-                "Subroutine_Subprogram",
-                "Function_Subprogram",
-            }:
-                theirs = set(read_declarations(item))
-                self.inner |= _count_names(item).keys() - theirs
-                self.changed |= (
-                    _collect_changed_names((item,), scope, self.names) - theirs
-                )
+        for item in list_written_in(scope.node):
+            theirs = set(read_declarations(item))
+            self.inner |= _count_names(item).keys() - theirs
+            self.changed |= (
+                _collect_changed_names((item,), scope, self.names) - theirs
+            )
 
         # Why a bound is unsafe, by the loop's id.
         self._within: dict[int, str | None] = {}
@@ -707,7 +670,7 @@ class _Private:
             other.loop, other.scopes, openmp
         ).find_bound_obstacle(self.lines)
 
-    def find_dimensions(self, name: str) -> list[_Dimension] | None:
+    def find_dimensions(self, name: str) -> tuple[DeclaredAxis, ...] | None:
         """
         Find the declared dimensions of a private array of run-time size.
 
@@ -727,8 +690,14 @@ class _Private:
         ):
             return None
 
-        dimensions = _read_dimensions(declared.bounds)
-        if dimensions is None or all(
+        dimensions = declared.axes
+        if not dimensions or any(
+            not lower or not upper or upper.startswith("*")
+            for lower, upper in dimensions
+        ):
+            return None
+
+        if all(
             _is_constant(bound, self.names)
             for pair in dimensions
             for bound in pair
@@ -776,7 +745,9 @@ class _Private:
 
 
 def _write_declared_bounds(
-    private: _Private, chosen: Mapping[str, list[_Dimension]], numbers: Numbered
+    private: _Private,
+    chosen: Mapping[str, tuple[DeclaredAxis, ...]],
+    numbers: Numbered,
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """
     Write the bounds that each chosen array is allocated with.
@@ -809,7 +780,7 @@ def _write_declared_bounds(
 
 
 def _redeclare(
-    private: _Private, chosen: Mapping[str, list[_Dimension]]
+    private: _Private, chosen: Mapping[str, tuple[DeclaredAxis, ...]]
 ) -> list[Edit]:
     """
     Build the edits that declare the chosen arrays allocatable.
@@ -1055,7 +1026,7 @@ def _extend(
         # Choose the arrays that can get the dimensions.
         scope = marked_loops.scope
         private = _Private(marked_loops, lines, summaries, openmp_loops)
-        chosen: dict[str, list[_Dimension]] = {}
+        chosen: dict[str, tuple[DeclaredAxis, ...]] = {}
         for name in sorted(
             {name for _loop, marked in private.loops for name in marked}
         ):
