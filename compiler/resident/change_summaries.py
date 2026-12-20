@@ -1245,6 +1245,10 @@ def _may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
 
 def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
     """Yield names to resolve, including arrays parsed as intrinsics."""
+    # A USE inside a BLOCK introduces names without reading their values.
+    if kind_of(part) == "Use_Stmt":
+        return
+
     for node in walk_nodes(part):
         if kind_of(node) not in {"Name", "Intrinsic_Name"}:
             continue

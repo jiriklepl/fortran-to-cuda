@@ -1004,6 +1004,67 @@ def test_bound_can_repeat_when_helper_leaves_volatile_storage_unused(body):
     assert records[0].get("expanded")
 
 
+@pytest.mark.parametrize(
+    ("use", "name"),
+    [
+        ("use expose", "sensor"),
+        ("use expose, only: sensor", "sensor"),
+        ("use expose, only: probe => sensor", "probe"),
+    ],
+)
+def test_bound_distinguishes_block_import_from_volatile_read(use, name):
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              block
+                {use}
+                integer :: work(1)
+                width = size(work)
+              end block
+            end function
+            """),
+    )
+
+    assert_refused(source.replace("size(work)", f"{name}(1)"), CALLING)
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_bound_checks_component_subscript_for_volatile_read():
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+          type box
+            integer :: sensor(1) = [1]
+          end type
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              type(box) :: obj
+              width = obj%sensor(1)
+            end function
+            """),
+    )
+
+    assert_refused(
+        source.replace("obj%sensor(1)", "obj%sensor(sensor(1))"), CALLING
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
 def test_bound_checks_openmp_only_exposure_of_import():
     expose = dedent("""\
         module expose
