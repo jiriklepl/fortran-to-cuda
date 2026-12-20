@@ -20,6 +20,7 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.tests.resident_application_support import (
+    count_launches,
     require_fortran,
 )
 
@@ -211,8 +212,5 @@ def test_every_benchmark_prints_its_native_checksums_from_device(
     native, _ = run(name + "-native")
     resident, trace = run(name, FORT_RUNTIME_TRACE="1")
     assert resident == native
-    launches = sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in trace.splitlines()
-    )
+    launches = count_launches(trace.splitlines())
     assert (launches > 0) == (name in ON_DEVICE)
