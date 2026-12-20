@@ -1,6 +1,7 @@
 program written
   use iso_c_binding
   use fort_scoped_memory
+  use scoped_client
   use fort_resident_domain
   implicit none
   type(resident_domain) :: owner
@@ -16,7 +17,7 @@ program written
   before = owner%written([first, second])
   call owner%observe([first, second])
   access%flags = FORT_SCOPE_READ_ALL
-  call resident_require(fort_scope_device_begin(owner%context, first, access, device))
+  call resident_require(begin_access(owner%context, first, access, device))
   call resident_require(fort_scope_device_end(owner%context, first))
   print '(l1)', owner%written([first, second]) == before
   call owner%host_takes([first])
@@ -24,7 +25,7 @@ program written
   print '(l1)', owner%written([second]) == owner%written([first, second])
   before = owner%written([first, second])
   access%flags = FORT_SCOPE_WRITE_ALL
-  call resident_require(fort_scope_device_begin(owner%context, first, access, device))
+  call resident_require(begin_access(owner%context, first, access, device))
   call resident_require(fort_scope_device_end(owner%context, first))
   print '(l1)', owner%written([first, second]) == before
   print '(l1)', owner%written([second]) < before

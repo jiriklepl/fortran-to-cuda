@@ -23,7 +23,10 @@ from compiler.emission.common.names import (
     name_handle,
     name_worker,
 )
-from compiler.emission.common.resources import RuntimeManifest
+from compiler.emission.common.resources import (
+    RUNTIME_ABI_VERSION,
+    RuntimeManifest,
+)
 from compiler.emission.cuda.entry_analysis import (
     ENTRY_ABI_VERSION,
     EntryAnalysis,
@@ -128,10 +131,7 @@ _MODES = {"native": 0, "gpu": 1}
 CUDA_SOURCE = "shared_entry.cu"
 FORTRAN_SOURCE = "shared_interface.f90"
 
-# The versions of the entry's report and of the runtime ABI its code is written
-# against.
 _REPORT_SCHEMA_VERSION = 2
-_RUNTIME_ABI_VERSION = 1
 
 
 def _write_kernel_sources(
@@ -421,7 +421,7 @@ def _build_report(
     )
     return {
         "schema_version": _REPORT_SCHEMA_VERSION,
-        "abi_version": _RUNTIME_ABI_VERSION,
+        "abi_version": RUNTIME_ABI_VERSION,
         "entry_abi_version": ENTRY_ABI_VERSION,
         "numerical_contract": make_numerical_build_contract(),
         "entry": identity.c_name,
@@ -488,7 +488,7 @@ def _build_report(
             for r in plan.regions
         ],
         "graph_execution": {
-            "abi_version": _RUNTIME_ABI_VERSION,
+            "abi_version": 1,
             "runtime_api": "fort_scope_graph_enqueue_v1",
             "groups": launches,
         },

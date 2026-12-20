@@ -24,9 +24,15 @@ inline bool has_device() {
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
 }
 
-inline fort_scope_stats read_stats(fort_scope_t context) {
-    fort_scope_stats result{};
-    check(fort_scope_stats_get(context, &result));
+inline int begin_access(fort_scope_t context, fort_buffer_t buffer,
+                        const fort_scope_access *access, void **device = nullptr) {
+    const fort_scope_plan_binding binding{buffer, *access};
+    return fort_scope_access_begin_v1(context, &binding, 1, device != nullptr, device);
+}
+
+inline fort_scope_stats_v2 read_stats(fort_scope_t context) {
+    fort_scope_stats_v2 result{};
+    check(fort_scope_stats_get_v2(context, &result));
     return result;
 }
 

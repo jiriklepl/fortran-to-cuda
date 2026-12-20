@@ -66,6 +66,7 @@ from compiler.frontend.syntax import (
     require_part,
     unwrap_parentheses,
     walk_ancestors,
+    walk_nodes,
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
@@ -84,6 +85,7 @@ from compiler.resident.names import (
     read_generic_specs,
     read_path,
 )
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
@@ -270,7 +272,7 @@ class IntrinsicRoutine(NamedTuple):
     # ``c_loc(x)`` hands it ``x``.
     handed: frozenset[str] = frozenset()
 
-    # Whether it changes state outside its arguments or reads a clock.
+    # Whether it synchronizes images or accesses state outside its arguments.
     external_state: bool = False
 
 
@@ -296,7 +298,9 @@ def _declare_intrinsic(
 
 _ATOMIC = _declare_intrinsic("atom value stat", "atom stat")
 _FETCHING = _declare_intrinsic("atom value old stat", "atom old stat")
-_COLLECTIVE = _declare_intrinsic("a result_image stat errmsg", "a stat errmsg")
+_COLLECTIVE = _declare_intrinsic(
+    "a result_image stat errmsg", "a stat errmsg", external_state=True
+)
 
 # The intrinsic subroutines of the standard (Fortran 2023, 16.9).
 _STANDARD_SUBROUTINES = {
@@ -314,12 +318,14 @@ _STANDARD_SUBROUTINES = {
     "atomic_ref": _declare_intrinsic("value atom stat", "value stat"),
     "atomic_xor": _ATOMIC,
     "co_broadcast": _declare_intrinsic(
-        "a source_image stat errmsg", "a stat errmsg"
+        "a source_image stat errmsg", "a stat errmsg", external_state=True
     ),
     "co_max": _COLLECTIVE,
     "co_min": _COLLECTIVE,
     "co_reduce": _declare_intrinsic(
-        "a operation result_image stat errmsg", "a stat errmsg"
+        "a operation result_image stat errmsg",
+        "a stat errmsg",
+        external_state=True,
     ),
     "co_sum": _COLLECTIVE,
     "cpu_time": _declare_intrinsic("time", "time", external_state=True),
@@ -381,14 +387,22 @@ _ISO_C_BINDING_ROUTINES = {
 
 # The subroutines of ``ieee_arithmetic`` and ``ieee_exceptions``.
 _IEEE_SUBROUTINES = {
-    "ieee_get_flag": _declare_intrinsic("flag flag_value", "flag_value"),
-    "ieee_get_halting_mode": _declare_intrinsic("flag halting", "halting"),
-    "ieee_get_modes": _declare_intrinsic("modes", "modes"),
-    "ieee_get_rounding_mode": _declare_intrinsic(
-        "round_value radix", "round_value"
+    "ieee_get_flag": _declare_intrinsic(
+        "flag flag_value", "flag_value", external_state=True
     ),
-    "ieee_get_status": _declare_intrinsic("status_value", "status_value"),
-    "ieee_get_underflow_mode": _declare_intrinsic("gradual", "gradual"),
+    "ieee_get_halting_mode": _declare_intrinsic(
+        "flag halting", "halting", external_state=True
+    ),
+    "ieee_get_modes": _declare_intrinsic("modes", "modes", external_state=True),
+    "ieee_get_rounding_mode": _declare_intrinsic(
+        "round_value radix", "round_value", external_state=True
+    ),
+    "ieee_get_status": _declare_intrinsic(
+        "status_value", "status_value", external_state=True
+    ),
+    "ieee_get_underflow_mode": _declare_intrinsic(
+        "gradual", "gradual", external_state=True
+    ),
     "ieee_set_flag": _declare_intrinsic(
         "flag flag_value", "", external_state=True
     ),
@@ -1338,7 +1352,7 @@ def list_hidden_calls(
     defined = [
         node
         for part in parts
-        for node in walk(part)
+        for node in walk_nodes(part)
         if kind_of(node) in _INTRINSIC_OPERATIONS
         and _read_operation_type(node, statement, scopes) is None
     ]
@@ -1401,7 +1415,7 @@ def _may_redefine_or_finalize(
             calls_function(node, node, scopes)
             and _read_operand_type(node, statement, scopes) is None
             for part in parts
-            for node in walk(part)
+            for node in walk_nodes(part)
         )
     )
 
@@ -2024,12 +2038,38 @@ def _resolve_declared(
         return _resolve_external(name, routines) or _resolve_declared_procedure(
             name, declaration, lookup.enter(node), routines
         )
-    if not _declares_external(found, node, scope.variables.get(name)):
+
+    body = _find_interface_body(node, name)
+    if body is None and not _declares_external(
+        found, node, scope.variables.get(name)
+    ):
         return Callees(reason=f"calls {name}, which no source defines")
 
-    return _resolve_external(name, routines) or _resolve_interface(
-        name, _find_interface_body(node, name), routines
+    resolved = _resolve_external(name, routines) or _resolve_interface(
+        name, body, routines
     )
+    if (
+        resolved.reason is None
+        and body is not None
+        and _may_redirect_call(body)
+    ):
+        return resolved._replace(
+            reason=f"calls {name}, whose interface may select another routine"
+            " with OpenMP"
+        )
+    return resolved
+
+
+def _may_redirect_call(body: Base) -> bool:
+    """An imported interface can redirect a call unseen by either routine."""
+    for node in walk(body):
+        if kind_of(node) != "Comment":
+            continue
+
+        directive = read_directive(node)
+        if directive is None or re.match(r"(?i)declare\s*variant\b", directive):
+            return True
+    return False
 
 
 def _find_routine_declaration(node: Base, name: str) -> Base | None:
@@ -2241,19 +2281,16 @@ def _declares_external(
     Tell whether the scope ``node`` that names a called name declares it an
     external routine.
 
-    It does by an EXTERNAL statement or attribute, by an interface body, or
-    by a type declaration ``declared`` of what is no array.
+    Without an interface body, it does by an EXTERNAL statement or
+    attribute, or by a type declaration ``declared`` of what is no array.
     """
     if declared is not None and declared.bounds is None:
         return True
 
-    return (
-        any(
-            kind_of(statement) == "External_Stmt"
-            and found.name in list_declared_names(statement)
-            for statement in _list_specification_statements(node)
-        )
-        or _find_interface_body(node, found.name) is not None
+    return any(
+        kind_of(statement) == "External_Stmt"
+        and found.name in list_declared_names(statement)
+        for statement in _list_specification_statements(node)
     )
 
 

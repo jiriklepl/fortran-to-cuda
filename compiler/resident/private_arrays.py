@@ -144,6 +144,7 @@ from .change_summaries import (
     ChangeSummaries,
     find_variable_at,
     list_explicit_calls,
+    list_referenced_variables,
     summarize_changes,
     write_openmp_source,
 )
@@ -156,7 +157,6 @@ from .names import (
     Unchanged,
     Variable,
     list_subscripts,
-    read_path,
 )
 
 # The intrinsic functions that ask an array for its bounds or its size and read
@@ -537,24 +537,39 @@ class _LoopChanges:
 
     def may_change_bound(self, bound: Base) -> bool:
         """Tell whether the loop may change a variable in this bound."""
-        if self.stores_aliased or self.unknown:
-            aliasing = self.names.read_aliasing(
-                path
-                for item in walk(bound)
-                if kind_of(item) in {"Name", "Data_Ref"}
-                and (path := read_path(item))
-            )
-            if aliasing.pointer or aliasing.target:
+        stores_aliased = self.stores_aliased or self.unknown
+        for variable, reference in list_referenced_variables(
+            bound, self.scopes
+        ):
+            if not isinstance(variable, Change):
+                if stores_aliased and self.summaries.may_return_pointer(
+                    variable, self.scopes
+                ):
+                    return True
+                continue
+
+            if self.may_change(variable):
                 return True
 
-        return any(
-            self.may_change(self.scopes.find_standing_for(name, bound))
-            for name in list_names_in(bound)
-        )
+            if (
+                stores_aliased
+                and self.scopes.read_variable_path(reference, bound)
+                and (
+                    self.scopes.may_designate_pointer(reference, bound)
+                    or self.scopes.may_designate_target(reference, bound)
+                )
+            ):
+                return True
+        return False
 
     def may_change(self, bound: Change) -> bool:
         """Tell whether the loop may change what this name stands for."""
+        # A COMMON block has its own check below, by block name.
         name = bound.name
+        lookup = self.names.look_at(bound.at)
+        if lookup.find_exposure(name, include_common=False) is not None:
+            return True
+
         variable = find_variable_at(name, bound.at, self.scopes)
 
         # Summaries omit locals that live only for a BLOCK.

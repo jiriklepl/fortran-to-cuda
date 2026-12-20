@@ -73,7 +73,7 @@ public:
         return FORT_SCOPE_OK;
     }
     // Descriptors borrow their original section-coordinate storage. Keep this
-    // batch and that storage alive through graph_execute; export executes no
+    // batch and that storage alive through enqueue; export executes no
     // numerical work and prepares no coherence state.
     int export_bindings(fort_scope_plan_binding *out, size_t capacity, size_t *count) const {
         if (!count || capacity < size_ || (size_ && !out))

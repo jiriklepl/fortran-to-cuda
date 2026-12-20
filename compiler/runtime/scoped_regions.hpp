@@ -172,12 +172,22 @@ inline bool covers(const Region &whole, const Region &parts) {
         if (!std::any_of(whole.begin(), whole.end(), [&](const Box &box) { return contains(box, part); })) return false;
     return true;
 }
+enum class Side { Host, Device };
+struct AccessState {
+    Region initialized, host_current, device_current;
+};
+inline Region &current(AccessState &state, Side side) {
+    return side==Side::Device ? state.device_current : state.host_current;
+}
+inline Region &opposite(AccessState &state, Side side) {
+    return side==Side::Device ? state.host_current : state.device_current;
+}
 struct Effects { Region reads, writes, overwrites; };
 // Defined device work on sections that are already initialized and current on
 // the device, and that no host mirror overlaps, changes no coherence state:
 // preparation would return its three regions, normalized. Resident fields are
 // in this state between host accesses, so recognize it without allocating.
-template<class State> inline bool device_effects_keep_state(State &b, const Effects &e) {
+inline bool device_effects_keep_state(AccessState &b, const Effects &e) {
     // Stay well inside the pairwise budget that preparation would spend.
     if (b.host_current.size()*e.writes.size() > 64) return false;
     if (!covers(b.initialized, e.reads) || !covers(b.device_current, e.reads) ||
@@ -186,7 +196,7 @@ template<class State> inline bool device_effects_keep_state(State &b, const Effe
     coalesce(b.initialized); coalesce(b.device_current); coalesce(b.host_current);
     return true;
 }
-template<class State> inline Region physical_values(const State &b) {
+inline Region physical_values(const AccessState &b) {
     // Merge complementary mirror partitions before applying the union budget.
     Region physical = b.host_current;
     physical.insert(physical.end(), b.device_current.begin(), b.device_current.end());
@@ -194,29 +204,29 @@ template<class State> inline Region physical_values(const State &b) {
     Budget budget;
     return unite(b.initialized, physical, budget);
 }
-template<class State> inline Region tracked_accesses(const State &b, const Region &requested) {
+inline Region tracked_accesses(const AccessState &b, const Region &requested) {
     Budget budget;
     const auto unknown = difference(requested, physical_values(b), budget);
     return difference(requested, unknown, budget);
 }
-struct Prepared { bool device; Region initialized, current, opposite; };
-template<class State> inline Prepared prepare(State &b, const Effects &e, bool device) {
+struct Prepared { Side side; AccessState after; };
+inline Prepared prepare(AccessState &b, const Effects &e, Side side) {
     Budget budget;
-    auto initialized = unite(b.initialized, e.writes, budget);
-    auto current = unite(device ? b.device_current : b.host_current, e.writes, budget);
-    auto opposite = difference(device ? b.host_current : b.device_current, e.writes, budget);
-    return {device, std::move(initialized), std::move(current), std::move(opposite)};
+    AccessState after;
+    after.initialized = unite(b.initialized, e.writes, budget);
+    current(after,side) = unite(current(b,side), e.writes, budget);
+    opposite(after,side) = difference(opposite(b,side), e.writes, budget);
+    return {side, std::move(after)};
 }
 // Original CPU execution may touch only part of its declared envelope. Known
 // values in possible read/preservation regions have already reached the host.
 // Unknown holes stay unknown: only proved overwrites add definitions/current
 // values. Possible writes invalidate overlapping device replicas regardless.
-template<class State> inline Prepared prepare_original_host(const State &b, const Effects &e) {
+inline Prepared prepare_original_host(const AccessState &b, const Effects &e) {
     Budget budget;
-    auto initialized = unite(b.initialized, e.overwrites, budget);
-    auto current = unite(b.host_current, e.overwrites, budget);
-    auto opposite = difference(b.device_current, e.writes, budget);
-    return {false, std::move(initialized), std::move(current), std::move(opposite)};
+    return {Side::Host, {unite(b.initialized, e.overwrites, budget),
+                         unite(b.host_current, e.overwrites, budget),
+                         difference(b.device_current, e.writes, budget)}};
 }
 }} // namespace fort_scoped::coherence
 #endif

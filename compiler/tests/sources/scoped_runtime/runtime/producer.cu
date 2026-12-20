@@ -11,8 +11,8 @@ extern "C" int producer(fort_scope_t context, fort_buffer_t a, fort_buffer_t b) 
     auto write = overwrite_all();
     void *pa=nullptr, *pb=nullptr, *stream=nullptr;
     int previous=0, status=0;
-    if ((status=fort_scope_device_begin(context,a,&read,&pa))) return status;
-    if ((status=fort_scope_device_begin(context,b,&write,&pb))) return status;
+    if ((status=begin_access(context,a,&read,&pa))) return status;
+    if ((status=begin_access(context,b,&write,&pb))) return status;
     if ((status=fort_scope_gpu_enter(context,&previous,&stream))) return status;
     kernel<<<1,32,0,static_cast<cudaStream_t>(stream)>>>(static_cast<double *>(pa),static_cast<double *>(pb));
     if (cudaGetLastError()!=cudaSuccess) return FORT_SCOPE_EXECUTION;

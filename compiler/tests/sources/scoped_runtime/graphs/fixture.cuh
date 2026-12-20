@@ -53,13 +53,7 @@ struct Fixture {
         return fort_scope_graph_flush_v1(context);
     }
     void run() { check(submit(tasks,2)); }
-    fort_scope_graph_stats_v1 graph() {
-        fort_scope_graph_stats_v1 result{}; check(fort_scope_graph_stats_get_v1(context,&result)); return result;
-    }
-    fort_scope_stats stats() { return read_stats(context); }
-    fort_scope_graph_queue_stats_v1 queue() {
-        fort_scope_graph_queue_stats_v1 result{}; check(fort_scope_graph_queue_stats_get_v1(context,&result)); return result;
-    }
+    fort_scope_stats_v2 stats() { return read_stats(context); }
     void observe(fort_buffer_t handle) { check(fort_scope_observe_v1(context,&handle,1)); }
     int observe_all() { const fort_buffer_t handles[3]={a,b,out}; return fort_scope_observe_v1(context,handles,3); }
     void rebind() {

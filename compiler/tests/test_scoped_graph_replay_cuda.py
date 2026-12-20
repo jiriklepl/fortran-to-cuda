@@ -52,30 +52,21 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode, capacity):
     if capacity is not None:
         environment["FORT_SCOPE_GRAPH_CACHE"] = capacity
     result = run_client(cuda_graph_executable, mode, environment)
-    records = read_evidence(result.stderr)
-    graphs = [
-        record for record in records if record["event"] == "graph_statistics"
-    ]
-    if mode != "invalid":
-        assert len(graphs) == 1
-        assert graphs[0]["complete"]
-        assert graphs[0]["live_graphs"] == 0
-        assert graphs[0]["creations"] == graphs[0]["destructions"]
+    (stats,) = read_evidence(result.stderr)
+    assert stats["event"] == "statistics"
+    assert stats["complete"]
+    assert stats["live_graphs"] == 0
+    assert stats["creations"] == stats["destructions"]
     if mode == "launch_failure":
         # Disposal destroys the graph whose launch failed.
-        assert graphs[0]["creations"] == 1
+        assert stats["creations"] == 1
     if mode == "one_shot":
         assert "FORT_SCOPED graph_warmup_direct bytes=2 " in result.stderr
         assert "FORT_SCOPED graph_submit " not in result.stderr
-        assert graphs[0]["creations"] == graphs[0]["instantiations"] == 0
-        (queue,) = [
-            record
-            for record in records
-            if record["event"] == "command_queue_statistics"
-        ]
-        assert queue["direct_submissions"] == 1
-        assert queue["direct_kernels"] == 2
-        assert queue["graph_resource_fallbacks"] == 0
+        assert stats["creations"] == stats["instantiations"] == 0
+        assert stats["direct_submissions"] == 1
+        assert stats["direct_kernels"] == 2
+        assert stats["graph_resource_fallbacks"] == 0
 
 
 @pytest.mark.cuda

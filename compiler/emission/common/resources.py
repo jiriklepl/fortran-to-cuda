@@ -14,6 +14,8 @@ from compiler.emission.numerical_contract import (
     write_numerical_source_prologue,
 )
 
+RUNTIME_ABI_VERSION = 2
+
 
 class RuntimeSource(TypedDict):
     """A source file of the runtime that a consumer compiles."""
@@ -57,6 +59,7 @@ _RUNTIME_FILES = {
     "scoped_entry.hpp": _RuntimeFile("scoped_entry.hpp"),
     "section_copy.hpp": _RuntimeFile("section_copy.hpp"),
     "scoped_cuda_resources.hpp": _RuntimeFile("scoped_cuda_resources.hpp"),
+    "scoped_faults.hpp": _RuntimeFile("scoped_faults.hpp"),
     "scoped_graphs.hpp": _RuntimeFile("scoped_graphs.hpp"),
     "scoped_regions.hpp": _RuntimeFile("scoped_regions.hpp"),
     "scoped_runtime.cu": _RuntimeFile("scoped_runtime.cu", contract=True),
@@ -133,7 +136,7 @@ def _load_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     ).hexdigest()
     manifest: RuntimeManifest = {
         "schema_version": 1,
-        "abi_version": 1,
+        "abi_version": RUNTIME_ABI_VERSION,
         "runtime_id": identity,
         "link_once": True,
         "numerical_contract": make_numerical_build_contract(),

@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
     get_reference_name,
     get_result_name,
     kind_of,
+    walk_nodes,
 )
 from compiler.resident.names import (
     CALL_REFERENCES,
@@ -286,7 +287,7 @@ class ResultFunctions:
         where ``next`` is bound to the type.
         """
         calls: list[_Call] = []
-        for item in walk(node):
+        for item in walk_nodes(node):
             kind = kind_of(item)
             if kind in DEFINED_OPERATIONS or (
                 kind == "Data_Ref" and names.locate_reference(item) is None

@@ -597,6 +597,20 @@ def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
     return getattr(node, "content", getattr(node, "items", ())) or ()
 
 
+def walk_nodes(node: NodeOrSequence) -> Iterator[Base]:
+    """
+    Yield syntax nodes in tree order, including nodes in nested lists.
+
+    fparser's walk skips lists such as the bounds and step of an array
+    constructor's implied DO.
+    """
+    if isinstance(node, Base):
+        yield node
+    for child in list_children(node):
+        if isinstance(child, (Base, tuple, list)):
+            yield from walk_nodes(child)
+
+
 def find_part(node: NodeOrSequence | None, name: str) -> Base | None:
     """Find the first child of the given kind, or None."""
     return next(

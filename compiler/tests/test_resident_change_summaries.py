@@ -70,6 +70,556 @@ def test_external_state_search_follows_recursive_calls_once(
     assert summaries.may_access_external_state("m::outer") is expected
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "!$omp barrier",
+        "!$omp taskwait",
+        "!$omp flush",
+        "call co_broadcast(width, 1)",
+        "call co_max(width)",
+        "call co_min(width)",
+        "call co_reduce(width, add)",
+        "call co_sum(width)",
+    ],
+)
+def test_synchronization_accesses_external_state_without_changing_variables(
+    statement,
+):
+    source = dedent(f"""\
+        module m
+        implicit none
+        contains
+          pure integer function add(i, j)
+            integer, intent(in) :: i, j
+            add = i + j
+          end function
+          integer function width()
+            width = 1
+            {statement}
+          end function
+          integer function wrapped()
+            wrapped = width()
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for name in ("m::width", "m::wrapped"):
+        assert summaries[name].changes_nothing()
+        assert summaries.may_access_external_state(name)
+
+
+@pytest.mark.parametrize(
+    ("selector", "exposed"), [("1", False), ("size(1)", True)]
+)
+def test_bound_reads_volatile_import_in_associate_selector(selector, exposed):
+    source = dedent(f"""\
+        module expose
+          integer, volatile :: size(1) = [1]
+        end module
+        module m
+        contains
+          integer function width()
+            use expose
+            associate (n => {selector})
+              width = n
+            end associate
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::width") is exposed
+
+
+@pytest.mark.parametrize("array", ["size", "sensor"])
+def test_volatile_statement_exposes_import_until_shadowed(array):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module m
+          use expose
+          !$ volatile :: {array}
+        contains
+          integer function width()
+            width = sum({array})
+          end function
+          integer function local()
+            integer :: {array}(1)
+            {array} = 1
+            local = sum({array})
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+        assert not reading.may_access_external_state("m::local")
+
+
+@pytest.mark.parametrize("array", ["size", "sensor"])
+@pytest.mark.parametrize("export", ["readings", "other"])
+def test_reexport_keeps_volatile_attribute_through_renames(array, export):
+    source = dedent(f"""\
+        module expose
+          integer :: samples(1) = [1]
+        end module
+        module relay
+          use expose, only: readings => samples, other => samples
+          !$ volatile :: readings
+        end module
+        module forwarded
+          use relay
+        end module
+        module m
+          use forwarded, only: {array} => {export}
+        contains
+          integer function width()
+            integer :: work(sum({array}))
+            width = sum(shape(work))
+          end function
+          integer function direct()
+            direct = sum({array})
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for routine in ("m::width", "m::direct"):
+        assert not summaries.may_access_external_state(routine)
+        assert summaries.with_openmp.may_access_external_state(routine)
+        for reading in (summaries, summaries.with_openmp):
+            assert reading[routine].changes_nothing()
+
+
+@pytest.mark.parametrize(
+    ("rename", "alias", "use", "direct"),
+    [
+        (
+            "use expose",
+            "size",
+            "use relay, only: x => size",
+            "use expose, only: size",
+        ),
+        ("use expose, only: x => size", "x", "use relay", "use expose"),
+        (
+            "use expose, x => size",
+            "x",
+            "use relay, y => x",
+            "use expose, only: size",
+        ),
+    ],
+)
+def test_volatile_alias_exposes_same_variable_from_second_module(
+    rename, alias, use, direct
+):
+    source = dedent(f"""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module relay
+          {rename}
+          !$ volatile :: {alias}
+        end module
+        module m
+        contains
+          integer function width()
+            {use}
+            {direct}
+            width = size(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+
+
+@pytest.mark.parametrize(
+    ("local", "exposed"),
+    [
+        ("", True),
+        ("use expose, only: x => size", True),
+        ("integer :: x", False),
+    ],
+)
+def test_volatile_statement_applies_to_host_variable_under_other_name(
+    local, exposed
+):
+    source = dedent(f"""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module m
+          use expose, only: x => size, size
+        contains
+          integer function width()
+            {local}
+            !$ volatile :: x
+            width = size(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert (
+        summaries.with_openmp.may_access_external_state("m::width") is exposed
+    )
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+
+
+@pytest.mark.parametrize(
+    ("host", "block", "local", "exposed"),
+    [
+        ("relay", "expose", "", True),
+        ("expose", "relay", "", True),
+        ("relay", "expose", "integer :: x", False),
+    ],
+)
+def test_block_sees_volatile_alias_until_hidden(host, block, local, exposed):
+    source = dedent(f"""\
+        module expose
+          integer :: sensor(1) = [1]
+        end module
+        module relay
+          use expose, only: x => sensor
+          !$ volatile :: x
+        end module
+        module m
+          use {host}
+        contains
+          integer function width()
+            block
+              use {block}
+              {local}
+              integer :: work(sensor(1))
+              width = sum(shape(work))
+            end block
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert (
+        summaries.with_openmp.may_access_external_state("m::width") is exposed
+    )
+
+
+def test_only_public_aliases_expose_original_declaration():
+    source = (RESIDENT / "change_summaries/volatile_aliases.f90").read_text()
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::width")
+    assert not summaries.may_access_external_state("m::restricted")
+    assert not summaries.may_access_external_state("m::unrelated")
+    assert not summaries.may_access_external_state("m::local")
+
+
+@pytest.mark.parametrize("name", ["n", "result_width"])
+def test_block_save_hiding_dummy_or_result_prevents_repeated_calls(name):
+    source = dedent(f"""\
+        module m
+        contains
+          integer function width(n) result(result_width)
+            integer, intent(in) :: n
+            !$ block
+            !$   integer :: {name} = 0
+            !$   {name} = {name} + 1
+            !$ end block
+            result_width = n
+          end function
+          integer function wrapped()
+            wrapped = width(2)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for routine in ("m::width", "m::wrapped"):
+        assert not summaries.may_access_external_state(routine)
+        assert summaries.with_openmp.may_access_external_state(routine)
+        for reading in (summaries, summaries.with_openmp):
+            assert reading[routine].changes_nothing()
+
+
+def test_volatile_read_in_block_accesses_state_without_changing_variables():
+    source = dedent("""\
+        module expose
+          integer :: sensor(1) = [1]
+          !$ volatile :: sensor
+        end module
+        module m
+        contains
+          integer function width()
+            block
+              use expose, only: size => sensor
+              integer :: work(size(1))
+              width = sum(shape(work))
+            end block
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+
+
+@pytest.mark.parametrize(
+    "routine",
+    [
+        dedent("""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              integer :: i
+              integer :: work(sum([(i, i=1,calc(1))]))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              integer :: work
+              dimension work(calc(1))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              block
+                integer :: work(calc(1))
+                width = size(work)
+              end block
+            end function
+            """),
+        dedent("""\
+            character(calc(1)) function width()
+              width = 'x'
+            end function
+            """),
+    ],
+    ids=["array", "implied DO", "dimension", "block", "character"],
+)
+def test_specification_function_reads_ieee_state_without_changing_variables(
+    routine,
+):
+    source = dedent("""\
+        module m
+        use, intrinsic :: ieee_exceptions, read_flag => ieee_get_flag
+        contains
+          pure integer function calc(n)
+            integer, intent(in) :: n
+            logical :: flag
+            call read_flag(ieee_overflow, flag)
+            calc = merge(n + 1, n, flag)
+          end function
+          {routine}
+        end module
+        """).format(routine=routine)
+
+    summaries = summarize_changes([source])
+    assert summaries.list_called_routines("m::width") == {"m::calc"}
+    for name in ("m::calc", "m::width"):
+        assert summaries[name].changes_nothing()
+        assert summaries.may_access_external_state(name)
+
+
+@pytest.mark.parametrize(
+    "constructor",
+    [
+        "[(i, i=counted(1),1)]",
+        "[(i, i=1,counted(1))]",
+        "[(i, i=1,1,counted(1))]",
+        "[(counted(i), i=1,1)]",
+    ],
+    ids=["lower", "upper", "step", "value"],
+)
+def test_array_constructor_call_changes_counter_through_wrapper(constructor):
+    source = dedent(f"""\
+        module lines
+          implicit none
+          integer :: calls = 0
+        contains
+          integer function wrapped()
+            wrapped = width()
+          end function
+          integer function width()
+            integer :: i, y(1)
+            y = {constructor}
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(in) :: n
+            calls = calls + 1
+            counted = n
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries.list_called_routines("lines::width") == {"lines::counted"}
+    for name in ("lines::width", "lines::wrapped"):
+        assert summaries[name].variables == {Variable("lines", "calls")}
+        assert not summaries[name].changes_nothing()
+
+
+@pytest.mark.parametrize(
+    ("selector", "exposed"), [("1", False), ("size(1)", True)]
+)
+def test_implied_do_call_with_associate_name_changes_counter(selector, exposed):
+    source = dedent(f"""\
+        module expose
+          integer, volatile :: size(1) = [1]
+        end module
+        module lines
+          implicit none
+          integer :: calls = 0
+        contains
+          integer function width()
+            use expose
+            integer :: i, y(1)
+            associate (k => {selector})
+              y = [(i, i=1,counted(k))]
+            end associate
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(in) :: n
+            calls = calls + 1
+            counted = n
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries["lines::width"].variables == {Variable("lines", "calls")}
+    assert summaries.may_access_external_state("lines::width") is exposed
+
+
+@pytest.mark.parametrize(
+    ("array", "actual"),
+    [
+        ("size", "size(1)"),
+        ("size", "k"),
+        ("sensor", "sensor(1)"),
+        ("sensor", "k"),
+    ],
+)
+def test_implied_do_call_changes_imported_array_element(array, actual):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module lines
+          implicit none
+        contains
+          integer function width()
+            use expose
+            integer :: i, y(1)
+            associate (k => {array}(1))
+              y = [(i, i=1,counted({actual}))]
+            end associate
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(inout) :: n
+            n = n + 1
+            counted = 1
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        summary = reading["lines::width"]
+        assert summary.variables == {Variable("expose", array)}
+        assert not summary.stores_aliased
+
+
+@pytest.mark.parametrize("array", ["size", "sensor"])
+@pytest.mark.parametrize("index", ["j", "1"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        dedent("""\
+            associate (z => {array}({index}))
+              z = z + 1
+            end associate
+            """),
+        "read *, {array}({index})",
+    ],
+    ids=["associate", "read"],
+)
+def test_write_to_element_changes_imported_array(array, index, write):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module lines
+        contains
+          subroutine update()
+            use expose
+            integer :: j
+            j = 1
+            {write.format(array=array, index=index)}
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        summary = reading["lines::update"]
+        assert summary.variables == {Variable("expose", array)}
+        assert not summary.stores_aliased
+
+
+def test_read_only_call_receives_array_storage_only_for_element():
+    source = dedent("""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module lines
+          implicit none
+          integer :: work(1)
+          interface
+            subroutine observe(n) bind(c)
+              integer, intent(in) :: n
+            end subroutine
+          end interface
+        contains
+          subroutine element()
+            use expose
+            call observe(size(1))
+          end subroutine
+          subroutine inquiry()
+            call observe(size(work))
+          end subroutine
+          subroutine via_associate()
+            associate (n => size(work))
+              call observe(n)
+            end associate
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries["lines::element"].changes_nothing()
+    assert summaries["lines::element"].handed.variables == {
+        Variable("expose", "size")
+    }
+    for routine in ("lines::inquiry", "lines::via_associate"):
+        assert summaries[routine].changes_nothing()
+        assert not summaries[routine].handed.variables
+        assert not summaries[routine].handed.aliased
+
+
 STEP = dedent("""\
     module config
       implicit none
@@ -190,12 +740,58 @@ def test_actual_function_reference_with_pointer_result_stores_through_it():
           subroutine caller()
             call set_out(get())
           end subroutine
+          subroutine via_associate()
+            associate (x => get())
+              associate (y => x)
+                call set_out(y)
+              end associate
+            end associate
+          end subroutine
         end module
         """)
 
-    summary = summarize_changes([source])["m::caller"]
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::caller"].stores_aliased
+        assert reading["m::via_associate"].stores_aliased
 
-    assert summary.stores_aliased
+
+def test_type_bound_pointer_result_passes_target_to_writable_dummy():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: counts(2) = 0
+          type box
+          contains
+            procedure :: get
+          end type
+          type(box) :: obj
+        contains
+          function get(self, i) result(p)
+            class(box), intent(in) :: self
+            integer, intent(in) :: i
+            integer, pointer :: p
+            p => counts(i)
+          end function
+          subroutine bump(n)
+            integer, intent(inout) :: n
+            n = n + 1
+          end subroutine
+          subroutine caller()
+            call bump(obj%get(1))
+          end subroutine
+          subroutine via_associate()
+            associate (n => obj%get(1))
+              call bump(n)
+            end associate
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::caller"].stores_aliased
+        assert reading["m::via_associate"] == reading["m::caller"]
 
 
 MUTUAL = dedent("""\
@@ -469,6 +1065,41 @@ def test_line_that_only_openmp_compiles_and_cannot_be_read_gives_reason(line):
             "has a line that only OpenMP compiles: " + line,
         )
     }
+
+
+@pytest.mark.parametrize(
+    ("holder", "variable"),
+    [
+        ("arr(1)", "arr"),
+        ("arr(i)", "arr"),
+        ("obj%w", "obj"),
+        ("scalar", "scalar"),
+    ],
+)
+def test_pointer_assignment_changes_holder(holder, variable):
+    source = dedent(f"""\
+        module m
+          implicit none
+          type box
+            integer, pointer :: p => null()
+          end type
+          type container
+            type(box) :: w
+          end type
+          type(box) :: arr(2), scalar
+          type(container) :: obj
+          integer, target :: x = 1
+        contains
+          subroutine point(i)
+            integer, intent(in) :: i
+            {holder}%p => x
+          end subroutine
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::point"].variables == {Variable("m", variable)}
+        assert not reading["m::point"].stores_aliased
 
 
 def test_reassociation_through_pointer_stores_aliased():
@@ -799,6 +1430,27 @@ def test_declare_variant_gives_reason(in_module, in_routine):
     assert {reason.kind for reason in summary.reasons} == {
         ReasonKind.UNRECOGNIZED_STATEMENT
     }
+
+
+def test_openmp_only_call_can_change_counter_through_imported_interface():
+    interface = (RESIDENT / "private_arrays/dispatch.f90").read_text()
+    caller = dedent("""\
+        module lines
+        contains
+          integer function width()
+            use expose, only: read_width => stable
+            width = 1
+            !$ width = read_width(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([interface, caller])
+    assert summaries["lines::width"].changes_nothing()
+    assert summaries.with_openmp["lines::width"].may_change(
+        Variable("expose", "calls"), aliased=False
+    )
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["$external::stable"].changes_nothing()
 
 
 # ``step`` runs ``{body}``, where ``mode``, ``other`` and ``after`` are
@@ -1889,6 +2541,11 @@ BASE_WITH_OPERATIONS = dedent("""\
             {Variable("user", "k"), Variable("types", "count")},
             id="operands of base",
         ),
+        pytest.param(
+            "print *, [(i, i=1,a+b)]",
+            {Variable("types", "count")},
+            id="implied DO bound",
+        ),
     ],
 )
 def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
@@ -1905,6 +2562,7 @@ def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
         contains
           subroutine s(a, b)
             class(base), intent(in) :: a, b
+            integer :: i
             {statement}
           end subroutine
         end module
