@@ -334,7 +334,11 @@ from compiler.resident.project import (
     Selection,
 )
 from compiler.resident.project import prepare as prepare_project
-from compiler.resident.yields import Yield, compute_yield
+from compiler.resident.yields import (
+    Yield,
+    collect_entry_sequential,
+    compute_yield,
+)
 from compiler.scopes.segments import parse_license, write_license_line
 
 # Where an edit puts what it brings, relative to its place.
@@ -2194,6 +2198,7 @@ def prepare(
         ],
     )
 
+    entries = collect_entry_sequential(packages)
     result: PreparedApplication
     result = {
         "version": 3,
@@ -2208,7 +2213,7 @@ def prepare(
         "entry_directories": prepared["entries"],
         "packages": str(directory / PACKAGES),
         "yields": compute_yield(
-            packages, prepared["selection"], prepared["audit"]
+            entries, prepared["selection"], prepared["audit"]
         ),
     }
     write_record(directory / PREPARED, result)
@@ -2228,7 +2233,7 @@ def prepare(
         )
 
         found = collect_preparation(
-            result["yields"], packages, prepared["selection"], prepared["audit"]
+            result["yields"], entries, prepared["selection"], prepared["audit"]
         )
         comparison = print_comparison(
             f"the one in {earlier}",

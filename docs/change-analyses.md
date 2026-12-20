@@ -42,8 +42,9 @@ Callers choose which targets, DO variables and CALL arguments count.
 
 `scopes.resident_index_writes.list_indirect_writes` counts assignments to plain names
 for forwarding. A DO variable or an Actual argument such as `k` or `cfg%limit` can
-invalidate forwarding of `k` or `cfg`. Only known `INTENT(IN)` dummies exempt those
-arguments. The analysis relies on Helper purity and reads dummy intents without walking Helper bodies.
+invalidate forwarding of `k` or `cfg`. The assignment walk exempts an Actual argument
+only when its Dummy argument has a known `INTENT(IN)`. A separate walk follows pure
+Helpers to translate their array reads and check for writes.
 
 ### Can a function read Lists during gathering?
 

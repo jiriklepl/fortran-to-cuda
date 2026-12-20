@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from compiler.resident.yields import compute_yield
+from compiler.resident.yields import collect_entry_sequential, compute_yield
 from compiler.tests.resident_application_support import find_fortran_compiler
 from scripts.check_elmm import (
     CANNOT_COMPARE,
@@ -65,7 +65,7 @@ def make_entry(procedure, *spans, directory="/out", sequential=0):
     }
 
 
-def write_preparation(folder, entries, rejected=(), audit=(), yields=None):
+def write_preparation(folder, entries, rejected=(), audit=()):
     """
     Write the records of a preparation of `entries` into `folder`, where
     `rejected` are the procedures of **Nests** that stay on the host.
@@ -81,14 +81,11 @@ def write_preparation(folder, entries, rejected=(), audit=(), yields=None):
         ]
     }
     audit_list = list(audit)
-    computed = (
-        yields
-        if yields is not None
-        else compute_yield(packages, selection, audit_list)
-    )
     records = {
         "prepared.json": {
-            "yields": computed,
+            "yields": compute_yield(
+                collect_entry_sequential(packages), selection, audit_list
+            ),
             "packages": str(side.preparation / "packages.json"),
         },
         "packages.json": packages,
@@ -116,7 +113,9 @@ ENTRIES = [
 
 
 def test_same_entries_and_yield_exit_0(tmp_path, capsys):
-    base = write_preparation(tmp_path / "base", ENTRIES)
+    base = write_preparation(
+        tmp_path / "base", [dict(entry, region={}) for entry in ENTRIES]
+    )
     head = write_preparation(
         tmp_path / "head",
         [
@@ -242,54 +241,6 @@ def test_added_entry_with_sequential_loops_and_gather_exits_2(tmp_path, capsys):
         "  m::ib, lines 20-24 (2 sequential loops)\n" in out
     )
     assert "head yields no less than base, with other entries.\n" in out
-
-
-def test_older_base_without_gather_accesses_and_with_region_key_exits_2(
-    tmp_path, capsys
-):
-    legacy_entry = {
-        "region": {
-            "procedure": "m::ib",
-            "source_loop_spans": [[1, 4]],
-        },
-        "entry": {"region_execution": [{"sequential_loops": 0}]},
-    }
-    older_yield = {
-        "compiled": {"ib": 1},
-        "host": {},
-        "sequential": {},
-        "accesses": {"ib::fort_gath1": 1},
-        "leaves": [],
-        "publishes": [],
-    }
-    base = write_preparation(
-        tmp_path / "base", [legacy_entry], yields=older_yield
-    )
-    head = write_preparation(
-        tmp_path / "head",
-        [make_entry("m::ib", (1, 4)), make_entry("m::ib", (10, 14))],
-        audit=[
-            {
-                "procedure": "m::ib::fort_gath1",
-                "text": "c(n) = p(e)%c",
-                "access": "arrays",
-            },
-            {
-                "procedure": "m::ib::fort_gath1_count",
-                "text": "t = size(p(e)%ip)",
-                "access": "read",
-            },
-        ],
-    )
-
-    assert compare_sides(base, head) == OTHER_ENTRIES
-    out = capsys.readouterr().out
-    assert "Worse than base:" not in out
-    assert (
-        "Gather cost:\n"
-        "  ib: gather runs 2 host statements taking arrays from the device, "
-        "1 before\n" in out
-    )
 
 
 def test_matched_entry_sequential_increase_exits_1_beside_added_entry(
@@ -617,15 +568,30 @@ def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
 
 
 @needs_fortran
-def test_missing_packages_exits_3_naming_revision_and_report(
-    repository, tmp_path
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("(directory / PACKAGES).unlink()", "packages.json is missing"),
+        (
+            'del result["yields"]["gather_accesses"]',
+            "prepared.json lacks gather_accesses: prepare it again",
+        ),
+        (
+            'item = packages[0]["entries"][0]\n'
+            '    item["region"] = item.pop("entry_nests")\n'
+            "    write_record(directory / PACKAGES, packages)",
+            "packages.json lacks entry_nests: prepare it again",
+        ),
+    ],
+)
+def test_incomplete_base_exits_3_naming_revision_and_report(
+    repository, tmp_path, change, diagnostic
 ):
+    save = "write_record(directory / PREPARED, result)"
     repository.replace(
-        "compiler/resident/application.py",
-        "shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)",
-        "",
+        "compiler/resident/application.py", save, f"{change}\n    {save}"
     )
-    base = repository.commit_all("Prepare yields without packages.json")
+    base = repository.commit_all("Prepare incomplete comparison records")
     repository.run_git("revert", "--no-edit", "HEAD")
 
     report = tmp_path / "report"
@@ -647,7 +613,8 @@ def test_missing_packages_exits_3_naming_revision_and_report(
         f"the preparation of base {base} ({base}) is incomplete"
         in result.stderr
     )
-    assert "packages.json is missing" in result.stderr
+    assert diagnostic in result.stderr
+    assert "Traceback" not in result.stderr
     assert f"its report is in {report / 'base'}" in result.stderr
 
 
@@ -967,6 +934,13 @@ def test_head_before_shared_reader_uses_its_own_yield_comparison(
         "compiler/resident/yields.py",
         "better: list[str] = []",
         'better: list[str] = ["comparison from pinned head"]',
+    )
+    # The earlier compiler exports only the public yield collectors.
+    repository.run_git(
+        "mv", "compiler/resident/yields.py", "compiler/resident/counts.py"
+    )
+    (repository.folder / "compiler/resident/yields.py").write_text(
+        "from compiler.resident.counts import *\n"
     )
     head = repository.commit_all("Compare without the shared reporting module")
     repository.run_git("revert", "--no-edit", "HEAD")

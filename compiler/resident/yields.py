@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, NamedTuple, NotRequired, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 from compiler.resident.editing import Prefix
 
@@ -48,8 +48,7 @@ class Yield(TypedDict):
 
     # Host statements of generated gather routines that take arrays from the
     # device, by owning routine.
-    # Absent in records written by older compilers (see ``normalize_yield``).
-    gather_accesses: NotRequired[dict[str, int]]
+    gather_accesses: dict[str, int]
 
     # Host code that ends the stay on the device where it runs, as
     # ``procedure: statement``.
@@ -68,13 +67,6 @@ _NEST = "(a loop nest)"
 _GATHER_ROUTINE = re.compile(
     rf"^(.+)::{re.escape(Prefix.GATHER)}\d+(?:_count)?\Z"
 )
-
-
-class _NormalizedAccesses(NamedTuple):
-    """Regular and gather host access counts separated by owning routine."""
-
-    accesses: dict[str, int]
-    gather_accesses: dict[str, int]
 
 
 class Comparison(NamedTuple):
@@ -106,49 +98,13 @@ def _read_gather_owner(procedure: str) -> str | None:
     return match.group(1) if match is not None else None
 
 
-def _normalize_accesses(yielded: Yield) -> _NormalizedAccesses:
-    """Move any gather routine entries from ``accesses`` to gather counts."""
-    accesses: Counter[str] = Counter()
-    gather_accesses: Counter[str] = Counter(yielded.get("gather_accesses", {}))
-    for procedure, count in yielded["accesses"].items():
-        owner = _read_gather_owner(procedure)
-        if owner is not None:
-            gather_accesses[owner] += count
-        else:
-            accesses[procedure] += count
-
-    return _NormalizedAccesses(
-        dict(sorted(accesses.items())),
-        dict(sorted(gather_accesses.items())),
-    )
-
-
-def normalize_yield(yielded: Yield) -> Yield:
-    """
-    Return a copy of ``yielded`` with gather accesses moved under their owner.
-
-    Older records lack ``gather_accesses`` and keep ``<owner>::fort_gathN`` and
-    ``<owner>::fort_gathN_count`` in ``accesses``.
-    """
-    normalized = _normalize_accesses(yielded)
-    return {
-        "compiled": yielded["compiled"],
-        "host": yielded["host"],
-        "sequential": yielded["sequential"],
-        "accesses": normalized.accesses,
-        "gather_accesses": normalized.gather_accesses,
-        "leaves": yielded["leaves"],
-        "publishes": yielded["publishes"],
-    }
-
-
 def compute_yield(
-    packages: Iterable[Mapping[str, Any]],
+    entries: Mapping[EntryKey, Sequence[int]],
     summary: Mapping[str, Any],
     audit: Iterable[Mapping[str, Any]],
 ) -> Yield:
     """
-    Compute the yield of a preparation from its packages of entries, its
+    Compute the yield of a preparation from its entries, its
     selection's summary and its audit.
     """
     compiled: Counter[str] = Counter()
@@ -158,15 +114,10 @@ def compute_yield(
     # The host code that ends the stay on the device, and the host code that
     # brings every value back, each as ``procedure: statement``.
     found: dict[str, list[str]] = {"leave": [], "publish": []}
-    for package in packages:
-        for item in package["entries"]:
-            compiled[_drop_module(item["entry_nests"]["procedure"])] += len(
-                item["entry_nests"]["source_loop_spans"]
-            )
-            sequential[_drop_module(item["entry_nests"]["procedure"])] += sum(
-                region["sequential_loops"]
-                for region in item["entry"]["region_execution"]
-            )
+    for key, counts in entries.items():
+        procedure = _drop_module(key.routine)
+        compiled[procedure] += len(key.spans) * len(counts)
+        sequential[procedure] += sum(counts)
 
     for rejected in summary["rejected"]:
         host[_drop_module(rejected["procedure"])] += 1
@@ -251,23 +202,14 @@ def _collect_access_statements(
 def collect_statements(
     audit: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[str]]:
-    """
-    Collect the non-gather host statements that take arrays from the device, by
-    routine, as the sources write them.
-
-    A statement of several lines is written on one, with a single blank between
-    its words.
-    """
+    """Collect host statements outside gathers by routine."""
     return _collect_access_statements(audit, gather=False)
 
 
 def collect_gather_statements(
     audit: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[str]]:
-    """
-    Collect host statements of generated gather routines that take arrays from
-    the device, keyed by owning routine.
-    """
+    """Collect host statements in gathers by the routine that owns them."""
     return _collect_access_statements(audit, gather=True)
 
 
@@ -302,39 +244,38 @@ def compare(
     gather_costs: list[str] = []
     added_sequential: list[str] = []
 
-    before_accesses = _normalize_accesses(before)
-    found_accesses = _normalize_accesses(found)
-
-    routines_with_added_entry: set[str] | None = None
-    if before_entries is not None and found_entries is not None:
-        routines_with_added_entry = _find_routines_with_more_entries(
-            found_entries, before_entries
-        )
-
     def compare_counts(
         now: Mapping[str, int],
         earlier: Mapping[str, int],
         sentence: str,
         detail: Callable[[str], str],
+        *,
+        gather_cost_in: Collection[str] = (),
     ) -> None:
         """
         Write a ``sentence`` for each routine whose count differs, and its
         ``detail`` where the count grew.
 
-        The sentence goes to ``worse`` where the count grew and to ``better``
-        where it fell.
+        A higher count is worse unless the routine gained a gather cost.
+        A lower count is always better.
         """
         for procedure in sorted({*now, *earlier}):
             count, before_count = (
                 now.get(procedure, 0),
                 earlier.get(procedure, 0),
             )
-            if count != before_count:
-                (worse if count > before_count else better).append(
-                    f"{procedure}: "
-                    + sentence.format(now=count, earlier=before_count)
-                    + (detail(procedure) if count > before_count else "")
-                )
+            if count == before_count:
+                continue
+
+            message = f"{procedure}: " + sentence.format(
+                now=count, earlier=before_count
+            )
+            if count < before_count:
+                better.append(message)
+            elif procedure in gather_cost_in:
+                gather_costs.append(message)
+            else:
+                worse.append(message + detail(procedure))
 
     def write_reasons(procedure: str) -> str:
         """Write the first three reasons of a routine, in parentheses."""
@@ -365,6 +306,9 @@ def compare(
     # A loop that no longer runs its iterations at once costs time and nothing
     # else: no nest is lost.
     if before_entries is not None and found_entries is not None:
+        routines_with_added_entry = _find_routines_with_more_entries(
+            found_entries, before_entries
+        )
         compared_sequential = _compare_entry_sequential(
             before["sequential"],
             found["sequential"],
@@ -375,6 +319,7 @@ def compare(
         earlier_sequential = compared_sequential.earlier
         added_sequential = compared_sequential.added_sequential
     else:
+        routines_with_added_entry = set()
         now_sequential = found["sequential"]
         earlier_sequential = before["sequential"]
 
@@ -385,35 +330,19 @@ def compare(
         lambda _procedure: "",
     )
     compare_counts(
-        found_accesses.accesses,
-        before_accesses.accesses,
+        found["accesses"],
+        before["accesses"],
         "{now} host statements take arrays from the device, {earlier} before",
         lambda procedure: format_statements(statements, procedure),
     )
 
-    for procedure in sorted(
-        {*found_accesses.gather_accesses, *before_accesses.gather_accesses}
-    ):
-        count = found_accesses.gather_accesses.get(procedure, 0)
-        before_count = before_accesses.gather_accesses.get(procedure, 0)
-        if count == before_count:
-            continue
-
-        sentence = (
-            f"{procedure}: gather runs {count} host statements taking arrays "
-            f"from the device, {before_count} before"
-        )
-        if count < before_count:
-            better.append(sentence)
-        elif (
-            routines_with_added_entry is not None
-            and procedure in routines_with_added_entry
-        ):
-            gather_costs.append(sentence)
-        else:
-            worse.append(
-                sentence + format_statements(gather_statements, procedure)
-            )
+    compare_counts(
+        found["gather_accesses"],
+        before["gather_accesses"],
+        "gather runs {now} host statements taking arrays from the device, {earlier} before",
+        lambda procedure: format_statements(gather_statements, procedure),
+        gather_cost_in=routines_with_added_entry,
+    )
 
     for key, effect in (
         ("leaves", "end the stay on the device"),
@@ -499,16 +428,9 @@ class _MatchedEntryCounts(NamedTuple):
     extra: list[int]
 
 
-def _read_entry_nests(item: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Read the **Entry nests** record, accepting the legacy ``region`` key."""
-    if "region" in item and "entry_nests" not in item:
-        return item["region"]
-    return item["entry_nests"]
-
-
 def _read_entry_key(item: Mapping[str, Any]) -> EntryKey:
     """Read the ``EntryKey`` of one package entry item."""
-    nests = _read_entry_nests(item)
+    nests = item["entry_nests"]
     procedure = nests["procedure"]
     spans = tuple((first, last) for first, last in nests["source_loop_spans"])
     return EntryKey(procedure, spans)
@@ -669,29 +591,12 @@ def _compare_entry_sequential(
     return _SequentialComparison(earlier, now, added_sequential)
 
 
-def count_entry_keys(
-    packages: Iterable[Mapping[str, Any]],
-) -> Counter[EntryKey]:
-    """
-    Count the **Entries** of the packages of a preparation by their keys.
-
-    Paths and generated names are not part of a key, so the preparations of
-    one application in two directories have the same keys.
-    """
-    counts: Counter[EntryKey] = Counter()
-    for package in packages:
-        for item in package["entries"]:
-            counts[_read_entry_key(item)] += 1
-
-    return counts
-
-
 def compare_entries(
     before: Counter[EntryKey], found: Counter[EntryKey]
 ) -> EntryChanges:
     """
     Compare the **Entries** ``found`` with those ``before``, each counted by
-    its key (see ``count_entry_keys``).
+    its key.
 
     An **Entry** that ``found`` has twice and ``before`` once is added once.
     """
