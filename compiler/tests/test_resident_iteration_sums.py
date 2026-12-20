@@ -7,7 +7,6 @@ from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import (
     read_execution_plans,
     require_fortran,
-    run_before_and_after,
 )
 
 # The profile of a field: its sum over each plane, and with it the number of
@@ -204,7 +203,7 @@ def test_planes_of_profile_are_summed_by_many_threads_each(tmp_path):
     )
 
 
-def test_imported_real_sum_hides_integer_of_host(tmp_path):
+def test_imported_real_sum_hides_integer_of_host():
     source = dedent("""\
         module data
           real :: s
@@ -227,17 +226,6 @@ def test_imported_real_sum_hides_integer_of_host(tmp_path):
           end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use prof, only: planes
-          use data, only: s
-          call planes()
-          print '(f3.1)', s
-        end program
-        """)
     text, records = lower_iteration_sums(source, ["prof::planes"])
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        ["2.0"],
-        ["2.0"],
-    ]
+    assert text == source
     assert records == []

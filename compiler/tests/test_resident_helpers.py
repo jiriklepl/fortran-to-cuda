@@ -1934,7 +1934,7 @@ SAVED_COUNTER = dedent("""\
         ),
     ],
 )
-def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
+def test_helper_keeping_values_gets_no_pruned_copy(kept):
     text = _write_scaled_module(
         """\
     a(i) = scaled(a(i))
@@ -1946,14 +1946,7 @@ def test_helper_keeping_values_gets_no_pruned_copy(tmp_path, kept):
     assert [record.get("reason") for record in records] == [
         "example::scaled keeps values between calls"
     ]
-
-    # The original and the prepared source count the calls together.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "4.0",
-            "24.0",
-            "60.0",
-        ]
+    assert prepared == text
 
 
 # A function with an ENTRY statement, `doubled`, which its body reaches without
@@ -1973,7 +1966,7 @@ ENTRY_SCALED = dedent("""\
     """)
 
 
-def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
+def test_helper_with_entry_statement_gets_no_pruned_copy():
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -1983,12 +1976,7 @@ def test_helper_with_entry_statement_gets_no_pruned_copy(tmp_path):
 
     # A copy would define `doubled` again, and a branch could not hold the
     # ENTRY statement: gfortran would reject either.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "2.0",
-            "2.0",
-            "2.0",
-        ]
+    assert prepared == text
 
 
 # A module whose `scaled` negates, beside the plain `scaled` of `example`.
@@ -2014,8 +2002,7 @@ PLAIN_SCALED = dedent("""\
     end function
     """)
 
-# `step` of `example` with a function `scaled` as a **Dummy argument**, and the
-# program that hands it the `scaled` of `other`.
+# `step` of `example` with a function `scaled` as a **Dummy argument**.
 HANDED_SCALED = dedent("""\
     module example
     implicit none
@@ -2042,21 +2029,10 @@ HANDED_SCALED = dedent("""\
     end function
     end module
     """)
-HANDED_MAIN = dedent("""\
-    program main
-    use example, only: step
-    use other, only: negated => scaled
-    implicit none
-    real(8) :: a(3)
-    a = 1
-    call step(a, 3, negated)
-    print '(3f6.1)', a
-    end program
-    """)
 
 
 @pytest.mark.parametrize(
-    ("text", "main"),
+    "text",
     [
         pytest.param(
             _write_scaled_module(
@@ -2064,10 +2040,9 @@ HANDED_MAIN = dedent("""\
                 PLAIN_SCALED,
                 "  use other, only: scaled\n",
             ),
-            SCALED_MAIN,
             id="use_statement",
         ),
-        pytest.param(HANDED_SCALED, HANDED_MAIN, id="dummy_argument"),
+        pytest.param(HANDED_SCALED, id="dummy_argument"),
         pytest.param(
             _write_scaled_module(
                 """\
@@ -2078,7 +2053,6 @@ HANDED_MAIN = dedent("""\
 """,
                 PLAIN_SCALED,
             ),
-            SCALED_MAIN,
             id="block_use_statement",
         ),
         pytest.param(
@@ -2090,26 +2064,18 @@ HANDED_MAIN = dedent("""\
 """,
                 PLAIN_SCALED,
             ),
-            SCALED_MAIN,
             id="associate_name",
         ),
     ],
 )
-def test_caller_giving_name_another_meaning_gets_no_pruned_copy(
-    tmp_path, text, main
-):
+def test_caller_giving_name_another_meaning_gets_no_pruned_copy(text):
     prepared, records = prepare_helpers(
         text, ["example::step"], others=[OTHER_SCALED]
     )
     assert [record.get("reason") for record in records] == [
         "example::step gives scaled a meaning of its own"
     ]
-
-    # `step` calls the `scaled` of `other`.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(
-            tmp_path / directory, [OTHER_SCALED, built], main
-        ) == ["-1.0", "-1.0", "-1.0"]
+    assert prepared == text
 
 
 # A function that hands its result to a function whose dummy has its name.
@@ -2142,7 +2108,7 @@ NAMED_IN_CONSTANT = dedent("""\
     """)
 
 
-def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -2150,12 +2116,7 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(tmp_path):
     ]
 
     # A copy would rename the keyword, which `keep` does not take.
-    for directory, built in (("before", text), ("after", prepared)):
-        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
-            "3.0",
-            "3.0",
-            "3.0",
-        ]
+    assert prepared == text
 
 
 def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
@@ -2339,18 +2300,14 @@ STRETCHING_CALLER = dedent("""\
     """)
 
 
-def test_generic_name_in_another_source_gets_no_pruned_copy(tmp_path):
+def test_generic_name_in_another_source_gets_no_pruned_copy():
     texts = {"stretching": STRETCHING, "example": STRETCHING_CALLER}
     prepared, records = prepare_helpers_across(texts, ["example::step"])
     assert [record.get("reason") for _source, record in records] == [
         "stretch is a generic name of stretching, which may mean another "
         "routine"
     ]
-
-    for directory, built in (("before", texts), ("after", prepared)):
-        assert _run_with_main(
-            tmp_path / directory, list(built.values()), SCALED_MAIN
-        ) == ["-1.0", "-2.0", "-3.0"]
+    assert prepared == texts
 
 
 # A module whose generic name `scaled` takes an INTEGER.

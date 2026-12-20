@@ -302,19 +302,6 @@ INTRINSIC_USE = dedent("""\
     end module
     """)
 
-INTRINSIC_USE_MAIN = dedent("""\
-    program main
-      use config, only: run
-      integer :: v(1), u(1)
-      v = 0
-      u = 0
-      call run(0, v)
-      call run(99, u)
-      print '(i0, 1x, i0)', v(1), u(1)
-    end program
-    """)
-
-
 # The lower bound of `a` stands in `run` where `a(1)` is written as an element
 # of `u`.
 BOUND_USE = dedent("""\
@@ -338,17 +325,6 @@ BOUND_USE = dedent("""\
       end subroutine
     end module
     """)
-
-BOUND_USE_MAIN = dedent("""\
-    program main
-      use config, only: run
-      real :: u(2, 2)
-      u = 0
-      call run(u)
-      print '(4f4.1)', u
-    end program
-    """)
-
 
 # `size` in `run` is the function of `unrelated`, not the intrinsic one.
 FUNCTION_USE = dedent("""\
@@ -437,16 +413,6 @@ IMPLICIT_LOCAL = dedent("""\
     end module
     """)
 
-IMPLICIT_LOCAL_MAIN = dedent("""\
-    program main
-      use config, only: run
-      real :: v(2)
-      v = 0
-      call run(v)
-      print '(2f4.1)', v
-    end program
-    """)
-
 # The declaration of `t` stands in `run` for the local that `t` becomes.
 KIND_USE = dedent("""\
     module unrelated
@@ -471,61 +437,22 @@ KIND_USE = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("source", "main", "reason", "values"),
+    ("source", "reason"),
     [
-        (
-            CALLER_USE,
-            RUN_V_MAIN,
-            "the caller brings flag from unrelated",
-            ["2"],
-        ),
+        (CALLER_USE, "the caller brings flag from unrelated"),
         (
             INTRINSIC_USE,
-            INTRINSIC_USE_MAIN,
             "the sources do not show what error_unit means in the caller",
-            ["2", "1"],
         ),
-        (
-            BOUND_USE,
-            BOUND_USE_MAIN,
-            "the caller brings lo from unrelated",
-            ["5.0", "0.0", "5.0", "0.0"],
-        ),
-        (
-            FUNCTION_USE,
-            RUN_V_MAIN,
-            "the caller brings size from unrelated",
-            ["1"],
-        ),
-        (
-            CALL_USE,
-            RUN_V_MAIN,
-            "the caller brings f from unrelated",
-            ["2"],
-        ),
-        (
-            LITERAL_USE,
-            RUN_V_MAIN,
-            "the caller brings rk from unrelated",
-            ["1024"],
-        ),
-        (
-            IMPLICIT_LOCAL,
-            IMPLICIT_LOCAL_MAIN,
-            "its local x has no type declaration",
-            ["5.0", "1.5"],
-        ),
-        (
-            KIND_USE,
-            RUN_V_MAIN,
-            "the caller brings rk from unrelated",
-            ["1024"],
-        ),
+        (BOUND_USE, "the caller brings lo from unrelated"),
+        (FUNCTION_USE, "the caller brings size from unrelated"),
+        (CALL_USE, "the caller brings f from unrelated"),
+        (LITERAL_USE, "the caller brings rk from unrelated"),
+        (IMPLICIT_LOCAL, "its local x has no type declaration"),
+        (KIND_USE, "the caller brings rk from unrelated"),
     ],
 )
-def test_helper_name_caller_gives_another_meaning_keeps_call(
-    tmp_path, source, main, reason, values
-):
+def test_helper_name_caller_gives_another_meaning_keeps_call(source, reason):
     text, records = inline_calls(
         source,
         ["config::run"],
@@ -533,10 +460,7 @@ def test_helper_name_caller_gives_another_meaning_keeps_call(
         collect_integer_constants([source]),
     )
     assert records[0].get("reason") == reason
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        values,
-        values,
-    ]
+    assert text == source
 
 
 def write_named_by_caller(
@@ -1321,9 +1245,7 @@ def test_inlining_uses_bounds_of_imported_array(tmp_path, declaration, setup):
         ("integer, allocatable :: a(:)", "allocate(a(0:1))"),
     ],
 )
-def test_block_array_with_nonliteral_bounds_keeps_call(
-    tmp_path, declaration, setup
-):
+def test_block_array_with_nonliteral_bounds_keeps_call(declaration, setup):
     source = dedent(f"""\
         module config
         implicit none
@@ -1347,15 +1269,6 @@ def test_block_array_with_nonliteral_bounds_keeps_call(
         end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use config, only: run
-          call run()
-        end program
-        """)
     text, records = inline_calls(source, ["config::run"], ["config::step"])
-    assert run_before_and_after(tmp_path, source, main, text) == [
-        ["7", "0"],
-        ["7", "0"],
-    ]
+    assert text == source
     assert "reason" in records[0]

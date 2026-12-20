@@ -4231,6 +4231,20 @@ PROGRAMS = [
 def test_specialization_refuses_routine_or_keeps_what_it_prints(
     tmp_path, program
 ):
+    # As `prepare` does, give `specialize` the summaries of all sources.
+    try:
+        text = specialize(
+            program.sources[-1],
+            [program.routine],
+            program.conditions,
+            collect_integer_constants(program.sources),
+            summarize_changes(program.sources, program.outside_code),
+        )
+    except ValueError as refusal:
+        if program.must_specialize:
+            pytest.fail(f"specialize refuses the routine: {refusal}")
+        return
+
     builds = [
         program.openmp,
         *([False] if program.openmp and program.serial else []),
@@ -4248,20 +4262,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
     ]
     if originals[0] != program.prints.split():
         pytest.fail(f"The original prints {originals[0]}, not {program.prints}")
-
-    # As `prepare` does, give `specialize` the summaries of all sources.
-    try:
-        text = specialize(
-            program.sources[-1],
-            [program.routine],
-            program.conditions,
-            collect_integer_constants(program.sources),
-            summarize_changes(program.sources, program.outside_code),
-        )
-    except ValueError as refusal:
-        if program.must_specialize:
-            pytest.fail(f"specialize refuses the routine: {refusal}")
-        return
 
     for openmp, original in zip(builds, originals, strict=True):
         specialized = run_program(
