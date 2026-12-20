@@ -25,7 +25,7 @@ from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND, REAL_OF_KIND
 # The kind constants that the intrinsic modules export, by module.
 INTRINSIC_KINDS = {
     "iso_fortran_env": {"int32": 4, "int64": 8, "real32": 4, "real64": 8},
-    "iso_c_binding": {"c_float": 4, "c_double": 8},
+    "iso_c_binding": {"c_int": 4, "c_float": 4, "c_double": 8},
 }
 
 # The scalar types of INTEGER and LOGICAL declarations, by type and kind: those

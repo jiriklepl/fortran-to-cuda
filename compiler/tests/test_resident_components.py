@@ -5,6 +5,8 @@ array.
 
 from textwrap import dedent
 
+import pytest
+
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
     prepare_sources,
@@ -182,3 +184,46 @@ def test_what_host_code_does_through_associate_name_it_does_to_array(
         ("m::a", "q", "write"),
         ("m::b", "p", "read"),
     ]
+
+
+def write_solver(type_spec):
+    """Write an Entry that changes a component through a Dummy argument."""
+    return dedent(f"""\
+        module fft_dp
+          use iso_c_binding, only: c_int
+          implicit none
+          type solver
+            {type_spec} :: bcs(6)
+          end type
+        contains
+          subroutine write_values(a)
+            integer, contiguous, intent(inout) :: a(:)
+            integer i
+            do i = 1, size(a)
+              a(i) = a(i) + 1
+            end do
+          end subroutine
+          subroutine init(d, v)
+            type(solver), intent(inout) :: d
+            integer, intent(out) :: v
+            call write_values(d%bcs)
+            v = sum(d%bcs(1:2))
+          end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+def test_host_reads_component_written_through_dummy_argument(
+    tmp_path, type_spec
+):
+    prepared, text = prepare_sources(
+        tmp_path, {"solver.f90": write_solver(type_spec)}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+    assert prepared["selection"]["entries"] == 1
+    routine = read_routine_text(text, "init")
+    before_sum = routine[
+        routine.index("call write_values(d%bcs)") : routine.index("v = sum")
+    ]
+    assert "call resident%observe" in before_sum
+    assert "resident%held(d%bcs)" in before_sum
