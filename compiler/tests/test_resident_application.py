@@ -111,6 +111,32 @@ def test_box_is_prepared_from_its_description(box):
     )
 
 
+def test_preparation_reports_passes_in_public_order(box):
+    report = json.loads((box.directory / "prepared.json").read_text())
+    keys = list(report)
+    assert keys[keys.index("audit") + 1 : keys.index("followed")] == [
+        "inlined",
+        "associations",
+        "helpers",
+        "section_operations",
+        "array_statements",
+        "reductions",
+        "element_sums",
+        "scattered_sums",
+        "iteration_sums",
+        "element_accumulators",
+        "private_arrays",
+        "constant_arrays",
+        "gathered_lists",
+        "strips",
+        "automatic",
+    ]
+    for statement in report["array_statements"]:
+        assert {"tag", "text", "arrays"}.isdisjoint(statement)
+    for reduction in report["reductions"]:
+        assert "tag" not in reduction
+
+
 def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
     box,
 ):
@@ -2056,6 +2082,25 @@ def test_pruned_copy_of_selected_routine_is_also_selected(
     # are there: an entry as well.
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (3, [])
+
+
+def test_array_assignments_in_selected_versions_become_nests(tmp_path):
+    source = WEIGHTED.format(more="").replace(
+        dedent("""\
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i)
+            enddo"""),
+        "a(:) = 0.5d0 * a(:)",
+    )
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"sweeps.f90": source},
+        ("sweeps::step", "sweeps::smooth"),
+    )
+    assert [
+        (row["procedure"], row["lowered"])
+        for row in prepared["array_statements"]
+    ] == [("sweeps::smooth", True), ("sweeps::smooth_fort_1", True)]
 
 
 FOLLOWED = RESIDENT / "application/sweeps.f90"

@@ -17,8 +17,9 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
@@ -171,18 +172,9 @@ class AuditFinding(TypedDict):
     unless: NotRequired[str]
 
 
-class PreparedProject(TypedDict):
-    """What ``prepare`` returns and writes as ``prepared.json``."""
+class _PassReport(TypedDict):
+    """Ordinary passes in report order, independent of when they run."""
 
-    version: int
-    kind: str
-    defines: list[str]
-    sources: list[ResidentSource]
-    entries: list[str]
-    selection: SelectionSummary
-    directives: int
-    audit: list[AuditFinding]
-    inlined: list[InlineRecord]
     associations: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
@@ -197,6 +189,20 @@ class PreparedProject(TypedDict):
     gathered_lists: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
+
+
+class PreparedProject(_PassReport):
+    """What ``prepare`` returns and writes as ``prepared.json``."""
+
+    version: int
+    kind: str
+    defines: list[str]
+    sources: list[ResidentSource]
+    entries: list[str]
+    selection: SelectionSummary
+    directives: int
+    audit: list[AuditFinding]
+    inlined: list[InlineRecord]
     followed: list[str]
     temporaries: list[dict[str, str]]
     copies: list[dict[str, Any]]
@@ -1358,33 +1364,35 @@ def _summarize(
     return summary
 
 
-@dataclass(frozen=True)
-class PassRecords:
-    """
-    What each pass over the text of the sources did (see ``prepare`` for what a
-    record says).
-    """
+class _Rewrite(Protocol):
+    """Rewrite one source with the others available for lookups."""
 
+    def __call__(
+        self, text: str, selected: Selected, /, *, sources: Sequence[str]
+    ) -> tuple[str, Iterable[Mapping[str, Any]]]: ...
+
+
+type _Run = Callable[[Selected], list[dict[str, Any]]]
+
+
+class _Pass(NamedTuple):
+    name: str
+    run: _Run
+    hidden: tuple[str, ...] = ()
+
+
+class _Outcome(NamedTuple):
+    records: list[dict[str, Any]]
+    hidden: tuple[str, ...]
+
+
+class _Rewrites(NamedTuple):
     inlined: list[InlineRecord]
-    associations: list[dict[str, Any]]
-    automatic: list[dict[str, Any]]
-    private_arrays: list[dict[str, Any]]
-    strips: list[dict[str, Any]]
-    helpers: list[dict[str, Any]]
-    gathered_lists: list[dict[str, Any]]
-    constant_arrays: list[dict[str, Any]]
-    section_operations: list[dict[str, Any]]
-    array_statements: list[dict[str, Any]]
-    element_accumulators: list[dict[str, Any]]
-    iteration_sums: list[dict[str, Any]]
-    element_sums: list[dict[str, Any]]
-    scattered_sums: list[dict[str, Any]]
-    reductions: list[dict[str, Any]]
+    passes: dict[str, _Outcome]
+    selection: Selection
 
 
-def rewrite_sources(
-    sources: _Sources, selection: Selection
-) -> tuple[PassRecords, Selection]:
+def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     """
     Run the passes that write the selected routines in a form whose nests
     can be exported.
@@ -1418,36 +1426,40 @@ def rewrite_sources(
     for assumption in selection.assumptions:
         _specialize_procedures(sources, assumption, constants, summaries)
 
-    # An associate name in a loop is the variable it stands for, so that the
-    # loop's nests can name it.
-    associations = sources.rewrite_each(
-        lambda original, text: expand_associations(
-            text, selected, sources.list_others(original)
+    passes: dict[str, _Outcome] = {}
+
+    def run(*steps: _Pass) -> None:
+        for step in steps:
+            passes[step.name] = _Outcome(step.run(selected), step.hidden)
+
+    def apply_to_each(rewrite: _Rewrite) -> _Run:
+        return lambda chosen: sources.rewrite_each(
+            lambda original, text: rewrite(
+                text, chosen, sources=sources.list_others(original)
+            )
         )
+
+    run(
+        _Pass("associations", apply_to_each(expand_associations)),
+        _Pass(
+            "automatic",
+            lambda chosen: sources.rewrite_each(
+                lambda _, text: keep_automatic_arrays(text, chosen, constants)
+            ),
+        ),
+        _Pass(
+            "private_arrays",
+            lambda chosen: sources.rewrite_each(
+                lambda _, text: expand_private_arrays(
+                    text, chosen, summaries=summaries
+                )
+            ),
+        ),
     )
 
-    # An automatic array that a loop uses lives from call to call, so that an
-    # entry can bind it.
-    automatic = sources.rewrite_each(
-        lambda _original, text: keep_automatic_arrays(text, selected, constants)
-    )
-
-    # A private array of run-time size gets elements for each iteration of the
-    # loops it is private to.
-    private_arrays = sources.rewrite_each(
-        lambda _original, text: expand_private_arrays(
-            text, selected, summaries=summaries
-        )
-    )
-
-    # One that could get none, a scratch array of a nest written for a cache, is
-    # read as what defines it, and the nest's loops over strips and over a
-    # strip's points become loops over the points.
-    forwarded = sources.rewrite_each(
-        lambda original, text: forward_scratch_arrays(
-            text, selected, sources.list_others(original)
-        )
-    )
+    # A scratch array that could not be expanded may still be read as
+    # what defines it, allowing the loops over strips to be joined.
+    forwarded = apply_to_each(forward_scratch_arrays)(selected)
 
     # Report successful forwarding.
     # If both passes refuse, keep the reason the array could not be expanded.
@@ -1455,25 +1467,23 @@ def rewrite_sources(
         (record["procedure"], record["array"]): record for record in forwarded
     }
     kept = []
-    for record in private_arrays:
+    for record in passes["private_arrays"].records:
         key = (record["procedure"], record["array"])
         if "reason" not in record or key not in scratch:
             kept.append(record)
         elif "reason" in scratch[key]:
             scratch[key] = record
 
-    private_arrays = kept + list(scratch.values())
+    passes["private_arrays"].records[:] = kept + list(scratch.values())
 
-    strips = sources.rewrite_each(
-        lambda original, text: join_strips(
-            text, selected, sources.list_others(original)
-        )
-    )
-
-    # What the selected routines call is written in a form their nests can
-    # take in.
-    helpers = sources.rewrite_across(
-        lambda texts: prepare_helpers_across(texts, selected)
+    run(
+        _Pass("strips", apply_to_each(join_strips)),
+        _Pass(
+            "helpers",
+            lambda chosen: sources.rewrite_across(
+                lambda texts: prepare_helpers_across(texts, chosen)
+            ),
+        ),
     )
 
     # A call that leaves out optional arguments, or hands an element, now calls
@@ -1489,7 +1499,7 @@ def rewrite_sources(
                     record["callee"].rsplit("::", 1)[0]
                     + "::"
                     + record["version"]
-                    for record in helpers
+                    for record in passes["helpers"].records
                     if "version" in record and record["callee"] in selected
                 }
             ),
@@ -1497,118 +1507,52 @@ def rewrite_sources(
     )
     selected = selection.selected
 
-    # A nest that goes from element to element of a table reads gathered
-    # copies of the lists the elements hold, also through a Helper of another
-    # source.
-    gathered_lists = sources.rewrite_across(
-        lambda texts: gather_lists(texts, selected)
-    )
-
-    # An array that every assignment gives one constant is read as the constant:
-    # a version without an optional argument is left with such an array where
-    # the argument would have refined a default.
-    constant_arrays = sources.rewrite_each(
-        lambda original, text: fold_constant_arrays(
-            text, selected, sources.list_others(original)
-        )
-    )
-
-    # In a nest, the array operations of run-time extent become the loops they
-    # stand for.
-    section_operations = sources.rewrite_each(
-        lambda original, text: lower_section_operations(
-            text, selected, sources.list_others(original)
-        )
-    )
-
-    # Array assignments outside loops become the nests they stand for.
-    # One of the kept automatic arrays has the shape its declaration gives it.
-    shaped = {(record["procedure"], record["array"]) for record in automatic}
-    array_statements = sources.rewrite_each(
-        lambda original, text: lower_array_statements(
-            text, selected, sources.list_others(original), shaped
-        )
-    )
-
-    # A loop each of whose iterations sums the terms of a nest into a scalar
-    # keeps the sums of all its iterations in an array, so that the device can
-    # sum them in parts like the sums below.
-    # A nest that accumulates into an element that its loops do not choose
-    # accumulates in a scalar instead.
-    element_accumulators = sources.rewrite_each(
-        lambda original, text: lower_element_accumulators(
-            text, selected, sources.list_others(original)
-        )
-    )
-
-    # Sums of reals are taken where the source or the description leaves their
-    # order free.
+    # Kept automatic arrays have the shape of their declaration.
+    shaped = {
+        (record["procedure"], record["array"])
+        for record in passes["automatic"].records
+    }
     unordered = selection.reorder_sums
-    iteration_sums = sources.rewrite_each(
-        lambda original, text: lower_iteration_sums(
-            text,
-            selected,
-            unordered=unordered,
-            sources=sources.list_others(original),
-        )
+    run(
+        _Pass(
+            "gathered_lists",
+            lambda chosen: sources.rewrite_across(
+                lambda texts: gather_lists(texts, chosen)
+            ),
+            ("tag", "fields", "tables"),
+        ),
+        _Pass("constant_arrays", apply_to_each(fold_constant_arrays)),
+        _Pass("section_operations", apply_to_each(lower_section_operations)),
+        _Pass(
+            "array_statements",
+            apply_to_each(partial(lower_array_statements, shaped=shaped)),
+            ("tag", "arrays", "text"),
+        ),
+        _Pass(
+            "element_accumulators", apply_to_each(lower_element_accumulators)
+        ),
+        _Pass(
+            "iteration_sums",
+            apply_to_each(partial(lower_iteration_sums, unordered=unordered)),
+        ),
+        _Pass(
+            "element_sums",
+            apply_to_each(partial(lower_element_sums, unordered=unordered)),
+        ),
+        _Pass(
+            "scattered_sums",
+            apply_to_each(partial(lower_scattered_sums, unordered=unordered)),
+        ),
+        _Pass(
+            "reductions",
+            apply_to_each(partial(lower_reductions, unordered=unordered)),
+            ("tag",),
+        ),
     )
-
-    # A nest that sums into elements of an array, in an order the source left
-    # free, sums one iteration of its outer loops at a time first, so that only
-    # its innermost loop is left to run inside each parallel iteration.
-    element_sums = sources.rewrite_each(
-        lambda original, text: lower_element_sums(
-            text,
-            selected,
-            unordered=unordered,
-            sources=sources.list_others(original),
-        )
-    )
-
-    # A nest that sums into elements that its own values choose, in an order the
-    # source left free, sums into a copy of the arrays for each of many slots
-    # first, so that the slots can run at once.
-    scattered_sums = sources.rewrite_each(
-        lambda original, text: lower_scattered_sums(
-            text,
-            selected,
-            unordered=unordered,
-            sources=sources.list_others(original),
-        )
-    )
-
-    # Nests that only accumulate scalars get a form whose partial results the
-    # device can store.
-    reductions = sources.rewrite_each(
-        lambda original, text: lower_reductions(
-            text,
-            selected,
-            unordered=unordered,
-            sources=sources.list_others(original),
-        )
-    )
-    return PassRecords(
-        inlined,
-        associations,
-        automatic,
-        private_arrays,
-        strips,
-        helpers,
-        gathered_lists,
-        constant_arrays,
-        section_operations,
-        array_statements,
-        element_accumulators,
-        iteration_sums,
-        element_sums,
-        scattered_sums,
-        reductions,
-    ), selection
+    return _Rewrites(inlined, passes, selection)
 
 
-def _make_report_records(
-    records: Iterable[Mapping[str, Any]], keys: Collection[str]
-) -> list[dict[str, Any]]:
+def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
     """
     Make the records for the report from those of a pass.
 
@@ -1619,9 +1563,9 @@ def _make_report_records(
         {
             key: str(value) if key == "source" else value
             for key, value in record.items()
-            if key not in keys
+            if key not in outcome.hidden
         }
-        for record in records
+        for record in outcome.records
     ]
 
 
@@ -1713,10 +1657,14 @@ def prepare(
         [*{**sources.texts, **edited}.values(), *added.values()]
     )
 
-    passes, selection = rewrite_sources(sources, project.selection)
+    inlined, passes, selection = rewrite_sources(sources, project.selection)
     selected = selection.selected
-    lowered = [record for record in passes.reductions if "tag" in record]
-    gathered = [record for record in passes.gathered_lists if "tag" in record]
+    lowered = [
+        record for record in passes["reductions"].records if "tag" in record
+    ]
+    gathered = [
+        record for record in passes["gathered_lists"].records if "tag" in record
+    ]
 
     extracted = export_resident_entries(
         list(sources.files.values()),
@@ -1738,7 +1686,11 @@ def prepare(
             package, lowered, selected, sources, host_nests
         )
         package = _settle_array_statements(
-            package, passes.array_statements, selected, sources, host_nests
+            package,
+            passes["array_statements"].records,
+            selected,
+            sources,
+            host_nests,
         )
         package, piece_failures = _settle_gathers(package, gathered, sources)
         if _count_nests(package) < selection.minimum_nests:
@@ -1758,7 +1710,7 @@ def prepare(
                 else {**package, "rejected": []}
             ],
             selected.extend_with(followed),
-            passes.array_statements,
+            passes["array_statements"].records,
             lowered,
             host_nests,
             sources,
@@ -1807,29 +1759,14 @@ def prepare(
         "selection": summary,
         "directives": directives,
         "audit": copies.audit,
-        "inlined": passes.inlined,
-        "associations": _make_report_records(passes.associations, ()),
-        "helpers": _make_report_records(passes.helpers, ()),
-        "section_operations": _make_report_records(
-            passes.section_operations, ()
+        "inlined": inlined,
+        **cast(
+            _PassReport,
+            {
+                name: _make_report_records(passes[name])
+                for name in _PassReport.__annotations__
+            },
         ),
-        "array_statements": _make_report_records(
-            passes.array_statements, {"tag", "arrays", "text"}
-        ),
-        "reductions": _make_report_records(passes.reductions, {"tag"}),
-        "element_sums": _make_report_records(passes.element_sums, ()),
-        "scattered_sums": _make_report_records(passes.scattered_sums, ()),
-        "iteration_sums": _make_report_records(passes.iteration_sums, ()),
-        "element_accumulators": _make_report_records(
-            passes.element_accumulators, ()
-        ),
-        "private_arrays": _make_report_records(passes.private_arrays, ()),
-        "constant_arrays": _make_report_records(passes.constant_arrays, ()),
-        "gathered_lists": _make_report_records(
-            passes.gathered_lists, {"tag", "fields", "tables"}
-        ),
-        "strips": _make_report_records(passes.strips, ()),
-        "automatic": _make_report_records(passes.automatic, ()),
         "followed": followed,
         "temporaries": [
             {"procedure": item["procedure"], "name": item["name"]}
