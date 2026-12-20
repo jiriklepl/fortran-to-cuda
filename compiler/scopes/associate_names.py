@@ -69,11 +69,12 @@ def _find_selector(
     """
     inner = place
     for construct in walk_ancestors(place):
-        if kind_of(construct) == "Block_Construct":
-            # A local declaration hides an outer associate name.
-            scope = find_source_scope(analysis, inner)
-            if scope is not None and wanted in scope.bindings:
-                return None
+        # A declaration or USE in a BLOCK can hide an outer associate name.
+        if (
+            kind_of(construct) == "Block_Construct"
+            and analysis.resolver.find_in_scope(construct, wanted) is not None
+        ):
+            return None
 
         if (
             kind_of(construct) == "Associate_Construct"

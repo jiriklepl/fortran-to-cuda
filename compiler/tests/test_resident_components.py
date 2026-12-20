@@ -519,20 +519,34 @@ def write_shadowed_solver():
     )
 
 
-def write_block_solver():
-    """Declare the object in a BLOCK around the ASSOCIATE construct."""
-    alias = dedent("""\
+def write_block_solver(*, imported=False):
+    """Hide the outer associate name with a declaration or USE in a BLOCK."""
+    extra = ""
+    declaration = "type(solver) :: e"
+    if imported:
+        extra = dedent("""\
+            module extra
+              use iso_c_binding, only: c_int
+              type data
+                integer(c_int) :: bcs(6)
+              end type
+              type(data) :: obj
+            end module
+            """)
+        declaration = "use extra, only: e => obj"
+
+    alias = dedent(f"""\
         associate (e => other)
           block
-            type(solver) :: e
-            e = d
+            {declaration}
+            e%bcs = d%bcs
             associate (part => e%bcs)
               call write_values(part)
             end associate
-            d = e
+            d%bcs = e%bcs
           end block
         end associate""")
-    return write_solver_with_second_type().replace(
+    return extra + write_solver_with_second_type().replace(
         "call write_values(d%bcs)", alias
     )
 
@@ -543,6 +557,7 @@ def write_block_solver():
         pytest.param(write_section_solver(), id="section"),
         pytest.param(write_shadowed_solver(), id="shadowed"),
         pytest.param(write_block_solver(), id="block"),
+        pytest.param(write_block_solver(imported=True), id="block-use"),
     ],
 )
 def test_stay_ends_before_handing_associated_component_to_entry(
@@ -669,8 +684,8 @@ def test_branch_to_continued_call_reaches_epoch_exit(tmp_path, loop):
     assert "&" not in before_call
 
 
-def write_indirect_function_solver(*, block=False):
-    """Forward the component to the Entry through a function pointer."""
+def write_update_solver(call):
+    """Call the Entry from an INTEGER function."""
     update = dedent("""\
         integer function update(a)
           integer, contiguous :: a(:)
@@ -678,6 +693,15 @@ def write_indirect_function_solver(*, block=False):
           update = 0
         end function
         """)
+    return (
+        write_solver("integer(c_int)")
+        .replace("call write_values(d%bcs)", call)
+        .replace("  subroutine init", update + "  subroutine init")
+    )
+
+
+def write_indirect_function_solver(*, block=False):
+    """Forward the component to the Entry through a function pointer."""
     indirect = dedent("""\
         procedure(update), pointer :: q
         q => update
@@ -690,18 +714,116 @@ def write_indirect_function_solver(*, block=False):
               q => update
               if (.true.) v = q(d%bcs)
             end block""")
-    return (
+    return write_update_solver(indirect)
+
+
+def write_bound_function_solver():
+    """Call the writer through a type binding."""
+    binding = dedent("""\
+        contains
+          procedure, nopass :: q => update
+        end type""")
+    return write_update_solver("v = d%q(d%bcs)").replace("end type", binding)
+
+
+def write_component_function_solver(*, forwarded=False):
+    """Call the writer through a function pointer in an object."""
+    holder = dedent("""\
+        type holder
+          procedure(update), pointer, nopass :: q
+        end type
+        """)
+    if forwarded:
+        forward = dedent("""\
+            integer function forward(a)
+              integer, contiguous :: a(:)
+              type(holder) :: h
+              h%q => update
+              forward = h%q(a)
+            end function
+            """)
+        solver = write_update_solver("v = forward(d%bcs)").replace(
+            "end module", forward + "end module"
+        )
+    else:
+        call = dedent("""\
+            type(holder) :: h
+            h%q => update
+            v = h%q(d%bcs)""")
+        solver = write_update_solver(call)
+    return solver.replace("contains", holder + "contains")
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        pytest.param(write_bound_function_solver(), id="binding"),
+        pytest.param(write_component_function_solver(), id="component"),
+        pytest.param(
+            write_component_function_solver(forwarded=True), id="forwarded"
+        ),
+    ],
+)
+def test_stay_ends_before_function_of_object_receives_component(
+    tmp_path, solver
+):
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "call resident%end_epoch()" in routine[: routine.index("v = ")]
+
+
+def test_component_subscript_is_not_call_to_same_named_entry(tmp_path):
+    component = dedent("""\
+          integer :: write_values(6) = 1
+        end type""")
+    solver = (
         write_solver("integer(c_int)")
-        .replace("call write_values(d%bcs)", indirect)
-        .replace("  subroutine init", update + "  subroutine init")
+        .replace("end type", component)
+        .replace("call write_values(d%bcs)", "v = sum(d%write_values(d%bcs))")
+    )
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "resident%end_epoch()" not in routine
+
+
+def write_separate_pointer_solver(*, block):
+    """Give just one of two functions POINTER in a separate statement."""
+    separate = dedent("""\
+        procedure(update) :: q, sibling
+        integer :: data
+        pointer :: data, q""")
+    return write_indirect_function_solver(block=block).replace(
+        "procedure(update), pointer :: q", separate
+    )
+
+
+def write_interface_pointer_solver(*, block):
+    """Give the pointer its signature in an interface block."""
+    interface = dedent("""\
+        interface
+          integer function q(a)
+            integer, contiguous :: a(:)
+          end function
+        end interface
+        pointer :: q""")
+    return write_indirect_function_solver(block=block).replace(
+        "procedure(update), pointer :: q", interface
     )
 
 
 @pytest.mark.parametrize("block", [False, True])
+@pytest.mark.parametrize(
+    "write_input",
+    [
+        write_indirect_function_solver,
+        write_separate_pointer_solver,
+        write_interface_pointer_solver,
+    ],
+)
 def test_stay_ends_before_function_pointer_can_forward_component(
-    tmp_path, block
+    tmp_path, block, write_input
 ):
-    solver = write_indirect_function_solver(block=block)
+    solver = write_input(block=block)
     routine = prepare_solver_init(tmp_path, solver)
 
     assert (

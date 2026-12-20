@@ -14,7 +14,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    find_part,
+    get_array_specs,
     get_extended_type,
+    get_parent,
     kind_of,
     list_attributes,
     list_children,
@@ -181,23 +184,41 @@ def _collect_assigned_pointers(analysis: SourceEffects) -> set[str]:
     }
 
 
-def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
-    """
-    Collect the names of the pointers at routines that the sources declare.
+def list_routine_pointers(analysis: SourceEffects, node: Base) -> set[str]:
+    """Find names declared both callable and POINTER in one scope."""
+    pointers: set[str] = set()
+    external: set[str] = set()
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Pointer_Stmt":
+            pointers.update(get_array_specs(statement))
+        elif kind in {"Procedure_Declaration_Stmt", "Type_Declaration_Stmt"}:
+            attributes = {item.lower() for item in list_attributes(statement)}
+            if "pointer" in attributes:
+                pointers.update(list_declared_names(statement))
+            if "external" in attributes:
+                external.update(list_declared_names(statement))
 
-    ``procedure(step), pointer :: advance => null()`` declares ``advance``.
-    """
+    if not pointers:
+        return set()
+
+    # The resolver recognizes routines named in separate statements
+    # and interface bodies.
+    names = analysis.resolver.find_scope_names(node)
+    return pointers & (external | names.not_variables)
+
+
+def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
+    """Collect pointers at routines including those declared inside BLOCKs."""
     return {
         name
         for scope in (
             *analysis.modules.values(),
             *(routine.scope for routine in analysis.routines.values()),
         )
-        for declaration in walk(scope.node)
-        if kind_of(declaration) == "Procedure_Declaration_Stmt"
-        and "pointer"
-        in {attribute.lower() for attribute in list_attributes(declaration)}
-        for name in list_declared_names(declaration)
+        for part in walk(scope.node)
+        if kind_of(part) == "Specification_Part"
+        for name in list_routine_pointers(analysis, get_parent(part))
     }
 
 

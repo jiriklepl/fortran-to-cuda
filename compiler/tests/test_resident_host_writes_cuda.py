@@ -19,6 +19,8 @@ from compiler.tests.test_resident_components import (
     ASSOCIATING,
     write_activating_solver,
     write_block_solver,
+    write_bound_function_solver,
+    write_component_function_solver,
     write_continued_solver,
     write_forwarding_pointer_solver,
     write_forwarding_solver,
@@ -31,6 +33,7 @@ from compiler.tests.test_resident_components import (
     write_parent_solver,
     write_reentering_solver,
     write_repeated_solver,
+    write_separate_pointer_solver,
     write_shadowed_solver,
     write_shared_solver,
     write_solver,
@@ -291,6 +294,11 @@ def build_solver(tmp_path, resident_builder, solver):
         pytest.param(write_indirect_solver("integer"), 1, id="pointer-default"),
         pytest.param(write_indirect_solver("integer(c_int)"), 0, id="pointer"),
         pytest.param(write_indirect_function_solver(), 0, id="function"),
+        pytest.param(
+            write_separate_pointer_solver(block=True), 0, id="separate"
+        ),
+        pytest.param(write_component_function_solver(), 0, id="member"),
+        pytest.param(write_bound_function_solver(), 0, id="binding"),
         pytest.param(write_parent_solver(), 0, id="parent"),
         pytest.param(write_imported_solver(block=True), 0, id="imported"),
         pytest.param(
@@ -301,6 +309,7 @@ def build_solver(tmp_path, resident_builder, solver):
         pytest.param(write_hidden_solver(), 1, id="hidden"),
         pytest.param(write_shadowed_solver(), 0, id="shadowed"),
         pytest.param(write_block_solver(), 0, id="block"),
+        pytest.param(write_block_solver(imported=True), 0, id="block-use"),
     ],
 )
 def test_component_sum_reads_values_written_by_dummy_argument(

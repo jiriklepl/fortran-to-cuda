@@ -15,14 +15,11 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, Scope
 from compiler.frontend.syntax import (
-    declares_routine_pointers,
-    find_part,
     find_statement_of,
     get_designator,
     get_item_span,
     kind_of,
     list_children,
-    list_declared_names,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
@@ -35,7 +32,11 @@ from compiler.scopes.resident_calls import (
     list_scope_nodes,
     may_be_ours,
 )
-from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_facts import (
+    CallSite,
+    ExportFacts,
+    list_routine_pointers,
+)
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
@@ -606,12 +607,8 @@ def _names_routine_pointer(facts: ExportFacts, scope: Scope, name: str) -> bool:
             if declaration.module is not None
             else declaration.node
         )
-        if node is None or any(
-            declares_routine_pointers(statement)
-            and declaration.name in list_declared_names(statement)
-            for statement in list_children(
-                find_part(node, "Specification_Part")
-            )
+        if node is None or declaration.name in list_routine_pointers(
+            facts.analysis, node
         ):
             return True
 

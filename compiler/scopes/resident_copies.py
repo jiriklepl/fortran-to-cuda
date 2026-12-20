@@ -77,12 +77,13 @@ from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_bound_targets,
+    find_declared_type,
     find_object_type,
     find_routine,
     list_call_sites,
 )
 from compiler.scopes.resident_export import make_host_statement_id
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_followed import HostRecord, is_opaque_call
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
@@ -533,6 +534,29 @@ def _calls_pure_scalar_function(
     return False
 
 
+def _list_handing_sites(
+    facts: ExportFacts, routine: Routine
+) -> Iterator[CallSite]:
+    """List possible calls, marking Opaque calls that can reach any Entry."""
+    for site in list_call_sites(facts, routine):
+        # In h%q(a), q(a) parses like a subscripted array component.
+        # Look for data in the type of h, ignoring unrelated names q.
+        parent = get_parent(site.node)
+        if (
+            kind_of(parent) == "Data_Ref"
+            and list_reference_parts(parent)[-1] is site.node
+        ):
+            if find_declared_type(facts.analysis, routine, parent) is None:
+                yield CallSite(site.node, [OPAQUE])
+        elif is_opaque_call(facts, routine, site):
+            if not _calls_pure_scalar_function(
+                facts.analysis, routine, site.node
+            ):
+                yield CallSite(site.node, [OPAQUE])
+        else:
+            yield site
+
+
 def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     """Follow untracked components through known routines to Opaque calls."""
 
@@ -542,12 +566,8 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
             return ()
 
         targets: set[str] = set()
-        for site in list_call_sites(facts, routine):
-            if is_opaque_call(
-                facts, routine, site
-            ) and not _calls_pure_scalar_function(
-                facts.analysis, routine, site.node
-            ):
+        for site in _list_handing_sites(facts, routine):
+            if OPAQUE in site.names:
                 return (OPAQUE,)
             targets.update(site.names)
         return targets
@@ -580,13 +600,13 @@ def _find_handing_calls(
         if routine is None or routine.execution is None:
             continue
 
-        for site in list_call_sites(facts, routine):
+        for site in _list_handing_sites(facts, routine):
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: dict[str, None] = {}
             handed: dict[int, _Handed] = {}
             untracked: list[str] = []
 
-            opaque = is_opaque_call(facts, routine, site)
+            opaque = OPAQUE in site.names
             if opaque:
                 for argument in list_actual_arguments(site.node):
                     value = get_actual_value(argument)
