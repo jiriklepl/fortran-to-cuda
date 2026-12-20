@@ -1235,13 +1235,16 @@ def test_split_can_repeat_type_bound_function():
         )
         .replace(
             "  implicit none",
-            """\
-  implicit none
-  type scaler
-    real(8) :: f = 0.5d0
-  contains
-    procedure :: scaled
-  end type""",
+            indent(
+                dedent("""\
+                    implicit none
+                    type scaler
+                      real(8) :: f = 0.5d0
+                    contains
+                      procedure :: scaled
+                    end type"""),
+                "  ",
+            ),
         )
         .replace(
             "    real(8) :: t",
@@ -1259,10 +1262,13 @@ def test_split_can_repeat_type_bound_function():
 def test_split_follows_subroutine_calls_on_locals():
     text = INNER.replace(
         "      half = x / 2",
-        """\
-      real(8) :: y
-      call twice(x, y)
-      half = y / 4""",
+        indent(
+            dedent("""\
+                real(8) :: y
+                call twice(x, y)
+                half = y / 4"""),
+            "      ",
+        ),
     ).replace(
         "  end subroutine residual",
         dedent("""\
@@ -1281,6 +1287,78 @@ def test_split_follows_subroutine_calls_on_locals():
         assert not _is_split(
             _edit(text, [("2 * arg", f"2 * arg + {captured}")])
         )
+
+
+def test_split_keeps_renamed_ieee_flag_read_before_later_overflow():
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use, intrinsic :: ieee_exceptions, only: read_flag => ieee_get_flag, ieee_overflow
+            implicit none"""),
+    ).replace(
+        "      half = x / 2",
+        dedent("""\
+            logical :: overflow
+            call read_flag(ieee_overflow, overflow)
+            half = merge(0d0, x / 2, overflow)"""),
+    )
+    assert not _is_split(text)
+
+
+def test_split_rejects_conditional_import_hiding_intrinsic():
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+        contains
+          real(8) function observe(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            observe = abs(x)
+          end function
+        end module
+        module settings
+          !$ use observers, only: abs => observe
+          integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use settings
+            implicit none"""),
+    )
+    assert not _is_split(text, [sources])
+    assert _is_split(
+        text.replace("use settings", "use settings, only: limit"), [sources]
+    )
+    renamed = text.replace("use settings", "use settings, only: abs => probe")
+    assert not _is_split(renamed, [sources.replace("abs =>", "probe =>")])
+
+
+def test_split_preserves_calls_in_openmp_only_lines():
+    text = INNER.replace(
+        "end module solve",
+        dedent("""\
+            subroutine observe()
+              !$ calls = calls + 1
+            end subroutine
+            end module solve"""),
+    )
+    text = _edit(
+        text,
+        [
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            ("bnorm = max(bnorm, half(t))", "bnorm = max(bnorm, t)"),
+        ],
+    )
+    assert _is_split(text)
+    text = text.replace(
+        "      half = x / 2",
+        dedent("""\
+            call observe()
+            half = x / 2"""),
+    )
+    assert not _is_split(text)
 
 
 @pytest.mark.parametrize(

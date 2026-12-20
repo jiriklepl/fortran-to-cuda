@@ -787,8 +787,8 @@ class FunctionSummaries:
 
     def may_access_external_state(self, qualified: str) -> bool:
         """
-        Tell whether a routine may stop, do I/O, change external state or
-        read a clock, calls followed.
+        Tell whether a routine may stop, do I/O or access external state,
+        including clocks and IEEE flags, calls followed.
 
         For a known summary, only **Outside code** has no body to inspect.
         """
@@ -844,13 +844,10 @@ class FunctionSummaries:
             return None
         return functions
 
-    def list_internal_bodies(
-        self, functions: Iterable[str], host: str
-    ) -> Iterator[Base]:
-        """Yield bodies inside ``host`` reached from these functions."""
+    def walk_called_scopes(self, functions: Iterable[str]) -> Iterator[Scopes]:
+        """Yield the scopes of these functions and each routine they reach."""
         for called in walk_closure(functions, self.list_called_routines):
-            if called.startswith(host + "::"):
-                yield self._scopes[called].routine.node
+            yield self._scopes[called]
 
 
 class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
