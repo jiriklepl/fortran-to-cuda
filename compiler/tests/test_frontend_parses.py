@@ -23,7 +23,7 @@ from fparser.two.Fortran2003 import Block_Nonlabel_Do_Construct, Expr
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend import discover_file, lower_file, syntax
+from compiler.frontend import lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
     get_reference_name,
@@ -783,7 +783,10 @@ def test_lowering_reads_no_included_file(
     source = _write_including_source(tmp_path, ".f90")
     monkeypatch.chdir(tmp_path)
 
-    assert [candidate.name for candidate in discover_file(source)] == ["step"]
+    with pytest.raises(CompilationError, match="Include_Stmt"):
+        lower_file(source, "step")
+    with pytest.raises(CompilationError, match="not found"):
+        lower_file(source, "extra")
 
 
 def test_separate_module_body_parses_without_declaring_module():
