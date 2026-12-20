@@ -1297,8 +1297,9 @@ class VisibleNames:
         else:
             return None
 
-        # A local declaration hides outer names. A VOLATILE or ASYNCHRONOUS
-        # statement can also expose an import without declaring it.
+        # A local declaration hides outer names.
+        # A VOLATILE or ASYNCHRONOUS statement can also expose an import
+        # without declaring it.
         scope = self.modules.read_scope(node)
         if name in scope.exposures:
             return scope.exposures[name]
