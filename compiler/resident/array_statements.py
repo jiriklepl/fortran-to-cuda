@@ -70,7 +70,6 @@ from compiler.resident.editing import (
     Edit,
     Numbered,
     Prefix,
-    find_top_level_parts,
     read_indent,
     shares_lines,
     wrap_statement,
@@ -86,6 +85,7 @@ from compiler.resident.procedures import (
     normalize,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 
 from .forms import Form, parse_strict_form
 from .names import (
@@ -304,9 +304,7 @@ def _list_sections(reference: Base, names: Names) -> list[_Section]:
                     f"lbound({name},{axis})" if first is None else str(first),
                     f"ubound({name},{axis})" if last is None else str(last),
                     None if step is None else str(step),
-                    f"size({name},{axis})"
-                    if all(part is None for part in item.items)
-                    else None,
+                    f"size({name},{axis})" if is_whole_axis(item) else None,
                 )
             )
     return result
@@ -1175,17 +1173,7 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
         reference if kind_of(reference) == "Name" else reference.items[0]
     )
     found = names.find(name)
-    bounds = (
-        [
-            found.bounds[start:end]
-            for start, end in find_top_level_parts(found.bounds, ",")
-        ]
-        if found is not None and found.bounds
-        else []
-    )
-    declared = [
-        (part.split(":", 1) if ":" in part else ["1", part]) for part in bounds
-    ]
+    declared = found.axes if found is not None else None
     sections = _list_sections(reference, names)
 
     # The number of the array's dimension, from zero, for each section.
@@ -1200,7 +1188,9 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
     )
     shaped: list[_Section] = []
     for axis, section in zip(axes, sections, strict=True):
-        low, high = declared[axis] if axis < len(declared) else ("", "")
+        low, high = (
+            declared[axis] if declared and axis < len(declared) else ("", "")
+        )
         shaped.append(
             _Section(
                 low if section.first.startswith("lbound(") else section.first,
@@ -1680,7 +1670,7 @@ def _write_section_statement(
         item
         for item in sections
         if any(
-            kind_of(sub) == "Subscript_Triplet" and any(sub.items)
+            kind_of(sub) == "Subscript_Triplet" and not is_whole_axis(sub)
             for sub in list_subscripts(item)
         )
     ]
@@ -1840,7 +1830,8 @@ def lower_section_operations(
                     _list_outermost_reductions(statement.items[2])
                     or nested
                     and any(
-                        kind_of(item) == "Subscript_Triplet" and any(item.items)
+                        kind_of(item) == "Subscript_Triplet"
+                        and not is_whole_axis(item)
                         for item in walk(statement)
                     )
                 ):

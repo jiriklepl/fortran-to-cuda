@@ -122,7 +122,7 @@ print(built["binaries"])
 
 ## Command line
 
-For one Entry, save this module as `input.f90`. Explicit selection needs no annotation.
+Save this module as `input.f90` and name the Entry with `--kernel`.
 
 ```fortran
 module example
@@ -144,7 +144,6 @@ end module example
 ```
 
 ```bash
-python -m compiler --input input.f90 --list-candidates
 python -m compiler --input input.f90 --kernel example::scale --json --output-dir out/scale
 ```
 
@@ -155,13 +154,26 @@ for argument order, buffer lifetime and native fallback.
 
 | Option | Effect |
 | --- | --- |
-| `--list-candidates` | Check every module subroutine. With `--json`, `annotated` flags a `! kernel` comment just before the subroutine header. |
 | `--opt-level 0` | Disable fusion and scalar motion. Default to source indexing and scheduling. Distribution and Interchange can still expose parallel work. |
 | `--opt-level 1` (default) | Enable checked fusion, scalar motion, automatic indexing and scheduling |
 | `--schedule source` or `auto` | Override axis ordering |
 | `--indexing source` or `auto` | Override subscript arithmetic |
 | `--host-threads N` | Set total host thread budget, including GPU coordination |
 | `--verbose` | Inspect transformations, dependence proofs, schedules and addressing choices |
+
+### Entry report schema 2
+
+Read `scoped.schema_version` in CLI JSON and each resident `compiler-report.json`.
+In `packages.json`, each `entries[].entry` holds the same scoped report.
+Schema 2 removes these keys from schema 1.
+
+| Object | Removed keys |
+| --- | --- |
+| Scoped report | `fortran_procedure`, `cuda_source`, `fortran_source`, `numerical_environment`, `host_threads`, `definition_changes` |
+| Each `region_execution[]` | `parallel_loops` |
+
+Use `build_sources` in the compiler report for source paths and numerical options.
+The outer `artifact_schema_version` stays at 2. Entry and runtime ABI versions remain independent.
 
 ## Shared residency runtime
 

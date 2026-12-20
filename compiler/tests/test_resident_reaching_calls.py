@@ -4,6 +4,7 @@ where all it does with the arrays entries keep is read them, or hand them whole
 to routines that see to their own.
 """
 
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -22,10 +23,8 @@ MAIN = RESIDENT / "reaching_calls/flow/main.f90"
 SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
 
-def _read_audit(tmp_path, **options):
-    prepared, _ = prepare_sources(
-        tmp_path, (FLOW,), SELECTED, project_options=options
-    )
+def _read_audit(tmp_path, source: Path | str = FLOW):
+    prepared, _ = prepare_sources(tmp_path, {"flow.f90": source}, SELECTED)
     return {
         (item["procedure"], item["text"]): (item["access"], item["arrays"])
         for item in prepared["audit"]
@@ -53,7 +52,15 @@ def test_array_statement_only_reads_comes_back_before_its_calls_and_stay_goes_on
 
 
 def test_array_that_host_code_behind_call_reads_ends_stay(tmp_path):
-    audit = _read_audit(tmp_path, follow=False)
+    # OpenMP SINGLE keeps peek on the host without following its calls.
+    source = FLOW.read_text().replace(
+        "w(1) = beta(k)",
+        dedent("""\
+            !$omp single
+            w(1) = beta(k)
+            !$omp end single"""),
+    )
+    audit = _read_audit(tmp_path, source)
 
     # peek reads beta after its entry ran, where the call cannot see when.
     assert audit["flow::stage", "CALL peek(k)"][0] == "leave"

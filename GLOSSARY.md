@@ -31,11 +31,6 @@ A **Routine** that a **Selected routine** reaches by calls and that names arrays
 does. Its statements get **Host access** of their own where they stand, as those of a **Selected routine** do; a call
 into a **Routine** that is not followed gets one **Host access** at the call, for all that the routine may do.
 
-**Entry candidate**:
-A module subroutine that could become an **Entry** as a whole.
-A **Selected routine** differs: its **Nests** become **Entries**, not the routine itself.
-_Avoid_: procedure candidate
-
 **Helper**:
 A **Routine** that an **Entry** calls, directly or through other **Helpers**. It may belong to another module.
 **Inlining** puts its body in the **Entry**, so the generated code has no call to it.

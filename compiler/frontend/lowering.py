@@ -732,36 +732,6 @@ def _read_target_name(target_node: Base) -> str:
     ).lower()
 
 
-@dataclass(frozen=True)
-class EntryCandidate:
-    """
-    A module subroutine that could become an entry as a whole.
-
-    It holds the frontend's result, before dependence checks.
-    """
-
-    # The names of the module and of the subroutine, as the source writes them.
-    module: str
-    name: str
-
-    # Where the header of the subroutine stands.
-    header_file_line: FileLine
-
-    # True when the subroutine has a `! kernel` comment.
-    annotated: bool
-
-    # True when the frontend lowered the subroutine as an entry.
-    lowerable: bool
-
-    # The error message of the frontend.
-    # None when `lowerable`.
-    reason: str | None = None
-
-    @property
-    def qualified_name(self) -> str:
-        return f"{self.module}::{self.name}"
-
-
 class _Lowerer:
     """
     Lowers one entry of a source file, with the helpers that it calls.
@@ -785,9 +755,6 @@ class _Lowerer:
 
         # The INTEGER constants of each module, by its name in lower case.
         self.module_kinds: dict[str, KindScope] = {}
-
-        # The routine keys of the routines that have a `! kernel` comment.
-        self.annotated: set[tuple[str, str]] = set()
 
         # The INTEGER constants of the routine being lowered.
         self.active_kinds = KindScope()
@@ -886,19 +853,13 @@ class _Lowerer:
                 find_part(module, "Specification_Part")
             )
             for subprogram in list_written_in(module):
-                annotated = any(
-                    kind_of(child) == "Comment"
-                    and str(child).strip().lower() == "! kernel"
-                    for child in subprogram.content
-                )
-                self.register_routine(subprogram, module_name, None, annotated)
+                self.register_routine(subprogram, module_name, None)
 
     def register_routine(
         self,
         node: Base,
         module: str,
         parent: tuple[str, str] | None,
-        annotated: bool = False,
     ) -> None:
         statement = require_header(node)
         name = get_routine_name(statement)
@@ -908,8 +869,6 @@ class _Lowerer:
 
         self.routine_nodes[key] = (module, node)
         self.parents[key] = parent
-        if annotated:
-            self.annotated.add(key)
 
         for child in list_written_in(node):
             self.register_routine(child, module, key)
@@ -4781,7 +4740,6 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     Lower an entry and its reachable same-module helpers into typed IR.
 
     Select `module::routine` to disambiguate a multi-module file.
-    Marker comments never restrict entry or helper selection.
     Unreachable routines are parsed but their unsupported semantics are ignored.
     """
     path = Path(path)
@@ -4805,48 +4763,3 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
             SourceLocation(FileLine(str(path)), ()),
         )
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
-
-
-def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
-    """
-    Inspect every module subroutine, reporting frontend rejections separately.
-
-    `lowerable` only covers parsing, types, and supported constructs.
-    It does not promise dependence legality or successful generation; callers
-    must run the normal compiler pipeline before selecting a candidate for
-    replacement.
-    """
-    path = Path(path)
-    tree = _parse_file(path)
-    index = _Lowerer(path)
-    index.discover(tree)
-    candidates: list[EntryCandidate] = []
-    for key, (module, node) in index.routine_nodes.items():
-        if (
-            index.parents[key] is not None
-            or kind_of(node) != "Subroutine_Subprogram"
-        ):
-            continue
-
-        statement = require_header(node)
-
-        # Each subroutine is lowered as an entry, by a lowerer of its own.
-        reason = None
-        try:
-            lowerer = _Lowerer(path)
-            lowerer.discover(tree)
-            lowerer.lower_entry(lowerer.get_routine(key))
-        except CompilationError as error:
-            reason = str(error)
-
-        candidates.append(
-            EntryCandidate(
-                module,
-                get_routine_name(statement, lower=False),
-                index.read_file_line(statement),
-                key in index.annotated,
-                reason is None,
-                reason,
-            )
-        )
-    return tuple(candidates)

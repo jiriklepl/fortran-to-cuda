@@ -88,7 +88,7 @@ def compile_resident_entry(
         independent_loops=independent,
     )
 
-    report = emit_entry(
+    emitted = emit_entry(
         Path(source).resolve(),
         entry,
         directory,
@@ -97,8 +97,10 @@ def compile_resident_entry(
         common_header=_COMMON_HEADER,
         runtime=False,
     )
-    (directory / REPORT_FILE).write_text(json.dumps(report, indent=2) + "\n")
-    return report
+    (emitted.directory / REPORT_FILE).write_text(
+        json.dumps(emitted.report, indent=2) + "\n"
+    )
+    return emitted.report
 
 
 class _Job(NamedTuple):

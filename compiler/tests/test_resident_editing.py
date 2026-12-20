@@ -33,6 +33,7 @@ from compiler.resident.editing import (
     compile_name_pattern,
     find_called_before,
     find_closing_parenthesis,
+    find_free_name,
     find_top_level_parts,
     make_margin,
     read_code,
@@ -196,6 +197,26 @@ def test_code_changes_at_one_place_come_in_their_order():
     code.change(4, 5, "z", 1)
     code.change(4, 4, "(", 0)
     assert code.write_lines() == ["x = (z(1)  ! one\n"]
+
+
+def test_first_free_name_skips_whole_names_and_reserved_candidates():
+    texts = [
+        "Flat_fort_1 flat_fort_5",
+        "FLAT_FORT_2 flat_fort_4_old x%flat_fort_4",
+    ]
+    candidates = (f"flat_fort_{i}" for i in range(1, 6))
+    assert find_free_name(candidates, texts, {"flat_fort_3"}) == "flat_fort_4"
+
+
+def test_loop_flags_and_counters_share_highest_suffix():
+    names = Numbered.start_after(
+        "fort_go_",
+        "FORT_ON_1 fort_trip_3 fort_go_2 old_fort_go_8 fort_go_9_old",
+        "fort_on_",
+        "fort_trip_",
+    )
+    assert names.take_name() == "fort_go_4"
+    assert names.take_name() == "fort_go_5"
 
 
 def test_numbered_names_count_from_one():

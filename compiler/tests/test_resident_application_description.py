@@ -1790,6 +1790,25 @@ minimum_nests = 1
         == "error: Resident procedure is unavailable: $program::scale::thrice\n"
     )
 
+    # Even with --compare the output must be new.
+    earlier = tmp_path / "prepared"
+    record = (earlier / "prepared.json").read_bytes()
+    with pytest.raises(SystemExit):
+        main(
+            [
+                str(describe("$program::scale::twice")),
+                "--output",
+                str(earlier),
+                "--fortran",
+                require_fortran(),
+                "--prepare-only",
+                "--compare",
+                str(earlier),
+            ]
+        )
+    assert "File exists" in capsys.readouterr().err
+    assert (earlier / "prepared.json").read_bytes() == record
+
     # It compares a preparation with an earlier one where asked to.
     main(
         [

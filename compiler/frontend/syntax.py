@@ -13,7 +13,14 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field
@@ -452,7 +459,7 @@ def _add_declarations(statement: str, declarations: _Declarations) -> None:
 @contextmanager
 def _declare_in_scopes(
     declarations: Mapping[_ScopeNames, _Declarations], cut_from_module: bool
-) -> Iterator[None]:
+) -> Generator[None]:
     """
     Declare in each scope that fparser enters while the block runs what
     ``declarations`` gives for it.
@@ -534,7 +541,7 @@ def parse_alone[Node: Base](
 
 
 @contextmanager
-def _set_symbol_tables_aside() -> Iterator[None]:
+def _set_symbol_tables_aside() -> Generator[None]:
     """
     Give fparser empty symbol tables while the block runs, and put back the
     ones it had afterwards, also where the block raises.
@@ -1491,7 +1498,7 @@ def join_module_routine(opening: Base, header: Base) -> Base:
         if kind_of(header) == "Function_Stmt"
         else Subroutine_Subprogram
     )
-    routine.parent = body.parent
+    routine.parent = _read_parent(body)
     routine.string = body.string
     routine.item = None
     routine.content = list(body.content)
@@ -1657,6 +1664,15 @@ def get_first_line(node: object) -> int | None:
     return span[0] if span else None
 
 
+def _read_parent(node: Base) -> Base | None:
+    """Read the immediate parent, or None at the root of the tree."""
+    # An unfiltered fparser walk can also yield strings and None.
+    try:
+        return node.parent  # pyright: ignore[reportDeprecated]
+    except AttributeError:
+        return None
+
+
 def get_parent(node: Base) -> Base:
     """
     Get the node that ``node`` stands in, for a node the grammar puts in one.
@@ -1664,9 +1680,10 @@ def get_parent(node: Base) -> Base:
     Such a node is a statement of a block or a part of a statement; the whole
     tree, which stands in none, raises ``ValueError``.
     """
-    if node.parent is None:
+    parent = _read_parent(node)
+    if parent is None:
         raise ValueError(f"A {kind_of(node)} that stands in nothing")
-    return node.parent
+    return parent
 
 
 def widen_to_one_line_if(statement: Base) -> Base:
@@ -1681,7 +1698,7 @@ def widen_to_one_line_if(statement: Base) -> Base:
 
 def walk_ancestors(node: Base) -> Iterator[Base]:
     """Walk what a node stands in, from its parent out to the whole tree."""
-    while (parent := getattr(node, "parent", None)) is not None:
+    while (parent := _read_parent(node)) is not None:
         node = parent
         yield node
 
@@ -1701,10 +1718,7 @@ def walk_parent_pairs(
 
     Include the pair reaching ``top``. A walk starting there yields nothing.
     """
-    while (
-        node is not top
-        and (parent := getattr(node, "parent", None)) is not None
-    ):
+    while node is not top and (parent := _read_parent(node)) is not None:
         yield ParentPair(node, parent)
         node = parent
 
@@ -1718,12 +1732,13 @@ def find_statement_of(node: Base) -> Base:
     statement. A node that stands in no such statement raises ``ValueError``.
     """
     while getattr(node, "item", None) is None:
-        if node.parent is None:
+        parent = _read_parent(node)
+        if parent is None:
             raise ValueError(
                 f"A {kind_of(node)} that stands in no statement read from a source"
             )
 
-        node = node.parent
+        node = parent
     return node
 
 
@@ -1745,7 +1760,7 @@ def find_parent_of_kind(node: Base, kind: str) -> Base | None:
     For ``a = 0`` of ``if (c) a = 0`` and the kind ``If_Stmt`` it is the IF
     statement.
     """
-    parent = node.parent
+    parent = _read_parent(node)
     return parent if parent is not None and kind_of(parent) == kind else None
 
 

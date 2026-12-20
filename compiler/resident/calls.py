@@ -27,6 +27,8 @@ from compiler.resident.procedures import (
     read_routine_name,
 )
 
+Routine = Procedure
+
 
 class ModuleDefinition[Source: Hashable](NamedTuple):
     """
@@ -35,8 +37,15 @@ class ModuleDefinition[Source: Hashable](NamedTuple):
     """
 
     source: Source
-    routine: Procedure
+    routine: Routine
     module: str
+
+
+class ModuleCall[Source: Hashable](NamedTuple):
+    """A module definition and any reason the caller cannot rely on it."""
+
+    definition: ModuleDefinition[Source]
+    reason: str | None
 
 
 class ModuleRoutines[Source: Hashable]:
@@ -56,9 +65,9 @@ class ModuleRoutines[Source: Hashable]:
 
         # The routines of each text read so far, by the text: a changed text is
         # read anew.
-        self._routines: dict[str, dict[str, Procedure]] = {}
+        self._routines: dict[str, dict[str, Routine]] = {}
 
-    def list_routines(self, source: Source) -> dict[str, Procedure]:
+    def list_routines(self, source: Source) -> dict[str, Routine]:
         """List the routines of a source by **Routine key**."""
         text = self.texts[source]
         if text not in self._routines:
@@ -69,7 +78,7 @@ class ModuleRoutines[Source: Hashable]:
         return self._routines[text]
 
     def find_definition(
-        self, scope: Procedure, call: Base, name: str, resolver: Resolver
+        self, scope: Routine, call: Base, name: str, resolver: Resolver
     ) -> ModuleDefinition[Source] | None:
         """
         Find the module routine that ``name`` means at ``call``, with the
@@ -105,14 +114,31 @@ class ModuleRoutines[Source: Hashable]:
             else ModuleDefinition(source, routine, found.module)
         )
 
+    def resolve_call(
+        self, caller: Routine, call: Base, name: str, resolver: Resolver
+    ) -> ModuleCall[Source] | None:
+        """
+        Find the definition and check whether the caller can follow this call.
+
+        A rejected call keeps its definition for **Pruned copy** diagnostics.
+        """
+        definition = self.find_definition(caller, call, name, resolver)
+        if definition is None:
+            return None
+
+        reason = find_reason_in_caller(
+            caller, call, name, definition.routine, resolver
+        )
+        return ModuleCall(definition, reason)
+
 
 def find_called(
-    caller: Procedure,
+    caller: Routine,
     call: Base,
     name: str,
-    routines: Mapping[str, Procedure],
+    routines: Mapping[str, Routine],
     resolver: Resolver,
-) -> Procedure | None:
+) -> Routine | None:
     """
     Find the local routine that a call names, or None if it names none.
 
@@ -130,10 +156,10 @@ def find_called(
 
 
 def find_reason_in_caller(
-    caller: Procedure,
+    caller: Routine,
     statement: Base,
     name: str,
-    callee: Procedure,
+    callee: Routine,
     resolver: Resolver,
 ) -> str | None:
     """
@@ -204,7 +230,7 @@ def _list_constructs_around(statement: Base) -> list[Base]:
     return constructs
 
 
-def _is_meant(found: Declared, routine: Procedure) -> bool:
+def _is_meant(found: Declared, routine: Routine) -> bool:
     """
     Tell whether a name that the resolver found declared means ``routine``:
     the scope that declares it is the one that ``routine`` is written in.

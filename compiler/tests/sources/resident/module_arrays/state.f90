@@ -11,23 +11,27 @@ do i = 1, n
 hidden(i) = 0.5d0 * (hidden(i) + u(i))
 enddo
 end subroutine
-subroutine show(total)
+pure subroutine show(total)
 real(8), intent(out) :: total
 total = sum(u)
 end subroutine
-subroutine deeper(total)
+pure subroutine deeper(total)
 real(8), intent(out) :: total
 call show(total)
 end subroutine
 subroutine tune()
+!$omp single
 u(1) = 0
+!$omp end single
 end subroutine
-subroutine peek(total)
+pure subroutine peek(total)
 real(8), intent(out) :: total
 total = hidden(1)
 end subroutine
 subroutine drop()
+!$omp single
 deallocate(u)
+!$omp end single
 end subroutine
 end module
 module work

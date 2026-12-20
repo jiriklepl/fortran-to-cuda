@@ -22,7 +22,7 @@ from compiler.resident.names import (
     Variable,
     read_scope_name,
 )
-from compiler.resident.procedures import list_procedures
+from compiler.resident.procedures import Declaration, list_procedures
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import RESIDENT
 
@@ -35,6 +35,36 @@ def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
         if routine.qualified == qualified
     )
     return Names(scope, Modules.read(text, sources))
+
+
+def test_declaration_keeps_bounds_of_each_axis():
+    source = dedent("""\
+        module work
+        contains
+        subroutine run(w, v, t, n, m)
+        integer :: n, m
+        real :: w(min(n,m):max(2*n,m),2*n), v(:,0:), t(n,0:*)
+        real :: field(len(')..'),4)
+        end subroutine
+        end module
+        """)
+    names = _read_names(source, "work::run", [])
+    w = narrow(names.find("w"), Declaration)
+    assert w.rank == 2
+    assert narrow(names.find("field"), Declaration).rank == 2
+    assert w.axes == (("min(n,m)", "max(2*n,m)"), ("1", "2*n"))
+    assert narrow(names.find("v"), Declaration).axes == (("", ""), ("0", ""))
+    assert narrow(names.find("t"), Declaration).axes == (("1", "n"), ("0", "*"))
+    scalar = narrow(names.find("n"), Declaration)
+    assert scalar.rank == 0
+    assert scalar.axes == ()
+
+
+def test_assumed_rank_gives_no_axes():
+    # The parser cannot yet read an assumed-rank dummy argument.
+    declared = Declaration("REAL", "", "..", False)
+    assert declared.rank is None
+    assert declared.axes is None
 
 
 # A module of a function and of an array that another name may reach.

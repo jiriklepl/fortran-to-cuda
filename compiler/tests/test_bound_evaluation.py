@@ -168,7 +168,7 @@ def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
         offload_config=OffloadConfig(),
         common_header="common_functions.cuh",
         runtime=False,
-    )
+    ).report
     (directory / "driver.f90").write_text(
         DRIVER.format(module=narrow(report["scoped"], dict)["fortran_module"])
     )

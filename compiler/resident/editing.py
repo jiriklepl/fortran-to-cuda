@@ -13,7 +13,14 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import NamedTuple
 
 # What a statement is indented by inside the construct or the routine that holds
@@ -109,6 +116,11 @@ class Prefix:
     # and the copies it gathers them into.
     GATHER = "fort_gath"
 
+    # The temporary and the contiguous pointer that a call hands instead of
+    # an array that may need copying.
+    COPY = "fort_copy"
+    CONTIGUOUS = "fort_contig"
+
     # The flag that says a loop goes on, the one that says the rest of an
     # iteration runs, the counter of a loop without control, and the flag that
     # says a RETURN was reached.
@@ -130,6 +142,19 @@ class Numbered:
 
     def __init__(self, prefix: str) -> None:
         self.prefix, self.taken = prefix, 0
+
+    @classmethod
+    def start_after(cls, prefix: str, text: str, *shared: str) -> Numbered:
+        """
+        Start after the highest suffix of this prefix or any sharing its count.
+
+        After ``fort_go_1`` and ``fort_trip_3``, take ``fort_go_4``.
+        """
+        prefixes = "|".join(map(re.escape, (prefix, *shared)))
+        suffixes = re.findall(rf"(?i)\b(?:{prefixes})(\d+)\b", text)
+        numbers = cls(prefix)
+        numbers.taken = max(map(int, suffixes), default=0)
+        return numbers
 
     @property
     def next(self) -> int:
@@ -434,6 +459,19 @@ def compile_name_pattern(
     )
 
 
+def find_free_name(
+    candidates: Iterable[str], texts: Collection[str], taken: Collection[str]
+) -> str:
+    """Take the first name absent from the source texts and earlier edits."""
+    for name in candidates:
+        if name in taken:
+            continue
+        pattern = compile_name_pattern(name)
+        if not any(pattern.search(text) for text in texts):
+            return name
+    raise ValueError("No free name among candidates")
+
+
 def find_called_before(code: str, place: int) -> str | None:
     """
     Find the function whose argument list opens right before ``place``.
@@ -462,14 +500,14 @@ def find_closing_parenthesis(text: str, opening: int) -> int | None:
 def find_top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     """
     Find the parts of ``text`` that ``separator`` divides outside parentheses
-    and brackets.
+    and brackets, ignoring character literals.
 
     A part is given by the place it begins at and the place after its end:
     a comma divides ``f(a, b), c`` into ``(0, 7)`` and ``(8, 10)``.
     """
     parts: list[tuple[int, int]] = []
     depth = start = 0
-    for place, character in enumerate(text):
+    for place, character in enumerate(mask_literals(text)):
         depth += (character in "([") - (character in ")]")
         if character == separator and depth == 0:
             parts.append((start, place))

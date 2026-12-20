@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
 from itertools import dropwhile
@@ -60,7 +60,6 @@ from compiler.frontend.syntax import (
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
-from compiler.resident.editing import find_top_level_parts
 from compiler.resident.openmp_directives import list_threadprivate_names
 from compiler.resident.procedures import (
     Declaration,
@@ -567,7 +566,7 @@ def _join_elsewhere(
     # A DIMENSION statement gives each name it names an array spec.
     bounds = given["Dimension_Stmt"]
     assert bounds is not None
-    return declared._replace(bounds=normalize(bounds))
+    return replace(declared, bounds=normalize(bounds))
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -948,13 +947,6 @@ class Modules:
             provisional=_ANY_REDEFINITION,
             compute=read_redefines,
         )
-
-    def holds(self, imports: Iterable[Import], name: str) -> bool:
-        """
-        Tell whether USE statements bring ``name`` from a module that the
-        sources hold, as anything: a variable, a derived type or a routine.
-        """
-        return self.find_origin(imports, name) is not None
 
     def find_origin(
         self, imports: Iterable[Import], name: str
@@ -1949,13 +1941,12 @@ class Names(VisibleNames):
                 f"{name} is a pointer and may share storage with another array"
             )
 
-        dimensions = find_top_level_parts(found.bounds, ",")
-        first, last = dimensions[-1]
-        dimension = found.bounds[first:last]
-        start, end = find_top_level_parts(dimension, ":")[-1]
-        if dimension[start:end].strip() == "*":
+        axes = found.axes
+        if axes and axes[-1].upper.strip() == "*":
             raise Unchanged(f"{name} has no declared extent")
-        return len(dimensions)
+
+        # Names counts written dimensions, including the single ``..``.
+        return len(axes) if axes is not None else 1
 
     def is_allocatable(self, name: str) -> bool:
         """

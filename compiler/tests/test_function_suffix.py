@@ -13,7 +13,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import walk
 
-from compiler.frontend import discover_file, lower_file
+from compiler.frontend import lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
     HeaderBinding,
@@ -251,19 +251,11 @@ def test_lowering_rejects_helper_with_bind(
 
 
 @each_bind
-def test_discovery_reports_only_callers_of_helper_with_bind(
+def test_lowering_ignores_uncalled_helper_with_bind(
     tmp_path: Path, suffix: FunctionSuffix
 ) -> None:
-    candidates = {
-        candidate.name: candidate
-        for candidate in discover_file(write_called_function(tmp_path, suffix))
-    }
-
-    assert not candidates["entry"].lowerable
-    assert "BIND function suffixes are unsupported" in (
-        candidates["entry"].reason or ""
-    )
-    assert candidates["alone"].lowerable
+    path = write_called_function(tmp_path, suffix)
+    assert lower_file(path, "alone").name == "alone"
 
 
 def analyze_loop_setting_result(

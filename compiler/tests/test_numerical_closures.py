@@ -5,7 +5,7 @@ from textwrap import dedent
 import pytest
 
 from compiler.analysis import build_execution_plan
-from compiler.frontend import discover_file, lower_file
+from compiler.frontend import lower_file
 from compiler.ir import (
     Assignment,
     CompilationError,
@@ -50,10 +50,6 @@ def test_internal_closure_private_arrays_and_dummy_argument_rebasing():
         for statement in loop.body.statements
         for call in statement.location.inlined_through_chain
     )
-    records = discover_file(CLOSURE)
-    assert [(item.name, item.lowerable) for item in records] == [
-        ("advance", True)
-    ]
 
 
 def test_pure_module_functions_return_values_and_scalar_expression_actual_arguments(

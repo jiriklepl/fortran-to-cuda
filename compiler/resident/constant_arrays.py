@@ -53,10 +53,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_parent_begun_by,
-    find_part,
     find_statement_of,
     get_parent,
     kind_of,
+    list_written_in,
     walk_ancestors,
     widen_to_one_line_if,
 )
@@ -230,11 +230,7 @@ def _mark_emptied(
     A construct whose own statement calls a function stays.
     """
     for node in list(gone.values()):
-        while True:
-            parent = node.parent
-            if parent is None:
-                break
-
+        for parent in walk_ancestors(node):
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
@@ -251,7 +247,6 @@ def _mark_emptied(
                 break
 
             _mark_gone(parent, gone, lines)
-            node = parent
 
 
 def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
@@ -475,18 +470,14 @@ def _fold(
         read_declarations(scope.node),
         set(list_dummy_names(scope.node)),
     )
-    internal = find_part(scope.node, "Internal_Subprogram_Part")
 
     # What the internal routines name of this one's: not what they declare
     # themselves.
     inner: set[str] = set()
-    for item in internal.content if internal is not None else ():
-        if kind_of(item) in {"Subroutine_Subprogram", "Function_Subprogram"}:
-            inner |= {
-                str(part).lower()
-                for part in walk(item)
-                if kind_of(part) == "Name"
-            } - set(read_declarations(item))
+    for item in list_written_in(scope.node):
+        inner |= {
+            str(part).lower() for part in walk(item) if kind_of(part) == "Name"
+        } - set(read_declarations(item))
 
     assigned = collect_assigned_names([execution], target=find_target_base)
     records: list[ConstantArrayRecord] = []

@@ -13,7 +13,8 @@ from typing import NamedTuple
 import pytest
 
 from compiler.resident.build import ENTRY_SOURCES
-from compiler.resident.project import PreparedProject, Selection
+from compiler.resident.project import PreparedProject
+from compiler.tests.entry_report_support import assert_gpu_entry_report
 from compiler.tests.resident_application_support import (
     BOX,
     BOX_MAIN,
@@ -22,6 +23,7 @@ from compiler.tests.resident_application_support import (
     BOX_SELECTION,
     UNITS,
     prepare_sources,
+    read_compiler_report,
     read_entry_source,
     read_execution_plans,
     require_fortran,
@@ -109,6 +111,47 @@ def test_box_is_prepared_from_its_description(box):
         (BOX / (name + ".f90")).read_text().count("resident%") == 0
         for name in UNITS
     )
+
+
+def test_preparation_reports_passes_in_public_order(box):
+    report = json.loads((box.directory / "prepared.json").read_text())
+    keys = list(report)
+    assert keys[keys.index("audit") + 1 : keys.index("followed")] == [
+        "inlined",
+        "associations",
+        "helpers",
+        "section_operations",
+        "array_statements",
+        "reductions",
+        "element_sums",
+        "scattered_sums",
+        "iteration_sums",
+        "element_accumulators",
+        "private_arrays",
+        "constant_arrays",
+        "gathered_lists",
+        "strips",
+        "automatic",
+    ]
+    for statement in report["array_statements"]:
+        assert {"tag", "text", "arrays"}.isdisjoint(statement)
+    for reduction in report["reductions"]:
+        assert "tag" not in reduction
+
+
+def test_box_packages_publish_each_scoped_entry_report(box):
+    directory, prepared = box
+    packages = json.loads((directory / "packages.json").read_text())
+    entries = {
+        item["directory"]: item["entry"]
+        for package in packages
+        for item in package["entries"]
+    }
+    assert set(entries) == set(prepared["entries"])
+    for path, entry in entries.items():
+        report = read_compiler_report(path)
+        assert_gpu_entry_report(report)
+        assert entry == report["scoped"]
 
 
 def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
@@ -423,26 +466,7 @@ def test_nest_with_directive_inside_is_left_to_host(tmp_path):
     assert "call resident%publish()" not in text[loop:]
 
 
-def test_rejected_nests_may_be_declared_unreachable_and_coverage_is_enforced(
-    tmp_path,
-):
-    prepared, text = prepare_pair(
-        tmp_path / "unreachable", native_rejections=False
-    )
-    assert len(prepared["selection"]["rejected"]) == 1
-
-    # The rejected nest is the source it was.
-    assert text.rstrip().endswith(
-        dedent("""\
-            n = size(a)
-            do i = 2, n
-
-            b(i) = b(i-1) + a(i)
-            enddo
-            end subroutine
-            end module""")
-    )
-
+def test_rejected_nests_do_not_count_towards_minimum_coverage(tmp_path):
     with pytest.raises(
         ValueError, match="Entries cover 2 loop nests; at least 3 are required"
     ):
@@ -463,58 +487,68 @@ def test_description_that_cannot_be_followed_is_refused(tmp_path):
         )
 
 
-def test_edit_can_add_directives_to_sources_application_does_not_own(
+def test_edit_adds_directives_without_changing_original_sources(
     tmp_path,
 ):
     source = tmp_path / "pair.f90"
-    inputs = {"pair.f90": PAIR.format(between="", inside="")}
+    stop = tmp_path / "stop.f90"
+    inputs = {
+        "pair.f90": PAIR.format(between="", inside=""),
+        "stop.f90": dedent("""\
+            module extra
+            contains
+            subroutine stop_here()
+            end subroutine
+            end module
+            """),
+    }
 
     def add_directives(texts):
-        ((path, text),) = texts.items()
-        assert path == source
         return {
-            path: text.replace(
-                "do i = 2, n\n", "!$fort observe(a, b)\ndo i = 2, n\n"
+            source: texts[source].replace(
+                "n = size(a)",
+                dedent("""\
+                    !$fort observe(a, b)
+                    n = size(a)"""),
             ),
-            "extra.f90": dedent("""\
-                module extra
-                contains
-                subroutine stop_here()
-                !$fort leave
-                end subroutine
-                end module
-                """),
+            stop: texts[stop].replace(
+                "end subroutine",
+                dedent("""\
+                    !$fort leave
+                    end subroutine"""),
+            ),
         }
 
-    selected = Selection(("pair::both",), native_rejections=False)
     prepared, texts = prepare_sources(
-        tmp_path, inputs, selected, project_options={"edit": add_directives}
+        tmp_path,
+        inputs,
+        ("pair::both",),
+        project_options={"edit": add_directives},
     )
-    text = texts["pair.f90"]
     assert prepared["directives"] == 2
     assert (
         "fort_observed(2) = resident%bind(b, lbound(b), .true., origin='pair::b')"
-        in text
+        in texts["pair.f90"]
     )
-    assert source.read_text() == PAIR.format(between="", inside="")
+    assert "call resident%end_epoch()" in texts["stop.f90"]
+    assert [row["original"] for row in prepared["sources"]] == [
+        str(source),
+        str(stop),
+    ]
+    assert source.read_text() == inputs[source.name]
+    assert stop.read_text() == inputs[stop.name]
 
-    # A source the edit adds is written next to the others, with its directives
-    # expanded.
-    extra = prepared["sources"][1]
-    assert extra["original"] is None
-    assert Path(extra["resident"]).name == "extra.f90"
-    assert "call resident%end_epoch()" in Path(extra["resident"]).read_text()
 
-    # What the edit cannot do is found before anything is exported.
-    with pytest.raises(ValueError, match="plain file name"):
+@pytest.mark.parametrize("name", ["extra.f90", "sub/extra.f90"])
+def test_edit_of_unknown_source_fails_before_export(tmp_path, name):
+    with pytest.raises(ValueError, match="not a project source: .*extra.f90"):
         prepare_sources(
             tmp_path,
-            inputs,
-            selected,
-            project_options={"edit": lambda texts: {"sub/extra.f90": ""}},
-            output="nested",
+            {"pair.f90": PAIR.format(between="", inside="")},
+            ("pair::both",),
+            project_options={"edit": lambda texts: {name: ""}},
         )
-    assert not (tmp_path / "nested/extracted").exists()
+    assert not (tmp_path / "prepared/extracted").exists()
 
 
 AUDITED = dedent("""\
@@ -535,9 +569,11 @@ AUDITED = dedent("""\
     subroutine finish(a)
     real(8), contiguous, intent(inout) :: a(:)
     integer :: i
+    !$omp do
     do i = 1, n
     a(i) = 2*a(i)
     enddo
+    !$omp end do
     end subroutine
     subroutine untouched(c)
     real(8), contiguous, intent(inout) :: c(:)
@@ -547,24 +583,19 @@ AUDITED = dedent("""\
     """)
 
 
-def list_audit_findings(tmp_path, procedures, *, before="", **options):
+def list_audit_findings(tmp_path, procedures, *, before=""):
     """
     Prepare the module `audited` and list the findings of its audit.
 
     `procedures` are the selected ones, and `before` is a line put before the
     host statements of `step`.
-    `options` are further fields of the `ResidentProject`; calls are not
-    followed unless they say so.
+    The OpenMP DO in `finish` keeps the audit at the call when only
+    `step` is selected.
     """
-
-    # The tests that use this are about calls that are judged where they stand,
-    # as those of a routine that cannot be followed.
-
     prepared, _ = prepare_sources(
         tmp_path,
         {"audited.f90": AUDITED.format(before=before)},
         procedures,
-        project_options={"follow": False, **options},
     )
     return prepared["audit"]
 
@@ -646,6 +677,7 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
             subroutine twice(a)
             real(8), contiguous, intent(inout) :: a(:)
             call finish(a)
+            !$omp barrier
             call finish(a)
             end subroutine
             subroutine untouched(c)"""),
@@ -656,7 +688,6 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
             directory,
             {"audited.f90": source.format(before="")},
             procedures,
-            project_options={"follow": False},
         )
         return [item["text"] for item in prepared["audit"]]
 
@@ -677,7 +708,12 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
 
     # A wrapper that also reads the array itself is no wrapper.
     reading = wrapped.replace(
-        "call finish(a)\ncall finish(a)", "call finish(a)\nn = int(a(1))"
+        dedent("""\
+            !$omp barrier
+            call finish(a)"""),
+        dedent("""\
+            !$omp barrier
+            n = int(a(1))"""),
     )
     assert list_finding_texts(
         tmp_path / "reading", ("audited::step", "audited::finish"), reading
@@ -958,8 +994,10 @@ def test_call_into_host_code_that_reaches_entries_ends_stay_on_device(
             end subroutine
             subroutine both(a)
             real(8), contiguous, intent(inout) :: a(:)
+            !$omp single
             call double(a)
             if (a(1) > 0) a(1) = 0
+            !$omp end single
             end subroutine
             end module
             """)
@@ -967,7 +1005,6 @@ def test_call_into_host_code_that_reaches_entries_ends_stay_on_device(
         tmp_path,
         {"mixed.f90": text},
         ("mixed::step", "mixed::double"),
-        project_options={"follow": False},
     )
 
     # both is host code that touches the array itself and also calls a selected
@@ -1517,7 +1554,6 @@ def test_type_bound_call_takes_host_access_from_reachable_bindings(
         tmp_path,
         (RESIDENT / "application/frames.f90",),
         ("frames::step", "frames::save_all", "frames::frame_save"),
-        project_options={"follow": False},
     )
 
     # save is bound to a selected routine: the calls through it hand nothing
@@ -1575,7 +1611,6 @@ def test_call_through_component_is_bound_in_type_component_is_declared_with(
         tmp_path,
         (RESIDENT / "application/stores.f90",),
         ("stores::step", "stores::frame_save"),
-        project_options={"follow": False},
     )
 
     # The object is two components deep in the dummy argument: its type is the
@@ -1934,7 +1969,7 @@ GIVEN = dedent("""\
     a(i) = a(i + 1)
     enddo
     end subroutine
-    subroutine fixed(a)
+    pure subroutine fixed(a)
     real(8), contiguous, intent(inout) :: a(:)
     a(1) = 0
     end subroutine
@@ -1974,7 +2009,6 @@ def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
                 "sweeps::relax",
                 "sweeps::halo",
             ),
-            project_options={"follow": False},
         )
         return [
             (item["text"], item["calls"], item["access"])
@@ -2058,22 +2092,40 @@ def test_pruned_copy_of_selected_routine_is_also_selected(
     assert (summary["nests"], summary["rejected"]) == (3, [])
 
 
+def test_array_assignments_in_selected_versions_become_nests(tmp_path):
+    source = WEIGHTED.format(more="").replace(
+        dedent("""\
+            do i = 2, size(a) - 1
+            a(i) = 0.5d0 * a(i)
+            enddo"""),
+        "a(:) = 0.5d0 * a(:)",
+    )
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"sweeps.f90": source},
+        ("sweeps::step", "sweeps::smooth"),
+    )
+    assert [
+        (row["procedure"], row["lowered"])
+        for row in prepared["array_statements"]
+    ] == [("sweeps::smooth", True), ("sweeps::smooth_fort_1", True)]
+
+
 FOLLOWED = RESIDENT / "application/sweeps.f90"
 
 
 def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     tmp_path,
 ):
-    def prepare_followed(name, **options):
+    def prepare_followed(name, source):
         directory = tmp_path / name
         return prepare_sources(
             directory,
-            (FOLLOWED,),
+            {"sweeps.f90": source},
             ("sweeps::step", "sweeps::relax"),
-            project_options=options,
         ).select_source("sweeps.f90")
 
-    result, text = prepare_followed("followed")
+    result, text = prepare_followed("followed", FOLLOWED)
 
     # The routine between the step and its work, with a loop and a branch
     # around its calls, and what it calls in turn.
@@ -2116,9 +2168,16 @@ def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     )
     assert "fort_device_run" not in old
 
-    # Without following, the call is judged where it stands: it reaches an entry
-    # and host code, so the stay ends.
-    result, text = prepare_followed("judged", follow=False)
+    # When sweep belongs to an OpenMP team, its call gets the access for
+    # both the entry and the host code it reaches.
+    threaded = FOLLOWED.read_text().replace(
+        "call report(d)",
+        dedent("""\
+            !$omp single
+            call report(d)
+            !$omp end single"""),
+    )
+    result, text = prepare_followed("judged", threaded)
     assert result["followed"] == []
     assert [
         (finding["procedure"], finding["text"], finding["access"])

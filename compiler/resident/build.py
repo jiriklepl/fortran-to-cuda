@@ -803,8 +803,7 @@ def list_resident_sources(
     sources = [
         Path(item["resident"])
         for item in prepared["sources"]
-        if item["original"] is None
-        or str(Path(item["original"]).resolve()) not in programs
+        if str(Path(item["original"]).resolve()) not in programs
     ]
     for entry in prepared["entries"]:
         sources += [Path(entry) / name for name in ENTRY_SOURCES]

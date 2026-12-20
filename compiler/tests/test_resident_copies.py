@@ -96,7 +96,6 @@ def prepare_work(
     more="",
     procedures=("work::scale", "work::middle"),
     work=WORK,
-    **options,
 ):
     return prepare_sources(
         tmp_path,
@@ -105,7 +104,6 @@ def prepare_work(
             "main.f90": MAIN.format(calls=calls),
         },
         procedures,
-        project_options=options,
     ).select_source("work.f90")
 
 
@@ -187,6 +185,25 @@ def packs_array(code):
     or, as gfortran 11 does, with an allocation of its own.
     """
     return "_gfortran_internal_pack" in code or "__builtin_malloc" in code
+
+
+def test_copy_and_pointer_numbers_advance_past_separate_highest_suffixes(
+    tmp_path,
+):
+    source = WORK.replace(
+        "    call scale(y)",
+        indent(
+            dedent("""\
+                integer :: fort_copy1, FORT_COPY3, fort_contig6
+                integer :: old_fort_copy8, fort_contig9_old
+                call scale(y)"""),
+            "    ",
+        ),
+    )
+    _, text = prepare_work(tmp_path, "call middle(a)", work=source)
+    middle = find_routine(text, "middle")
+    assert "call scale(fort_copy4)" in middle
+    assert "call scale(fort_contig7)" in middle
 
 
 def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
@@ -627,7 +644,9 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
         dedent("""\
             subroutine report(r)
               real(8), contiguous, intent(in) :: r(:, :)
+              !$omp single
               print *, sum(r)
+              !$omp end single
             end subroutine
             subroutine plain(y)
               real(8), contiguous, intent(inout) :: y(-1:, -1:)
@@ -646,7 +665,6 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
   call host(a(1:10:2, :))""",
         more=more,
         procedures=("work::scale", "work::plain", "work::host"),
-        follow=False,
     )
     assert result["copies"] == []
     assert "fort_copy" not in text

@@ -61,7 +61,6 @@ def prepare_walls(
         tmp_path,
         {"walls.f90": WALLS.format(opening=opening)},
         routines,
-        project_options={"follow": False},
     )
     return prepared
 

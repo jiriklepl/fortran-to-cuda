@@ -7,18 +7,9 @@ import json
 import sys
 from pathlib import Path
 
-from compiler.analysis import format_plan
-from compiler.driver.kernel_entry import (
-    build_entry_report,
-    collect_entry_outputs,
-    compile_entry,
-    write_entry_outputs,
-)
+from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
-from compiler.driver.pipeline import prepare_function
-from compiler.emission import generate_sources
 from compiler.emission.common.resources import read_scoped_runtime
-from compiler.frontend import discover_file, lower_file
 from compiler.ir import CompilationError, format_ir
 from compiler.offload.config import OffloadConfig
 
@@ -26,7 +17,7 @@ from compiler.offload.config import OffloadConfig
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m compiler",
-        description="Generate CUDA / C++ / Fortran code from a Fortran stencil kernel.",
+        description="Generate CUDA / C++ / Fortran code from a Fortran subroutine.",
     )
     parser.add_argument(
         "--input", "-i", metavar="FILE", help="Input Fortran source file."
@@ -35,12 +26,7 @@ def _parse_args() -> argparse.Namespace:
         "--kernel",
         "-k",
         metavar="NAME",
-        help="Entry subroutine name or module::name (case-insensitive); required unless listing candidates.",
-    )
-    parser.add_argument(
-        "--list-candidates",
-        action="store_true",
-        help="Check every module subroutine and report generation eligibility without writing outputs.",
+        help="Entry subroutine name or module::name (case-insensitive).",
     )
     parser.add_argument(
         "--emit-scoped-runtime",
@@ -50,7 +36,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print candidate eligibility or generation results as JSON.",
+        help="Print generation results as JSON.",
     )
     parser.add_argument(
         "--output-dir",
@@ -100,14 +86,14 @@ def _parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
     if args.emit_scoped_runtime:
-        if args.input or args.kernel or args.list_candidates:
+        if args.input or args.kernel:
             parser.error(
-                "--emit-scoped-runtime cannot be combined with input, kernel, or candidate listing"
+                "--emit-scoped-runtime cannot be combined with --input or --kernel"
             )
     elif not args.input:
         parser.error("--input is required unless --emit-scoped-runtime is used")
-    elif not args.list_candidates and not args.kernel:
-        parser.error("--kernel is required unless --list-candidates is used")
+    elif not args.kernel:
+        parser.error("--kernel is required")
     return args
 
 
@@ -121,53 +107,6 @@ def _build_offload_config(args: argparse.Namespace) -> OffloadConfig:
         return OffloadConfig(args.host_threads)
     except ValueError as error:
         raise CompilationError(str(error)) from error
-
-
-def _list_candidates(
-    source_file: Path, args: argparse.Namespace, options: CompilerOptions
-) -> None:
-    # A configuration the arguments do not allow is an error of the command, not
-    # a reason of each candidate.
-    config = _build_offload_config(args)
-
-    records: list[dict[str, str | int | bool | None]] = []
-    for candidate in discover_file(source_file):
-        reason = candidate.reason
-        if candidate.lowerable:
-            try:
-                function = lower_file(source_file, candidate.qualified_name)
-                function, plan = prepare_function(function, options=options)
-                generate_sources(
-                    function,
-                    plan,
-                    common_header=args.common_header,
-                    offload_config=config,
-                )
-            except CompilationError as error:
-                reason = str(error)
-        records.append(
-            {
-                "module": candidate.module,
-                "name": candidate.name,
-                "qualified_name": candidate.qualified_name,
-                "path": candidate.header_file_line.path,
-                "line": candidate.header_file_line.line,
-                "annotated": candidate.annotated,
-                "supported": reason is None,
-                "reason": reason,
-            }
-        )
-
-    if args.json:
-        print(json.dumps(records, indent=2))
-    else:
-        for record in records:
-            status = (
-                "supported"
-                if record["supported"]
-                else f"rejected: {record['reason']}"
-            )
-            print(f"{record['qualified_name']}: {status}")
 
 
 def main() -> None:
@@ -203,22 +142,17 @@ def main() -> None:
             schedule=args.schedule,
             indexing=args.indexing,
         )
-        if args.list_candidates:
-            _list_candidates(source_file, args, options)
-            return
 
-        function, plan, sources = compile_entry(
+        emitted = emit_entry(
             source_file,
             args.kernel,
+            Path(args.output_dir),
             options=options,
             offload_config=_build_offload_config(args),
             common_header=args.common_header,
         )
-        outputs = collect_entry_outputs(
-            sources, common_header=args.common_header
-        )
     except CompilationError as error:
-        if args.json and not args.list_candidates:
+        if args.json:
             print(
                 json.dumps(
                     {
@@ -235,27 +169,19 @@ def main() -> None:
     if args.verbose:
         stream = sys.stderr if args.json else sys.stdout
         print("Normalized IR:", file=stream)
-        print(format_ir(function), file=stream)
+        print(format_ir(emitted.compiled.function), file=stream)
         print("\nExecution plan and dependence checks:", file=stream)
-        print(format_plan(plan), file=stream)
+        print(emitted.report["execution_plan"], file=stream)
         print(
             "\nMemory ownership: caller domain; shared entries use canonical handles and regional coherence.",
             file=stream,
         )
 
-    # Publish only after every stage has validated and generated successfully.
-    output_dir = write_entry_outputs(outputs, args.output_dir)
-
     if args.json:
-        print(
-            json.dumps(
-                build_entry_report(args.kernel, plan, sources, outputs),
-                indent=2,
-            )
-        )
+        print(json.dumps(emitted.report, indent=2))
     else:
-        print(f"Generated files in {output_dir}/")
-        for filename in outputs:
+        print(f"Generated files in {emitted.directory}/")
+        for filename in emitted.outputs:
             print(f"  {filename}")
 
 

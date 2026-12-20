@@ -38,13 +38,11 @@ from compiler.scopes.resident_export import (
 from compiler.scopes.resident_facts import BoundProcedures as _BoundProcedures
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import (
-    Followed,
     HostRecord,
     Stays,
     build_host_procedure_records,
     find_followed_procedures,
     find_held_procedures,
-    find_launching_procedures,
     find_reached_selection,
     find_stay_spans,
 )
@@ -315,19 +313,17 @@ def export_resident_entries(
     procedures: Sequence[str] | None,
     directory: Path,
     *,
-    follow: bool = True,
     stays: Stays | None = None,
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
 
-    With ``follow``, the routines that the selected ones reach by calls are
-    looked at too (see ``find_followed_procedures``): the result names them
-    under ``followed`` (and under ``reaching`` those that reach a selected
-    routine in turn) and lists their host statements with those of the selected
-    routines, their nests among them. So are the routines whose statements
-    may run while a stay of ``stays`` is open (see ``find_held_procedures``),
-    main programs among them.
+    The result names followed routines under ``followed`` and those that
+    reach a selected routine in turn under ``reaching``.
+    Their host statements, including their nests, are listed with those
+    of the selected routines.
+    This includes routines and main programs whose statements may run
+    during a stay.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -353,7 +349,7 @@ def export_resident_entries(
     paths = tuple(paths)
     stays = stays or Stays()
     programs = _list_programs(procedures or ())
-    if follow and (stays.entering or stays.staying):
+    if stays.entering or stays.staying:
         # A stay that outlasts its routine goes on in the callers, up to the
         # main program, which may open one.
         programs = tuple(sorted({*programs, *_read_program_names(paths)}))
@@ -363,17 +359,11 @@ def export_resident_entries(
     facts = ExportFacts(analysis)
     resolved_procedures = _resolve_procedures(analysis, procedures)
 
-    followed, reaching, launching = (
-        find_followed_procedures(facts, resolved_procedures)
-        if follow
-        else Followed([], [], set())
+    followed, reaching, launching = find_followed_procedures(
+        facts, resolved_procedures
     )
-    held, held_reaching = (
-        find_held_procedures(
-            facts, stays, launching, {*resolved_procedures, *followed}
-        )
-        if follow
-        else ([], [])
+    held, held_reaching = find_held_procedures(
+        facts, stays, launching, {*resolved_procedures, *followed}
     )
     followed, reaching = (
         sorted({*followed, *held}),
@@ -444,9 +434,7 @@ def export_resident_entries(
     copies = find_copied_calls(
         facts,
         {*resolved_procedures, *followed},
-        launching
-        if follow
-        else find_launching_procedures(facts, resolved_procedures),
+        launching,
         host_procedures,
     )
 

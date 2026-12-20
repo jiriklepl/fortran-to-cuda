@@ -52,6 +52,31 @@ def test_module_variable_change_is_summarized():
     assert summary.is_known()
 
 
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [("return", False), ("stop", True), ("print *, k", True)],
+)
+def test_external_state_search_follows_recursive_calls_once(
+    statement, expected
+):
+    source = dedent(f"""\
+        module m
+        contains
+          recursive subroutine outer(k)
+            integer :: k
+            if (k > 0) call inner(k - 1)
+          end subroutine
+          recursive subroutine inner(k)
+            integer :: k
+            call outer(k)
+            {statement}
+          end subroutine
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::outer") is expected
+
+
 STEP = dedent("""\
     module config
       implicit none
@@ -2532,6 +2557,21 @@ ARRAYS_WITH_SET = dedent("""\
             id="source routine matches",
         ),
         pytest.param("real :: field(4), value = 1", True, id="other kind"),
+        pytest.param(
+            "real(rp) :: field(len('..')), value = 1",
+            True,
+            id="uncertain rank for generic resolution",
+        ),
+        pytest.param(
+            "real(rp) :: field(merge(4,3,.true..and..false.)), value = 1",
+            True,
+            id="adjacent dots in logical expression",
+        ),
+        pytest.param(
+            "real(rp) :: field(len(')..'),4), value = 1",
+            True,
+            id="parenthesis in character literal",
+        ),
         pytest.param(
             "real(rp) :: field(4, 4), value = 1", True, id="other rank"
         ),

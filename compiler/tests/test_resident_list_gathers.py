@@ -448,6 +448,34 @@ def test_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
     assert record["reason"].startswith(reason)
 
 
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("k", None),
+        ("missing(k)", "recursive helper reads a list: walls::probe"),
+        ("points(k)%ip(1)%coef", "recursive helper reads a list: walls::probe"),
+    ],
+)
+def test_recursive_helper_needs_to_rule_out_list_reads(value, reason):
+    helper = dedent(f"""\
+        pure recursive real(8) function probe(k) result(v)
+          integer, intent(in) :: k
+          v = {value}
+          if (k > 1) v = v + probe(k - 1)
+        end function
+        """)
+    source = WALLS.replace("w(i) = s", "w(i) = s + probe(i)").replace(
+        "end module", helper + "end module"
+    )
+    changed, records = _gather_one(source, ["walls::interpolate"])
+    (record,) = records
+    if reason is None:
+        assert record.get("lists") == ["points%ip"]
+    else:
+        assert changed == source
+        assert record.get("reason") == reason
+
+
 # The types of WALLS in a module of their own, with a kind of its own.
 TYPES = dedent("""\
     module types
@@ -884,6 +912,19 @@ def test_helper_can_choose_both_varying_and_fixed_points(tmp_path):
 def test_long_helper_name_leaves_room_for_version(tmp_path):
     source = WALLS_HELPER.replace("interp(", "interp" + "x" * 57 + "(")
     _check_helper_compiles(tmp_path, source)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("x" * 52, "x" * 52 + "_fort_gath1"),
+        ("x" * 53, "fort_gath1_helper1"),
+    ],
+)
+def test_gathered_version_allows_exactly_63_characters(name, expected):
+    source = WALLS_HELPER.replace("interp(", f"{name}(")
+    changed, _ = _gather_one(source, ["walls::interpolate"])
+    assert f"function {expected}(p, " in changed
 
 
 def test_gathers_lists_read_inside_helper():
@@ -1446,6 +1487,35 @@ def _list_gathered(records):
     return [
         (source, record.get("lists"), record.get("versions"))
         for source, record in records
+    ]
+
+
+def test_generic_call_does_not_reach_module_helper():
+    walls = SPLIT_WALLS.replace(
+        "contains",
+        dedent("""\
+            interface interp
+              module procedure interp
+            end interface
+            contains"""),
+    )
+    texts = {"walls": walls, "driver": SPLIT_DRIVER}
+    assert gather_lists(texts, ["driver::interpolate"]) == (texts, [])
+
+
+def test_gathered_version_skips_names_in_caller_and_callee():
+    texts = {
+        "walls": SPLIT_WALLS.replace(
+            "integer :: j", "integer :: j, INTERP_fort_GATH1"
+        ),
+        "driver": SPLIT_DRIVER.replace(
+            "integer :: i",
+            "integer :: i, fort_gath1_helper1, fort_gath1_helper1_3",
+        ),
+    }
+    _, records = gather_lists(texts, ["driver::interpolate"])
+    assert _list_gathered(records) == [
+        ("driver", ["points%ip"], ["walls::fort_gath1_helper1_2"])
     ]
 
 

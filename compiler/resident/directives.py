@@ -90,9 +90,6 @@ _CLAUSES: dict[str, set[str]] = {
 # The directives that take names in parentheses.
 _ARGUMENTS = {"observe", "release", "active"}
 
-# Every directive by its name.
-DIRECTIVES = frozenset({*_CLAUSES, "host", "reduction"})
-
 
 class DirectiveRecord(TypedDict):
     """

@@ -4345,6 +4345,49 @@ def test_tested_variable_of_host_that_includes_file_is_refused():
         )
 
 
+@pytest.mark.parametrize(
+    ("bound", "extent"),
+    [("len('..')", 2), ("merge(4,3,.true..and..false.)", 3)],
+)
+@pytest.mark.parametrize("assignment", ["shared = 1", "box%field = values"])
+def test_assignment_with_uncertain_operand_rank_prevents_specialization(
+    bound, extent, assignment
+):
+    # If lib supplies the assignment, it may call on_event and change j.
+    source = dedent(f"""\
+        module app
+          use lib
+          implicit none
+          type container
+            integer :: field({bound})
+          end type
+          type(container), target :: box
+          integer, target :: shared({bound})
+          integer :: j, values({extent})
+        contains
+          subroutine on_event() bind(c)
+            j = 1
+          end subroutine
+          subroutine s()
+            {assignment}
+            if (j == 0) then
+              values = 2
+            end if
+          end subroutine
+        end module
+        """)
+    with pytest.raises(
+        ValueError, match="may change what an assumed condition tests"
+    ):
+        specialize(
+            source,
+            ["app::s"],
+            ("j == 0",),
+            collect_integer_constants([source]),
+            summarize_changes([source]),
+        )
+
+
 # Statements after which nothing that a program prints changes, but code that
 # no source shows could change `mode`.
 @pytest.mark.parametrize(

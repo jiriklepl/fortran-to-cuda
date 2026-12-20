@@ -41,7 +41,6 @@ def prepared(tmp_path_factory):
             "work::unless_empty",
             "state::relax",
         ),
-        project_options={"follow": False},
     )
     text = prepared_texts["state.f90"]
 

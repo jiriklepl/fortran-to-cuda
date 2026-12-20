@@ -35,7 +35,6 @@ def objects(tmp_path_factory):
         directory,
         (OBJECTS,),
         ("objects::step",),
-        project_options={"follow": False},
     ).select_source("objects.f90")
 
 
@@ -191,7 +190,6 @@ def test_field_keeps_array_name_used_by_routine(tmp_path):
         tmp_path,
         {"points.f90": RENAMED[:split], "mover.f90": RENAMED[split:]},
         ("mover::move",),
-        project_options={"follow": False},
     )
     text = prepared_texts["mover.f90"]
 

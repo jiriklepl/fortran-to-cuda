@@ -72,7 +72,6 @@ class ResidentBuilder:
         known = {
             Path(item["original"]).resolve(): Path(item["resident"])
             for item in prepared["sources"]
-            if item["original"] is not None
         }
         mains = {
             target: source.resolve() for target, source in programs.items()

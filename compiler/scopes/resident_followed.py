@@ -566,7 +566,7 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     """
     assert routine.execution is not None
     found: list[Base] = []
-    pending = [routine.execution.parent or routine.execution]
+    pending = [next(walk_ancestors(routine.execution), routine.execution)]
     while pending:
         node = pending.pop()
         if kind_of(node) == "Internal_Subprogram_Part":
