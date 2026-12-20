@@ -61,7 +61,7 @@ from compiler.scopes.helper_closure import (
 )
 from compiler.scopes.numerical import ARRAY_INQUIRIES, find_known_access
 from compiler.scopes.regions import read_promise
-from compiler.scopes.resident_calls import bind_actuals
+from compiler.scopes.resident_calls import list_writable_actuals
 from compiler.scopes.resident_records import (
     CheckedTuple,
     EntryNestsRecord,
@@ -1658,10 +1658,7 @@ def _list_names_set_otherwise(
 
     def list_changed(call: Base) -> Iterator[str]:
         callee = _find_callee(analysis, routine, call)
-        for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
-            if dummy is not None and dummy.intent == "in":
-                continue
-
+        for value in list_writable_actuals(callee, list_actual_arguments(call)):
             if (name := _read_written_name(value)) is not None:
                 yield name
 
@@ -2691,10 +2688,8 @@ def _record_helper_writes(
 
     for call in walk(execution, Call_Stmt):
         callee = _find_callee(nest.analysis, frame.routine, call)
-        for value, dummy in bind_actuals(callee, list_actual_arguments(call)):
+        for value in list_writable_actuals(callee, list_actual_arguments(call)):
             if kind_of(value) not in {"Name", "Part_Ref"}:
-                continue
-            if dummy is not None and dummy.intent == "in":
                 continue
 
             resolved = _resolve_array_target(value, frame, nest)

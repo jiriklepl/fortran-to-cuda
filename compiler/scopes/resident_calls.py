@@ -110,6 +110,15 @@ def bind_actuals(
         yield Actual(value, dummy)
 
 
+def list_writable_actuals(
+    callee: Routine | None, actuals: Iterable[Base], first: int = 0
+) -> Iterator[Base]:
+    """Yield actual arguments the callee may change, including unknown calls."""
+    for value, dummy in bind_actuals(callee, actuals, first):
+        if dummy is None or dummy.intent != "in":
+            yield value
+
+
 def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
     """
     Find the first dummy argument of a routine of the sources.
