@@ -227,3 +227,24 @@ def test_host_reads_component_written_through_dummy_argument(
     ]
     assert "call resident%observe" in before_sum
     assert "resident%held(d%bcs)" in before_sum
+
+
+@pytest.mark.parametrize("change", ["d%bcs(1) = v", "call unknown(d%bcs)"])
+def test_host_changes_component_before_entry_reads_dummy_argument(
+    tmp_path, change
+):
+    solver = write_solver("integer(c_int)").replace(
+        "v = sum(d%bcs(1:2))",
+        dedent(f"""\
+            v = 5
+            {change}
+            call write_values(d%bcs)"""),
+    )
+    prepared, text = prepare_sources(
+        tmp_path, {"solver.f90": solver}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+    assert prepared["selection"]["entries"] == 1
+    routine = read_routine_text(text, "init")
+    before_change = routine[routine.index("v = 5") : routine.index(change)]
+    assert "call resident%host_takes" in before_change
+    assert "resident%held(d%bcs)" in before_change

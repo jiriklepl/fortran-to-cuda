@@ -13,7 +13,7 @@ from compiler.tests.resident_application_support import (
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_components import ASSOCIATING
+from compiler.tests.test_resident_components import ASSOCIATING, write_solver
 from compiler.tests.test_resident_host_writes import (
     BUOYANT,
     BUOYANT_ENTRIES,
@@ -187,3 +187,26 @@ def test_write_through_dummy_argument_reaches_index_check(
     # After touch, the second check finds that points 4 and 5 both add to
     # cell 8 and the loop runs on the host.
     assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
+
+
+@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
+def test_component_sum_reads_values_written_by_entry(
+    tmp_path, resident_builder, type_spec
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"solver.f90": write_solver(type_spec)},
+        {"check_sum": RESIDENT / "components/sum.f90"},
+        ("fft_dp::*",),
+    )
+    native = run_program(binaries["check_sum-native"])
+    assert native.output.split() == ["4", "2"]
+    for queue in ("1", "0"):
+        device = run_program(
+            binaries["check_sum"],
+            FORT_RUNTIME_TRACE="1",
+            FORT_SCOPE_GRAPH_QUEUE=queue,
+        )
+        assert count_launches(device.trace) == 1, "\n".join(device.trace)
+        assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
