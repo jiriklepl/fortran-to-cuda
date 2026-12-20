@@ -61,6 +61,7 @@ from compiler.frontend.syntax import (
     read_specific_binding,
     require_part,
     unwrap_parentheses,
+    walk_nodes,
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
@@ -1226,7 +1227,7 @@ def list_hidden_calls(
     defined = [
         node
         for part in parts
-        for node in walk(part)
+        for node in walk_nodes(part)
         if kind_of(node) in _INTRINSIC_OPERATIONS
         and _read_operation_type(node, statement, scopes) is None
     ]
@@ -1289,7 +1290,7 @@ def _may_redefine_or_finalize(
             calls_function(node, node, scopes)
             and _read_operand_type(node, statement, scopes) is None
             for part in parts
-            for node in walk(part)
+            for node in walk_nodes(part)
         )
     )
 

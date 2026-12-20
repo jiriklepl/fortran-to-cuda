@@ -120,6 +120,13 @@ def test_synchronization_accesses_external_state_without_changing_variables(
             """),
         dedent("""\
             integer function width()
+              integer :: i
+              integer :: work(sum([(i, i=1,calc(1))]))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
               integer :: work
               dimension work(calc(1))
               width = size(work)
@@ -139,7 +146,7 @@ def test_synchronization_accesses_external_state_without_changing_variables(
             end function
             """),
     ],
-    ids=["array", "dimension", "block", "character"],
+    ids=["array", "implied DO", "dimension", "block", "character"],
 )
 def test_specification_function_reads_ieee_state_without_changing_variables(
     routine,
@@ -163,6 +170,45 @@ def test_specification_function_reads_ieee_state_without_changing_variables(
     for name in ("m::calc", "m::width"):
         assert summaries[name].changes_nothing()
         assert summaries.may_access_external_state(name)
+
+
+@pytest.mark.parametrize(
+    "constructor",
+    [
+        "[(i, i=counted(1),1)]",
+        "[(i, i=1,counted(1))]",
+        "[(i, i=1,1,counted(1))]",
+        "[(counted(i), i=1,1)]",
+    ],
+    ids=["lower", "upper", "step", "value"],
+)
+def test_array_constructor_call_changes_counter_through_wrapper(constructor):
+    source = dedent(f"""\
+        module lines
+          implicit none
+          integer :: calls = 0
+        contains
+          integer function wrapped()
+            wrapped = width()
+          end function
+          integer function width()
+            integer :: i, y(1)
+            y = {constructor}
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(in) :: n
+            calls = calls + 1
+            counted = n
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries.list_called_routines("lines::width") == {"lines::counted"}
+    for name in ("lines::width", "lines::wrapped"):
+        assert summaries[name].variables == {Variable("lines", "calls")}
+        assert not summaries[name].changes_nothing()
 
 
 STEP = dedent("""\
@@ -1984,6 +2030,11 @@ BASE_WITH_OPERATIONS = dedent("""\
             {Variable("user", "k"), Variable("types", "count")},
             id="operands of base",
         ),
+        pytest.param(
+            "print *, [(i, i=1,a+b)]",
+            {Variable("types", "count")},
+            id="implied DO bound",
+        ),
     ],
 )
 def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
@@ -2000,6 +2051,7 @@ def test_defined_operation_runs_only_where_intrinsic_one_takes_no_operands(
         contains
           subroutine s(a, b)
             class(base), intent(in) :: a, b
+            integer :: i
             {statement}
           end subroutine
         end module

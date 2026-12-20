@@ -67,6 +67,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    walk_nodes,
 )
 from compiler.resident.associations import (
     Change,
@@ -1787,7 +1788,7 @@ def _may_redefine(operator: str, redefinitions: Redefinitions) -> bool:
 
 def list_explicit_calls(part: Base, scopes: Scopes) -> Iterator[Base]:
     """Yield CALL statements and function references in a syntax tree."""
-    for node in walk(part):
+    for node in walk_nodes(part):
         if kind_of(node) == "Call_Stmt" or calls_function(node, node, scopes):
             yield node
 

@@ -981,6 +981,64 @@ def test_bound_observes_overflow_between_columns(tmp_path, routine, renamed):
     assert records[0]["reason"] == CALLING
 
 
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+def test_implied_do_bound_increments_counter_once_per_column(tmp_path, bound):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function wrapped()
+              wrapped = width()
+            end function
+            integer function width()
+              integer :: i, y(1)
+              y = [(i, i=1,counted(1))]
+              width = y(1)
+            end function
+            integer function counted(n)
+              integer, intent(in) :: n
+              nmod = nmod + 1
+              counted = n
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    printed = run_fortran_program(
+        tmp_path / "implied_do",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "private_arrays/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [2, 9, 3]
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+
+@pytest.mark.parametrize("limit", ["stable(1)", "missing(1)"])
+def test_implied_do_control_requires_known_function(limit):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              integer, external :: missing
+              integer :: i, y(1)
+              y = [(i, i=1,{limit})]
+              width = y(1)
+            end function
+            integer function stable(n)
+              integer, intent(in) :: n
+              stable = n
+            end function
+            """),
+    )
+    if limit == "stable(1)":
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0]["expanded"]
+    else:
+        assert_refused(source, CALLING)
+
+
 @pytest.mark.parametrize(
     ("expression", "expanded"), [("m+1", True), ("read_width(m)", False)]
 )

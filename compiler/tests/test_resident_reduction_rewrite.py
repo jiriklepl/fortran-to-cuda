@@ -20,6 +20,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
     read_routine_text,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -841,6 +842,31 @@ HALF = """\
       real(8), intent(in) :: x
       half = x / 2
 """
+
+
+def test_implied_do_control_in_copied_assignment_runs_once(tmp_path):
+    source = (
+        INNER.replace("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))")
+        .replace("bnorm = max(bnorm, half(t))", "bnorm = max(bnorm, t)")
+        .replace(
+            HALF,
+            """\
+      real(8), intent(in) :: x
+      integer :: i, y(1)
+      y = [(i, i=1,counted(1))]
+      half = x / 2 + y(1) + calls
+""",
+        )
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [1, 3.5]
+    assert not any("split" in record for record in records)
 
 
 def test_function_that_only_computes_its_result_may_be_called_where_nest_is_split():
