@@ -71,7 +71,6 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_item_span,
     get_label,
-    get_parent,
     kind_of,
     list_children,
     parse_fortran,
@@ -91,30 +90,13 @@ from compiler.resident.procedures import (
     list_procedures,
     list_type_declarations,
     read_entity_name,
-    read_line_span,
 )
+from compiler.scopes.resident_copies import find_exit_statement
 from compiler.scopes.resident_export import _CUT, _QUOTED_LENGTH
 from compiler.scopes.resident_syntax import normalize_text_of, write_text_of
 
 if TYPE_CHECKING:
     from compiler.resident.project import AuditFinding
-
-# The statements that stand inside a construct after its first: what goes before
-# them goes before the construct.
-_INSIDE = frozenset(
-    {
-        "Else_If_Stmt",
-        "Else_Stmt",
-        "End_If_Stmt",
-        "Case_Stmt",
-        "End_Select_Stmt",
-        "End_Do_Stmt",
-        "Masked_Elsewhere_Stmt",
-        "Elsewhere_Stmt",
-        "End_Where_Stmt",
-        "Type_Guard_Stmt",
-    }
-)
 
 # The statements whose reference of a function can be written anew in a branch
 # of their own.
@@ -550,21 +532,9 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     after its first, an ELSE IF say, takes it before the construct, and so
     does one of a WHERE or a FORALL construct, which holds assignments alone.
     """
-    statement = find_statement_of(node)
-    if kind_of(statement) in _INSIDE:
-        statement = get_parent(statement)
-
-    for above in walk_ancestors(statement):
-        if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
-            statement = above
-
-    first, _last = read_line_span(statement)
+    head = find_exit_statement(node)
+    first, _last = get_item_span(head)
     block = _write_stay_end(read_indent(lines[first - 1]))
-    head = (
-        statement
-        if getattr(statement, "item", None) is not None
-        else statement.content[0]
-    )
     before, line = _move_label(head, lines, procedure)
     if not before:
         return Edit.insert_before(first, block)

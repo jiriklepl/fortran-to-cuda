@@ -2018,8 +2018,11 @@ def _list_copied_calls(
     """End the stay for untracked components only where Entries can run."""
     result = []
     for call in calls:
-        if "untracked" in call and any(
-            judge.reaches(name) for name in call["callees"]
+        # An Opaque call can reach any Entry.
+        if "untracked" in call and (
+            any(judge.reaches(name) for name in call["callees"])
+            if call["callees"]
+            else judge.launching
         ):
             reason = "cannot track " + ", ".join(call["untracked"])
             result.append({**call, "leave": reason, "arguments": []})

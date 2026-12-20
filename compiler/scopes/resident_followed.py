@@ -582,6 +582,19 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
+def is_opaque_call(facts: ExportFacts, routine: Routine, call: Base) -> bool:
+    """Tell whether an unresolved call can reach code of the application."""
+    designator = get_designator(call)
+    if kind_of(designator) == "Procedure_Designator":
+        return True
+
+    # A function reference can also parse as an array element.
+    return may_be_ours(facts, routine, str(designator).lower()) and (
+        kind_of(call) == "Call_Stmt"
+        or facts.analysis._find_binding(routine.scope, designator) is None
+    )
+
+
 def find_epoch_exits(
     facts: ExportFacts,
     selected: Collection[str],
@@ -617,15 +630,7 @@ def find_epoch_exits(
                 calls[name].update(names)
                 continue
 
-            designator = get_designator(call)
-            if kind_of(designator) == "Procedure_Designator" or (
-                may_be_ours(facts, routine, str(designator).lower())
-                and (
-                    kind_of(call) == "Call_Stmt"
-                    or facts.analysis._find_binding(routine.scope, designator)
-                    is None
-                )
-            ):
+            if is_opaque_call(facts, routine, call):
                 lines.add(get_item_span(find_statement_of(call))[0])
 
         if lines:

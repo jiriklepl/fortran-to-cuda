@@ -14,7 +14,13 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import Association, Data_Ref
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, Routine, SourceEffects
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.source_effects import (
+    Binding,
+    Routine,
+    Scope,
+    SourceEffects,
+)
 from compiler.frontend.syntax import (
     get_designator,
     kind_of,
@@ -34,6 +40,9 @@ class StandIn(NamedTuple):
     # The reference that names it by variables of the routine.
     reference: Base
 
+    # Where the selector names the original variable, even across BLOCKs.
+    scope: Scope
+
     # Whether the associate name stands for all that ``reference`` names, not
     # for an element or a section of it.
     whole: bool
@@ -48,7 +57,9 @@ class StandIn(NamedTuple):
         return self.whole and kind_of(self.reference) == "Name"
 
 
-def _find_selector(wanted: str, place: Base) -> Base | None:
+def _find_selector(
+    analysis: SourceEffects, wanted: str, place: Base
+) -> Base | None:
     """
     Find the selector that the name ``wanted`` is associated with at ``place``.
 
@@ -58,6 +69,12 @@ def _find_selector(wanted: str, place: Base) -> Base | None:
     """
     inner = place
     for construct in walk_ancestors(place):
+        if kind_of(construct) == "Block_Construct":
+            # A local declaration hides an outer associate name.
+            scope = find_source_scope(analysis, inner)
+            if scope is not None and wanted in scope.bindings:
+                return None
+
         if (
             kind_of(construct) == "Associate_Construct"
             and inner is not construct.content[0]
@@ -147,7 +164,7 @@ def _follow_selectors(
     """
     name = find_leading_name(reference)
     selector = (
-        _find_selector(str(name).lower(), name)
+        _find_selector(analysis, str(name).lower(), name)
         if kind_of(name) == "Name"
         else None
     )
@@ -175,15 +192,17 @@ def _follow_selectors(
     # The selector may begin with an associate name of a construct around this
     # one.
     lead = find_leading_name(selector)
+    scope = find_source_scope(analysis, selector, routine.scope)
     followed = _follow_selectors(analysis, routine, lead)
     if followed is not None:
         stand_in = _replace_leading_name(stand_in, followed.reference)
+        scope = followed.scope
         whole = whole and followed.whole
-    elif analysis._find_binding(routine.scope, lead) is None:
+    elif analysis._find_binding(scope, lead) is None:
         # A function, say.
         return None
 
-    return StandIn(_replace_leading_name(reference, stand_in), whole)
+    return StandIn(_replace_leading_name(reference, stand_in), scope, whole)
 
 
 def find_stand_in(
@@ -213,7 +232,7 @@ def find_stand_in(
 
     variable = str(find_leading_name(followed.reference)).lower()
     return followed._replace(
-        hidden=_find_selector(variable, reference) is not None
+        hidden=_find_selector(analysis, variable, reference) is not None
     )
 
 
@@ -240,5 +259,5 @@ def find_associated_array(
     if stand_in is None or not stand_in.names_whole_variable:
         return None
 
-    binding = analysis._find_binding(routine.scope, stand_in.reference)
+    binding = analysis._find_binding(stand_in.scope, stand_in.reference)
     return binding if binding is not None and binding.rank else None

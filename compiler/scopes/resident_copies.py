@@ -40,7 +40,7 @@ from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import map_actual_arguments
-from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.component_bindings import find_member, find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -54,10 +54,18 @@ from compiler.frontend.syntax import (
     get_call_receiver,
     get_designator,
     get_item_span,
+    get_parent,
     kind_of,
     list_actual_arguments,
+    list_children,
+    list_reference_parts,
+    walk_ancestors,
 )
-from compiler.scopes.associate_names import find_associated_array, find_stand_in
+from compiler.scopes.associate_names import (
+    find_associated_array,
+    find_leading_name,
+    find_stand_in,
+)
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
@@ -68,7 +76,7 @@ from compiler.scopes.resident_calls import (
 )
 from compiler.scopes.resident_export import make_host_statement_id
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_followed import HostRecord
+from compiler.scopes.resident_followed import HostRecord, is_opaque_call
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
     is_whole_axis,
@@ -81,6 +89,48 @@ from compiler.scopes.resident_uses import _takes_sections
 # The types of the arrays a call copies into a temporary of its own, or points
 # at, declared as ``type(kind(array))``.
 _COPIED_TYPES = frozenset({"real", "integer", "logical", "complex"})
+
+
+# The statements that stand inside a construct after its first: what goes before
+# them goes before the construct.
+_INSIDE = frozenset(
+    {
+        "Else_If_Stmt",
+        "Else_Stmt",
+        "End_If_Stmt",
+        "Case_Stmt",
+        "End_Select_Stmt",
+        "End_Do_Stmt",
+        "Masked_Elsewhere_Stmt",
+        "Elsewhere_Stmt",
+        "End_Where_Stmt",
+        "Type_Guard_Stmt",
+    }
+)
+
+
+def find_exit_statement(node: Base) -> Base:
+    """Find the statement before which the call ends the stay."""
+    statement = find_statement_of(node)
+    parent = get_parent(statement)
+    if kind_of(statement) in _INSIDE:
+        statement = parent
+
+    # A branch to a DO termination must still execute the call.
+    # Keep its label and end the stay before the outermost DO sharing it.
+    if (
+        kind_of(parent) == "Action_Term_Do_Construct"
+        and list_children(parent)[-1] is statement
+    ):
+        statement = parent
+
+    for above in walk_ancestors(statement):
+        if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
+            statement = above
+
+    if getattr(statement, "item", None) is None:
+        return list_children(statement)[0]
+    return statement
 
 
 class CopiedArgument(TypedDict):
@@ -130,6 +180,8 @@ class CopiedCall(TypedDict):
     source: str
     first_line: int
     last_line: int
+
+    # Empty for an Opaque call.
     callees: list[str]
 
     # The statement, its id as the audit gives it (see
@@ -147,7 +199,7 @@ class CopiedCall(TypedDict):
     # If an Entry runs in the call, the stay must end before it.
     untracked: NotRequired[list[str]]
 
-    # Every occurrence rewritten by the same call record.
+    # Where the stay ends for each occurrence of this call.
     lines: NotRequired[list[int]]
 
     # Where no temporary can stand in for a copy: why.
@@ -387,17 +439,48 @@ def _find_reached_procedures(
 
 
 def _cannot_track_component(
-    analysis: SourceEffects, routine: Routine, scope: Scope, value: Base
+    analysis: SourceEffects,
+    routine: Routine,
+    scope: Scope,
+    value: Base,
+    *,
+    integer_dummy: bool,
 ) -> bool:
-    """Tell whether Host access cannot name an array component after a call."""
+    """Tell whether Host access cannot name an INTEGER array component."""
     if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
         return False
 
     alias = find_stand_in(analysis, routine, value)
-    reference = alias.reference if alias else value
+    if alias is not None:
+        scope, value = alias.scope, alias.reference
+
+    if kind_of(value) != "Data_Ref":
+        return False
+    if find_known_access(analysis, scope, value) is not None:
+        return False
+
+    if integer_dummy:
+        return True
+
+    # An Opaque call has no known Dummy argument.
+    # The declaration still gives the component's type and rank.
+    first, *parts = list_reference_parts(value)
+    owner = analysis._find_binding(scope, find_leading_name(first))
+    if owner is None:
+        return False
+
+    dtype, scope = owner.dtype, owner.declaring_scope or scope
+    member = None
+    for part in parts:
+        name = str(find_leading_name(part)).lower()
+        member = find_member(analysis, scope, dtype, name)
+        if member is None:
+            return False
+
+        dtype, scope = member.dtype, member.scope
+
     return (
-        kind_of(reference) == "Data_Ref"
-        and find_known_access(analysis, scope, reference) is None
+        member is not None and bool(member.rank) and dtype.startswith("integer")
     )
 
 
@@ -425,9 +508,18 @@ def _find_handing_calls(
 
         for site in list_call_sites(facts, routine):
             scope = find_source_scope(analysis, site.node, routine.scope)
-            reached: list[str] = []
+            reached: dict[str, None] = {}
             handed: dict[int, _Handed] = {}
             untracked: list[str] = []
+
+            if not site.names and is_opaque_call(facts, routine, site.node):
+                for argument in list_actual_arguments(site.node):
+                    value = get_actual_value(argument)
+                    if _cannot_track_component(
+                        analysis, routine, scope, value, integer_dummy=False
+                    ):
+                        untracked.append(write_text_of(value))
+
             for target, associated in _find_reached_procedures(
                 facts, routine, site.node, site.names
             ):
@@ -446,12 +538,11 @@ def _find_handing_calls(
                         callee in launching
                         and dummy.dtype == "integer"
                         and _cannot_track_component(
-                            analysis, routine, scope, value
+                            analysis, routine, scope, value, integer_dummy=True
                         )
                     ):
                         untracked.append(write_text_of(value))
-                        if callee not in reached:
-                            reached.append(callee)
+                        reached[callee] = None
                         continue
 
                     if not _takes_copies(dummy):
@@ -476,11 +567,12 @@ def _find_handing_calls(
                         "optional" in dummy.attributes
                         or bool(known and known.optional),
                     )
-                    if callee not in reached:
-                        reached.append(callee)
+                    reached[callee] = None
 
             if untracked or handed:
-                record = _build_call_record(routine, site.node, reached, handed)
+                record = _build_call_record(
+                    routine, site.node, list(reached), handed
+                )
                 if untracked:
                     record["untracked"] = sorted(set(untracked))
                 yield record
@@ -562,7 +654,7 @@ def find_copied_calls(
     for (caller, call), record in calls.items():
         if "leave" in record or "untracked" in record:
             record["lines"] = [
-                get_item_span(find_statement_of(site.node))[0]
+                get_item_span(find_exit_statement(site.node))[0]
                 for site in facts.call_sites[caller]
                 if normalize_text_of(site.node) == call
             ]

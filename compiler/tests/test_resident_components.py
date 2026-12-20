@@ -312,18 +312,141 @@ def test_stay_ends_before_forwarding_component_to_entry(tmp_path):
     assert "call resident%end_epoch()" in before_call
 
 
-def test_stay_ends_before_handing_associated_component_section_to_entry(
-    tmp_path,
-):
+def write_section_solver():
+    """Pass part of the component through an associate name."""
     alias = dedent("""\
         associate (part => d%bcs(1:4))
           call write_values(part)
         end associate""")
-    solver = write_solver("integer(c_int)").replace(
+    return write_solver("integer(c_int)").replace(
         "call write_values(d%bcs)", alias
     )
 
+
+def write_solver_with_second_type():
+    """Also declare an object whose component kind is known."""
+    known = dedent("""\
+        type known
+          integer :: bcs(6)
+        end type
+        type(known) :: other
+        """)
+    return write_solver("integer(c_int)").replace(
+        "contains", known + "contains"
+    )
+
+
+def write_shadowed_solver():
+    """Hide the selector's object behind a declaration of another type."""
+    alias = dedent("""\
+        associate (part => d%bcs(1:4))
+          block
+            type(known) :: d
+            call write_values(part)
+          end block
+        end associate""")
+    return write_solver_with_second_type().replace(
+        "call write_values(d%bcs)", alias
+    )
+
+
+def write_block_solver():
+    """Declare the object in a BLOCK around the ASSOCIATE construct."""
+    alias = dedent("""\
+        associate (e => other)
+          block
+            type(solver) :: e
+            e = d
+            associate (part => e%bcs)
+              call write_values(part)
+            end associate
+            d = e
+          end block
+        end associate""")
+    return write_solver_with_second_type().replace(
+        "call write_values(d%bcs)", alias
+    )
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        pytest.param(write_section_solver(), id="section"),
+        pytest.param(write_shadowed_solver(), id="shadowed"),
+        pytest.param(write_block_solver(), id="block"),
+    ],
+)
+def test_stay_ends_before_handing_associated_component_to_entry(
+    tmp_path, solver
+):
     routine = prepare_solver_init(tmp_path, solver)
 
     before_call = routine[: routine.index("call write_values(part)")]
     assert "call resident%end_epoch()" in before_call
+
+
+def write_indirect_solver(type_spec):
+    """Call the Entry through a pointer."""
+    indirect = dedent("""\
+        procedure(write_values), pointer :: q
+        q => write_values
+        call q(d%bcs)""")
+    return write_solver(type_spec).replace("call write_values(d%bcs)", indirect)
+
+
+@pytest.mark.parametrize(
+    ("type_spec", "ends_stay"), [("integer(c_int)", True), ("integer", False)]
+)
+def test_indirect_entry_ends_stay_only_for_unknown_component_kind(
+    tmp_path, type_spec, ends_stay
+):
+    routine = prepare_solver_init(tmp_path, write_indirect_solver(type_spec))
+
+    before_call = routine[: routine.index("call q(d%bcs)")]
+    assert ("call resident%end_epoch()" in before_call) == ends_stay
+
+
+def write_labelled_solver():
+    """End a labelled DO with the call of the Entry."""
+    loop = dedent("""\
+        integer i
+        do 11 i = 1, 2
+        11 call write_values(d%bcs)""")
+    return write_solver("integer(c_int)").replace(
+        "call write_values(d%bcs)", loop
+    )
+
+
+def test_stay_ends_before_labelled_do_terminating_with_entry(tmp_path):
+    routine = prepare_solver_init(tmp_path, write_labelled_solver())
+
+    assert "11 call write_values(d%bcs)" in routine
+    assert "call resident%end_epoch()" in routine[: routine.index("do 11")]
+
+
+def write_indirect_function_solver():
+    """Forward the component to the Entry through a function pointer."""
+    update = dedent("""\
+        integer function update(a)
+          integer, contiguous :: a(:)
+          call write_values(a)
+          update = 0
+        end function
+        """)
+    indirect = dedent("""\
+        procedure(update), pointer :: q
+        q => update
+        v = q(d%bcs)""")
+    return (
+        write_solver("integer(c_int)")
+        .replace("call write_values(d%bcs)", indirect)
+        .replace("end module", update + "end module")
+    )
+
+
+def test_stay_ends_before_function_pointer_can_forward_component(tmp_path):
+    routine = prepare_solver_init(tmp_path, write_indirect_function_solver())
+
+    assert (
+        "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
+    )
