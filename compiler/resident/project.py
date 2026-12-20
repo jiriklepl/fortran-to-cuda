@@ -87,9 +87,7 @@ from compiler.scopes.resident_splice import (
     splice_resident_entries,
 )
 
-# What ``ResidentProject.edit`` returns: the texts it changed, by original path,
-# and the sources it adds, by plain file name.
-EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
+type _Edit = Callable[[dict[Path, str]], Mapping[Path, str]]
 
 # What a preparation writes into its directory: the preprocessed sources, those
 # a pass changed, the exported entry nests, the compiled entries, the sources
@@ -135,12 +133,9 @@ class Need(NamedTuple):
 
 
 class ResidentSource(TypedDict):
-    """
-    A source: its ``original`` file (None for one an edit added) and the
-    ``resident`` file built in its place.
-    """
+    """An original source and the resident file built in its place."""
 
-    original: str | None
+    original: str
     resident: str
     changed: bool
 
@@ -246,8 +241,6 @@ class Selection:
     - ``assumptions`` are selected too, with their conditions.
     - ``minimum_nests`` is the number of source nests that must end up
       compiled; fewer is an error, so lost coverage is not silent.
-    - With ``native_rejections`` off, a nest the compiler rejects is left
-      exactly as it is, for code the activation condition makes unreachable.
     - ``reach`` names routines that are selected with all that the selection
       reaches by calls where its entries run (see
       ``resident_entries.list_reached_procedures``), so that the selection need
@@ -265,7 +258,6 @@ class Selection:
     inline: tuple[str, ...] = ()
     assumptions: tuple[Assumption, ...] = ()
     minimum_nests: int = 0
-    native_rejections: bool = True
     reach: tuple[str, ...] = ()
     reorder_sums: tuple[str, ...] = ()
     outside_code: tuple[str, ...] = ()
@@ -298,20 +290,13 @@ class ResidentProject:
       applied to it before export.
     - ``edit(texts)`` gets the text of every source, by original path, after the
       entry calls are in place and before directives are expanded; it returns
-      the texts it changed, and may add new sources under a plain file name. It
-      is how directives and residency code reach sources the application does
-      not own.
+      the texts it changed, keyed by their original paths.
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
       where a file name is unique, as names; None means every source. Dummy
       arrays get it in every source (see ``storage.make_arrays_addressable``).
-    - With ``follow``, the routines that the selected ones call are looked at as
-      well, and those they call in turn: their statements get access to arrays
-      where they stand, and their nests stay on the host (see
-      ``resident_entries.find_followed_procedures``). Without it, a call into
-      such a routine is judged where it stands, by all that the routine may do.
     """
 
     sources: tuple[Path, ...]
@@ -321,10 +306,9 @@ class ResidentProject:
     rewrites: Mapping[Path, tuple[Callable[[str], str], ...]] = field(
         default_factory=lambda: {}
     )
-    edit: Callable[[dict[Path, str]], EditedTexts] | None = None
+    edit: _Edit | None = None
     native: Callable[[dict[str, Any], str], str | None] | None = None
     addressable: tuple[str | Path, ...] | None = None
-    follow: bool = True
 
 
 def _collect_launching(
@@ -1550,8 +1534,7 @@ def prepare(
 
     - ``sources``: one record per project source with the ``original`` file and
       the ``resident`` file the resident build compiles in its place (the
-      original itself when nothing changed), followed by the sources an edit
-      added, whose ``original`` is None;
+      original itself when nothing changed);
     - ``entries``: the directories of the compiled entries;
     - ``selection``: what the selection compiled;
     - ``audit``: host statements touching bound arrays (see ``HostAudit``);
@@ -1605,20 +1588,17 @@ def prepare(
         )
     sources = _configure(project, directory, fortran=fortran, jobs=jobs)
 
-    edited: dict[Path, str] = {}
-    added: dict[str, str] = {}
+    edited: Mapping[Path, str] = {}
     if project.edit is not None:
         # An edit whose place is not in the sources fails here, not once every
         # entry has been compiled.
         # The edit itself is made to the texts as they come out of the
         # preparation.
-        edited, added = _apply_edit(project.edit, sources.texts)
+        edited = _apply_edit(project.edit, sources.texts)
 
     # Host code that runs while a stay is open is looked at, wherever the source
     # or the edit opens it.
-    stays = find_stay_holders(
-        [*{**sources.texts, **edited}.values(), *added.values()]
-    )
+    stays = find_stay_holders({**sources.texts, **edited}.values())
 
     inlined, passes, selection = rewrite_sources(sources, project.selection)
     selected = selection.selected
@@ -1633,7 +1613,6 @@ def prepare(
         list(sources.files.values()),
         selected.patterns,
         directory / EXTRACTED,
-        follow=project.follow,
         stays=stays,
     )
     followed: list[str] = extracted["followed"]
@@ -1663,15 +1642,9 @@ def prepare(
 
         # What the selected routines call is host code that is looked at where
         # it stands.
-        # Where the selection leaves its rejected nests exactly as they are,
-        # they are no host code that is judged.
         host = _find_host_access(
             extracted,
-            [
-                package
-                if selection.native_rejections
-                else {**package, "rejected": []}
-            ],
+            [package],
             selected.extend_with(followed),
             passes["array_statements"].records,
             lowered,
@@ -1687,7 +1660,7 @@ def prepare(
             host=host.accessed,
             kept=host.kept,
         )
-        texts, touched, added = _build_final_texts(
+        texts, touched = _build_final_texts(
             project,
             sources,
             spliced,
@@ -1701,13 +1674,10 @@ def prepare(
         # array is a target shows there.
         copies = CopyWriter(sources.files, extracted["copies"], host.findings)
         records, directives = _write_sources(
-            project, directory / SOURCES, texts, touched, added, pool, copies
+            project, directory / SOURCES, texts, touched, pool, copies
         )
 
-    summary = _summarize(
-        host.packages[0] if selection.native_rejections else package,
-        piece_failures,
-    )
+    summary = _summarize(host.packages[0], piece_failures)
     result: PreparedProject
     result = {
         "version": 1,
@@ -1888,9 +1858,6 @@ class _FinalTexts(NamedTuple):
     # changed.
     touched: set[Path]
 
-    # The sources that the project's edit adds, by plain file name.
-    added: dict[str, str]
-
 
 def _build_final_texts(
     project: ResidentProject,
@@ -1963,38 +1930,22 @@ def _build_final_texts(
             texts[source_path] = updated
             touched.add(source_path)
 
-    added: dict[str, str] = {}
     if project.edit is not None:
-        changed, added = _apply_edit(project.edit, texts)
+        changed = _apply_edit(project.edit, texts)
         touched.update(
             key for key, text in changed.items() if text != texts[key]
         )
         texts.update(changed)
-    return _FinalTexts(texts, touched, added)
+    return _FinalTexts(texts, touched)
 
 
-def _apply_edit(
-    edit: Callable[[dict[Path, str]], EditedTexts], texts: Mapping[Path, str]
-) -> tuple[dict[Path, str], dict[str, str]]:
-    """
-    Apply a project's edit to the texts.
-
-    Returns what it makes of them: the sources it changes, and those it adds by
-    file name.
-    """
-    changed: dict[Path, str] = {}
-    added: dict[str, str] = {}
-    for key, text in edit(dict(texts)).items():
-        if key in texts:
-            changed[Path(key)] = text
-        elif Path(key).name != str(key):
-            raise ValueError(
-                "An edit may add sources only under a plain file name: "
-                + str(key)
-            )
-        else:
-            added[str(key)] = text
-    return changed, added
+def _apply_edit(edit: _Edit, texts: Mapping[Path, str]) -> Mapping[Path, str]:
+    """Apply edits only to the project's original sources."""
+    changed = edit(dict(texts))
+    for path in changed:
+        if path not in texts:
+            raise ValueError(f"Edit target is not a project source: {path}")
+    return changed
 
 
 class _HostAccess(NamedTuple):
@@ -2231,7 +2182,6 @@ def _write_sources(
     output: Path,
     texts: Mapping[Path, str],
     touched: Collection[Path],
-    added: Mapping[str, str],
     pool: ProcessPoolExecutor | None,
     finish: Callable[[Path, str], str],
 ) -> tuple[list[ResidentSource], int]:
@@ -2256,7 +2206,8 @@ def _write_sources(
     )
     output.mkdir()
     records: list[ResidentSource] = []
-    directives, names = 0, set(added)
+    directives = 0
+    names: set[str] = set()
     expanded = {
         original: expand_directives(text, origin=original.stem.lower())
         for original, text in texts.items()
@@ -2301,11 +2252,4 @@ def _write_sources(
             }
         )
 
-    for name, text in added.items():
-        text, found = expand_directives(text, origin=Path(name).stem.lower())
-        directives += len(found)
-        (output / name).write_text(text)
-        records.append(
-            {"original": None, "resident": str(output / name), "changed": True}
-        )
     return records, directives

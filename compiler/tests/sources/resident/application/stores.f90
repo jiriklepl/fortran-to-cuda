@@ -24,7 +24,7 @@ a(i) = a(i) + 1
 enddo
 call self%kept%profiles%save(a)
 end subroutine
-subroutine profile_save(self, a)
+pure subroutine profile_save(self, a)
 class(profile), intent(inout) :: self
 real(8), contiguous, intent(in) :: a(:)
 self%mean = sum(a) / size(a)

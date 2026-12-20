@@ -96,7 +96,6 @@ def prepare_work(
     more="",
     procedures=("work::scale", "work::middle"),
     work=WORK,
-    **options,
 ):
     return prepare_sources(
         tmp_path,
@@ -105,7 +104,6 @@ def prepare_work(
             "main.f90": MAIN.format(calls=calls),
         },
         procedures,
-        project_options=options,
     ).select_source("work.f90")
 
 
@@ -627,7 +625,9 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
         dedent("""\
             subroutine report(r)
               real(8), contiguous, intent(in) :: r(:, :)
+              !$omp single
               print *, sum(r)
+              !$omp end single
             end subroutine
             subroutine plain(y)
               real(8), contiguous, intent(inout) :: y(-1:, -1:)
@@ -646,7 +646,6 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
   call host(a(1:10:2, :))""",
         more=more,
         procedures=("work::scale", "work::plain", "work::host"),
-        follow=False,
     )
     assert result["copies"] == []
     assert "fort_copy" not in text

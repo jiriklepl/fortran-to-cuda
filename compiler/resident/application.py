@@ -2421,7 +2421,7 @@ def build(
     native = [
         Path(row["original"])
         for row in prepared["sources"]
-        if row["original"] is not None and Path(row["original"]) != program
+        if Path(row["original"]) != program
     ] + extra
     compiled: PreparedProject = json.loads(
         (directory / RESIDENT / PREPARED).read_text()
@@ -2604,7 +2604,6 @@ def _collect_source_options(
     resident_by_original = {
         Path(row["original"]).resolve(): Path(row["resident"]).resolve()
         for row in prepared["sources"]
-        if row["original"] is not None
     }
     options: dict[Path, tuple[str, ...]] = {}
     for name, values in application.build.source_options.items():

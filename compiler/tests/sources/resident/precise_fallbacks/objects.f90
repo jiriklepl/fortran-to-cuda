@@ -9,7 +9,9 @@ module objects
 contains
   logical function bump(a)
     real(8), intent(inout) :: a(:)
+    !$omp single
     a(1) = a(1) + 1
+    !$omp end single
     bump = a(1) > 2
   end function
   subroutine step(a, v)
