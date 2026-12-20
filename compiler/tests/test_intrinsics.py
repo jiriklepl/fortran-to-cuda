@@ -22,8 +22,8 @@ from compiler.ir import (
     SourceLocation,
 )
 from compiler.ir.intrinsics import INTRINSICS
+from compiler.tests.frontend_support import lower_language_entry as lower
 from compiler.tests.source_paths import LANGUAGE
-from compiler.tests.test_language import lower
 
 REQUESTED = {
     "abs",

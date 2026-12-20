@@ -15,20 +15,19 @@ from compiler.ir import (
     Reference,
     walk_expr,
 )
+from compiler.tests.frontend_support import write_module
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import LANGUAGE
 
 
 def write_source(tmp_path, routines, module="renamed_math"):
-    path = tmp_path / "closures.f90"
-    path.write_text(f"""\
-module {module}
-implicit none
-contains
-{routines}
-end module
-""")
-    return path
+    return write_module(
+        tmp_path,
+        routines,
+        module=module,
+        filename="closures.f90",
+        specification="implicit none",
+    )
 
 
 CLOSURE = LANGUAGE / "numerical_closures.f90"

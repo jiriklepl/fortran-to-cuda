@@ -30,6 +30,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
 )
+from compiler.tests.frontend_support import write_entry, write_module
 from compiler.tests.ir_support import make_function, make_integer, narrow
 
 LOCATION = SourceLocation(FileLine("analysis_fixture.f90", 12), ())
@@ -487,22 +488,12 @@ def test_inner_bounds_cannot_change_even_with_prior_host_definition(
 
 
 def plan_entry(tmp_path, declarations, body, arguments="a,n"):
-    source = tmp_path / "generalized.f90"
-    source.write_text(
-        dedent("""\
-            ! kernels
-            module generalized
-            integer,parameter :: knd=kind(1.d0)
-            contains
-            ! kernel
-            subroutine entry({arguments})
-            {declarations}
-            {body}
-            end subroutine
-            end module
-            """).format(
-            arguments=arguments, declarations=declarations, body=body
-        )
+    entry = write_entry(declarations, body, arguments)
+    source = write_module(
+        tmp_path,
+        "\n" + entry,
+        module="generalized",
+        specification="integer,parameter :: knd=kind(1.d0)\n",
     )
     return build_execution_plan(lower_file(source, "entry"))
 
@@ -661,21 +652,18 @@ def lower_step(tmp_path, declarations, body, arguments="a"):
     Lower the subroutine `step` of a module, which takes the arguments and
     declares `integer, intent(inout) :: a(:)` and the declarations.
     """
-    source = tmp_path / "step.f90"
-    source.write_text(
-        dedent("""\
-            module m
-            implicit none
-            contains
-            subroutine step({arguments})
-            integer, intent(inout) :: a(:)
-            {declarations}
-            {body}
-            end subroutine
-            end module
-            """).format(
-            arguments=arguments, declarations=declarations, body=body
-        )
+    step = write_entry(
+        "integer, intent(inout) :: a(:)\n" + declarations,
+        body,
+        arguments,
+        name="step",
+    )
+    source = write_module(
+        tmp_path,
+        step,
+        module="m",
+        specification="implicit none",
+        filename="step.f90",
     )
     return lower_file(source, "step")
 

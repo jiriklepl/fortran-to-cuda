@@ -7,23 +7,11 @@ import pytest
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import CompilationError
-
-
-def write_module(tmp_path, routines, specification=""):
-    path = tmp_path / "ordinary.f90"
-    path.write_text(f"""\
-module ordinary
-{specification}
-implicit none
-contains
-{routines}
-end module
-""")
-    return path
+from compiler.tests.frontend_support import write_ordinary_module
 
 
 def test_unmarked_helpers_are_inlined_and_unrelated_io_is_lazy(tmp_path):
-    source = write_module(
+    source = write_ordinary_module(
         tmp_path,
         dedent("""
             subroutine helper(a,n)

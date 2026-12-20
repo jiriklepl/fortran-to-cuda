@@ -22,34 +22,32 @@ from compiler.ir import (
     ScalarType,
     walk_expr,
 )
+from compiler.tests.frontend_support import write_entry, write_module
 from compiler.tests.ir_support import narrow
 
 
 def write_source(tmp_path, declarations, body, *, helpers="", precision=8):
-    path = tmp_path / "bounded_vectors.f90"
-    path.write_text(
-        dedent("""\
-            module renamed_vectors
-            implicit none
-            contains
-            subroutine evaluate(a,b,n,origin)
-            real({precision}),intent(in)::a(:)
-            real({precision}),intent(inout)::b(:)
-            integer,intent(in)::n,origin
-            integer::i
-            {declarations}
-            {body}
-            {helpers}
-            end subroutine
-            end module
-            """).format(
-            precision=precision,
-            declarations=declarations,
-            body=body,
-            helpers=helpers,
-        )
+    specification = dedent("""\
+        real({precision}),intent(in)::a(:)
+        real({precision}),intent(inout)::b(:)
+        integer,intent(in)::n,origin
+        integer::i
+        {declarations}""").format(
+        precision=precision, declarations=declarations
     )
-    return path
+    entry = write_entry(
+        specification,
+        body + "\n" + helpers,
+        "a,b,n,origin",
+        name="evaluate",
+    )
+    return write_module(
+        tmp_path,
+        entry,
+        module="renamed_vectors",
+        filename="bounded_vectors.f90",
+        specification="implicit none",
+    )
 
 
 def collect_assignments(function):

@@ -16,7 +16,6 @@ from fparser.two.utils import walk
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.emission.common.c_family import render_expression
 from compiler.emission.cuda.scoped import generate_scoped
-from compiler.frontend import lower_file
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import (
     find_source_scope,
@@ -58,14 +57,13 @@ from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import specialize
 from compiler.scopes.resident_entries import export_resident_entries
+from compiler.tests.frontend_support import lower_source
 from compiler.tests.ir_support import narrow
 from compiler.transforms.fusion import optimize_function
 
 
-def _lower(tmp_path: Path, body: str, name: str = "k"):
-    path = tmp_path / "src.f90"
-    path.write_text(body)
-    return lower_file(path, name)
+def _lower(tmp_path: Path, body: str):
+    return lower_source(tmp_path, body, "k", filename="src.f90")
 
 
 # Section 1: the analysis, the dependence proof and fusion.

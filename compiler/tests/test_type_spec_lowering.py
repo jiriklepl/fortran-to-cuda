@@ -33,9 +33,8 @@ from compiler.ir import (
     ScalarType,
     format_ir,
 )
+from compiler.tests.frontend_support import write_example, write_ordinary_module
 from compiler.tests.ir_support import narrow
-from compiler.tests.test_discovery import write_module
-from compiler.tests.test_frontend import write_source_file
 
 
 @dataclass(frozen=True)
@@ -358,7 +357,7 @@ def test_accepted_type_gives_expected_scalar_type(
     source = place.write_source(type_spec)
     assert (
         place.find_scalar_type(
-            lower_file(write_source_file(tmp_path, source.routines), "entry")
+            lower_file(write_example(tmp_path, source.routines), "entry")
         )
         is expected
     )
@@ -384,7 +383,7 @@ def test_rejected_type_raises_expected_message(
     tmp_path: Path, place: Place, type_spec: str, expected: Rejected
 ) -> None:
     source = place.write_source(type_spec)
-    path = write_source_file(tmp_path, source.routines)
+    path = write_example(tmp_path, source.routines)
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
     assert failure.value.message == expected.message
@@ -516,7 +515,7 @@ def test_unresolved_or_unsupported_kind_is_never_assumed_double(
 def test_integer_and_logical_selectors_of_default_kind_are_accepted(
     tmp_path, specification, declaration, expected
 ):
-    source = write_module(
+    source = write_ordinary_module(
         tmp_path,
         dedent("""
             subroutine entry(a,x)
@@ -550,7 +549,7 @@ def test_integer_and_logical_selectors_of_default_kind_are_accepted(
 def test_integer_and_logical_of_other_kinds_are_refused(
     tmp_path, specification, declaration, message
 ):
-    source = write_module(
+    source = write_ordinary_module(
         tmp_path,
         dedent("""
             subroutine entry(a,x)
@@ -566,7 +565,7 @@ def test_integer_and_logical_of_other_kinds_are_refused(
 
 
 def test_default_kind_selectors_type_results_locals_and_constructors(tmp_path):
-    source = write_module(
+    source = write_ordinary_module(
         tmp_path,
         dedent("""
             pure integer(4) function twice(k)
@@ -598,7 +597,7 @@ def test_default_kind_selectors_type_results_locals_and_constructors(tmp_path):
 
 
 def test_kind_scope_is_restored_after_inlining(tmp_path):
-    source = write_module(
+    source = write_ordinary_module(
         tmp_path,
         dedent("""
             subroutine helper(a)

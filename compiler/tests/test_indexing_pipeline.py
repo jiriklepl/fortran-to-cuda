@@ -11,7 +11,7 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.ir import CompilationError
 from compiler.tests.cli_support import run_compiler
-from compiler.tests.test_language import lower
+from compiler.tests.frontend_support import lower_language_entry as lower
 
 OUTPUTS = (
     "generated_code.cu",

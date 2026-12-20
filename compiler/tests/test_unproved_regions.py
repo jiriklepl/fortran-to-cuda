@@ -9,7 +9,7 @@ import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.ir import CompilationError
-from compiler.tests.test_language import lower
+from compiler.tests.frontend_support import lower_language_entry as lower
 
 
 def test_conflict_is_rejected_with_witness(tmp_path):
