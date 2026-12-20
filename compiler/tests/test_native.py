@@ -11,17 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from compiler.tests.cli_support import run_compiler
-from compiler.tests.source_paths import NATIVE, STENCILS
-
-OUTPUT_FILES = (
-    "shared_entry.cu",
-    "shared_interface.f90",
-    "common_functions.cuh",
-    "scoped_runtime.cu",
-    "fort_scoped_memory.f90",
-    "scoped-runtime.json",
+from compiler.tests.cli_support import (
+    STANDALONE_OUTPUTS,
+    preserved_outputs,
+    run_compiler,
 )
+from compiler.tests.source_paths import NATIVE, STENCILS
 
 LONG_PROCEDURE = "native_long_procedure_" + "x" * 41
 
@@ -175,7 +170,7 @@ def test_generation_is_deterministic(
             verbose=verbose,
             opt_level=generated.opt_level,
         )
-        for filename in OUTPUT_FILES:
+        for filename in STANDALONE_OUTPUTS:
             assert (output / filename).read_bytes() == (
                 generated.directory / filename
             ).read_bytes(), filename
@@ -202,28 +197,20 @@ def test_rejected_program_preserves_outputs(
     tmp_path: Path, entry: str, *, existing_outputs: bool
 ) -> None:
     output = tmp_path / "output"
-    expected = (
-        {filename: f"original {filename}\n" for filename in OUTPUT_FILES}
-        if existing_outputs
-        else {}
-    )
-    if existing_outputs:
-        output.mkdir()
-        for filename, contents in expected.items():
-            (output / filename).write_text(contents)
     source = NATIVE / f"{entry}.f90"
-    result = run_compiler(
-        "--input", source, "--kernel", entry, "--output-dir", output, timeout=30
-    )
+    with preserved_outputs(output, existing=existing_outputs):
+        result = run_compiler(
+            "--input",
+            source,
+            "--kernel",
+            entry,
+            "--output-dir",
+            output,
+            timeout=30,
+        )
     assert result.returncode != 0, result.stdout
     assert re.search(rf"{entry}\.f90:\d+", result.stderr), result.stderr
     assert "arr" in result.stderr, result.stderr
-    actual = (
-        {path.name: path.read_text() for path in output.iterdir()}
-        if output.exists()
-        else {}
-    )
-    assert actual == expected
 
 
 @pytest.fixture(scope="module")

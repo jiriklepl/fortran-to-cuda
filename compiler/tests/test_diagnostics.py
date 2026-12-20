@@ -1,23 +1,52 @@
 """Rejected inputs must diagnose their origin before publishing any output."""
 
+import re
 from textwrap import dedent
 
 import pytest
 
-from compiler.tests.cli_support import run_compiler
+from compiler.driver.kernel_entry import compile_entry
+from compiler.driver.options import CompilerOptions
+from compiler.ir import CompilationError
+from compiler.offload.config import OffloadConfig
+from compiler.tests.cli_support import preserved_outputs, run_compiler
 
-OUTPUTS = (
-    "generated_code.cu",
-    "generated_cpp_impl.cpp",
-    "generated_interface.f90",
-    "common_functions.cuh",
+LOGICAL_CONDITION = ("if(n) a(1)=1.0_knd", "condition must be LOGICAL")
+RAW_CONFLICT = (
+    dedent("""\
+        do i=2,n
+         a(i)=a(i-1)
+        enddo"""),
+    "RAW",
 )
+
+
+def write_source(tmp_path, body):
+    source = tmp_path / "unsafe.f90"
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module unsafe_module
+            integer, parameter :: knd=kind(1.0d0)
+            contains
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: i,j
+            real(knd) :: s,t
+            {body}
+            end subroutine entry
+            end module unsafe_module
+            """).format(body=body)
+    )
+    return source
 
 
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        ("if(n) a(1)=1.0_knd", "condition must be LOGICAL"),
+        LOGICAL_CONDITION,
         (
             dedent("""\
                 do i=1,n,0
@@ -25,13 +54,7 @@ OUTPUTS = (
                 enddo"""),
             "zero",
         ),
-        (
-            dedent("""\
-                do i=2,n
-                 a(i)=a(i-1)
-                enddo"""),
-            "RAW",
-        ),
+        RAW_CONFLICT,
         (
             dedent("""\
                 do i=1,n
@@ -77,37 +100,34 @@ OUTPUTS = (
         ),
     ],
 )
+def test_rejection_explains_source_location(tmp_path, body, reason):
+    source = write_source(tmp_path, body)
+    with pytest.raises(CompilationError) as error:
+        compile_entry(
+            source,
+            "entry",
+            options=CompilerOptions(),
+            offload_config=OffloadConfig(),
+        )
+    message = str(error.value)
+    assert reason in message
+    location = rf"{re.escape(str(source))}:\d+"
+    assert re.search(location, message)
+    if reason in {"RAW", "WAW"}:
+        assert "relation" in message
+        assert "witness" in message
+        assert re.search(rf"accesses at {location} and {location}", message)
+
+
+@pytest.mark.parametrize(("body", "reason"), [LOGICAL_CONDITION, RAW_CONFLICT])
 def test_rejection_keeps_existing_output_files(tmp_path, body, reason):
-    source = tmp_path / "unsafe.f90"
-    source.write_text(
-        dedent("""\
-            ! kernels
-            module unsafe_module
-            integer, parameter :: knd=kind(1.0d0)
-            contains
-            ! kernel
-            subroutine entry(a,n)
-            real(knd), intent(inout) :: a(:)
-            integer, intent(in) :: n
-            integer :: i,j
-            real(knd) :: s,t
-            {body}
-            end subroutine entry
-            end module unsafe_module
-            """).format(body=body)
-    )
+    source = write_source(tmp_path, body)
     output = tmp_path / "outputs"
-    output.mkdir()
-    before = {filename: f"keep existing {filename}\n" for filename in OUTPUTS}
-    for filename, value in before.items():
-        (output / filename).write_text(value)
-    result = run_compiler("-i", source, "-k", "entry", "-o", output, timeout=30)
+    with preserved_outputs(output):
+        result = run_compiler(
+            "-i", source, "-k", "entry", "-o", output, timeout=30
+        )
     assert result.returncode != 0
     assert reason in result.stderr
-    assert f"{source}:" in result.stderr
+    assert re.search(rf"{re.escape(str(source))}:\d+", result.stderr)
     assert "Traceback" not in result.stderr
-    if reason in {"RAW", "WAW"}:
-        assert "relation" in result.stderr
-        assert "witness" in result.stderr
-        assert "accesses at" in result.stderr
-    assert {path.name: path.read_text() for path in output.iterdir()} == before

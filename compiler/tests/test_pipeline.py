@@ -19,16 +19,9 @@ from compiler.ir import (
     Loop,
     Reference,
 )
-from compiler.tests.cli_support import run_compiler
+from compiler.tests.cli_support import preserved_outputs, run_compiler
 from compiler.tests.ir_support import evaluate, narrow
 from compiler.tests.source_paths import NATIVE
-
-OUTPUT_FILES = (
-    "generated_code.cu",
-    "generated_cpp_impl.cpp",
-    "generated_interface.f90",
-    "common_functions.cuh",
-)
 
 
 @pytest.mark.parametrize("opt_level", [-1, 2])
@@ -44,38 +37,32 @@ def test_invalid_optimization_level_is_rejected(opt_level: int) -> None:
 @pytest.mark.parametrize(
     "existing_outputs", [False, True], ids=["new-directory", "existing-outputs"]
 )
-@pytest.mark.parametrize("opt_level", ["-1", "2", "x"])
-def test_invalid_optimization_options_preserve_outputs(
-    tmp_path: Path, opt_level: str, *, existing_outputs: bool
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("--opt-level", "-1"),
+        ("--opt-level", "2"),
+        ("--opt-level", "x"),
+        ("--indexing", "unchecked"),
+    ],
+)
+def test_invalid_cli_options_preserve_outputs(
+    tmp_path: Path, option: str, value: str, *, existing_outputs: bool
 ) -> None:
     output = tmp_path / "generated"
-    expected = (
-        {name: f"original {name}" for name in OUTPUT_FILES}
-        if existing_outputs
-        else {}
-    )
-    if existing_outputs:
-        output.mkdir()
-        for name, contents in expected.items():
-            (output / name).write_text(contents)
-    result = run_compiler(
-        "--input",
-        NATIVE / "fill_array.f90",
-        "--kernel",
-        "fill_array",
-        "--output-dir",
-        output,
-        f"--opt-level={opt_level}",
-        timeout=30,
-    )
+    with preserved_outputs(output, existing=existing_outputs):
+        result = run_compiler(
+            "--input",
+            NATIVE / "fill_array.f90",
+            "--kernel",
+            "fill_array",
+            "--output-dir",
+            output,
+            f"{option}={value}",
+            timeout=30,
+        )
     assert result.returncode != 0
-    assert "opt-level" in result.stderr.lower()
-    actual = (
-        {path.name: path.read_text() for path in output.iterdir()}
-        if output.exists()
-        else {}
-    )
-    assert actual == expected
+    assert option in result.stderr
 
 
 def _evaluate_integer(expression, scalars, arrays, extents) -> int:

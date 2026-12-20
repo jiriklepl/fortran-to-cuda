@@ -17,7 +17,11 @@ from typing import NamedTuple
 import pytest
 
 from compiler.resident.build import fill_cache_entry
-from compiler.tests.cli_support import ROOT, run_compiler
+from compiler.tests.cli_support import (
+    ROOT,
+    assert_standalone_outputs,
+    run_compiler,
+)
 from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.scoped_runtime_support import (
     SIZE,
@@ -114,6 +118,7 @@ def _build_entries(directory, scoped_cuda, fortran):
         )
         assert result.returncode == 0, result.stdout + result.stderr
         reports[name] = json.loads(result.stdout)
+        assert_standalone_outputs(output, reports[name]["outputs"])
         target = output / "shared.o"
         _run(
             [
@@ -221,11 +226,6 @@ def build_generated_entries(build_cache, scoped_cuda):
             item["role"] in {"common_runtime", "shared_entry"}
             for item in report["build_sources"]
         )
-        assert not {
-            "generated_code.cu",
-            "generated_cpp_impl.cpp",
-            "generated_interface.f90",
-        } & set(report["outputs"])
         assert report["scoped"]["abi_version"] == 1
         assert report["scoped"]["entry_abi_version"] == 3
         assert report["scoped"]["runtime"]["link_once"] is True

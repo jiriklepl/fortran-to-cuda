@@ -10,15 +10,7 @@ import pytest
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.ir import CompilationError
-from compiler.tests.cli_support import run_compiler
 from compiler.tests.frontend_support import lower_language_entry as lower
-
-OUTPUTS = (
-    "generated_code.cu",
-    "generated_cpp_impl.cpp",
-    "generated_interface.f90",
-    "common_functions.cuh",
-)
 
 
 class Policy(NamedTuple):
@@ -72,42 +64,3 @@ def test_invalid_indexing_options_reject(indexing):
         CompilationError, match="indexing must be source or auto"
     ):
         CompilerOptions(indexing=indexing)
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_invalid_cli_indexing_leaves_outputs_intact(tmp_path, existing):
-    function = lower(
-        tmp_path,
-        dedent("""\
-            do i=2,n
-            a(i)=i
-            enddo"""),
-    )
-    output = tmp_path / "generated"
-    expected = (
-        {filename: f"original {filename}" for filename in OUTPUTS}
-        if existing
-        else {}
-    )
-    if existing:
-        output.mkdir()
-        for filename, contents in expected.items():
-            (output / filename).write_text(contents)
-    result = run_compiler(
-        "--input",
-        function.source,
-        "--kernel",
-        "entry",
-        "--output-dir",
-        output,
-        "--indexing",
-        "unchecked",
-        timeout=30,
-    )
-    assert result.returncode != 0
-    assert "--indexing" in result.stderr
-    assert (
-        {path.name: path.read_text() for path in output.iterdir()}
-        if output.exists()
-        else {}
-    ) == expected

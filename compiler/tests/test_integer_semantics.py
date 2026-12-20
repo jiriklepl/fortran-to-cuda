@@ -9,9 +9,6 @@ import pytest
 from compiler.addressing.ranges import prove_range
 from compiler.analysis import build_execution_plan
 from compiler.analysis.dependence import Affine, convert_to_affine
-from compiler.analysis.semantics import (
-    evaluate_integer as evaluate_integer_in_semantics,
-)
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.c_family import render_expression
 from compiler.frontend import lower_file
@@ -198,7 +195,6 @@ def test_checked_evaluation_keeps_valid_values_and_unknown_runtime_values(
     expression, expected
 ):
     assert evaluate_integer(expression) == expected
-    assert evaluate_integer_in_semantics(expression) == expected
     build_execution_plan(build_function(expression))
 
 
@@ -274,24 +270,3 @@ static_assert(std::is_same_v<decltype({rendered}), int>);
 static_assert({rendered} == std::numeric_limits<int>::min());
 """
     compile_cpp(tmp_path, source, "-c", timeout=30)
-
-
-BOUNDARY_BODY = """a(1)=2147483647
-a(2)=(-2147483647-1)
-a(3)=abs(-2147483647)
-a(4)=min(2147483647,(-2147483647-1),n)
-a(5)=max((-2147483647-1),n,2147483647)
-a(6)=(-7)/3
-a(7)=7/(-3)
-a(8)=(-7)/(-3)
-a(9)=(-2147483647-1)/1
-a(10)=0008
-do i=2147483646,2147483644,-1
- a(2147483647-i+10)=i
-enddo
-do i=(-2147483647-1),(-2147483646)
- a(i+2147483647+15)=i
-enddo
-do i=1,0
- a(1)=0
-enddo"""

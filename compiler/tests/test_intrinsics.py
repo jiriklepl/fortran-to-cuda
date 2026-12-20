@@ -1,5 +1,5 @@
 """
-Intrinsic typing and execution compared with native Fortran on each backend.
+Check intrinsic typing, lowering and numeric behavior in native C++.
 """
 
 import shutil
@@ -62,23 +62,6 @@ REQUESTED = {
     "huge",
     "merge",
 }
-
-REAL_FUNCTIONS = (
-    "abs",
-    "sqrt",
-    "exp",
-    "log",
-    "log10",
-    "sin",
-    "cos",
-    "tan",
-    "asin",
-    "acos",
-    "atan",
-    "sinh",
-    "cosh",
-    "tanh",
-)
 
 
 def test_requested_intrinsics_are_registered():

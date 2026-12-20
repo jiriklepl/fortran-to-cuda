@@ -10,15 +10,12 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.cli_support import run_compiler
+from compiler.tests.cli_support import (
+    assert_standalone_outputs,
+    preserved_outputs,
+    run_compiler,
+)
 from compiler.tests.entry_report_support import assert_gpu_entry_report
-
-OUTPUTS = {
-    "shared_entry.cu",
-    "shared_interface.f90",
-    "scoped-runtime.json",
-    "common_functions.cuh",
-}
 
 
 class CompileRun(NamedTuple):
@@ -88,10 +85,8 @@ enddo
     assert report["reason"] is None
     assert report["parallel_regions"] == 2
     assert report["kernel"] == "advance"
-    assert set(report["outputs"]) >= OUTPUTS
-    assert {path.name for path in output.iterdir()} == set(report["outputs"])
+    assert_standalone_outputs(output, report["outputs"])
     assert_gpu_entry_report(report)
-    assert "generated_cpp_impl.cpp" not in report["outputs"]
     assert "offload" not in report
     assert report["execution_plan"].count("parallel legality PROVEN") == 2
     graph = report["scoped"]["graph_execution"]
@@ -194,18 +189,15 @@ def test_real_sum_checks_numerical_environment_and_uses_host_thread_budget(
 def test_json_rejection_does_not_publish_or_replace_outputs(
     tmp_path, entry, body, reason, arguments
 ):
-    output = tmp_path / "generated"
-    output.mkdir()
-    before = {filename: "existing " + filename for filename in OUTPUTS}
-    for filename, text in before.items():
-        (output / filename).write_text(text)
-    result, report, _ = compile_report(tmp_path, body, *arguments, entry=entry)
+    with preserved_outputs(tmp_path / "generated"):
+        result, report, _ = compile_report(
+            tmp_path, body, *arguments, entry=entry
+        )
     assert result.returncode == 1
     assert result.stderr == f"error: {report['reason']}\n"
     assert report["supported"] is False
     assert reason in report["reason"]
     assert report["outputs"] == []
-    assert {path.name: path.read_text() for path in output.iterdir()} == before
 
 
 def test_json_generation_distinguishes_valid_host_only_entry(tmp_path):
