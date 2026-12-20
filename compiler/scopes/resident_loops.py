@@ -24,6 +24,7 @@ from compiler.frontend.component_bindings import find_component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_parent_begun_by,
+    get_reference_name,
     kind_of,
     list_children,
 )
@@ -186,6 +187,29 @@ def is_host_stated(loop: Base) -> bool:
     )
 
 
+def _may_call_function(
+    analysis: SourceEffects, routine: Routine, node: Base
+) -> bool:
+    """Tell whether a loop bound could call a function at this node."""
+    scope = routine.scope
+    match kind_of(node):
+        case "Function_Reference":
+            return True
+        case "Part_Ref":
+            return (
+                analysis._find_binding(scope, get_reference_name(node)) is None
+            )
+        case "Structure_Constructor":
+            # pick() parses like box(). Even a known type may share its
+            # name with a generic function.
+            name = get_reference_name(node)
+            return analysis.derived_types.resolve(scope, name) is None or bool(
+                analysis._list_candidates(scope, name)
+            )
+        case _:
+            return False
+
+
 def write_runs_condition(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> str | None:
@@ -239,12 +263,9 @@ def write_runs_condition(
                 ):
                     return None
 
-            # Nor are bounds that call a routine of the sources, which asking
-            # would call once more.
+            # The loop itself must be the only call to a bound's function.
             if any(
-                kind_of(item) == "Function_Reference"
-                or kind_of(item) == "Part_Ref"
-                and analysis._find_binding(routine.scope, item.items[0]) is None
+                _may_call_function(analysis, routine, item)
                 for item in walk(bound)
             ):
                 return None
