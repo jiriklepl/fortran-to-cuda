@@ -11,7 +11,7 @@ from compiler.tests.resident_application_support import (
     count_events,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -39,13 +39,11 @@ def test_where_statement_runs_on_device(tmp_path, resident_builder):
         minimum_nests=2,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # q comes back once, for the print after the stay.
-    assert count_events(trace, "download") == 1
+    assert count_events(device.trace, "download") == 1
 
 
 BLOCKS = RESIDENT / "masked_assignments/blocks/blocks.f90"
@@ -80,7 +78,6 @@ def test_nest_that_sets_scalars_of_block_around_it_runs_on_device(
         ("blocks::smooth",),
         minimum_nests=1,
     )
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
     assert count_launches(device.trace) == 1

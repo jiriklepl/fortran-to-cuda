@@ -19,7 +19,7 @@ from compiler.ir import CompilationError, format_ir
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
@@ -224,7 +224,6 @@ def test_device_fills_masked_cells_as_source_does(
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (1, [])
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
     assert count_launches(device.trace) == 1

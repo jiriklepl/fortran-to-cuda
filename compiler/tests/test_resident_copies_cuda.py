@@ -20,7 +20,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_events,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -59,8 +59,7 @@ def test_arrays_handed_through_copies_get_native_results(
         ("work::step", "CALL spread(a(- 1 : 10 : 2, :), c)", None),
         ("work::strided", "CALL scale(y)", "is_contiguous(y)"),
     ]
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
 
     # The entries ran.

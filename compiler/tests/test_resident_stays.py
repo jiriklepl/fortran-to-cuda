@@ -16,7 +16,7 @@ from compiler.tests.resident_application_support import (
     count_events,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -136,11 +136,9 @@ def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
-    assert count_launches(trace) == 3
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 3
 
 
 REACHED = RESIDENT / "stays/grid.f90"
@@ -329,15 +327,13 @@ def test_field_comes_back_only_for_frames_that_are_due(
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # Of four steps, the second and the fourth save a frame: the field comes
     # back for those alone.
     # When the stay is left, the host holds its newest values already.
-    assert count_events(trace, "download") == 2
+    assert count_events(device.trace, "download") == 2
 
 
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
@@ -400,17 +396,17 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # The stay is entered once and stays open through every step: its storage
     # has one generation.
     assert (
         max(
             int(value)
-            for value in re.findall(r"\bgeneration=(\d+)", "\n".join(trace))
+            for value in re.findall(
+                r"\bgeneration=(\d+)", "\n".join(device.trace)
+            )
         )
         == 1
     )
@@ -418,7 +414,7 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
     # The field comes back for each of the two frames that are due, and an
     # element of the series of times once, after the series grew by a copy on
     # the device.
-    assert count_events(trace, "download") == 3
+    assert count_events(device.trace, "download") == 3
 
 
 @pytest.mark.cuda
@@ -436,13 +432,11 @@ def test_what_threads_of_reached_construct_call_runs_on_device(
         minimum_nests=2,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # Both loops of every step run on the device.
-    assert count_launches(trace) == 8
+    assert count_launches(device.trace) == 8
 
 
 def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
@@ -513,8 +507,7 @@ def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
         reach=("advance",),
         minimum_nests=1,
     )
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
 
     # One stay throughout: nothing brings every value back.

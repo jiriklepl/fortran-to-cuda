@@ -9,7 +9,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -50,7 +50,6 @@ def test_bounds_of_list_that_starts_at_zero_reach_device(
         ("work::scatter",),
         minimum_nests=1,
     )
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
     assert count_launches(device.trace) == 1

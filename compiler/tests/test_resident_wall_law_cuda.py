@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_wall_law import LAW
@@ -28,8 +28,6 @@ def test_wall_law_runs_on_device_with_host_bits(tmp_path, resident_builder):
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["law"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["law-native"], cwd=tmp_path).output
-    assert count_launches(trace) == 2
+    device, native = run_twins(binaries, "law", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 2

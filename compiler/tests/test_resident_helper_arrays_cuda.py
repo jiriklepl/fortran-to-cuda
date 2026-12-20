@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.resident_helper_arrays_support import (
     GRADS,
@@ -39,8 +39,6 @@ def test_helper_reads_elements_of_array_it_is_handed(
     )
     assert not prepared["selection"]["rejected"]
 
-    values, trace = run_program(
-        binaries["graded"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert values == run_program(binaries["graded-native"], cwd=tmp_path).output
-    assert count_launches(trace) == 1
+    device, native = run_twins(binaries, "graded", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1

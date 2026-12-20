@@ -21,7 +21,7 @@ from compiler.tests.resident_application_support import (
     count_launches,
     find_fortran_compiler,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -466,8 +466,7 @@ def test_device_gives_flow_rate_host_gives(tmp_path, resident_builder):
         ("plane::flow",),
         reorder_sums=("*",),
     )
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
 
     # Every term is a multiple of an eighth, so that the order of the sum over
     # the planes does not show.

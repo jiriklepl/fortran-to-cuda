@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_element_versions import (
@@ -38,13 +38,9 @@ def test_samples_that_routine_takes_of_each_element_are_native_ones(
     )
     assert not prepared["selection"]["rejected"]
 
-    values, trace = run_program(
-        binaries["sampling"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert (
-        values == run_program(binaries["sampling-native"], cwd=tmp_path).output
-    )
-    assert len(values.split()) == 7
+    device, native = run_twins(binaries, "sampling", tmp_path)
+    assert device.output == native.output
+    assert len(device.output.split()) == 7
 
     # The nest runs on the device.
-    assert count_launches(trace)
+    assert count_launches(device.trace)

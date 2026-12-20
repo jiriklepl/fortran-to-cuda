@@ -9,7 +9,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -53,11 +53,9 @@ def test_tiled_nest_runs_on_device_and_its_original_statements_where_step_is_not
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["run"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["run-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "run", tmp_path)
+    assert device.output == native.output
 
     # The first call runs on the device; the second, with no tile to run, runs
     # the original statements.
-    assert count_launches(trace) == 1
+    assert count_launches(device.trace) == 1

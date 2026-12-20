@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.resident_lists_support import LISTS, MAIN
 
@@ -35,16 +35,12 @@ def test_fields_of_lists_are_kept_as_arrays_they_are(
     )
     assert not prepared["selection"]["rejected"]
 
-    values, trace = run_program(
-        binaries["listing"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
+    device, native = run_twins(binaries, "listing", tmp_path)
 
     # Every value is a sum of few small multiples of a half: the order of a sum
     # does not show.
-    assert (
-        values == run_program(binaries["listing-native"], cwd=tmp_path).output
-    )
-    assert count_launches(trace) > 0
+    assert device.output == native.output
+    assert count_launches(device.trace) > 0
 
     # upper is kept under its name and a part of it as a list: each binding that
     # follows the other says so once.
@@ -54,11 +50,11 @@ def test_fields_of_lists_are_kept_as_arrays_they_are(
         "lists::mean::table(i, j)%points%zk",
     ):
         assert (
-            "\n".join(trace).count(
+            "\n".join(device.trace).count(
                 "Resident field is kept on the device anew as it is bound at "
                 + place
                 + ";"
             )
             == 1
         )
-    assert "cannot be kept" not in "\n".join(trace)
+    assert "cannot be kept" not in "\n".join(device.trace)

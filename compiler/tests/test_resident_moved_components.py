@@ -10,7 +10,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -62,10 +62,8 @@ def test_moved_components_keep_their_values_on_device(
         minimum_nests=1,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # Every step runs on the device: the swap hands nothing back.
-    assert count_launches(trace) == 5
+    assert count_launches(device.trace) == 5

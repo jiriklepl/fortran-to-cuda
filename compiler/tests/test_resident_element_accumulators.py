@@ -15,7 +15,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -171,8 +171,7 @@ def test_device_sums_faces_as_host_does(tmp_path, resident_builder):
         ("faces::through",),
         reorder_sums=("*",),
     )
-    device = run_program(binaries["main"], cwd=tmp_path, FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"], cwd=tmp_path)
+    device, native = run_twins(binaries, "main", tmp_path)
 
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.

@@ -11,7 +11,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_automatic_arrays import TRANSPORT
@@ -45,13 +45,9 @@ def test_advected_field_is_native_one(tmp_path, resident_builder):
         if "version" in record
     ] == ["limited_fort_1"]
 
-    values, trace = run_program(
-        binaries["advecting"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert (
-        values == run_program(binaries["advecting-native"], cwd=tmp_path).output
-    )
+    device, native = run_twins(binaries, "advecting", tmp_path)
+    assert device.output == native.output
 
     # The mask and the fields went to the device once, and nothing of them came
     # back before the end.
-    assert count_launches(trace) > 0
+    assert count_launches(device.trace) > 0

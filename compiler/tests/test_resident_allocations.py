@@ -9,7 +9,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_events,
     prepare_sources,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -43,11 +43,9 @@ def test_allocation_after_shape_of_kept_array_leaves_it_on_device(
         minimum_nests=2,
     )
 
-    output, trace = run_program(
-        binaries["main"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["main-native"], cwd=tmp_path).output
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # a comes back for SOURCE, and b, which the device computes, for the print.
     # c the host made itself, and the device only reads it.
-    assert count_events(trace, "download") == 2
+    assert count_events(device.trace, "download") == 2

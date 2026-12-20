@@ -240,14 +240,11 @@ def build_and_run(
         routines,
         fortran_options=fortran_options,
     )
-    return Runs(
-        device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
-        native=run_program(binaries["program-native"]),
-    )
+    return run_twins(binaries, "program")
 
 
-def run_twins(binaries, name, directory) -> Runs:
-    """Trace one program and run its native twin in this test's directory."""
+def run_twins(binaries, name, directory=None) -> Runs:
+    """Trace a program and run its native twin in the chosen directory."""
     return Runs(
         run_program(binaries[name], FORT_RUNTIME_TRACE="1", cwd=directory),
         run_program(binaries[name + "-native"], cwd=directory),

@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -32,11 +32,9 @@ def test_entry_runs_for_values_it_was_compiled_for_and_host_for_others(
         minimum_nests=2,
     )
 
-    output, trace = run_program(
-        binaries["march"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert output == run_program(binaries["march-native"], cwd=tmp_path).output
-    launches = count_launches(trace)
+    device, native = run_twins(binaries, "march", tmp_path)
+    assert device.output == native.output
+    launches = count_launches(device.trace)
 
     # Seven calls with two different levels run on the device; the one with
     # equal levels runs on the host.
@@ -50,9 +48,9 @@ def test_entry_runs_for_values_it_was_compiled_for_and_host_for_others(
     # The whole array was bound while the domain kept the part: the part came
     # back, which is said once.
     assert (
-        "\n".join(trace).count(
+        "\n".join(device.trace).count(
             "Resident array is kept on the device anew as it is bound at levels::double::v"
         )
         == 1
     )
-    assert "cannot be kept" not in "\n".join(trace)
+    assert "cannot be kept" not in "\n".join(device.trace)

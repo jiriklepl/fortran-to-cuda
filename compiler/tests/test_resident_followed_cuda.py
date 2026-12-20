@@ -8,7 +8,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -48,13 +48,9 @@ def test_part_of_kept_array_that_followed_host_code_changes_is_hosts_for_call(
     }
     assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
 
-    values, trace = run_program(
-        binaries["sweeping"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert (
-        values == run_program(binaries["sweeping-native"], cwd=tmp_path).output
-    )
-    assert count_launches(trace) > 0
+    device, native = run_twins(binaries, "sweeping", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) > 0
 
 
 # A field of several components: one routine takes a component at a time,
@@ -79,34 +75,32 @@ def test_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last
     summary = prepared["selection"]
     assert summary["rejected"] == []
 
-    values, trace = run_program(
-        binaries["fields"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
+    device, native = run_twins(binaries, "fields", tmp_path)
 
     # The sum that host code prints in every step is of all components, of which
     # the last smoothing kept one.
-    assert values == run_program(binaries["fields-native"], cwd=tmp_path).output
+    assert device.output == native.output
 
     # Every nest ran on the device: four smoothings and a scaling in each of the
     # two steps.
     # The mask is not allocated, and one element stands for it.
-    launches = count_launches(trace)
+    launches = count_launches(device.trace)
     assert launches == 2 * 5
 
     # Each of the two places said once that it took the array from the other.
     assert (
-        "\n".join(trace).count(
+        "\n".join(device.trace).count(
             "Resident array is kept on the device anew as it is bound at components::smooth::a"
         )
         == 1
     )
     assert (
-        "\n".join(trace).count(
+        "\n".join(device.trace).count(
             "Resident array is kept on the device anew as it is bound at components::scale::c"
         )
         == 1
     )
-    assert "cannot be kept" not in "\n".join(trace)
+    assert "cannot be kept" not in "\n".join(device.trace)
 
 
 # raise keeps the element fields of the gases on the device.
@@ -140,23 +134,19 @@ def test_host_code_finds_kept_element_fields_that_routines_it_calls_reach(
     # The loop of raise is the one entry: the other loops print, and stay.
     assert prepared["selection"]["entries"] == 1
 
-    values, trace = run_program(
-        binaries["buoyant"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert (
-        values == run_program(binaries["buoyant-native"], cwd=tmp_path).output
-    )
+    device, native = run_twins(binaries, "buoyant", tmp_path)
+    assert device.output == native.output
 
     # Each host loop reads the fields as the device raised them: the sums of
     # theta, then the rates.
     # The field that halve changes is the host's, so the second raise starts
     # from the halved values.
-    assert values.split() == [
+    assert device.output.split() == [
         *["6021.00"] * 4,
         "72.00",
         *["2.00", "2.50", "3.00"],
     ]
 
     # Both calls of raise ran on the device.
-    launches = count_launches(trace)
+    launches = count_launches(device.trace)
     assert launches == 2

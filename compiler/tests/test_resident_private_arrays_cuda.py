@@ -13,7 +13,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     count_events,
     count_launches,
-    run_program,
+    run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_private_arrays import EXCHANGE, FILTER
@@ -81,15 +81,11 @@ def test_filtered_field_is_native_one(
         {"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers
     ]
 
-    values, trace = run_program(
-        binaries["filtering"], FORT_RUNTIME_TRACE="1", cwd=tmp_path
-    )
-    assert (
-        values == run_program(binaries["filtering-native"], cwd=tmp_path).output
-    )
+    device, native = run_twins(binaries, "filtering", tmp_path)
+    assert device.output == native.output
 
     # The buffers are made once for the lines of each direction, and nothing
     # waits to give them back.
-    made = count_launches(trace)
+    made = count_launches(device.trace)
     assert made == 3 * 2 * launches
-    assert count_events(trace, "retire") == 0
+    assert count_events(device.trace, "retire") == 0

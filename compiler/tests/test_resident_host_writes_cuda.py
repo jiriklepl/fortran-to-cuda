@@ -9,7 +9,6 @@ from compiler.tests.resident_application_support import (
     build_and_run,
     build_programs,
     count_launches,
-    run_program,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -146,7 +145,6 @@ def test_field_read_through_element_version_of_other_module_is_current(
     )
 
     # Before the nest of ``sample`` the host reads the field the entry wrote.
-    device = run_program(binaries["main"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["main-native"])
+    device, native = run_twins(binaries, "main")
     assert float(native.output) == pytest.approx(8.84e4, rel=1e-3)
     assert device.output == native.output
