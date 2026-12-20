@@ -97,14 +97,6 @@ class CheckFailure(NamedTuple):
     output: str
 
 
-class Subcheck(NamedTuple):
-    """One command to run on an exported rebased commit."""
-
-    name: str
-    command: list[str]
-    env: dict[str, str]
-
-
 class CommitFailure(NamedTuple):
     """A rebased commit and the checks that failed on it."""
 
@@ -473,16 +465,6 @@ def print_merge_report(merge_hunks: list[MergeHunk]) -> None:
         print()
 
 
-def has_file_in_commit(root: Path, sha: str, path: str) -> bool:
-    """Return True when `path` exists in commit `sha`."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-e", f"{sha}:{path}"],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
-
-
 def export_commit(root: Path, sha: str, folder: Path) -> None:
     """Export commit `sha` into `folder` using `git archive`."""
     archive = subprocess.run(
@@ -556,7 +538,6 @@ def check_single_commit(
     git_dir: str,
     new_base: Commit,
     commit: Commit,
-    glossary_in_base: bool,
     clean_env: dict[str, str],
 ) -> CommitFailure | None:
     """Run pre-commit checks and changed tests on an export of `commit`."""
@@ -583,63 +564,30 @@ def check_single_commit(
                 f"{read_tree.stderr.strip()}"
             )
 
-        standards_env = index_env | {"STANDARDS_BASE": new_base.sha}
         failures: list[CheckFailure] = []
-
-        commands: list[Subcheck] = [
-            Subcheck(
-                "ruff check .",
-                [sys.executable, "-m", "ruff", "check", "."],
-                clean_env,
-            ),
-            Subcheck(
-                "ruff format --check .",
-                [sys.executable, "-m", "ruff", "format", "--check", "."],
-                clean_env,
-            ),
-        ]
-
-        if (export_dir / "GLOSSARY.md").is_file():
-            commands.append(
-                Subcheck(
-                    "check_glossary.py",
-                    [
-                        sys.executable,
-                        str(SCRIPTS_DIR / "check_glossary.py"),
-                        "GLOSSARY.md",
-                    ],
-                    clean_env,
-                )
-            )
-        elif glossary_in_base:
-            failures.append(
-                CheckFailure("check_glossary.py", "GLOSSARY.md is missing")
-            )
-
-        commands.append(
-            Subcheck(
-                "check_standards.py",
-                [sys.executable, str(SCRIPTS_DIR / "check_standards.py")],
-                standards_env,
-            )
+        hook = run_subcheck(
+            "pre-commit",
+            [str(SCRIPTS_DIR / "pre-commit")],
+            export_dir,
+            index_env
+            | {
+                "STANDARDS_BASE": new_base.sha,
+                "FTC_PRE_COMMIT_PYTHON": sys.executable,
+            },
         )
+        if hook is not None:
+            failures.append(hook)
 
         changed_tests = list_changed_tests(root, commit, export_dir)
         if changed_tests:
-            commands.append(
-                Subcheck(
-                    "pytest",
-                    [sys.executable, "-m", "pytest", "-q", *changed_tests],
-                    clean_env,
-                )
+            tests = run_subcheck(
+                "pytest",
+                [sys.executable, "-m", "pytest", "-q", *changed_tests],
+                export_dir,
+                clean_env,
             )
-
-        for subcheck in commands:
-            failure = run_subcheck(
-                subcheck.name, subcheck.command, export_dir, subcheck.env
-            )
-            if failure is not None:
-                failures.append(failure)
+            if tests is not None:
+                failures.append(tests)
 
     if not failures:
         return None
@@ -656,7 +604,6 @@ def check_each_commit(
     git_dir = run_git(
         root, "rev-parse", "--path-format=absolute", "--git-dir"
     ).strip()
-    glossary_in_base = has_file_in_commit(root, new_base.sha, "GLOSSARY.md")
     clean_env = {
         name: value
         for name, value in os.environ.items()
@@ -666,7 +613,7 @@ def check_each_commit(
     failures: list[CommitFailure] = []
     for commit in rebased_commits:
         failure = check_single_commit(
-            root, git_dir, new_base, commit, glossary_in_base, clean_env
+            root, git_dir, new_base, commit, clean_env
         )
         if failure is not None:
             failures.append(failure)

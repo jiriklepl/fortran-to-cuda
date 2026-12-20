@@ -382,10 +382,11 @@ def test_tip_difference_does_not_fail_when_merge_edits_present(
 
 
 def seed_settings(repo: Repository) -> None:
-    """Add `pyproject.toml` so ruff and `check_standards.py` run cleanly."""
-    shutil.copy(ROOT / "pyproject.toml", repo.folder / "pyproject.toml")
-    repo.run_git("add", "pyproject.toml")
-    repo.run_git("commit", "-q", "-m", "Add pyproject.toml")
+    """Include the files that the pre-commit hook reads."""
+    for name in ("pyproject.toml", "GLOSSARY.md"):
+        shutil.copy(ROOT / name, repo.folder / name)
+        repo.run_git("add", name)
+    repo.run_git("commit", "-q", "-m", "Add settings and glossary")
 
 
 def test_each_names_commit_failing_standards_in_export(repository: Repository):
@@ -401,11 +402,15 @@ def test_each_names_commit_failing_standards_in_export(repository: Repository):
     bad_commit = repository.commit(
         "compiler/code.py", long_comment + "x = 1\n", "Introduce long comment"
     )
+    # The new base still lacks this violation, even after the first commit.
+    still_bad = repository.commit("README.md", "updated again\n")
     good_tip = repository.commit(
         "compiler/code.py", "x = 1\n", "Fix long comment"
     )
     # Dirty working folder should not hide the committed failure.
     repository.write("compiler/code.py", "x = 2\n")
+    repository.run_git("add", "compiler/code.py")
+    repository.write("compiler/code.py", "x = 3\n")
 
     result = repository.run_check(old_tip, "--each")
 
@@ -413,7 +418,10 @@ def test_each_names_commit_failing_standards_in_export(repository: Repository):
     assert bad_commit[:7] in result.stdout
     assert "Introduce long comment" in result.stdout
     assert "wrap at 80 columns" in result.stdout
+    assert still_bad[:7] in result.stdout
     assert good_tip[:7] not in result.stdout
+    assert repository.run_git("show", ":compiler/code.py") == "x = 2"
+    assert (repository.folder / "compiler/code.py").read_text() == "x = 3\n"
 
 
 def test_each_names_all_commits_failing_ruff(repository: Repository):
@@ -482,3 +490,15 @@ def test_each_runs_only_changed_test_modules(repository: Repository):
     assert failing_commit[:7] in failing.stdout
     assert "test_touched" in failing.stdout
     assert "test_untouched" not in failing.stdout
+
+
+def test_each_requires_glossary_even_when_base_lacks_it(repository: Repository):
+    repository.run_git("switch", "-q", "-c", "topic")
+    tip = repository.commit("mod.py", "VALUE = 1\n")
+
+    result = repository.run_check(tip, "--each")
+
+    assert result.returncode == 1
+    assert tip[:7] in result.stdout
+    assert "pre-commit" in result.stdout
+    assert "GLOSSARY.md" in result.stdout
