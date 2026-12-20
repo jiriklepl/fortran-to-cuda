@@ -14,76 +14,17 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
-FLOW = dedent("""\
-    module flow
-    implicit none
-    real(8), allocatable :: u(:), w(:)
-    real(8) :: beta(3) = [0.5d0, 0.25d0, 0.125d0]
-    contains
-    subroutine axpy(y, x, a)
-    real(8), intent(inout) :: y(:)
-    real(8), intent(in) :: x(:)
-    real(8), intent(in) :: a
-    integer :: i
-    do i = 1, size(y)
-      y(i) = y(i) + a * x(i)
-    end do
-    end subroutine
-    subroutine grow()
-    integer :: i
-    do i = 1, 3
-      beta(i) = 2 * beta(i) + 1
-    end do
-    end subroutine
-    real(8) function total()
-    integer :: i
-    total = 0
-    !$fort reduction(+: total)
-    do i = 1, size(w)
-      total = total + w(i)
-    end do
-    end function
-    ! Host code that reaches an entry, and reads beta after it.
-    subroutine peek(k)
-    integer, intent(in) :: k
-    call axpy(u, w, 1d0)
-    w(1) = beta(k)
-    end subroutine
-    subroutine stage(k)
-    integer, intent(in) :: k
-    call grow()
-    call axpy(u, w, beta(k))
-    call peek(k)
-    w(2) = total()
-    end subroutine
-    end module
-    """)
+FLOW = RESIDENT / "reaching_calls/flow/flow.f90"
 
-MAIN = dedent("""\
-    program main
-    use flow
-    implicit none
-    integer :: k
-    allocate(u(64), w(64))
-    u = 1
-    w = 0.5d0
-    !$fort enter
-    do k = 1, 3
-      call stage(k)
-    end do
-    !$fort leave
-    print '(3es25.17)', sum(u), sum(w), sum(beta)
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "reaching_calls/flow/main.f90"
 
 SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
 
 def _read_audit(tmp_path, **options):
-    source = tmp_path / "flow.f90"
-    source.write_text(FLOW)
+    source = FLOW
     prepared = prepare(
         ResidentProject((source,), Selection(SELECTED), **options),
         tmp_path / "prepared",
@@ -126,9 +67,7 @@ def test_array_that_host_code_behind_call_reads_ends_stay(tmp_path):
 def test_values_statement_reads_before_its_calls_are_newest(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
-    module.write_text(FLOW)
-    source.write_text(MAIN)
+    module, source = FLOW, MAIN
     project = ResidentProject(
         (module, source), Selection(SELECTED, minimum_nests=3)
     )
@@ -216,69 +155,13 @@ def test_assumed_shape_dummy_keeps_section_on_device(
     assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}
 
 
-HELD = dedent("""\
-    module held
-    implicit none
-    type :: profile
-      real(8), allocatable :: flux(:), other(:)
-    end type
-    type(profile) :: current
-    contains
-    subroutine double(v)
-    real(8), intent(inout) :: v(:)
-    integer :: i
-    do i = 1, size(v)
-      v(i) = 2 * v(i)
-    end do
-    end subroutine
-    subroutine triple(v, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: v(n)
-    integer :: i
-    do i = 1, n
-      v(i) = 3 * v(i)
-    end do
-    end subroutine
-    ! An entry of its own names the components.
-    subroutine smooth(n)
-    integer, intent(in) :: n
-    integer :: i
-    do i = 1, n
-      current % other(i) = current % other(i) + 0.25d0 * current % flux(i)
-    end do
-    end subroutine
-    subroutine run(n)
-    integer, intent(in) :: n
-    call smooth(n)
-    call double(current % flux)
-    call double(current % flux(2:n-1))
-    call triple(current % other(2:n-1), n-2)
-    end subroutine
-    end module
-    """)
+HELD = RESIDENT / "reaching_calls/held/held.f90"
 
-HELD_MAIN = dedent("""\
-    program main
-    use held
-    implicit none
-    integer :: k
-    allocate(current % flux(40), current % other(40))
-    current % flux = 1
-    current % other = 0.5d0
-    !$fort enter
-    do k = 1, 3
-      call run(40)
-    end do
-    !$fort leave
-    print '(2es25.17)', sum(current % flux), sum(current % other)
-    !$fort close
-    end program
-    """)
+HELD_MAIN = RESIDENT / "reaching_calls/held/main.f90"
 
 
 def test_array_component_passed_whole_belongs_to_routine(tmp_path):
-    source = tmp_path / "held.f90"
-    source.write_text(HELD)
+    source = HELD
     prepared = prepare(
         ResidentProject((source,), Selection(("held::*",))),
         tmp_path / "prepared",
@@ -296,9 +179,7 @@ def test_array_component_passed_whole_belongs_to_routine(tmp_path):
 def test_array_component_handed_whole_keeps_its_newest_values(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "held.f90", tmp_path / "main.f90"
-    module.write_text(HELD)
-    source.write_text(HELD_MAIN)
+    module, source = HELD, HELD_MAIN
     project = ResidentProject(
         (module, source), Selection(("held::*",), minimum_nests=1)
     )

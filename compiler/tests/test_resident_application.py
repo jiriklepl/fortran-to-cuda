@@ -22,6 +22,7 @@ from compiler.tests.resident_application_support import (
     read_execution_plans,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -1574,85 +1575,10 @@ def test_entry_takes_assumed_shape_array_only_when_it_is_contiguous(
     assert "publish" not in call
 
 
-FRAMES = dedent("""\
-    module frames
-    integer :: n
-    type, abstract :: frame
-      integer :: number = 0
-    contains
-      procedure :: save => frame_save
-      procedure(fill_interface), deferred :: fill
-    end type
-    abstract interface
-      subroutine fill_interface(self, a)
-        import :: frame
-        class(frame), intent(inout) :: self
-        real(8), contiguous, intent(in) :: a(:)
-      end subroutine
-    end interface
-    type, extends(frame) :: plane
-      real(8) :: kept = 0
-    contains
-      procedure :: fill => plane_fill
-    end type
-    type(plane) :: planes(2)
-    type :: record
-    contains
-      procedure :: save => record_save
-      procedure :: fill => record_fill
-    end type
-    contains
-    subroutine step(a, due)
-    real(8), contiguous, intent(inout) :: a(:)
-    logical, intent(in) :: due
-    integer :: i
-    do i = 1, n
-    a(i) = a(i) + 1
-    enddo
-    call save_all(a, due)
-    end subroutine
-    subroutine save_all(a, due)
-    real(8), contiguous, intent(in) :: a(:)
-    logical, intent(in) :: due
-    integer :: i
-    do i = 1, size(planes)
-    call planes(i)%save(a, due)
-    enddo
-    end subroutine
-    subroutine frame_save(self, a, due)
-    class(frame), intent(inout) :: self
-    real(8), contiguous, intent(in) :: a(:)
-    logical, intent(in) :: due
-    if (due) then
-    self%number = self%number + 1
-    call self%fill(a)
-    end if
-    end subroutine
-    subroutine plane_fill(self, a)
-    class(plane), intent(inout) :: self
-    real(8), contiguous, intent(in) :: a(:)
-    self%kept = a(1)
-    end subroutine
-    subroutine record_save(self, a, due)
-    class(record), intent(inout) :: self
-    real(8), contiguous, intent(inout) :: a(:)
-    logical, intent(in) :: due
-    if (due) a(1) = 0
-    end subroutine
-    subroutine record_fill(self, a)
-    class(record), intent(inout) :: self
-    real(8), contiguous, intent(inout) :: a(:)
-    a(1) = 0
-    end subroutine
-    end module
-    """)
-
-
 def test_type_bound_call_takes_host_access_from_reachable_bindings(
     tmp_path,
 ):
-    source = tmp_path / "frames.f90"
-    source.write_text(FRAMES)
+    source = RESIDENT / "application/frames.f90"
     prepared = prepare(
         ResidentProject(
             (source,),
@@ -1716,51 +1642,8 @@ def test_type_bound_call_takes_host_access_from_reachable_bindings(
 def test_call_through_component_is_bound_in_type_component_is_declared_with(
     tmp_path,
 ):
-    source = tmp_path / "stores.f90"
-    source.write_text(
-        dedent("""\
-            module stores
-            type :: profile
-              real(8) :: mean = 0
-            contains
-              procedure :: save => profile_save
-            end type
-            type :: frame
-            contains
-              procedure :: save => frame_save
-            end type
-            type :: store
-              type(profile) :: profiles
-            end type
-            type :: output
-              type(store) :: kept
-            end type
-            contains
-            subroutine step(self, a)
-            class(output), intent(inout) :: self
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 1, size(a)
-            a(i) = a(i) + 1
-            enddo
-            call self%kept%profiles%save(a)
-            end subroutine
-            subroutine profile_save(self, a)
-            class(profile), intent(inout) :: self
-            real(8), contiguous, intent(in) :: a(:)
-            self%mean = sum(a) / size(a)
-            end subroutine
-            subroutine frame_save(self, a)
-            class(frame), intent(inout) :: self
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 1, size(a)
-            a(i) = 0
-            enddo
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/stores.f90"
+
     prepared = prepare(
         ResidentProject(
             (source,),
@@ -1892,50 +1775,8 @@ def test_routine_gets_arrays_even_if_only_nest_is_rejected(
 def test_loop_around_calls_is_run_by_host_and_what_it_calls_is_followed(
     tmp_path,
 ):
-    source = tmp_path / "reach.f90"
-    source.write_text(
-        dedent("""\
-            module reach
-            contains
-            subroutine scale(a)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 1, size(a)
-            a(i) = 2 * a(i)
-            enddo
-            end subroutine
-            subroutine helper(a, k)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer, intent(in) :: k
-            a(k) = 0
-            call scale(a)
-            end subroutine
-            subroutine outer(a, steps)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer, intent(in) :: steps
-            integer :: i
-            do i = 1, steps
-            call helper(a, i)
-            enddo
-            end subroutine
-            subroutine twice(a)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 1, 2
-            call scale(a)
-            enddo
-            end subroutine
-            subroutine both(a, b)
-            real(8), contiguous, intent(inout) :: a(:), b(:)
-            integer :: i
-            do i = 1, 2
-            call scale(a)
-            call scale(b)
-            enddo
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/reach.f90"
+
     project = ResidentProject(
         sources=(source,),
         selection=Selection(
@@ -2269,58 +2110,7 @@ def test_pruned_copy_of_selected_routine_is_also_selected(
     assert (summary["nests"], summary["rejected"]) == (3, [])
 
 
-FOLLOWED = dedent("""\
-    module sweeps
-    implicit none
-    integer :: kind_of_sweep = 1
-    real(8) :: total
-    contains
-    subroutine step(a)
-    real(8), contiguous, intent(inout) :: a(:)
-    call relax(a)
-    call sweep(a)
-    end subroutine
-    subroutine sweep(a)
-    real(8), contiguous, intent(inout) :: a(:)
-    integer :: d
-    if (kind_of_sweep == 1) then
-      do d = 1, 3
-        call relax(a)
-        call ends(a)
-      end do
-    else
-      call old(a)
-    end if
-    call report(d)
-    end subroutine
-    subroutine ends(a)
-    real(8), contiguous, intent(inout) :: a(:)
-    call relax(a)
-    end subroutine
-    subroutine old(a)
-    real(8), contiguous, intent(inout) :: a(:)
-    integer :: i
-    total = 0
-    !$omp parallel do reduction(+: total)
-    do i = 1, size(a)
-    total = total + a(i)
-    enddo
-    !$omp end parallel do
-    a(1) = total
-    end subroutine
-    subroutine report(d)
-    integer, intent(in) :: d
-    print *, d
-    end subroutine
-    subroutine relax(a)
-    real(8), contiguous, intent(inout) :: a(:)
-    integer :: i
-    do i = 2, size(a) - 1
-    a(i) = 0.5d0 * a(i)
-    enddo
-    end subroutine
-    end module
-    """)
+FOLLOWED = RESIDENT / "application/sweeps.f90"
 
 
 def test_calls_from_selected_routines_get_host_access_in_followed_routines(
@@ -2329,9 +2119,8 @@ def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     def prepare_followed(name, **options):
         directory = tmp_path / name
         directory.mkdir()
-        (directory / "sweeps.f90").write_text(FOLLOWED)
         project = ResidentProject(
-            (directory / "sweeps.f90",),
+            (FOLLOWED,),
             Selection(("sweeps::step", "sweeps::relax")),
             **options,
         )
@@ -2494,38 +2283,8 @@ def test_routine_called_in_loop_over_points_or_threads_is_not_followed(
 def test_followed_routine_gets_arrays_once_around_all_loops_of_nest(
     tmp_path,
 ):
-    source = tmp_path / "planes.f90"
-    source.write_text(
-        dedent("""\
-            module planes
-            implicit none
-            contains
-            subroutine step(a)
-            real(8), contiguous, intent(inout) :: a(:,:)
-            call relax(a)
-            call carry(a)
-            end subroutine
-            subroutine carry(a)
-            real(8), contiguous, intent(inout) :: a(:,:)
-            integer :: i, k
-            do k = 2, size(a, 2)
-            do i = 1, size(a, 1)
-            a(i,k) = a(i,k) + a(i,k-1)
-            enddo
-            enddo
-            end subroutine
-            subroutine relax(a)
-            real(8), contiguous, intent(inout) :: a(:,:)
-            integer :: i, k
-            do k = 1, size(a, 2)
-            do i = 1, size(a, 1)
-            a(i,k) = 0.5d0 * a(i,k)
-            enddo
-            enddo
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/planes.f90"
+
     project = ResidentProject(
         (source,), Selection(("planes::step", "planes::relax"))
     )
@@ -2551,43 +2310,8 @@ def test_followed_routine_gets_arrays_once_around_all_loops_of_nest(
 def test_followed_routine_takes_no_array_when_construct_loops_do_not_run(
     tmp_path,
 ):
-    source = tmp_path / "fills.f90"
-    source.write_text(
-        dedent("""\
-            module fills
-            implicit none
-            integer, allocatable :: cells(:)
-            contains
-            subroutine step(a)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 1, size(a)
-            a(i) = 0.5d0 * a(i)
-            enddo
-            call fill(a)
-            end subroutine
-            subroutine fill(a)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: l
-            !$omp parallel do private(l)
-            do l = 1, size(cells)
-            a(cells(l)) = a(cells(l) - 1)
-            enddo
-            !$omp end parallel do
-            !$omp parallel private(l)
-            !$omp do
-            do l = 1, size(cells)
-            a(cells(l)) = a(cells(l)) + 1
-            enddo
-            !$omp end do
-            !$omp single
-            a(1) = 0
-            !$omp end single
-            !$omp end parallel
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/fills.f90"
+
     project = ResidentProject((source,), Selection(("fills::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=require_fortran())
     assert result["followed"] == ["fills::fill"]
@@ -2613,37 +2337,8 @@ def test_followed_routine_takes_no_array_when_construct_loops_do_not_run(
 def test_loop_in_which_nothing_becomes_entry_is_host_code_as_whole(
     tmp_path,
 ):
-    source = tmp_path / "strain.f90"
-    source.write_text(
-        dedent("""\
-            module strain
-            implicit none
-            contains
-            subroutine norms(u, v)
-            real(8), contiguous, intent(in) :: u(:,:)
-            real(8), contiguous, intent(inout) :: v(:,:)
-            real(8) :: a(2,2), s
-            integer :: i, j, ii, jj
-            do j = 2, size(u, 2) - 1
-            do i = 2, size(u, 1) - 1
-            a(1,1) = u(i+1,j) - u(i-1,j)
-            a(2,1) = u(i,j+1) - u(i,j-1)
-            a(1,2) = u(i+1,j+1) - u(i-1,j-1)
-            a(2,2) = u(i-1,j+1) - u(i+1,j-1)
-            s = 0
-            do jj = 1, 2
-            do ii = 1, 2
-            s = s + a(ii,jj)**2
-            end do
-            end do
-            if (s < 0) stop 'a negative norm'
-            v(i,j) = s
-            end do
-            end do
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/strain.f90"
+
     project = ResidentProject(
         (source,), Selection(("strain::norms",), minimum_nests=0)
     )
@@ -2679,62 +2374,8 @@ def test_loop_in_which_nothing_becomes_entry_is_host_code_as_whole(
 def test_branch_that_only_host_can_run_is_left_out_of_entry_and_guards_its_call(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        dedent("""\
-            module walls
-            implicit none
-            real(8) :: viscosity = 1
-            integer :: model = 1
-            contains
-            subroutine fail(text)
-            character(*), intent(in) :: text
-            print *, text
-            stop 1
-            end subroutine
-            pure recursive subroutine gradient(g, depth)
-            real(8), intent(out) :: g
-            integer, intent(in) :: depth
-            g = depth
-            if (depth > 0) call gradient(g, depth - 1)
-            end subroutine
-            subroutine stress(u, v, rough)
-            real(8), contiguous, intent(in) :: u(:), rough(:)
-            real(8), contiguous, intent(inout) :: v(:)
-            real(8) :: g
-            integer :: i
-            do i = 1, size(u)
-            if (rough(i) > 0) then
-            v(i) = u(i) / rough(i)
-            else
-            if (viscosity <= 0) then
-            call fail('The wall needs a viscosity or a roughness.')
-            end if
-            if (model == 2) then
-            call gradient(g, 2)
-            v(i) = u(i) * viscosity + g
-            else if (model == 3) then
-            print *, 'model three'
-            v(i) = 0
-            else
-            v(i) = u(i) * viscosity
-            end if
-            end if
-            if (model < 0) stop 'no such model'
-            end do
-            end subroutine
-            subroutine checked(u, v)
-            real(8), contiguous, intent(in) :: u(:)
-            real(8), contiguous, intent(inout) :: v(:)
-            integer :: i
-            do i = 1, size(u)
-            if (u(i) < 0) call fail('A negative value.')
-            v(i) = sqrt(u(i))
-            end do
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/host_branch.f90"
+
     project = ResidentProject(
         (source,),
         Selection(("walls::stress", "walls::checked"), minimum_nests=0),
@@ -2758,7 +2399,7 @@ def test_branch_that_only_host_can_run_is_left_out_of_entry_and_guards_its_call(
     # The call that stops the program, the routine that calls itself and the
     # output each stand in a branch that scalars decide which the nest leaves
     # alone: the entry is not called where one holds.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = (tmp_path / "prepared/sources/host_branch.f90").read_text()
     stress = text[
         text.index("subroutine stress") : text.index("subroutine checked")
     ]
@@ -2843,49 +2484,8 @@ def test_nests_that_cannot_be_exported_are_tried_without_each_branch_that_scalar
 def test_what_directive_makes_private_to_collapsed_loops_is_set_in_innermost_of_them(
     tmp_path,
 ):
-    source = tmp_path / "sgs.f90"
-    source.write_text(
-        dedent("""\
-            module sgs
-            implicit none
-            integer :: tn = 8
-            contains
-            subroutine model(u, nu, n)
-            integer, intent(in) :: n
-            real(8), contiguous, intent(in) :: u(0:,0:)
-            real(8), contiguous, intent(inout) :: nu(:,:)
-            real(8) :: a(2,2), b(2,2), aa
-            integer :: i, j, bi, bj, ii, jj
-            !$omp parallel do private(a,b,aa,i,j,bi,bj,ii,jj) collapse(2)
-            do bj = 1, n, tn
-            do bi = 1, n, tn
-            do j = bj, min(bj+tn-1, n)
-            do i = bi, min(bi+tn-1, n)
-            a(1,1) = u(i+1,j) - u(i-1,j)
-            a(2,1) = u(i,j+1) - u(i,j-1)
-            a(1,2) = u(i+1,j+1) - u(i,j)
-            a(2,2) = u(i,j) - u(i-1,j-1)
-            do jj = 1, 2
-              do ii = 1, 2
-                b(ii,jj) = a(1,ii) * a(1,jj) + a(2,ii) * a(2,jj)
-              end do
-            end do
-            aa = 0
-            do jj = 1, 2
-              do ii = 1, 2
-                aa = aa + a(ii,jj)**2
-              end do
-            end do
-            nu(i,j) = sqrt(max(b(1,1) * b(2,2) - b(1,2)**2, 0d0) / max(aa, 1d-30))
-            end do
-            end do
-            end do
-            end do
-            !$omp end parallel do
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/sgs.f90"
+
     result = prepare(
         ResidentProject((source,), Selection(("sgs::model",))),
         tmp_path / "prepared",
@@ -2923,61 +2523,8 @@ def test_what_directive_makes_private_to_collapsed_loops_is_set_in_innermost_of_
 
 
 def test_only_loop_in_which_entries_run_is_entered(tmp_path):
-    source = tmp_path / "passes.f90"
-    source.write_text(
-        dedent("""\
-            module passes
-            implicit none
-            real(8), allocatable :: w(:)
-            contains
-            subroutine step(a, n, s)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer, intent(in) :: n
-            real(8), intent(out) :: s
-            integer :: i
-            call relax(a)
-            call smooth(a, n)
-            call around(a, n)
-            s = 0
-            do i = 1, size(a)
-            s = 0.5d0 * s + at(i, a)
-            enddo
-            end subroutine
-            subroutine smooth(a, n)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer, intent(in) :: n
-            integer :: d, i
-            do d = 1, n
-            do i = 2, size(a)
-            a(i) = a(i) + a(i-1)
-            enddo
-            a(1) = a(size(a))
-            enddo
-            end subroutine
-            subroutine around(a, n)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer, intent(in) :: n
-            integer :: d
-            do d = 1, n
-            a(1) = a(size(a))
-            call relax(a)
-            enddo
-            end subroutine
-            real(8) function at(i, a)
-            integer, intent(in) :: i
-            real(8), contiguous, intent(in) :: a(:)
-            at = a(i) * w(i)
-            end function
-            subroutine relax(a)
-            real(8), contiguous, intent(inout) :: a(:)
-            integer :: i
-            do i = 2, size(a) - 1
-            a(i) = 0.5d0 * a(i) + w(i)
-            enddo
-            end subroutine
-            end module
-            """)
-    )
+    source = RESIDENT / "application/passes.f90"
+
     project = ResidentProject(
         (source,), Selection(("passes::step", "passes::relax"))
     )
@@ -3275,48 +2822,8 @@ def test_conditions_of_construct_do_not_take_what_its_branches_use(
 def test_field_read_through_lists_of_table_is_brought_up_to_date(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        dedent("""\
-            module walls
-            implicit none
-            type point
-            integer :: zk
-            real(8) :: ustar
-            end type
-            type list
-            type(point), pointer :: points(:) => null()
-            end type
-            type(point), allocatable, target :: lower(:), upper(:)
-            type(list) :: faces(2)
-            contains
-            subroutine fluxes()
-            integer :: k
-            do k = 1, size(lower)
-            lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
-            enddo
-            do k = 1, size(upper)
-            upper(k)%ustar = 3 * upper(k)%ustar
-            enddo
-            end subroutine
-            real(8) function mean() result(res)
-            integer :: i, k, n
-            res = 0
-            n = 0
-            if (.not. any(lower%zk == 1)) return
-            do i = 1, 2
-            do k = 1, size(faces(i)%points)
-            if (faces(i)%points(k)%zk == 1) then
-            res = res + faces(i)%points(k)%ustar
-            n = n + 1
-            endif
-            enddo
-            enddo
-            res = res / max(n, 1)
-            end function
-            end module
-            """)
-    )
+    source = RESIDENT / "application/walls.f90"
+
     project = ResidentProject(
         (source,), Selection(("walls::fluxes", "walls::mean"))
     )
@@ -3362,45 +2869,13 @@ def test_field_read_through_lists_of_table_is_brought_up_to_date(
 def test_field_of_every_element_of_lists_of_table_is_brought_up_to_date(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        dedent("""\
-            module walls
-            implicit none
-            type point
-            integer :: zk
-            real(8) :: ustar
-            end type
-            type list
-            type(point), pointer :: points(:) => null()
-            end type
-            type(point), allocatable, target :: lower(:)
-            type(list) :: faces(2)
-            contains
-            subroutine fluxes()
-            integer :: k
-            do k = 1, size(lower)
-            lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
-            enddo
-            end subroutine
-            real(8) function mean() result(res)
-            integer :: i, n
-            res = 0
-            n = 0
-            do i = 1, 2
-            n = n + count(faces(i)%points%zk == 1)
-            res = res + sum(faces(i)%points%ustar, mask = (faces(i)%points%zk == 1))
-            enddo
-            res = res / max(n, 1)
-            end function
-            end module
-            """)
-    )
+    source = RESIDENT / "application/table_fields.f90"
+
     project = ResidentProject(
         (source,), Selection(("walls::fluxes", "walls::mean"))
     )
     prepare(project, tmp_path / "prepared", fortran=require_fortran())
-    mean = (tmp_path / "prepared/sources/walls.f90").read_text()
+    mean = (tmp_path / "prepared/sources/table_fields.f90").read_text()
     mean = mean[mean.index("function mean") :]
 
     # The loop reads a field of every point of each list: each list of the table

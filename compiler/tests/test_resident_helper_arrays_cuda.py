@@ -29,9 +29,7 @@ pytestmark = pytest.mark.cuda
 def test_helper_reads_elements_of_array_it_is_handed(
     tmp_path, routines, program, selected, resident_builder
 ):
-    module, source = tmp_path / "grads.f90", tmp_path / "graded.f90"
-    module.write_text(routines)
-    source.write_text(program)
+    module, source = routines, program
     prepared = prepare(
         ResidentProject((module, source), Selection((selected,))),
         tmp_path / "prepared",

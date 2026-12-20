@@ -18,9 +18,7 @@ def test_nests_run_on_device_without_arrays_their_conditions_leave_out(
     tmp_path,
     resident_builder,
 ):
-    module, source = tmp_path / "heat.f90", tmp_path / "heating.f90"
-    module.write_text(HEAT)
-    source.write_text(MAIN)
+    module, source = HEAT, MAIN
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",

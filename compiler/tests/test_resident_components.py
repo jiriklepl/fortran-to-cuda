@@ -10,6 +10,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import require_fortran
 from compiler.tests.resident_components_support import PROCEDURES, PROFILING
+from compiler.tests.source_paths import RESIDENT
 
 
 def prepare_text(directory, text):
@@ -106,52 +107,10 @@ def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
     assert "call resident%release(current%flux)" in step
 
 
-BOUND = dedent("""\
-    module types
-    implicit none
-    type t
-      real :: total(3)
-    contains
-      procedure :: add
-      procedure :: peak
-    end type
-    type(t) :: state
-    contains
-    subroutine add(self, w)
-      class(t), intent(inout) :: self
-      real, intent(in) :: w(3)
-      self%total = self%total + w
-    end subroutine
-    function peak(self) result(p)
-      class(t), intent(in) :: self
-      real :: p
-      p = maxval(self%total)
-    end function
-    end module
-    module sel
-    use types
-    implicit none
-    contains
-    subroutine step(w, out)
-      real :: w(3), out
-      integer :: k
-      do k = 1, 3
-        state%total(k) = 0
-      end do
-      do k = 1, 3
-        call state%add(w)
-      end do
-      out = state%peak()
-    end subroutine
-    end module
-    """)
-
-
 def test_type_bound_call_receives_object_with_its_arrays(
     tmp_path,
 ):
-    source = tmp_path / "types.f90"
-    source.write_text(BOUND)
+    source = RESIDENT / "components/types.f90"
     exported = export_resident_entries(
         [source], ["sel::step"], tmp_path / "exported"
     )

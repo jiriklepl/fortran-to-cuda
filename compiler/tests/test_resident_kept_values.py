@@ -7,7 +7,7 @@ from textwrap import dedent
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
-from compiler.tests.resident_kept_values_support import KEPT, MAIN
+from compiler.tests.resident_kept_values_support import KEPT, KEPT_SOURCE, MAIN
 
 
 def test_sum_that_nests_use_is_folded_changed_and_asked_on_device():
@@ -160,9 +160,7 @@ def test_value_stays_variable_where_keeping_it_would_not_be_same_or_would_not_pa
 def test_nests_of_kept_value_are_entries_and_host_asks_only_where_it_names_it(
     tmp_path,
 ):
-    module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"
-    module.write_text(KEPT)
-    source.write_text(MAIN)
+    module, source = KEPT_SOURCE, MAIN
     prepared = prepare(
         ResidentProject(
             (module, source), Selection(("kept::fix", "kept::grow"))

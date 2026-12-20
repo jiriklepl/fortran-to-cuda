@@ -5,7 +5,6 @@ UBOUND along its one axis.
 
 import os
 import subprocess
-from textwrap import dedent
 
 import pytest
 
@@ -13,49 +12,12 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
-SCATTER = dedent("""\
-    module points
-    implicit none
-    type pt
-      integer :: xi
-      real(8) :: d
-    end type
-    type(pt), allocatable, save :: pts(:)
-    end module
-    module work
-    implicit none
-    real(8), allocatable :: u(:), w(:)
-    contains
-    subroutine scatter()
-    use points, only: up => pts
-    integer :: i
-    do i = lbound(up, 1), ubound(up, 1)
-      u(up(i)%xi) = w(i) + up(i)%d * size(up, 1)
-    end do
-    end subroutine
-    end module
-    """)
+SCATTER_SOURCE = RESIDENT / "list_inquiries/scatter.f90"
+SCATTER = SCATTER_SOURCE.read_text()
 
-MAIN = dedent("""\
-    program main
-    use points
-    use work
-    implicit none
-    integer :: i
-    allocate(pts(0:29), u(40), w(0:29))
-    do i = 0, 29
-      pts(i) = pt(mod(7 * i, 40) + 1, 0.5d0 * i)
-      w(i) = sin(0.4d0 * i)
-    end do
-    u = 0
-    !$fort enter
-    call scatter()
-    !$fort leave
-    print '(es25.17)', sum(u * [(i, i = 1, 40)])
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "list_inquiries/main.f90"
 
 
 @pytest.mark.parametrize(
@@ -79,9 +41,7 @@ def test_nest_over_list_that_asks_for_its_bounds_is_entry(tmp_path, bounds):
 def test_bounds_of_list_that_starts_at_zero_reach_device(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "scatter.f90", tmp_path / "main.f90"
-    module.write_text(SCATTER)
-    source.write_text(MAIN)
+    module, source = SCATTER_SOURCE, MAIN
     project = ResidentProject(
         (module, source), Selection(("work::scatter",), minimum_nests=1)
     )

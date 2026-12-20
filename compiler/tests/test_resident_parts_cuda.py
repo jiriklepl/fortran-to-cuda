@@ -9,7 +9,11 @@ import subprocess
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_parts_support import MAIN, PROCEDURES, TRACERS
+from compiler.tests.resident_parts_support import (
+    MAIN,
+    PROCEDURES,
+    TRACERS_SOURCE,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -17,9 +21,7 @@ pytestmark = pytest.mark.cuda
 def test_tracers_kept_by_their_parts_are_native_ones(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "tracers.f90", tmp_path / "tracing.f90"
-    module.write_text(TRACERS)
-    source.write_text(MAIN)
+    module, source = TRACERS_SOURCE, MAIN
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",

@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_kept_values_support import KEPT, MAIN
+from compiler.tests.resident_kept_values_support import KEPT_SOURCE, MAIN
 
 pytestmark = pytest.mark.cuda
 
@@ -17,9 +17,7 @@ pytestmark = pytest.mark.cuda
 def test_kept_sum_comes_to_host_only_where_host_code_names_it(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"
-    module.write_text(KEPT)
-    source.write_text(MAIN)
+    module, source = KEPT_SOURCE, MAIN
     prepared = prepare(
         ResidentProject(
             (module, source), Selection(("kept::fix", "kept::grow"))

@@ -4,10 +4,9 @@ the native program's, on the device where the nest leaves what its index check
 reads and on the host where it changes it.
 """
 
-from textwrap import dedent
-
 import pytest
 
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_index_reads_cuda import (
     build_and_run,
     list_launches,
@@ -25,24 +24,7 @@ from compiler.tests.test_resident_index_writes import (
 pytestmark = pytest.mark.cuda
 
 # Four zeros, and index values that name each element once.
-STEPPING = dedent("""\
-    program stepping
-    use m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:), jdx(:)
-    allocate(a(4), idx(4), jdx(4))
-    a = 0
-    idx = [1, 2, 3, 4]
-    jdx = 0
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(4f8.3)', a
-    print '(4i4)', idx
-    !$fort close
-    end program
-    """)
+STEPPING = (RESIDENT / "index_writes/stepping.f90").read_text()
 
 
 @pytest.mark.parametrize(
@@ -73,29 +55,7 @@ def test_index_writes_keep_native_values(
 # Point i adds to the cells from 2i + 1 on, as many as it has.
 # Each starts with one, and the nest gives it 3 more: then each two points
 # next to each other add to two cells together.
-BOUNDING = dedent("""\
-    program bounding
-    use m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:), jdx(:)
-    integer :: i, n
-    n = 10000
-    allocate(points(n), v(2 * n + 8), a(1), idx(1), jdx(1))
-    do i = 1, n
-      points(i)%xi = 2 * i
-      points(i)%many = 1
-      points(i)%flags = 0
-    end do
-    v = 0
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, i0)', 'sum of many: ', sum(points%many)
-    !$fort close
-    end program
-    """)
+BOUNDING = (RESIDENT / "index_writes/bounding.f90").read_text()
 
 
 def test_nest_changing_its_loop_bound_keeps_native_values(
@@ -119,31 +79,7 @@ def test_nest_changing_its_loop_bound_keeps_native_values(
 # The first flag is set for the even points only, so that each point that it
 # chooses has a cell of its own; the second for all, so that two points add to
 # each cell.
-SELECTING = dedent("""\
-    program selecting
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(n / 2 + 2))
-    do i = 1, n
-      points(i)%xi = (i + 1) / 2 + 2
-      points(i)%left = 0
-      points(i)%many = 0
-      points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
-    end do
-    v = 0
-    !$fort enter
-    sel = 1
-    call fill()
-    sel = 2
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, f8.1)', 'v(3): ', v(3)
-    !$fort close
-    end program
-    """)
+SELECTING = (RESIDENT / "index_writes/selecting.f90").read_text()
 
 
 def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
@@ -163,32 +99,7 @@ def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
 # it adds to cell 2i.
 # In the second call it has the left i + 1: points 2m - 1 and 2m add to cell
 # 2m.
-HALVING = dedent("""\
-    program halving
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(2 * n))
-    do i = 1, n
-      points(i)%xi = 0
-      points(i)%left = 2 * i + 1
-      points(i)%many = 0
-      points(i)%flags = 0
-    end do
-    v = 0
-    !$fort enter
-    call fill()
-    !$fort leave
-    points%left = [(i + 1, i = 1, n)]
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, f8.1)', 'v(2): ', v(2)
-    !$fort close
-    end program
-    """)
+HALVING = (RESIDENT / "index_writes/halving.f90").read_text()
 
 
 def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
@@ -206,28 +117,7 @@ def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
 
 # Point i has the cell i, which the nest halves: points 2m - 1 and 2m add to
 # cell m.
-SHARING = dedent("""\
-    program sharing
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(n))
-    do i = 1, n
-      points(i)%xi = i
-      points(i)%left = 0
-      points(i)%many = 0
-      points(i)%flags = 0
-    end do
-    v = 0
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, f8.1)', 'v(1): ', v(1)
-    !$fort close
-    end program
-    """)
+SHARING = (RESIDENT / "index_writes/sharing.f90").read_text()
 
 
 def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
@@ -244,31 +134,7 @@ def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
 # Point i adds to the cells from 2i + 1 on, as many as the first count says: in
 # the first call to one, and in the second to three, so that each two points
 # next to each other add to one cell.
-COUNTING = dedent("""\
-    program counting
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(2 * n + 8))
-    do i = 1, n
-      points(i)%xi = 2 * i
-      points(i)%left = 0
-      points(i)%many = 0
-      points(i)%flags = 0
-    end do
-    v = 0
-    !$fort enter
-    counts = 1
-    call fill()
-    counts(1) = 3
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, f8.1)', 'v(5): ', v(5)
-    !$fort close
-    end program
-    """)
+COUNTING = (RESIDENT / "index_writes/counting.f90").read_text()
 
 
 def test_check_of_writes_runs_again_where_element_passed_as_value_changes(

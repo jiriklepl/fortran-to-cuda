@@ -21,6 +21,7 @@ from compiler.resident.change_summaries import (
 )
 from compiler.resident.names import Modules, Names, Variable
 from compiler.resident.procedures import Selected, list_procedures
+from compiler.tests.source_paths import RESIDENT
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -1746,39 +1747,7 @@ def test_generic_interface_extended_by_another_module_runs_both():
     }
 
 
-SHAPES = dedent("""\
-    module shapes
-      implicit none
-      integer :: grown = 0, shrunk = 0
-      type :: shape
-        integer :: n = 0
-      contains
-        procedure :: grow
-        procedure, nopass :: count => count_shapes
-      end type
-      type, extends(shape) :: square
-      contains
-        procedure :: grow => grow_square
-      end type
-      type(square), target :: board
-    contains
-      subroutine grow(self, by)
-        class(shape), intent(inout) :: self
-        integer, intent(in) :: by
-        self%n = self%n + by
-        grown = grown + 1
-      end subroutine
-      subroutine grow_square(self, by)
-        class(square), intent(inout) :: self
-        integer, intent(in) :: by
-        self%n = self%n + 2 * by
-        shrunk = shrunk + 1
-      end subroutine
-      integer function count_shapes()
-        count_shapes = grown
-      end function
-    end module
-    """)
+SHAPES = (RESIDENT / "change_summaries/shapes.f90").read_text()
 
 
 def test_type_bound_call_runs_every_binding_of_its_name():
@@ -2059,40 +2028,7 @@ def test_intrinsic_function_beside_module_that_brings_no_such_name(
     assert summaries.handed.variables == set()
 
 
-C_SORT = dedent("""\
-    module sorting
-      use iso_c_binding
-      implicit none
-      integer :: compared = 0
-      integer, target :: keys(4) = 0
-      integer :: size = 4, mode = 1
-      interface
-        subroutine qsort(base, n, width, compare) bind(c, name='qsort')
-          import :: c_ptr, c_size_t, c_funptr
-          type(c_ptr), value :: base
-          integer(c_size_t), value :: n, width
-          type(c_funptr), value :: compare
-        end subroutine
-        subroutine c_fill(n, values) bind(c)
-          import :: c_int
-          integer(c_int), intent(in) :: n
-          integer(c_int) :: values(*)
-        end subroutine
-      end interface
-    contains
-      integer(c_int) function compare(a, b) bind(c)
-        integer(c_int), intent(in) :: a, b
-        compared = compared + 1
-        compare = a - b
-      end function
-      subroutine sort()
-        call qsort(c_loc(keys), 4_c_size_t, 4_c_size_t, c_funloc(compare))
-      end subroutine
-      subroutine fill()
-        call c_fill(size, keys)
-      end subroutine
-    end module
-    """)
+C_SORT = (RESIDENT / "change_summaries/sorting.f90").read_text()
 
 
 def test_bind_c_interface_without_body_is_outside_code():
@@ -3756,67 +3692,7 @@ def test_binding_of_type_of_submodule_runs_its_routine():
 # Namelist objects that the scope of their group does not declare, and names
 # that held modules bring beside USE statements of modules that no source
 # holds (`outside` and `mpi`).
-BESIDE_OUTSIDE = dedent("""\
-    module settings
-      implicit none
-      integer :: mode = 1
-    end module
-    module config
-      use settings, only: mode
-      implicit none
-      namelist /cfg/ mode
-    contains
-      subroutine read_config(u)
-        integer, intent(in) :: u
-        read(u, nml=cfg)
-      end subroutine
-      subroutine bump()
-        mode = 2
-      end subroutine
-    end module
-    module reader
-      implicit none
-    contains
-      subroutine read_mode(u)
-        use settings, only: mode
-        integer, intent(in) :: u
-        namelist /own/ mode
-        read(u, nml=own)
-      end subroutine
-    end module
-    module stepping
-      implicit none
-    contains
-      subroutine step(v)
-        use outside
-        use settings, only: mode
-        integer, intent(out) :: v
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-    end module
-    module grid
-      implicit none
-      type field
-        real :: a(3) = 0
-      end type
-      type(field) :: f
-      real :: w(3) = 0
-    end module
-    module user
-      implicit none
-    contains
-      subroutine total(v)
-        use mpi
-        use grid
-        real, intent(out) :: v
-        v = f%a(1) + w(1)
-      end subroutine
-    end module
-    """)
+BESIDE_OUTSIDE = (RESIDENT / "change_summaries/beside_outside.f90").read_text()
 
 
 @pytest.mark.parametrize(

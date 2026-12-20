@@ -16,6 +16,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.source_paths import RESIDENT
 
 
 def _gather_one(text, routines, others=()):
@@ -30,80 +31,20 @@ def _gather_one(text, routines, others=()):
 
 
 # Each point interpolates from the points of its own list.
-WALLS = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    subroutine interpolate()
-      integer :: i, j
-      real(8) :: s
-      do i = 1, size(points)
-        s = 0
-        do j = 1, points(i)%n
-          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-        end do
-        w(i) = s
-      end do
-    end subroutine
-    end module
-    """)
+WALLS_SOURCE = RESIDENT / "list_gathers/walls.f90"
+WALLS = WALLS_SOURCE.read_text()
 
 
 # Lists of several lengths, one of which starts at zero, with an element the
 # nest does not read; then the host gives a point a longer list, and in the
 # same stay on the device changes a coefficient and an index.
-INTERPOLATING = dedent("""\
-    program interpolating
-    use walls
-    implicit none
-    integer :: i, j, first
-    allocate(points(6), u(12), w(6))
-    u = [(0.5d0 * i, i = 1, 12)]
-    do i = 1, 6
-      first = merge(0, 1, i == 4)
-      points(i)%n = mod(i, 3) + 1
-      allocate(points(i)%ip(first:points(i)%n))
-      do j = first, points(i)%n
-        points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
-      end do
-    end do
-    !$fort enter
-    call interpolate()
-    !$fort leave
-    print '(6f10.4)', w
-    deallocate(points(5)%ip)
-    allocate(points(5)%ip(4))
-    points(5)%n = 4
-    points(5)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
-    !$fort enter
-    call interpolate()
-    !$fort observe(w)
-    print '(6f10.4)', w
-    points(2)%ip(1)%coef = 4
-    points(3)%ip(1)%xi = 12
-    call interpolate()
-    !$fort leave
-    print '(6f10.4)', w
-    !$fort close
-    end program
-    """)
+INTERPOLATING = (RESIDENT / "list_gathers/interpolating.f90").read_text()
 
 
 def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(WALLS)
+    source = WALLS_SOURCE
     prepared = prepare(
         ResidentProject((source,), Selection(("walls::interpolate",))),
         tmp_path / "prepared",
@@ -783,74 +724,11 @@ def test_imported_index_kind_hides_default_kind_of_host():
     assert "of a kind that an entry does not bind" in records[0]["reason"]
 
 
-WALLS_RANK_TWO = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:, :)
-    real(8), allocatable :: u(:), w(:, :)
-    contains
-    subroutine interpolate()
-      integer :: i, j, k
-      real(8) :: s
-      do k = lbound(points, 2), ubound(points, 2)
-        do i = lbound(points, 1), ubound(points, 1)
-          s = 0
-          do j = 1, points(i, k)%n
-            s = s + points(i, k)%ip(j)%coef * u(points(i, k)%ip(j)%xi)
-          end do
-          w(i, k) = s
-        end do
-      end do
-    end subroutine
-    end module
-    """)
+WALLS_RANK_TWO = (RESIDENT / "list_gathers/rank_two/walls.f90").read_text()
 
-INTERPOLATING_RANK_TWO = dedent("""\
-    program interpolating_rank_two
-    use walls
-    implicit none
-    integer :: i, j, k, first
-    allocate(points(0:2, -1:0), u(12), w(0:2, -1:0))
-    u = [(0.5d0 * i, i = 1, 12)]
-    do k = -1, 0
-      do i = 0, 2
-        first = merge(0, 1, i == 1 .and. k == -1)
-        points(i, k)%n = mod(i + 2 * (k + 2), 3) + 1
-        allocate(points(i, k)%ip(first:points(i, k)%n))
-        do j = first, points(i, k)%n
-          points(i, k)%ip(j) = stencil_point( &
-            1 + mod(i + 3 * (k + 2) + 2 * j, 12), 0.25d0 * (i + j + k + 2))
-        end do
-      end do
-    end do
-    !$fort enter
-    call interpolate()
-    !$fort leave
-    print '(6f10.4)', w
-    deallocate(points(2, 0)%ip)
-    allocate(points(2, 0)%ip(4))
-    points(2, 0)%n = 4
-    points(2, 0)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
-    !$fort enter
-    call interpolate()
-    !$fort observe(w)
-    print '(6f10.4)', w
-    points(0, -1)%ip(1)%coef = 4
-    points(1, 0)%ip(1)%xi = 12
-    call interpolate()
-    !$fort leave
-    print '(6f10.4)', w
-    !$fort close
-    end program
-    """)
+INTERPOLATING_RANK_TWO = (
+    RESIDENT / "list_gathers/rank_two/interpolating.f90"
+).read_text()
 
 
 def test_gathers_rank_two_table_with_column_major_loops():
@@ -946,73 +824,7 @@ def test_gathered_reads_across_several_lines_match_original(
     assert orig.stdout == gath.stdout
 
 
-WALLS_HELPER = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    pure real(8) function interp(p) result(s)
-      integer, intent(in) :: p
-      integer :: j
-      s = 0
-      do j = 1, points(p)%n
-        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
-      end do
-    end function
-    subroutine interpolate()
-      integer :: i
-      do i = 1, size(points)
-        w(i) = interp(i)
-      end do
-    end subroutine
-    end module
-    """)
-
-WALLS_NESTED_HELPER = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    pure real(8) function interp_point(p, f) result(s)
-      type(point), intent(in) :: p
-      real(8), intent(in) :: f(:)
-      integer :: j
-      s = 0
-      do j = 1, p%n
-        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
-      end do
-    end function
-    pure real(8) function eval_point(p, f) result(s)
-      type(point), intent(in) :: p
-      real(8), intent(in) :: f(:)
-      s = 2.0d0 * interp_point(p, f)
-    end function
-    subroutine interpolate()
-      integer :: i
-      do i = 1, size(points)
-        w(i) = eval_point(points(i), u)
-      end do
-    end subroutine
-    end module
-    """)
+WALLS_HELPER = (RESIDENT / "list_gathers/helper.f90").read_text()
 
 
 def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
@@ -1542,45 +1354,10 @@ def test_gathers_helper_whose_table_is_use_renamed():
 
 
 # The Helper of WALLS_HELPER, with the table, in a source of its own.
-SPLIT_WALLS = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    pure real(8) function interp(p) result(s)
-      integer, intent(in) :: p
-      integer :: j
-      s = 0
-      do j = 1, points(p)%n
-        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
-      end do
-    end function
-    end module
-    """)
+SPLIT_WALLS = (RESIDENT / "list_gathers/split/walls.f90").read_text()
 
 # The selected routine of WALLS_HELPER, in another source.
-SPLIT_DRIVER = dedent("""\
-    module driver
-    implicit none
-    contains
-    subroutine interpolate()
-      use walls, only: points, w, interp
-      integer :: i
-      do i = 1, size(points)
-        w(i) = interp(i)
-      end do
-    end subroutine
-    end module
-    """)
+SPLIT_DRIVER = (RESIDENT / "list_gathers/split/driver.f90").read_text()
 
 
 def _prepare_sources(tmp_path, texts, routines):
@@ -1680,66 +1457,15 @@ def test_gathers_lists_that_nested_helper_of_another_source_reads(tmp_path):
 
 
 # The table of SPLIT_WALLS without its Helper.
-TABLE_WALLS = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    end module
-    """)
+TABLE_WALLS = (RESIDENT / "list_gathers/table/walls.f90").read_text()
 
 # The Helper that reads the lists of walls.
-STENCILS = dedent("""\
-    module stencils
-    use walls, only: points, u
-    implicit none
-    contains
-    pure real(8) function interp(p) result(s)
-      integer, intent(in) :: p
-      integer :: j
-      s = 0
-      do j = 1, points(p)%n
-        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
-      end do
-    end function
-    end module
-    """)
+STENCILS = (RESIDENT / "list_gathers/table/stencils.f90").read_text()
 
 # The Helper that the selected routine calls.
-OUTER = dedent("""\
-    module outer
-    use stencils, only: interp
-    implicit none
-    contains
-    pure real(8) function twice(p) result(s)
-      integer, intent(in) :: p
-      s = 2 * interp(p)
-    end function
-    end module
-    """)
+OUTER = (RESIDENT / "list_gathers/table/outer.f90").read_text()
 
-OUTER_DRIVER = dedent("""\
-    module driver
-    implicit none
-    contains
-    subroutine interpolate()
-      use walls, only: points, w
-      use outer, only: twice
-      integer :: i
-      do i = 1, size(points)
-        w(i) = twice(i)
-      end do
-    end subroutine
-    end module
-    """)
+OUTER_DRIVER = (RESIDENT / "list_gathers/table/driver.f90").read_text()
 
 
 def test_gathers_lists_that_helper_of_third_module_reads(tmp_path):
@@ -1835,48 +1561,9 @@ def test_nest_calling_writing_helper_of_another_source_is_left_alone():
 
 # The Helper takes the point itself and stands in another source than the
 # selected routine, which knows it, and the table, by other names.
-ELEMENT_WALLS = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    pure real(8) function interp_point(p, f) result(s)
-      type(point), intent(in) :: p
-      real(8), intent(in) :: f(:)
-      integer :: j
-      s = 0
-      do j = 1, p%n
-        s = s + p%ip(j)%coef * f(p%ip(j)%xi)
-      end do
-    end function
-    end module
-    """)
+ELEMENT_WALLS = (RESIDENT / "list_gathers/element/walls.f90").read_text()
 
-ELEMENT_DRIVER = dedent("""\
-    module driver
-    implicit none
-    contains
-    subroutine interpolate(uu)
-      use walls, only: pp => points, w, interpolate_one => interp_point
-      real(8), intent(in) :: uu(:)
-      integer :: i
-      !$omp parallel do
-      do i = 1, size(pp)
-        w(i) = interpolate_one(pp(i), uu)
-      end do
-      !$omp end parallel do
-    end subroutine
-    end module
-    """)
+ELEMENT_DRIVER = (RESIDENT / "list_gathers/element/driver.f90").read_text()
 
 
 @pytest.mark.parametrize(
@@ -1970,139 +1657,29 @@ def test_nest_after_statement_and_directive_is_gathered(tmp_path):
 
 
 # ELMM's kind module, as its immersed-boundary routines use it.
-IB_KINDS = dedent("""\
-    module kinds
-    integer, parameter :: knd = 8
-    end module
-    """)
+IB_KINDS = (RESIDENT / "list_gathers/immersed_boundary/kinds.f90").read_text()
 
 # ELMM's immersed boundaries (src/immersedboundary.f90 at ddb426f): each point
 # interpolates from a list of its own, of a type that a module of the same
 # source declares, and ImmersedBoundary keeps its names PRIVATE unless it says
 # otherwise.
-IB_MODULES = dedent("""\
-    module ibpoint_types
-    use kinds
-    implicit none
-    type tinterpolationpoint
-      integer :: xi, yj, zk
-      real(knd) :: coef
-    end type
-    type tibpoint
-      integer :: xi, yj, zk
-      integer :: interp
-      type(tinterpolationpoint), allocatable :: intpoints(:)
-    end type
-    end module
-
-    module immersedboundary
-    use kinds
-    use ibpoint_types
-    implicit none
-    private
-    public :: tibpoint, tibpoint_interpolate, tibpoint_viscosity, &
-              uibpoints, vibpoints, wibpoints
-    type(tibpoint), allocatable :: uibpoints(:), vibpoints(:), wibpoints(:)
-    contains
-    pure recursive function TIBPoint_Interpolate(IBP,U,lb) result(Uint)
-      real(knd) :: Uint
-      type(TIBPoint),intent(in) :: IBP
-      integer,intent(in) :: lb
-      real(knd),dimension(lb:,lb:,lb:),intent(in) :: U
-      integer :: i
-      Uint = 0
-      do i=1,IBP%interp
-        Uint = Uint + IBP%IntPoints(i)%coef * U(IBP%IntPoints(i)%xi,&
-                                                IBP%IntPoints(i)%yj,&
-                                                IBP%IntPoints(i)%zk)
-      end do
-    end function TIBPoint_Interpolate
-    pure recursive function TIBPoint_Viscosity(IBP,Viscosity) result(src)
-      real(knd) :: src
-      type(TIBPoint),intent(in) :: IBP
-      real(knd),intent(in) :: Viscosity(-1:,-1:,-1:)
-      src = TIBPoint_Interpolate(IBP,Viscosity,-1)
-    end function TIBPoint_Viscosity
-    end module
-    """)
+IB_MODULES = (
+    RESIDENT / "list_gathers/immersed_boundary/immersedboundary.f90"
+).read_text()
 
 # ELMM's IBMomentum (src/tsteps.f90 at ddb426f), whose nests stand after
 # statements and directive lines.
-IB_TIMESTEPS = dedent("""\
-    module timesteps
-    use kinds
-    implicit none
-    real(knd), allocatable :: uwm(:), vwm(:), wwm(:)
-    contains
-    subroutine IBMomentum(U, V, W)
-      use ImmersedBoundary, only: Up => UIBPoints, &
-                                  Vp => VIBPoints, &
-                                  Wp => WIBPoints, &
-                                  Interpolate => TIBPoint_Interpolate
-      real(knd), dimension(-2:,-2:,-2:), contiguous, intent(inout) :: U, V, W
-      integer :: i
-      if (size(Up) + size(Vp) + size(Wp)>0) then
-        if (.not. allocated(Uwm)) allocate(Uwm(size(Up)))
-        if (.not. allocated(Vwm)) allocate(Vwm(size(Vp)))
-        if (.not. allocated(Wwm)) allocate(Wwm(size(Wp)))
-        !$omp parallel
-        !$omp do
-        do i = 1, ubound(Up, 1)
-            Uwm(i) = Interpolate(Up(i), U, -2)
-        end do
-        !$omp end do
-        !$omp do
-        do i = 1, ubound(Up, 1)
-            U(Up(i)%xi, Up(i)%yj, Up(i)%zk) = Uwm(i)
-        end do
-        !$omp end do nowait
-        !$omp do
-        do i = 1, ubound(Vp, 1)
-            Vwm(i) = Interpolate(Vp(i), V, -2)
-        end do
-        !$omp end do
-        !$omp do
-        do i = 1, ubound(Vp, 1)
-            V(Vp(i)%xi, Vp(i)%yj, Vp(i)%zk) = Vwm(i)
-        end do
-        !$omp end do nowait
-        !$omp do
-        do i = 1, ubound(Wp, 1)
-            Wwm(i) = Interpolate(Wp(i), W, -2)
-        end do
-        !$omp end do
-        !$omp do
-        do i = 1, ubound(Wp, 1)
-            W(Wp(i)%xi, Wp(i)%yj, Wp(i)%zk) = Wwm(i)
-        end do
-        !$omp end do
-        !$omp end parallel
-      end if
-    end subroutine IBMomentum
-    end module
-    """)
+IB_TIMESTEPS = (
+    RESIDENT / "list_gathers/immersed_boundary/tsteps.f90"
+).read_text()
 
 # A routine that reaches the lists through TIBPoint_Viscosity, as ELMM's
 # SubgridStresses (src/dynamics.f90 at ddb426f) does.
 # SubgridStresses writes the viscosity it reads at other points, so its nest
 # stays with the host; this one writes another array.
-IB_DYNAMICS = dedent("""\
-    module dynamics
-    use kinds
-    implicit none
-    real(knd), allocatable :: visc(:,:,:), sv(:)
-    contains
-    subroutine viscous()
-      use ImmersedBoundary, only: Up => UIBPoints, TIBPoint_Viscosity
-      integer :: i
-      !$omp parallel do
-      do i = 1, size(Up)
-        sv(i) = TIBPoint_Viscosity(Up(i), visc)
-      end do
-      !$omp end parallel do
-    end subroutine
-    end module
-    """)
+IB_DYNAMICS = (
+    RESIDENT / "list_gathers/immersed_boundary/dynamics.f90"
+).read_text()
 
 
 def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
