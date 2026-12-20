@@ -15,7 +15,7 @@ Which checks fit which change: `docs/verification.md`.
 
 ### Issue tracker
 
-Issues live in GitHub Issues on the fork `mntjams/ftc` (never upstream), via `gh`. See `docs/agents/issue-tracker.md`.
+For issues, agent briefs and PR descriptions, follow `docs/agents/issue-tracker.md`. Track issues via `gh` on `mntjams/ftc` only.
 
 ### Triage labels
 
