@@ -1342,20 +1342,6 @@ def test_forwarding_helper_must_see_same_field_kind():
 
 
 def test_refuses_helper_whose_field_kind_differs_from_defining_module():
-    types = dedent("""\
-        module types
-        implicit none
-        integer, parameter :: wp = 8
-        type stencil_point
-          integer :: xi
-          real(wp) :: coef
-        end type
-        type point
-          integer :: n
-          type(stencil_point), allocatable :: ip(:)
-        end type
-        end module
-        """)
     source = dedent("""\
         module walls
         use types, only: point, wp
@@ -1380,7 +1366,7 @@ def test_refuses_helper_whose_field_kind_differs_from_defining_module():
         end subroutine
         end module
         """)
-    changed, records = _gather_one(source, ["walls::interpolate"], [types])
+    changed, records = _gather_one(source, ["walls::interpolate"], [TYPES])
     assert changed == source
     assert "another constant in walls::interp than in types" in records[0].get(
         "reason", ""

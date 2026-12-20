@@ -12,6 +12,7 @@ from compiler.resident.named_constants import collect_integer_constants
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
+    read_routine_text,
     require_fortran,
     run_before_and_after,
 )
@@ -36,9 +37,7 @@ def test_each_call_becomes_statements_its_arguments_select():
         }
         for line in (25, 26)
     ]
-    body = text[
-        text.index("subroutine both") : text.index("end subroutine both")
-    ]
+    body = read_routine_text(text, "both")
 
     # The constant argument decides the branch on it, and the one value the
     # branch assigned is put in its place: nothing but the loop is left of each
@@ -928,9 +927,7 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     assert [item.get("inlined") for item in prepared["inlined"]] == [True, True]
     assert counts == (2, 4, [])
     text = (tmp_path / "inlined/sources/halos.f90").read_text()
-    both = text[
-        text.index("subroutine both") : text.index("end subroutine both")
-    ]
+    both = read_routine_text(text, "both")
     assert both.count("fort_device_run(") == 1
     assert "call edge" not in both
 

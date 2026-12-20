@@ -21,16 +21,13 @@ from compiler.tests.resident_application_support import (
     count_launches,
     find_fortran_compiler,
     prepare_sources,
+    read_routine_text,
     run_before_and_after,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
 
 FLOWS = (RESIDENT / "section_operations/flows.f90").read_text()
-
-
-def find_rate_body(text: str) -> str:
-    return text[text.index("subroutine rate") : text.index("end subroutine")]
 
 
 def test_reduction_of_run_time_extent_is_loop_that_adds_elements_in_order():
@@ -45,7 +42,7 @@ def test_reduction_of_run_time_extent_is_loop_that_adds_elements_in_order():
             (28, ["sum"]),
         )
     ]
-    rate = find_rate_body(text)
+    rate = read_routine_text(text, "rate")
 
     # Each value is a scalar of the type of the elements, and each loop variable
     # an integer.
@@ -153,7 +150,7 @@ def test_masked_sums_products_and_logical_reductions_are_loops_too(
         FLOWS.replace(old, new), ["flows::rate"]
     )
     assert records[0]["line"] == 15
-    assert expected in find_rate_body(text)
+    assert expected in read_routine_text(text, "rate")
 
 
 @pytest.mark.parametrize(
@@ -194,7 +191,7 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
         "line": 15,
         "reason": reason,
     }
-    assert "  r = r + " + new + " * dz(k)\n" in find_rate_body(text)
+    assert "  r = r + " + new + " * dz(k)\n" in read_routine_text(text, "rate")
 
 
 def test_loop_calling_routine_keeps_its_statements_on_host():
@@ -212,7 +209,7 @@ def test_loop_calling_routine_keeps_its_statements_on_host():
   r = r + sum(a(:,k)) * dz(k)
   call note(r)
 """
-    ) in find_rate_body(text)
+    ) in read_routine_text(text, "rate")
 
 
 NORMS_SOURCE = RESIDENT / "section_operations/norms.f90"

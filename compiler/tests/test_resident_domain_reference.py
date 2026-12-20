@@ -17,6 +17,7 @@ import pytest
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
     require_fortran,
 )
 from compiler.tests.scoped_runtime_support import (
@@ -397,7 +398,7 @@ def test_stand_in_registration_binds_array_past_default_integer_count(
 ):
     _, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
     text = prepared_texts["heat.f90"]
-    step = text[text.index("subroutine step") :].split("end subroutine", 1)[0]
+    step = read_routine_text(text, "step")
     lines = step.splitlines()
 
     # From the test of whether t has an element to the end of the stand-in's

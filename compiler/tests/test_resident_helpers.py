@@ -17,6 +17,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
     read_entry_source,
+    read_routine_text,
     run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -165,8 +166,7 @@ def test_helpers_called_by_nest_allow_inlining():
         "absent": ["tan_vect"],
         "version": "flat_stress_fort_1",
     }.items() <= next(item for item in records if "version" in item).items()
-    version = text[text.index("subroutine flat_stress_fort_1(") :]
-    version = version[: version.index("end subroutine")]
+    version = read_routine_text(text, "flat_stress_fort_1")
     assert "tan_vect" not in version.split("\n", 1)[1]
     assert "present" not in version.lower()
     assert "tan_vel = vel" in version
@@ -174,11 +174,7 @@ def test_helpers_called_by_nest_allow_inlining():
     assert "call flat_stress_fort_1(ustar, distvect, uvect, vel, dist)" in text
 
     # The early RETURN ends a branch; what followed it is the ELSE.
-    visc = text[
-        text.index("subroutine flat_visc(") : text.index(
-            "end subroutine", text.index("subroutine flat_visc(")
-        )
-    ]
+    visc = read_routine_text(text, "flat_visc")
     assert "return" not in visc.lower()
     assert (
         visc.index("wall = 0")
@@ -188,9 +184,9 @@ def test_helpers_called_by_nest_allow_inlining():
 
     # The iteration to convergence counts to its cap; each EXIT clears the flag
     # that guards what follows.
-    ustar = text[text.index("subroutine flat_ustar(") :]
+    ustar = read_routine_text(text, "flat_ustar")
     assert "do fort_trip_1 = 2, 50" in ustar
-    assert "exit" not in ustar.lower().split("end subroutine")[0]
+    assert "exit" not in ustar.lower()
     assert ustar.index("fort_go_1 = .false.") < ustar.index(
         "if (fort_go_1) then", ustar.index("fort_go_1 = .false.")
     )
@@ -952,11 +948,7 @@ def test_function_that_statement_gives_fewer_arguments_gets_version_without_them
 
     # The version's result goes by the version's name, and what the absent
     # argument decided is folded away.
-    version = text[
-        text.index("function steep_fort_1(x)") : text.index(
-            "end function", text.index("function steep_fort_1(x)")
-        )
-    ]
+    version = read_routine_text(text, "steep_fort_1")
     assert "steep_fort_1 = x" in version
     assert "factor" not in version
 

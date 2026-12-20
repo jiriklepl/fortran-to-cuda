@@ -31,21 +31,22 @@ def _read_audit(tmp_path, source: Path | str = FLOW):
     }
 
 
-def test_function_referenced_without_arguments_is_call(tmp_path):
-    audit = _read_audit(tmp_path)
+@pytest.fixture(scope="module")
+def read_flow_audit(tmp_path_factory):
+    return _read_audit(tmp_path_factory.mktemp("flow"))
 
+
+def test_function_referenced_without_arguments_is_call(read_flow_audit):
     # total's entry needs w on the device, and the statement writes w once it
     # returns: no hand-over of w to the host covers that.
-    assert audit["flow::stage", "w(2) = total()"] == ("leave", ["w"])
+    assert read_flow_audit["flow::stage", "w(2) = total()"] == ("leave", ["w"])
 
 
 def test_array_statement_only_reads_comes_back_before_its_calls_and_stay_goes_on(
-    tmp_path,
+    read_flow_audit,
 ):
-    audit = _read_audit(tmp_path)
-
     # beta(k) is read for the argument before axpy runs; u and w are axpy's.
-    assert audit["flow::stage", "CALL axpy(u, w, beta(k))"] == (
+    assert read_flow_audit["flow::stage", "CALL axpy(u, w, beta(k))"] == (
         "arrays",
         ["beta"],
     )

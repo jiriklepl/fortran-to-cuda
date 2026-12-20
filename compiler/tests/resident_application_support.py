@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from compiler.resident.anchors import find_routine_span
 from compiler.resident.build import FORTRAN_OPTIONS, Toolchain, fill_cache_entry
 from compiler.resident.project import (
     PreparedProject,
@@ -456,6 +457,15 @@ def read_execution_plans(prepared: PreparedProject) -> list[str]:
     return [
         report["execution_plan"] for report in read_compiler_reports(prepared)
     ]
+
+
+def read_routine_text(text: str, name: str) -> str:
+    """Read the named routine from its header through its END statement."""
+    try:
+        start, end = find_routine_span(text, name)
+    except ValueError:
+        start, end = find_routine_span(text, name, kind="function")
+    return text[start:end]
 
 
 def read_entry_source(directory: str | Path) -> str:

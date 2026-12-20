@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path
 from textwrap import dedent, indent
 
@@ -304,19 +305,37 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
         )
 
 
-def test_description_names_what_compiler_writes_at_place(tmp_path):
-    def load_description(text):
-        (tmp_path / "app.toml").write_text(
-            dedent("""\
-                name = "a"
-                sources = ["m.f90"]
-                program = "m.f90"
-                [variants.default]
-                """)
-            + text
-        )
-        return load(tmp_path / "app.toml")
+def write_description(
+    directory,
+    text,
+    *,
+    sources=("m.f90",),
+    program=None,
+    variants=True,
+    name="a",
+) -> Path:
+    """Write app.toml with the given sources and description tables."""
+    path = directory / "app.toml"
+    header = dedent(f"""\
+        name = "{name}"
+        sources = {json.dumps(sources)}
+        program = "{program or sources[0]}"
+        """)
+    if variants:
+        header += "[variants.default]\n"
+    path.write_text(header + text)
+    return path
 
+
+def load_description(directory, text):
+    return load(write_description(directory, text))
+
+
+def load_build(directory, text):
+    return load_description(directory, text).build
+
+
+def test_description_names_what_compiler_writes_at_place(tmp_path):
     place = dedent("""\
         [[edit]]
         file = "m.f90"
@@ -326,11 +345,12 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
 
     # Preparation supplies automatic ends once the routines are known.
     opened = load_description(
+        tmp_path,
         place
         + dedent("""\
             procedure = "work"
             directive = "stay  if(on)"
-            """)
+            """),
     ).edits
     assert [(edit.lines, edit.procedure_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
@@ -344,31 +364,36 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
     assert (
         len(
             load_description(
+                tmp_path,
                 place
                 + dedent("""\
                     procedure = "work"
                     directive = "stay"
                     """)
-                + ended
+                + ended,
             ).edits
         )
         == 2
     )
     with pytest.raises(ValueError, match="no edit ends it"):
-        load_description(place + 'directive = "stay"\n')
-    assert load_description(place + 'checksum = ["A", "b"]\n').edits[
+        load_description(tmp_path, place + 'directive = "stay"\n')
+    assert load_description(tmp_path, place + 'checksum = ["A", "b"]\n').edits[
         0
     ].lines == (
         "write(*, '(a, es24.16)') 'checksum a: ', sum([real(A, kind=8)])",
         "write(*, '(a, es24.16)') 'checksum b: ', sum([real(b, kind=8)])",
     )
-    assert not load_description(place + 'directive = "enter"\n').clocked
-    assert load_description(place + 'phase = "loop"\n').clocked
+    assert not load_description(
+        tmp_path, place + 'directive = "enter"\n'
+    ).clocked
+    assert load_description(tmp_path, place + 'phase = "loop"\n').clocked
 
     # A piece of code is a file of its own.
     (tmp_path / "piece.f90").write_text("    a = 2 * a\n")
     assert (
-        load_description(place + 'template = "piece.f90"\n').edits[0].text
+        load_description(tmp_path, place + 'template = "piece.f90"\n')
+        .edits[0]
+        .text
         == "    a = 2 * a\n"
     )
     for wrong, message in (
@@ -386,16 +411,17 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
         ("", "needs one of"),
     ):
         with pytest.raises(ValueError, match=message):
-            load_description(place + wrong)
+            load_description(tmp_path, place + wrong)
     with pytest.raises(ValueError, match="needs an action: before or after"):
         load_description(
+            tmp_path,
             dedent("""\
                 [[edit]]
                 file = "m.f90"
                 call = "helper"
                 action = "replace"
                 directive = "enter"
-                """)
+                """),
         )
 
     # Without a file, an edit applies to the one source its place is in; a
@@ -403,38 +429,33 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
     assert [
         (edit.file, edit.action)
         for edit in load_description(
+            tmp_path,
             dedent("""\
                 [[edit]]
                 call = "helper"
                 directive = "enter"
-                """)
+                """),
         ).edits
     ] == [("", "before")]
 
     # An edit of an option is one of the main program, whatever its file.
     assert load_description(
+        tmp_path,
         dedent("""\
             [[edit]]
             option = "timing"
             call = "helper"
             action = "after"
             report = "phases"
-            """)
+            """),
     ).clocked
 
 
 def prepare_stays(tmp_path, edits):
     for path in (RESIDENT / "stay_edits").glob("*.f90"):
         shutil.copy(path, tmp_path)
-    description = tmp_path / "app.toml"
-    description.write_text(
-        dedent("""\
-            name = "stays"
-            sources = ["*.f90"]
-            program = "main.f90"
-            [variants.default]
-            """)
-        + edits
+    description = write_description(
+        tmp_path, edits, sources=("*.f90",), program="main.f90", name="stays"
     )
     prepared = prepare(
         load(description),
@@ -652,18 +673,6 @@ def test_end_stay_rejects_repeated_place_in_another_source(tmp_path, place):
 
 
 def test_edit_says_who_gets_it(tmp_path):
-    def load_description(text):
-        (tmp_path / "app.toml").write_text(
-            dedent("""\
-                name = "a"
-                sources = ["m.f90"]
-                program = "m.f90"
-                [variants.default]
-                """)
-            + text
-        )
-        return load(tmp_path / "app.toml")
-
     place = dedent("""\
         call = "helper"
         action = "before"
@@ -679,7 +688,7 @@ def test_edit_says_who_gets_it(tmp_path):
         ('builds = ["gpu", "native"]\n', True),
         ('builds = ["*"]\n', True),
     ):
-        application = load_description("[[edit]]\n" + builds + place)
+        application = load_description(tmp_path, "[[edit]]\n" + builds + place)
         assert (len(application.patches), len(application.edits)) == (
             (1, 0) if both else (0, 1)
         )
@@ -687,6 +696,7 @@ def test_edit_says_who_gets_it(tmp_path):
     # Or the executables that list the option it names: the edits of an option
     # keep their order.
     application = load_description(
+        tmp_path,
         dedent("""\
             [[edit]]
             option = "sums"
@@ -700,7 +710,7 @@ def test_edit_says_who_gets_it(tmp_path):
             call = "helper"
             action = "after"
             checksum = ["a"]
-            """)
+            """),
     )
     assert (len(application.patches), len(application.edits)) == (0, 1)
     assert [edit.action for edit in application.option_edits["sums"]] == [
@@ -736,6 +746,7 @@ def test_edit_says_who_gets_it(tmp_path):
     ):
         with pytest.raises(ValueError, match=message):
             load_description(
+                tmp_path,
                 "[[edit]]\n"
                 + wrong
                 + (
@@ -745,26 +756,15 @@ def test_edit_says_who_gets_it(tmp_path):
                         """)
                     if "action" in wrong
                     else place
-                )
+                ),
             )
 
 
 def test_build_table_is_of_both_builds_and_its_gpu_table_adds_for_gpu_build_alone(
     tmp_path,
 ):
-    def load_build(text):
-        (tmp_path / "app.toml").write_text(
-            dedent("""\
-                name = "a"
-                sources = ["m.f90"]
-                program = "m.f90"
-                [variants.default]
-                """)
-            + text
-        )
-        return load(tmp_path / "app.toml").build
-
     build = load_build(
+        tmp_path,
         dedent("""\
             [build]
             extra_sources = ["c.c"]
@@ -772,16 +772,17 @@ def test_build_table_is_of_both_builds_and_its_gpu_table_adds_for_gpu_build_alon
             [build.gpu]
             extra_sources = ["adapter.f90"]
             link = ["CUDA::cudart"]
-            """)
+            """),
     )
     assert (build.extra_sources, build.link) == (("c.c",), ("m",))
     assert build.gpu == GpuBuild(("adapter.f90",), ("CUDA::cudart",))
     assert (
         load_build(
+            tmp_path,
             dedent("""\
                 [build]
                 link = ["m"]
-                """)
+                """),
         ).gpu
         == GpuBuild()
     )
@@ -837,25 +838,14 @@ def test_build_table_is_of_both_builds_and_its_gpu_table_adds_for_gpu_build_alon
         ),
     ):
         with pytest.raises(ValueError, match=message):
-            load_build(wrong)
+            load_build(tmp_path, wrong)
 
 
 def test_native_build_has_options_of_release_build_where_build_is_not_strict(
     tmp_path,
 ):
-    def load_build(text):
-        (tmp_path / "app.toml").write_text(
-            dedent("""\
-                name = "a"
-                sources = ["m.f90"]
-                program = "m.f90"
-                [variants.default]
-                """)
-            + text
-        )
-        return load(tmp_path / "app.toml").build
-
     build = load_build(
+        tmp_path,
         dedent("""\
             [build]
             fortran_options = ["-O3", "-fopenmp"]
@@ -863,7 +853,7 @@ def test_native_build_has_options_of_release_build_where_build_is_not_strict(
             fortran_options = ["-O3", "-ffast-math", "-flto=auto"]
             c_options = ["-O3", "-flto=auto"]
             link_options = ["-ffast-math", "-flto=auto"]
-            """)
+            """),
     )
     assert build.native == NativeBuild(
         ("-O3", "-ffast-math", "-flto=auto"),
@@ -872,10 +862,11 @@ def test_native_build_has_options_of_release_build_where_build_is_not_strict(
     )
     assert (
         load_build(
+            tmp_path,
             dedent("""\
                 [build]
                 fortran_options = ["-O3"]
-                """)
+                """),
         ).native
         == NativeBuild()
     )
@@ -903,17 +894,18 @@ def test_native_build_has_options_of_release_build_where_build_is_not_strict(
         ),
     ):
         with pytest.raises(ValueError, match=message):
-            load_build(wrong)
+            load_build(tmp_path, wrong)
 
     # A strict build compiles the control like the GPU build; one that is not,
     # as the application's own does.
     assert make_native_options(build, strict_fp=True) == {}
     assert make_native_options(
         load_build(
+            tmp_path,
             dedent("""\
                 [build]
                 fortran_options = ["-O3"]
-                """)
+                """),
         ),
         strict_fp=False,
     ) == {
@@ -1029,12 +1021,9 @@ def test_directive_among_edits_of_main_program_becomes_code_in_resident_executab
             end program
             """)
     )
-    (tmp_path / "app.toml").write_text(
+    description = write_description(
+        tmp_path,
         dedent("""\
-            name = "a"
-            sources = ["main.f90"]
-            program = "main.f90"
-            [variants.default]
             [[executable]]
             name = "a"
             kind = "gpu"
@@ -1048,7 +1037,8 @@ def test_directive_among_edits_of_main_program_becomes_code_in_resident_executab
             call = "work"
             action = "before"
             directive = "enter"
-            """)
+            """),
+        sources=("main.f90",),
     )
     program = str(tmp_path / "main.f90")
     # Writing the mains reads only the program and its source.
@@ -1077,7 +1067,7 @@ def test_directive_among_edits_of_main_program_becomes_code_in_resident_executab
             "publishes": [],
         },
     }
-    mains = _write_mains(load(tmp_path / "app.toml"), prepared, tmp_path)
+    mains = _write_mains(load(description), prepared, tmp_path)
 
     # The native executable keeps the comment; the resident one starts its stay
     # on the device there.
@@ -1156,20 +1146,17 @@ def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
             source.replace("reduction(+:s)", "reduction(+:s) schedule(static)"),
             Edit(file="m.f90", action="replace", serial=("s",)),
         )
-    (tmp_path / "app.toml").write_text(
+    description = write_description(
+        tmp_path,
         dedent("""\
-            name = "a"
-            sources = ["m.f90"]
-            program = "m.f90"
-            [variants.default]
             [[edit]]
             builds = ["native", "gpu"]
             file = "m.f90"
             procedure = "mean"
             serial_reductions = ["s"]
-            """)
+            """),
     )
-    assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
+    assert load(description).patches[0].serial == ("s",)
 
 
 def test_program_prints_time_of_phases_that_its_description_names(
@@ -1188,12 +1175,9 @@ def test_program_prints_time_of_phases_that_its_description_names(
             end program
             """)
     )
-    (tmp_path / "app.toml").write_text(
+    description = write_description(
+        tmp_path,
         dedent("""\
-            name = "a"
-            sources = ["main.f90"]
-            program = "main.f90"
-            [variants.default]
             [[executable]]
             name = "a"
             kind = "native"
@@ -1213,10 +1197,11 @@ def test_program_prints_time_of_phases_that_its_description_names(
                 ("rest", "before", 'phase = "rest"'),
                 ("done", "after", 'report = "phases"'),
             )
-        )
+        ),
+        sources=("main.f90",),
     )
     text = (tmp_path / "main.f90").read_text()
-    for edit in load(tmp_path / "app.toml").option_edits["timing"]:
+    for edit in load(description).option_edits["timing"]:
         text = apply_edit(text, edit)
     (tmp_path / "timed.f90").write_text(text)
     clock = ROOT / "compiler/runtime" / PHASE_CLOCK
@@ -1262,12 +1247,9 @@ def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
             end program
             """)
     )
-    (tmp_path / "app.toml").write_text(
+    description = write_description(
+        tmp_path,
         dedent("""\
-            name = "a"
-            sources = ["fields.f90", "main.f90"]
-            program = "main.f90"
-            [variants.default]
             [[executable]]
             name = "a"
             kind = "native"
@@ -1278,9 +1260,11 @@ def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
             at = "print *, 'done'"
             action = "before"
             dump = ["u", "unused", "fields::average"]
-            """)
+            """),
+        sources=("fields.f90", "main.f90"),
+        program="main.f90",
     )
-    (edit,) = load(tmp_path / "app.toml").option_edits["fields"]
+    (edit,) = load(description).option_edits["fields"]
     text = apply_edit((tmp_path / "main.f90").read_text(), edit)
     assert "  use fields, only: fort_dump_average => average\n" in text
     assert text.index("end block") < text.index("print *, 'done'")
@@ -1318,11 +1302,9 @@ def test_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     assert (tmp_path / "fields-average.bin").stat().st_size == 6 * 8
 
     # An edit says what it inserts in one way.
-    (tmp_path / "app.toml").write_text(
-        (tmp_path / "app.toml").read_text() + 'directive = "close"\n'
-    )
+    description.write_text(description.read_text() + 'directive = "close"\n')
     with pytest.raises(ValueError, match="needs one of template, directive"):
-        load(tmp_path / "app.toml")
+        load(description)
 
 
 def test_module_that_application_build_generates_goes_with_calls_of_what_it_imports():
@@ -1394,63 +1376,14 @@ program p
 
 
 def test_description_is_checked_where_it_is_read(tmp_path):
-    def write(text):
-        path = tmp_path / "app.toml"
-        path.write_text(
-            dedent("""\
-                name = "app"
-                sources = ["a.f90"]
-                program = "a.f90"
-                """)
-            + text
-        )
-        return path
-
+    write = partial(
+        write_description,
+        tmp_path,
+        sources=("a.f90",),
+        variants=False,
+        name="app",
+    )
     assert load(write("[variants.default]\n")).sources == ("a.f90",)
-    with pytest.raises(ValueError, match="Unknown keys in selection"):
-        load(
-            write(
-                dedent("""\
-                    [selection]
-                    procedures = []
-                    floor = 3
-                    """)
-            )
-        )
-    with pytest.raises(
-        ValueError, match="assume names procedures and the conditions"
-    ):
-        load(
-            write(
-                dedent("""\
-                    [[assume]]
-                    procedures = ["step"]
-                    """)
-            )
-        )
-    with pytest.raises(ValueError, match="locates no place"):
-        load(
-            write(
-                dedent("""\
-                    [[edit]]
-                    file = "a.f90"
-                    action = "after"
-                    directive = "enter"
-                    """)
-            )
-        )
-    with pytest.raises(ValueError, match="goes before its END MODULE"):
-        load(
-            write(
-                dedent("""\
-                    [[edit]]
-                    file = "a.f90"
-                    module_end = "m"
-                    action = "after"
-                    directive = "enter"
-                    """)
-            )
-        )
 
     # The routines of assumed conditions are selected like those that are only
     # named.
@@ -1494,43 +1427,93 @@ def test_description_is_checked_where_it_is_read(tmp_path):
     assert load(write('outside_code = ["MPI_*"]\n')).selection == Selection(
         (), outside_code=("MPI_*",)
     )
-    with pytest.raises(ValueError, match="not described"):
-        load(
-            write(
-                dedent("""\
-                    [build]
-                    include = ["solver:include"]
-                    """)
-            )
-        )
-    with pytest.raises(ValueError, match="a digest, not a revision"):
-        load(
-            write(
-                dedent("""\
-                    [inputs.suite]
-                    sha256 = "0"
-                    revision = "0"
-                    """)
-            )
-        )
 
-    # A list is a list of strings, and what has to be there is.
-    for wrong, message in (
-        (
+    (tmp_path / "bare.toml").write_text(
+        dedent("""\
+            sources = ["a.f90"]
+            program = "a.f90"
+            """)
+    )
+    with pytest.raises(ValueError, match="bare.toml needs name, a string"):
+        load(tmp_path / "bare.toml")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "message"),
+    [
+        pytest.param(
+            dedent("""\
+                [selection]
+                procedures = []
+                floor = 3
+                """),
+            "Unknown keys in selection",
+            id="unknown selection key",
+        ),
+        pytest.param(
+            dedent("""\
+                [[assume]]
+                procedures = ["step"]
+                """),
+            "assume names procedures and the conditions",
+            id="missing conditions",
+        ),
+        pytest.param(
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                action = "after"
+                directive = "enter"
+                """),
+            "locates no place",
+            id="missing edit location",
+        ),
+        pytest.param(
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                module_end = "m"
+                action = "after"
+                directive = "enter"
+                """),
+            "goes before its END MODULE",
+            id="after module end",
+        ),
+        pytest.param(
+            dedent("""\
+                [build]
+                include = ["solver:include"]
+                """),
+            "not described",
+            id="unknown include input",
+        ),
+        pytest.param(
+            dedent("""\
+                [inputs.suite]
+                sha256 = "0"
+                revision = "0"
+                """),
+            "a digest, not a revision",
+            id="digest and revision",
+        ),
+        # A list is a list of strings, and what has to be there is.
+        pytest.param(
             dedent("""\
                 [selection]
                 procedures = "step"
                 """),
             "selection: procedures is a list of strings",
+            id="procedures string",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [variants.dp]
                 define = ["DOUBLE"]
                 """),
             "Unknown keys in variants.dp: define",
+            id="unknown variant key",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 builds = ["*"]
@@ -1540,8 +1523,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 checksum = "ab"
                 """),
             "edit: checksum is a list of strings",
+            id="checksum string",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[executable]]
                 name = "a"
@@ -1551,16 +1535,18 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 kind = "gpu"
                 """),
             "Two executables are called a",
+            id="duplicate executable",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[executable]]
                 name = "a"
                 kind = "resident"
                 """),
             "needs its kind: native or gpu",
+            id="executable kind",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[executable]]
                 name = "a"
@@ -1568,8 +1554,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 options = ["timing"]
                 """),
             "list options that no edit is of: timing",
+            id="unused option",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 file = "solver:x.f90"
@@ -1578,8 +1565,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 directive = "close"
                 """),
             "not described: solver",
+            id="unknown edit input",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 file = "a.f90"
@@ -1588,22 +1576,25 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 directive = "enter budget"
                 """),
             "no residency directive: 'enter budget'",
+            id="unknown directive",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [inputs.suite]
                 clean = "no"
                 """),
             "inputs.suite: clean is true or false",
+            id="clean string",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [selection]
                 minimum_nests = "131"
                 """),
             "selection: minimum_nests is a whole number",
+            id="minimum nests string",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 file = "a.f90"
@@ -1612,8 +1603,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 template = 3
                 """),
             "edit needs template, a string",
+            id="numeric template",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 file = "a.f90"
@@ -1621,8 +1613,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 directive = "enter"
                 """),
             "edit: between is a list of strings",
+            id="between string",
         ),
-        (
+        pytest.param(
             dedent("""\
                 [[edit]]
                 file = "a.f90"
@@ -1631,18 +1624,16 @@ def test_description_is_checked_where_it_is_read(tmp_path):
                 directive = "enter"
                 """),
             "edit: function is true or false",
+            id="function string",
         ),
-    ):
-        with pytest.raises(ValueError, match=message):
-            load(write(wrong))
-    (tmp_path / "bare.toml").write_text(
-        dedent("""\
-            sources = ["a.f90"]
-            program = "a.f90"
-            """)
+    ],
+)
+def test_description_rejects_invalid_table(tmp_path, wrong, message):
+    path = write_description(
+        tmp_path, wrong, sources=("a.f90",), variants=False, name="app"
     )
-    with pytest.raises(ValueError, match="bare.toml needs name, a string"):
-        load(tmp_path / "bare.toml")
+    with pytest.raises(ValueError, match=message):
+        load(path)
 
 
 def test_archive_input_is_checked_against_its_digest_and_unpacked_without_its_top_directory(

@@ -4,7 +4,10 @@ is not there.
 """
 
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
-from compiler.tests.resident_application_support import prepare_sources
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_routine_text,
+)
 
 
 def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
@@ -14,8 +17,7 @@ def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
     assert prepared["selection"]["rejected"] == []
     text = prepared_texts["heat.f90"]
     step, spread, add = (
-        text[text.index("subroutine " + name) :].split("end subroutine", 1)[0]
-        for name in ("step", "spread", "add")
+        read_routine_text(text, name) for name in ("step", "spread", "add")
     )
 
     # The dummy argument is there, with or without elements, counted in 64

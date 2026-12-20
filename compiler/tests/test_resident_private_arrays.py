@@ -804,6 +804,11 @@ CALLING = "a bound of a loop around it calls a function"
         ("nmod = 4", False),
         ("call missing()", False),
         ("p = 4", False),
+        pytest.param(
+            "!$ print *, 'oops'",
+            False,
+            id="bound_cannot_repeat_openmp_only_output",
+        ),
     ],
 )
 def test_bound_function_needs_known_summary_without_changes(effect, expanded):
@@ -1187,17 +1192,3 @@ def test_loop_follows_openmp_only_changes(statement, effect, changes_bound):
     else:
         _, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
-
-
-def test_bound_cannot_repeat_openmp_only_output():
-    source = write_counted_loop(
-        "width()",
-        "",
-        routine=dedent("""\
-            integer function width()
-              !$ print *, 'oops'
-              width = 4
-            end function
-            """),
-    )
-    assert_refused(source, CALLING)

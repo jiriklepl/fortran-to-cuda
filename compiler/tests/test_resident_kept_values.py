@@ -8,6 +8,7 @@ from textwrap import dedent
 from compiler.resident.reductions import lower_reductions
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.resident_kept_values_support import KEPT, KEPT_SOURCE, MAIN
 
@@ -18,7 +19,7 @@ def test_sum_that_nests_use_is_folded_changed_and_asked_on_device():
         (record.get("variables"), record.get("kept"), record.get("nests"))
         for record in records
     ] == [(["mean"], ["mean"], 4)]
-    fix = text[text.index("subroutine fix") : text.index("end subroutine")]
+    fix = read_routine_text(text, "fix")
 
     # The variable is the one element of an array that the routine keeps.
     assert "REAL(KIND = 8), save, target :: fort_kept1(1)\n" in fix
@@ -177,7 +178,7 @@ def test_nests_of_kept_value_are_entries_and_host_asks_only_where_it_names_it(
         for record in prepared["reductions"]
     ] == [(["mean"], True)]
     text = prepared_texts["kept.f90"]
-    fix = text[text.index("subroutine fix") : text.index("end subroutine")]
+    fix = read_routine_text(text, "fix")
 
     # Where the rewritten nests run, one host statement asks for the value: the
     # one that stores it.
