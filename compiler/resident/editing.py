@@ -27,9 +27,9 @@ _WIDTH = 110
 # is written.
 INTEGER_LITERAL = re.compile(r"[+-]?\d+\Z")
 
-# A character literal continues between two ampersands. Skip intervening
-# blank lines and comments, including any quotes in the comments.
-_LITERAL_BREAK = r"&[ \t]*\r?\n(?:[ \t]*(?:![^\n]*)?\r?\n)*+[ \t]*&"
+# A character literal continues between two ampersands.
+# Skip blank lines, comments and preprocessor directives between them.
+_LITERAL_BREAK = r"&[ \t]*\r?\n(?:[ \t]*(?:[!#][^\n]*)?\r?\n)*+[ \t]*&"
 CHARACTER_LITERAL = re.compile(
     rf"'(?:{_LITERAL_BREAK}|[^'\n]|'')*(?:'|$)"
     rf'|"(?:{_LITERAL_BREAK}|[^"\n]|"")*(?:"|$)'
