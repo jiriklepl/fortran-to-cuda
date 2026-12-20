@@ -58,6 +58,8 @@ from compiler.frontend.syntax import (
     list_entity_names,
     list_equivalence_objects,
     list_equivalence_sets,
+    read_generic_binding,
+    read_specific_binding,
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
@@ -333,6 +335,8 @@ class DerivedType(NamedTuple):
     # A PRIVATE statement inside this type hides its components by default.
     private_components: bool
 
+    definition: Base
+
 
 class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
     """
@@ -590,6 +594,7 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
                 kind_of(item) == "Private_Components_Stmt"
                 for item in list_children(definition)
             ),
+            definition,
         )
     return found
 
@@ -2021,19 +2026,83 @@ class Names(VisibleNames):
         A component that the type does not define is looked for in the type it
         extends.
         """
+        for owner, derived in self._list_type_chain(module, type_name):
+            if name in derived.components:
+                return Located(owner, derived.components[name])
+        return None
+
+    def has_trivial_finalization(self, declared: Declaration) -> bool:
+        """
+        Prove that a local of derived type runs no FINAL routine.
+
+        Require a fixed type with only intrinsic components. A parent or a
+        component can have FINAL bindings of its own, and an extension of a
+        CLASS object need not appear in the sources.
+        """
+        if normalize(declared.dtype).startswith("class("):
+            return False
+        name = _read_type_name(Located(None, declared))
+        if name is None:
+            return False
+
+        found = self._find_derived_type(None, name)
+        if found is None:
+            # The interoperable pointer types have no FINAL bindings.
+            origins = self.find_origins(name)
+            return (
+                origins is not None
+                and not (origins.declared or origins.outside or origins.cyclic)
+                and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
+            )
+
+        return (
+            found.value.parent is None
+            and all(
+                _INTRINSIC_TYPE.match(normalize(component.dtype))
+                for component in found.value.components.values()
+            )
+            and not any(
+                kind_of(node) in {"Final_Binding", "Include_Stmt"}
+                for node in walk(found.value.definition)
+            )
+        )
+
+    def has_fixed_binding(self, receiver: Located, name: str) -> bool:
+        """
+        Tell whether the declared type fixes which binding a call runs.
+
+        An extension supplied by the caller may override a CLASS object's
+        binding, even when every implementation in the sources is safe.
+        """
+        polymorphic = normalize(receiver.declaration.dtype).startswith("class(")
+        for _, derived in self._list_type_chain(
+            receiver.module, _read_type_name(receiver)
+        ):
+            for binding in walk(derived.definition):
+                if kind_of(binding) == "Specific_Binding":
+                    specific = read_specific_binding(binding)
+                    if specific.name == name:
+                        return "deferred" not in specific.attributes and (
+                            not polymorphic
+                            or "non_overridable" in specific.attributes
+                        )
+                elif kind_of(binding) == "Generic_Binding":
+                    if read_generic_binding(binding).spec.lower() == name:
+                        return not polymorphic
+        return False
+
+    def _list_type_chain(
+        self, module: str | None, type_name: str | None
+    ) -> Iterator[Meaning[DerivedType]]:
+        """Yield the declared type followed by each parent the sources show."""
         seen: set[tuple[str | None, str]] = set()
         while type_name is not None and (module, type_name) not in seen:
             seen.add((module, type_name))
             defined = self._find_derived_type(module, type_name)
             if defined is None:
-                return None
-
-            module, derived = defined.module, defined.value
-            if name in derived.components:
-                return Located(module, derived.components[name])
-
-            type_name = derived.parent
-        return None
+                return
+            yield defined
+            module, type_name = defined.module, defined.value.parent
 
     def _find_derived_type(
         self, module: str | None, name: str

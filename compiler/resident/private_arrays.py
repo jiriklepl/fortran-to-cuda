@@ -508,7 +508,7 @@ class _LoopChanges:
 
     def calls_unsafe_function(self, bound: Base) -> bool:
         """Tell whether evaluating a bound again may change the program."""
-        functions = self.summaries.list_functions(bound, self.scopes)
+        functions = self.summaries.list_repeatable_functions(bound, self.scopes)
         if functions is None:
             return True
 
@@ -525,15 +525,10 @@ class _LoopChanges:
         ):
             return True
 
-        for function in functions:
-            summary = self.summaries[function]
-            if (
-                function.startswith(self.scopes.routine.qualified + "::")
-                or not summary.changes_nothing()
-                or self.summaries.may_access_external_state(function)
-            ):
-                return True
-        return False
+        return any(
+            function.startswith(self.scopes.routine.qualified + "::")
+            for function in functions
+        )
 
     def may_change_bound(self, bound: Base) -> bool:
         """Tell whether the loop may change a variable in this bound."""

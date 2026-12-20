@@ -967,6 +967,18 @@ class Scopes:
             return selected.located.declaration
         return None
 
+    def has_fixed_binding(self, receiver: Base, name: str, at: Base) -> bool:
+        """Tell whether the object at a type-bound call fixes its binding."""
+        path = read_path(receiver)
+        if path is None:
+            return False
+        selected = self._find_selected(path, at)
+        return (
+            isinstance(selected, Named)
+            and selected.located is not None
+            and self.names.has_fixed_binding(selected.located, name)
+        )
+
     def _find_selected(
         self, path: Sequence[str], at: Base
     ) -> _Associated | Named | None:
