@@ -31,6 +31,7 @@ from compiler.ir import (
 )
 from compiler.ir.integers import evaluate_integer
 from compiler.ir.intrinsics import evaluate_intrinsic_kind, infer_intrinsic_type
+from compiler.ir.kinds import promote
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -139,13 +140,7 @@ def _compute_expression_type(
 
         if expression.operator not in ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
-        return (
-            ScalarType.REAL
-            if ScalarType.REAL in {left, right}
-            else ScalarType.REAL32
-            if ScalarType.REAL32 in {left, right}
-            else ScalarType.INTEGER
-        )
+        return promote(left, right)
     raise CompilationError("unsupported expression", location)
 
 

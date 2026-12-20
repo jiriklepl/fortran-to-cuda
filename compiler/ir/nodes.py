@@ -4,10 +4,11 @@ Immutable computation IR shared by lowering, analysis, and code generation.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from operator import attrgetter
+from typing import overload
 
 # The length a symbol's name in the generated code is kept within: the Fortran C
 # interface allows 63 characters, of which the "_handle" suffix that the names
@@ -273,6 +274,51 @@ def walk_expr(expression: Expr) -> Iterator[Expr]:
     elif isinstance(expression, ArrayAccess):
         for index in expression.indices:
             yield from walk_expr(index)
+
+
+@overload
+def substitute_reads(
+    expression: ArrayAccess, bindings: Mapping[Symbol, Expr]
+) -> ArrayAccess: ...
+@overload
+def substitute_reads(
+    expression: Expr, bindings: Mapping[Symbol, Expr]
+) -> Expr: ...
+def substitute_reads(expression: Expr, bindings: Mapping[Symbol, Expr]) -> Expr:
+    """
+    Substitute bound reads once, including those in array indices.
+
+    With ``i`` bound to ``j`` and ``j`` to ``i``, ``a(i,j)`` becomes ``a(j,i)``.
+    """
+    if isinstance(expression, Reference):
+        return bindings.get(expression.symbol, expression)
+    if isinstance(expression, Unary):
+        return Unary(
+            expression.operator, substitute_reads(expression.operand, bindings)
+        )
+    if isinstance(expression, Binary):
+        return Binary(
+            expression.operator,
+            substitute_reads(expression.left, bindings),
+            substitute_reads(expression.right, bindings),
+        )
+    if isinstance(expression, ArrayAccess):
+        return ArrayAccess(
+            expression.symbol,
+            tuple(
+                substitute_reads(index, bindings)
+                for index in expression.indices
+            ),
+        )
+    if isinstance(expression, IntrinsicCall):
+        return IntrinsicCall(
+            expression.name,
+            tuple(
+                substitute_reads(arg, bindings) for arg in expression.arguments
+            ),
+            expression.dtype,
+        )
+    return expression
 
 
 def list_referenced_symbols(expression: Expr) -> frozenset[Symbol]:
