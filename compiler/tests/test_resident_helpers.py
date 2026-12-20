@@ -949,6 +949,7 @@ def test_function_that_statement_gives_fewer_arguments_gets_version_without_them
     # The version's result goes by the version's name, and what the absent
     # argument decided is folded away.
     version = read_routine_text(text, "steep_fort_1")
+    assert "function steep_fort_1(x)" in version.splitlines()[0]
     assert "steep_fort_1 = x" in version
     assert "factor" not in version
 

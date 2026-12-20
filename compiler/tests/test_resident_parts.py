@@ -35,6 +35,7 @@ def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
     prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     assert prepared["selection"]["nests"] == 9
     sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
 
     # The part, with the lower bounds of the array, where the array is there and
     # has it.
@@ -72,13 +73,12 @@ def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
 
     # The routines that are handed the parts bind their dummies, and a nest
     # over all parts the array.
-    assert "resident%bind_real64(c,lbound(c),.true." in read_routine_text(
-        text, "tendency"
-    )
-    assert (
-        "resident%bind_real64(tracer,lbound(tracer),.true."
-        in read_routine_text(text, "average")
-    )
+    tendency = read_routine_text(text, "tendency")
+    assert tendency.splitlines()[0].endswith("subroutine tendency(c, t)")
+    assert "resident%bind_real64(c,lbound(c),.true." in tendency
+    average = read_routine_text(text, "average")
+    assert average.splitlines()[0].endswith("subroutine average")
+    assert "resident%bind_real64(tracer,lbound(tracer),.true." in average
 
 
 def test_host_goes_from_part_to_part_where_parts_are_handed_on(
@@ -86,6 +86,7 @@ def test_host_goes_from_part_to_part_where_parts_are_handed_on(
 ):
     _prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     record = read_routine_text(text, "record")
+    assert record.splitlines()[0].endswith("subroutine record(weight)")
 
     # A function is handed each tracer: the loop is the host's, and nothing in
     # it asks for the array.
@@ -133,6 +134,7 @@ def test_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
         tmp_path, alone, ("tracers::advance", "tracers::advance::sources")
     )
     sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
     assert "resident%bind_real64(change,lbound(change),.true." in sources
     assert "fort_part" not in sources
 
@@ -155,6 +157,7 @@ def test_array_is_bound_whole_where_nests_name_more_than_part(tmp_path, line):
         ),
     )
     sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
     assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
     assert "resident%bind_real64(change(:,:,s), &" in sources
 
@@ -179,6 +182,7 @@ def test_array_is_bound_whole_where_function_of_nests_names_it(
     )
     _prepared, text = prepare_tracers(tmp_path, text)
     sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
     assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
     assert "fort_part" not in sources
 
