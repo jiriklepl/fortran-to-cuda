@@ -45,6 +45,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -397,31 +398,8 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
 
 
 def prepare_stays(tmp_path, edits):
-    (tmp_path / "m.f90").write_text(
-        dedent("""\
-            module m
-            contains
-              subroutine run(a, n, steps)
-                integer n, steps, t
-                real(8) a(n)
-                do t = 1, steps
-                  call step(a, n)
-                end do
-              end subroutine run
-
-              subroutine step(a, n)
-                integer n, i
-                real(8) a(n)
-                call solve(a, n)
-                do i = 1, n
-                  a(i) = 0.5d0 * a(i) + 1
-                end do
-                call output(a, n)
-              end subroutine step
-            end module m
-            """)
-    )
-    (tmp_path / "main.f90").write_text("program p\nend program\n")
+    for path in (RESIDENT / "stay_edits").glob("*.f90"):
+        shutil.copy(path, tmp_path)
     description = tmp_path / "app.toml"
     description.write_text(
         dedent("""\
@@ -557,6 +535,72 @@ def test_automatic_end_uses_source_found_by_opening_call(tmp_path):
     )
     assert text.count("call resident%end_stay()") == 1
     assert text.index("call output") < text.index("call resident%end_stay()")
+
+
+def test_automatic_end_precedes_contains_and_stays_inside_internal_routine(
+    tmp_path,
+):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "outer"
+            call = "inner"
+            directive = "stay"
+            [[edit]]
+            procedure = "outer"
+            call = "compute"
+            directive = "stay"
+            """),
+    )
+    outer, inner = text.split("subroutine outer", 1)[1].split("contains", 1)
+    assert outer.index("call inner") < outer.index("call resident%end_stay()")
+    assert (
+        inner.index("call compute")
+        < inner.index("call resident%end_stay()")
+        < inner.index("end subroutine inner")
+    )
+
+
+@pytest.mark.parametrize("call", ["step", "solve"])
+def test_explicit_end_requires_preceding_stay_in_same_routine(tmp_path, call):
+    with pytest.raises(ValueError, match="unmatched end stay"):
+        prepare_stays(
+            tmp_path,
+            dedent(f"""\
+                [[edit]]
+                procedure = "step"
+                call = "output"
+                directive = "stay"
+                [[edit]]
+                call = "{call}"
+                directive = "end stay"
+                """),
+        )
+
+
+@pytest.mark.parametrize("place", ['call = "output"', 'at = "call output"'])
+def test_end_stay_rejects_repeated_place_in_another_source(tmp_path, place):
+    (tmp_path / "other.f90").write_text(
+        dedent("""\
+            subroutine other
+              call output()
+              call output()
+            end subroutine
+            """)
+    )
+    with pytest.raises(ValueError, match="expected one .*output"):
+        prepare_stays(
+            tmp_path,
+            dedent(f"""\
+                [[edit]]
+                call = "solve"
+                directive = "stay"
+                [[edit]]
+                {place}
+                directive = "end stay"
+                """),
+        )
 
 
 def test_edit_says_who_gets_it(tmp_path):

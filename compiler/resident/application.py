@@ -304,6 +304,7 @@ from typing import Any, NamedTuple, TypedDict
 
 from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
     find_routine_span,
     find_unique_span,
@@ -311,7 +312,11 @@ from compiler.resident.anchors import (
 )
 from compiler.resident.build import NATIVE, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
-from compiler.resident.directives import expand_directives, locate_directives
+from compiler.resident.directives import (
+    RoutineBody,
+    expand_directives,
+    locate_directives,
+)
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     compile_name_pattern,
@@ -947,6 +952,14 @@ _STAY = re.compile(r"(?i)!\$fort stay\b")
 _END_STAY = re.compile(r"(?i)!\$fort end stay\Z")
 
 
+def _edits_stay(edit: Edit) -> bool:
+    """Tell whether this edit opens or ends a stay."""
+    return bool(
+        edit.lines
+        and (_STAY.match(edit.lines[0]) or _END_STAY.match(edit.lines[0]))
+    )
+
+
 def _read_edits(
     tables: Sequence[Mapping[str, Any]], root: Path
 ) -> tuple[Edit, ...]:
@@ -1499,10 +1512,10 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
 
 
 class _Applied(NamedTuple):
-    """The changed text and where the edit put its lines, if any."""
+    """The changed text and where the change starts."""
 
     text: str
-    inserted: int | None = None
+    start: int
 
 
 def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Applied:
@@ -1574,7 +1587,8 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
             + serialize_reductions(
                 region, edit.serial, edit.file or "The program"
             )
-            + text[high:]
+            + text[high:],
+            low,
         )
 
     # The place, as ``text[start:end]``.
@@ -1598,7 +1612,8 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
     elif edit.call is not None:
         calls = find_all_calls(region, edit.call)
         if len(calls) != 1:
-            raise ValueError(
+            error = AmbiguousAnchor if calls else ValueError
+            raise error(
                 f"{edit.file or 'The program'}: expected one call to {edit.call}"
                 + (
                     f" in {edit.procedure}"
@@ -1631,10 +1646,10 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
         return _put_beside(text, start, end, edit)
 
     if edit.action == "before":
-        return _Applied(text[:start] + edit.text + text[start:])
+        return _Applied(text[:start] + edit.text + text[start:], start)
 
     if edit.action == "after":
-        return _Applied(text[:end] + edit.text + text[end:])
+        return _Applied(text[:end] + edit.text + text[end:], end)
 
     replacement = edit.text.replace("{original}", text[start:end])
 
@@ -1642,7 +1657,7 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
     # of one.
     if replacement.endswith("\n") and not text[start:end].endswith("\n"):
         replacement = replacement[:-1]
-    return _Applied(text[:start] + replacement + text[end:])
+    return _Applied(text[:start] + replacement + text[end:], start)
 
 
 def _apply_edits(
@@ -1661,8 +1676,7 @@ def _apply_edits(
     unless an edit already ends it there.
     """
     changed: dict[Path, str] = {}
-    opened: list[tuple[Path, str, Edit]] = []
-    ended: set[tuple[Path, str]] = set()
+    stays: dict[Path, dict[int, Edit]] = {}
     for edit in edits:
         current = {
             path: changed.get(path, text) for path, text in texts.items()
@@ -1675,43 +1689,64 @@ def _apply_edits(
 
         applied = _apply_edit(current[path], edit)
         changed[path] = applied.text
-        if not end_stays or applied.inserted is None:
+        if not end_stays:
             continue
 
-        directive = edit.lines[0]
-        if not (_STAY.match(directive) or _END_STAY.match(directive)):
-            continue
+        # Keep each directive at its position as later edits move it.
+        if path in stays:
+            shift = len(applied.text) - len(current[path])
+            stays[path] = {
+                (pos + shift if pos >= applied.start else pos): opening
+                for pos, opening in stays[path].items()
+            }
+        if _edits_stay(edit):
+            stays.setdefault(path, {})[applied.start] = edit
 
-        line = applied.text.count("\n", 0, applied.inserted) + 1
-        routine = locate_directives(applied.text, [line]).get(line)
-        if routine is None:
-            raise ValueError(
-                f"{path}:{line}: {directive} is outside any routine"
-            )
-
-        if _STAY.match(directive):
-            opened.append((path, routine, edit))
-        else:
-            ended.add((path, routine))
-
-    for path, routine, opening in opened:
-        if (path, routine) in ended:
-            continue
-
-        if opening.procedure is None:
-            raise ValueError(
-                f"{path}: {opening.lines[0]} requires an explicit end, but no edit ends it in {routine}"
-            )
-
-        closing = Edit(
-            file=opening.file,
-            action="before",
-            procedure_end=opening.procedure,
-            function=opening.function,
-            lines=("!$fort end stay",),
-        )
-        changed[path] = apply_edit(changed[path], closing)
+    for path, positions in stays.items():
+        changed[path] = _end_stays(path, changed[path], positions)
     return changed
+
+
+def _end_stays(path: Path, text: str, positions: Mapping[int, Edit]) -> str:
+    """Supply missing ends in the bodies where the edits opened stays."""
+    directives = {
+        text.count("\n", 0, pos) + 1: positions[pos]
+        for pos in sorted(positions)
+    }
+    holders = locate_directives(text, directives)
+    opened: dict[RoutineBody, list[Edit]] = {}
+    unmatched = None
+    for line, edit in directives.items():
+        body = holders.get(line)
+        if body is None:
+            raise ValueError(
+                f"{path}:{line}: {edit.lines[0]} is outside any routine"
+            )
+
+        stack = opened.setdefault(body, [])
+        if _STAY.match(edit.lines[0]):
+            stack.append(edit)
+        elif stack:
+            stack.pop()
+        else:
+            unmatched = f"{path}:{line}: unmatched end stay in {body.qualified}"
+
+    lines = text.splitlines(keepends=True)
+    for body, stack in opened.items():
+        for opening in stack:
+            if opening.procedure is None:
+                raise ValueError(
+                    f"{path}: {opening.lines[0]} requires an explicit end, but no edit ends it in {body.qualified}"
+                )
+
+            last = body.end - 1
+            lines[last] = (
+                read_indent(lines[last]) + "!$fort end stay\n" + lines[last]
+            )
+
+    if unmatched:
+        raise ValueError(unmatched)
+    return "".join(lines)
 
 
 def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
@@ -1740,6 +1775,10 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
 
         try:
             apply_edit(text, edit)
+        except AmbiguousAnchor:
+            if _edits_stay(edit):
+                raise
+            continue
         except ValueError:
             continue
 

@@ -55,6 +55,7 @@ from typing import NamedTuple, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
+    find_part,
     get_item_span,
     get_source_line,
     parse_fortran,
@@ -421,22 +422,28 @@ _OPENING = re.compile(
 )
 
 
-def locate_directives(text: str, lines: Iterable[int]) -> dict[int, str]:
-    """Map each directive line inside a routine to its innermost routine."""
-    scopes = [
-        (read_line_span(scope.node), scope.qualified)
-        for scope in list_procedures(parse_fortran(text))
-    ]
-    holders = {}
-    for line in lines:
-        around = [
-            (last - first, qualified)
-            for (first, last), qualified in scopes
-            if first <= line <= last
-        ]
-        if around:
-            holders[line] = min(around)[1]
+class RoutineBody(NamedTuple):
+    """The routine and its lines, up to but excluding CONTAINS or END."""
 
+    qualified: str
+    first: int
+    end: int
+
+
+def locate_directives(
+    text: str, lines: Iterable[int]
+) -> dict[int, RoutineBody]:
+    """Map each directive line to its routine, including internal routines."""
+    wanted = set(lines)
+    holders = {}
+    for scope in list_procedures(parse_fortran(text)):
+        first, end = read_line_span(scope.node)
+        internal = find_part(scope.node, "Internal_Subprogram_Part")
+        if internal is not None:
+            end = read_line_span(internal)[0]
+        for line in wanted:
+            if first < line < end:
+                holders[line] = RoutineBody(scope.qualified, first, end)
     return holders
 
 
@@ -462,6 +469,8 @@ def find_stay_holders(texts: Iterable[str]) -> Stays:
         holders = locate_directives(text, (line for line, _ in openings))
         for line, name in openings:
             if line in holders:
-                (entering if name == "enter" else staying).add(holders[line])
+                (entering if name == "enter" else staying).add(
+                    holders[line].qualified
+                )
 
     return Stays(frozenset(entering), frozenset(staying))
