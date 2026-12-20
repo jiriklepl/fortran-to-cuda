@@ -608,10 +608,16 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
 
     # The array then goes to a routine that is not selected and so runs on the
     # host.
-    assert (second["arrays"], second["calls"], second["text"]) == (
+    assert (
+        second["arrays"],
+        second["calls"],
+        second["text"],
+        second["access"],
+    ) == (
         ["a"],
         ["audited::finish"],
         "CALL finish(a)",
+        "arrays",
     )
 
     # The line is that of the preprocessed source the entries were exported
@@ -623,6 +629,16 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
 
     assert first["id"] != second["id"]
 
+    text = (tmp_path / "prepared/sources/audited.f90").read_text()
+    call = text[text.index("b(1) = a(n)") : text.index("n = n + 1")]
+    call = call[call.index("end block") :]
+
+    # finish takes its array INTENT(INOUT): the host takes it before the call,
+    # and the device copy is stale.
+    assert call.index("call resident%host_takes([ &") < call.index(
+        "call finish(a)"
+    )
+
     # Statements that name no array are not reported.
     # A selected routine without a nest of its own still answers for what it
     # does to the arrays it is handed: its callers hand them over as they are.
@@ -633,26 +649,6 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
         for item in everything
         if item["procedure"] == "audited::untouched"
     ] == [("c(1) = 0", ["c"])]
-
-
-def test_directive_or_selected_callee_answers_finding(tmp_path):
-    # With finish selected, the call hands the array to code that manages it;
-    # the copy remains.
-    (finding,) = list_audit_findings(
-        tmp_path / "callee", ("audited::step", "audited::finish")
-    )
-    assert finding["text"] == "b(1) = a(n)"
-
-    # A directive directly before the statement says the host values are current
-    # there.
-    assert (
-        list_audit_findings(
-            tmp_path / "directive",
-            ("audited::step", "audited::finish"),
-            before="!$fort observe(a)",
-        )
-        == []
-    )
 
 
 def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
@@ -719,10 +715,11 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
 
 
 def test_host_statements_get_their_access_generated(tmp_path):
+    # With finish selected, only the copy needs Host access here.
     (finding,) = list_audit_findings(
         tmp_path / "report", ("audited::step", "audited::finish")
     )
-    assert finding["access"] == "arrays"
+    assert (finding["text"], finding["access"]) == ("b(1) = a(n)", "arrays")
 
     # The copy reads a and changes b: a is brought up to date and stays on the
     # device, b is taken by the host before the statement runs.
@@ -761,24 +758,6 @@ def test_host_statements_get_their_access_generated(tmp_path):
             n = n + 1
             """)
         in (tmp_path / "directive/prepared/sources/audited.f90").read_text()
-    )
-
-
-def test_call_into_host_code_hands_over_what_callee_may_change(tmp_path):
-    first, second = list_audit_findings(tmp_path, ("audited::step",))
-    assert (first["access"], second["access"], second["calls"]) == (
-        "arrays",
-        "arrays",
-        ["audited::finish"],
-    )
-    text = (tmp_path / "prepared/sources/audited.f90").read_text()
-    call = text[text.index("b(1) = a(n)") : text.index("n = n + 1")]
-    call = call[call.index("end block") :]
-
-    # finish takes its array INTENT(INOUT): the host takes it before the call,
-    # and the device copy is stale.
-    assert call.index("call resident%host_takes([ &") < call.index(
-        "call finish(a)"
     )
 
 
