@@ -648,6 +648,11 @@ def test_inline_omp_comment_does_not_change_call_span(remark):
             &)!b', 1)"""),
         dedent("""\
             call log('a&
+            #define MSG \\
+              42
+            &)b', 1)"""),
+        dedent("""\
+            call log('a&
             #ifdef DEBUG
             &debug&
             #endif

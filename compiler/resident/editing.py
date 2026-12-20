@@ -29,7 +29,11 @@ INTEGER_LITERAL = re.compile(r"[+-]?\d+\Z")
 
 # A character literal continues between two ampersands.
 # Skip blank lines, comments and preprocessor directives between them.
-_LITERAL_BREAK = r"&[ \t]*\r?\n(?:[ \t]*(?:[!#][^\n]*)?\r?\n)*+[ \t]*&"
+_LITERAL_BREAK = (
+    r"&[ \t]*\r?\n"
+    r"(?:[ \t]*(?:![^\n]*|#(?:[^\n]*\\[ \t]*\r?\n)*+[^\n]*)?\r?\n)*+"
+    r"[ \t]*&"
+)
 CHARACTER_LITERAL = re.compile(
     rf"'(?:{_LITERAL_BREAK}|[^'\n]|'')*(?:'|$)"
     rf'|"(?:{_LITERAL_BREAK}|[^"\n]|"")*(?:"|$)'
