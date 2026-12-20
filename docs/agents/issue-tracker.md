@@ -1,11 +1,13 @@
 # Issue tracker
 
-Use `gh` on **mntjams/ftc** only. The checkout is a fork. Set and verify its target before the first issue operation.
+Use `gh` on **mntjams/ftc** only. This repository is a fork.
 
-```bash
-gh repo set-default mntjams/ftc
-gh repo view --json nameWithOwner
-```
+| When | Command |
+| --- | --- |
+| Before issue work in a new checkout | `gh repo set-default mntjams/ftc` |
+| After setup and before creating the first issue each session | `gh repo view --json nameWithOwner` |
+
+If the target differs, confirm it with the user before proceeding.
 
 ## Writing issues, agent briefs and PR descriptions
 
@@ -27,17 +29,23 @@ Keep what helps reproduce, scope, implement, review or verify the change.
 ## Read and update tickets
 
 **The `## Agent Brief` comment takes precedence over the issue body.**
-Fetch both with `gh issue view 42 --json number,title,body,labels,comments`.
+
+| Task | Command |
+| --- | --- |
+| Read body and brief | `gh issue view 42 --json number,title,body,labels,comments` |
+| Find candidates | `gh issue list --state open --label needs-triage --json number,title,body,labels,comments` |
+| Create from a heredoc | `gh issue create --title "..." --body-file -` |
+| Update [labels](triage-labels.md) | `gh issue edit 42 --remove-label needs-triage --add-label needs-info` |
+| Explain, then close | `gh issue comment 42 --body "..."` then `gh issue close 42` |
+
 Outside a terminal, `--comments` alone omits the body.
+On a closed issue, `close --comment` silently drops the comment.
 
-- List candidates with `gh issue list --state open --label needs-triage --json number,title,body,labels,comments`.
-- Create with `gh issue create --title "..." --body-file -` and a heredoc.
-- Change [triage labels](triage-labels.md) with `gh issue edit 42 --remove-label needs-triage --add-label needs-info`.
-- Post the explanation with `gh issue comment` before `gh issue close`.
-  On a closed issue, `close --comment` silently drops the comment.
+**PRs as a request surface: no.** Resolve a bare number as a PR first.
 
-**PRs as a request surface: no.** For an explicit number, try `gh pr view 42` first, then the issue.
-For a PR, also read `gh pr view 42 --comments` and `gh pr diff 42`.
+1. `gh pr view 42` — If it is an issue, use the issue commands above.
+2. `gh pr view 42 --comments` — Read the discussion.
+3. `gh pr diff 42` — Inspect the change.
 
 ## Parents and blockers
 
@@ -48,17 +56,20 @@ Use native GitHub relationships. With `gh` 2.94+, make #42 a child of #10 that w
 | Parent | `gh issue create --parent 10` | `gh issue edit 10 --add-sub-issue 42` |
 | Blocker | `gh issue create --blocked-by 11` | `gh issue edit 42 --add-blocked-by 11` |
 
-Count open blockers with `gh api repos/mntjams/ftc/issues/42 --jq .issue_dependencies_summary.blocked_by`.
-A ticket is unblocked at zero. The `blockedBy` list also includes closed issues.
+Count **open** blockers. Zero means unblocked. The `blockedBy` list includes closed issues too.
 
-On older clients use `gh api --method POST repos/mntjams/ftc/issues/` with the suffix below.
-The form field takes the database ID from `gh api repos/mntjams/ftc/issues/42 --jq .id`.
-Issue numbers and `node_id` are invalid there.
+```bash
+gh api repos/mntjams/ftc/issues/42 --jq .issue_dependencies_summary.blocked_by
+```
 
-| Link | Path suffix and field |
-| --- | --- |
-| Parent | `10/sub_issues -F sub_issue_id=<child-id>` |
-| Blocker | `42/dependencies/blocked_by -F issue_id=<blocker-id>` |
+For older clients, use the numeric database ID in each form field.
+
+```bash
+child=$(gh api repos/mntjams/ftc/issues/42 --jq .id)
+blocker=$(gh api repos/mntjams/ftc/issues/11 --jq .id)
+gh api --method POST repos/mntjams/ftc/issues/10/sub_issues -F sub_issue_id="$child"
+gh api --method POST repos/mntjams/ftc/issues/42/dependencies/blocked_by -F issue_id="$blocker"
+```
 
 If GitHub lacks the relationship, start the child body with `Part of #10` or `Blocked by: #11` as applicable.
 

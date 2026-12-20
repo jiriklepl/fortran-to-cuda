@@ -3,23 +3,27 @@
 Choose the analysis by the decision you need to make. An unresolved call has a different
 meaning for each analysis. For example, an empty list of known callees cannot establish purity.
 
-For a single Entry, [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) returns the IR.
-Use [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) for analysis or
-[`prepare_function`](../compiler/driver/pipeline.py) for the optimized IR and checked plan
-that [`compiler.emission.generate_sources`](../compiler/emission/driver.py) needs.
+| Task for a single Entry | API |
+| --- | --- |
+| Lower source to IR | [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) |
+| Analyze the IR | [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) |
+| Get optimized IR and a checked plan | [`prepare_function`](../compiler/driver/pipeline.py) |
+| Emit sources from both | [`compiler.emission.generate_sources`](../compiler/emission/driver.py) |
 
 ## Name and statement queries
 
-| Question | API | Scope and limitations |
+| Question | API | Scope |
 | --- | --- | --- |
-| What does a name denote? | `frontend.source_effects.SourceEffects` | Binds names across all sources for selection before edits and export after rewrites. Unresolved names have no binding. |
-| Which variable is this? | `resident.names.Names` | A Routine and its hosts. `find_entity` groups aliases but uses `module=None` for local and host variables. `find_variable` preserves the declaring scope. |
-| What can a statement change? | `resident.associations.list_changes` and `list_changed_references` | Names as written, including objects in a namelist READ. An unresolved call may change every name in its arguments. |
-| What can a call reach? | `scopes.resident_calls.list_callees` | Returns known source Routines for one call. Omits unresolved targets. |
+| What does a name denote? | `frontend.source_effects.SourceEffects` | All sources at selection and export. Unresolved names have no binding. |
+| Which names alias? | `resident.names.Names.find_entity` | A Routine and its hosts. Local and host variables share `module=None`. |
+| Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
+| Which names can change? | `resident.associations.list_changes` | Names as written, including namelist READ objects |
+| Which references can change? | `list_changed_references` | An unresolved call may change every name in its arguments. |
+| What can a call reach? | `scopes.resident_calls.list_callees` | Known source Routines only |
 
-For exposure and aliasing use `Names.find_reach`, `read_aliasing`, `may_redefine`,
-`find_exposure` and `find_include`. `find_reach` can answer `CALLS` or `ANYTHING` without following calls.
-Specialization also uses `associations.calls_function` and `list_given_names`.
+- **Reach** — `Names.find_reach` may return `CALLS` or `ANYTHING` without following calls.
+- **Exposure and aliasing** — `find_exposure`, `find_include`, `read_aliasing` and `may_redefine`.
+- **Specialization** — `associations.calls_function` and `list_given_names`.
 
 ## Decisions during preparation
 

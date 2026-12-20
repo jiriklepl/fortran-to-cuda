@@ -1,8 +1,9 @@
 ## Commits
 
-Prefer small commits. Name the change in a short subject, e.g. `Refactor type spec lowering test`.
-Usually leave the body empty. For issue work, include `Part of #12` in the body. Keep any decision or summary brief.
-Use `Closes #12` in the PR that finishes the issue.
+Prefer small commits with a short subject, e.g. `Refactor type spec lowering test`.
+
+- **Body** — Usually empty. Keep summaries or decisions brief. Include `Part of #12` for issue work.
+- **Finishing PR** — Include `Closes #12` in the description.
 
 ## Guides
 

@@ -41,9 +41,10 @@ call report()
 | `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
 
 A directive between Nests ends their shared Entry. A directive inside a Nest keeps it on the host.
-Use `FORT_RESIDENT_HOST_THREADS=N` to narrow the team during epochs started with `enter`.
-The domain restores the original size at epoch end. Initialization can depend on the starting thread count.
-Use `keep_team=.true.` when calling `begin_epoch` for work that still needs a parallel host team.
+
+- `FORT_RESIDENT_HOST_THREADS=N` narrows the team during epochs started with `enter`.
+  The original size returns at epoch end. Initialization can depend on the starting thread count.
+- `domain%begin_epoch(device, keep_team=.true.)` preserves a parallel host team.
 
 ## Source edits
 
@@ -57,9 +58,10 @@ call = "warm_up"
 directive = "enter"
 ```
 
-Use `file` or `procedure` to disambiguate a location. Match a unique text span (`at`), a range
-(`between`), a call, the end of a module or Routine, or a whole Routine. Text matches tolerate
-layout and comments. Insert a template before, after or in place of the match, or request generated statements.
+1. Narrow the search with `file` or `procedure`.
+2. Match a unique span (`at`), range (`between`), call, module or Routine end, or whole Routine.
+   Text matches tolerate layout and comments.
+3. Insert a template before, after or in place of the match, or generate a statement.
 
 | Key | Generated statement |
 | --- | --- |
@@ -171,20 +173,24 @@ whole-buffer access. A scalar-dependent independence test runs only under its or
 which must use unchanged scalar dummy arguments.
 
 For manual integration, link the translation units in `compiler.runtime.RESIDENT_SOURCES`.
+Forced device placement rejects Entries that would leave a region on the host.
 
 | Task | API |
 | --- | --- |
 | Record source spans and bindings | [`export_resident_entries`](../compiler/scopes/resident_entries.py) |
-| Write `compiler-report.json` per Entry | [`compile_resident_entry` or `compile_resident_entries`](../compiler/scopes/resident_compile.py). Forced device placement rejects regions left on the host. |
+| Write `compiler-report.json` per Entry | [`compile_resident_entry` or `compile_resident_entries`](../compiler/scopes/resident_compile.py) |
 | Insert calls and fallback blocks | [`splice_resident_entries`](../compiler/scopes/resident_splice.py) |
 | Add `TARGET` where required | [`make_arrays_addressable`](../compiler/resident/storage.py) |
 
-External device code, such as ELMM's solver binding, uses the same stream and domain.
-Use `domain%bind` for each array on the [`resident_domain`](../compiler/runtime/resident_domain.f90)
-called `resident` in `fort_resident_application`. Declare access effects with
-`fort_scope_external_execute_v1`. Claim workspace with `fort_scope_domain_workspace_reserve_v1`,
-resize or release it through the matching APIs and register cleanup with `domain%at_close(procedure)`.
-Cleanup runs once after pending work and publication, before the domain closes.
+External device code such as ELMM's solver shares the stream and domain.
+Use the [`resident_domain`](../compiler/runtime/resident_domain.f90) named `resident` in `fort_resident_application`.
+
+| Call | Purpose |
+| --- | --- |
+| `domain%bind` | Bind each array |
+| `fort_scope_external_execute_v1` | Declare reads and writes for the external call |
+| `fort_scope_domain_workspace_reserve_v1` | Claim workspace. Use the matching `_resize_v1` and `_release_v1` calls as needed. |
+| `domain%at_close(procedure)` | Clean up once after pending work and publication, before closing |
 
 ### Buffer lifetime
 

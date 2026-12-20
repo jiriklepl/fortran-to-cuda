@@ -103,10 +103,13 @@ a default INTEGER or a rejected generated Nest can keep the original loop on the
 | --- | --- |
 | `element_accumulators` | `flux(west) = flux(west) + u(0,j,k)` uses one scalar when every iteration picks the same element. |
 | `element_sums` | `profile(k) = profile(k) + flux` in loops over `k,j,i` can use partial sums per outer iteration and fold them in fixed order. |
-| `iteration_sums` | A level initializes scalars, adds terms in a Nest of at least two loops, then stores results. FTC separates initialization, accumulation and use. REAL sums require `reorder_sums`. |
-| `scattered_sums` | For `k = points(l)%zk`, several points may add to `profile(k)`. With reordering allowed, bounded copies collect sums before a fixed-order fold. Empty loops, unallocated or oversized arrays retain the original path. |
-| `listed` in `reductions` | Host loops select Lists, e.g. `faces(i,j)%points`. Independent bounds allow counting, launching and folding in source order with one combined transfer. Dependent bounds can require a transfer per List. |
-| `kept` in `reductions` | An accumulated value used by a later Nest can stay in a one-element array, including its final fold and scalar updates such as `mean = mean / count`. |
+| `iteration_sums` | Per-level initialization, accumulation in at least two loops, then use. REAL sums require `reorder_sums`. |
+| `scattered_sums` | Several points can add to `profile(points(l)%zk)` via bounded copies and a fixed-order fold. Requires reordering permission. |
+| `listed` in `reductions` | Host loops select Lists such as `faces(i,j)%points`. Independent bounds allow one combined transfer in source order. |
+| `kept` in `reductions` | A one-element array holds the final fold and updates such as `mean = mean / count` for later Nests. |
+
+Scattered sums keep the original path for empty loops and unallocated or oversized arrays.
+Dependent List bounds may require one transfer per List.
 
 For `element_sums` use at least two rectangular loops containing assignments, IF and DO.
 Write the same element as `a(s) + x`, `x + a(s)` or `a(s) - x`.
@@ -128,7 +131,7 @@ Other host uses acquire the value at the statement.
 | `section_operations` | Runtime sections and reductions become loops in array order. See `loops` or `reason`. |
 | `private_arrays` | Runtime-sized OpenMP scratch arrays expand per iteration or are forwarded from earlier assignments. |
 | `automatic` | Eligible REAL automatic arrays become saved allocatables, released and reallocated when bounds change. |
-| `constant_arrays` | A local allocatable INTEGER or LOGICAL array filled only with one constant can disappear. Element reads use that constant. Whole-array uses or other writes prevent removal. |
+| `constant_arrays` | Replace element reads of a local allocatable INTEGER or LOGICAL array filled with one constant. Whole-array uses or other writes prevent removal. |
 | `strips` | Cache-blocked loops can merge into one traversal. A dynamic strip step must be positive. |
 
 ### Sections and overlap
@@ -231,12 +234,15 @@ from compiler.resident.project import Selection
 selection = Selection(("boundaries::apply",), inline=("boundaries::corners",))
 ```
 
-`inlined` reports whether calls were replaced before Specialization. The callee must be in the same
-module or internal to the caller, with only dummy and plain scalar local declarations and no RETURN.
-Scalar dummies require unchanged `INTENT(IN)` inputs. Match whole arrays with identical bounds,
-or pass whole arrays or lines such as `u(:,j,k)` to assumed-shape dummies with rebased indices.
-Constant inputs can decide branches and single-assignment locals can be substituted.
-Calls that cannot be replaced exactly remain calls.
+Check `inlined` for calls replaced before Specialization. Ineligible calls remain intact.
+
+| Requirement | Eligible cases |
+| --- | --- |
+| Callee | Same module or internal to the caller. Only dummy and plain scalar local declarations, no RETURN. |
+| Scalar dummies | Unchanged `INTENT(IN)` inputs |
+| Array dummies | Whole arrays with identical bounds, or whole arrays and lines such as `u(:,j,k)` rebased for assumed shape |
+
+Constant inputs can decide branches. Single-assignment locals can be substituted.
 
 ## Specialization
 
@@ -264,8 +270,10 @@ Specialization can be refused for any of the following reasons.
 - A tested name reused as an index or associate name, a nonintrinsic condition call, or no branch decided.
 - Missing declarations or VOLATILE, ASYNCHRONOUS, BIND(C), coarray, THREADPRIVATE, COMMON or EQUIVALENCE storage.
 
-Supply the linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to the tested values.
-Outside code may access handed arguments and named COMMON or BIND(C) storage.
-**List all possible imported names from missing modules in `outside_code`.** Unmatched names are assumed absent.
-An omission can hide a binding and make Specialization unsound. A call such as an unlisted MPI Routine
-without a body can instead yield an unknown summary and block Specialization.
+### Caller responsibilities
+
+- Supply linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to tested values.
+- Allow for Outside code to access handed arguments and named COMMON or BIND(C) storage.
+- **List every possible import from missing modules in `outside_code`.** Omitted names are assumed absent.
+  A hidden binding can make Specialization unsound. An unlisted MPI Routine without a body can
+  yield an unknown summary and block Specialization.

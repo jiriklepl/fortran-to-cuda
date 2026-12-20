@@ -38,8 +38,10 @@ OUTPUT_DIR="$PWD/results/resident-smoke" WORK_DIR="$PWD/results/resident-smoke/w
     ./containers/entrypoint.sh resident --steps 2 --repeats 1 --warmups 0
 ```
 
-Omit `--steps` to run to the configured end. Use `./containers/entrypoint.sh resident --help`
-or `./run_on_node.sh --help` for all options.
+Omit `--steps` to run to the configured end.
+
+- **Direct run** — `./containers/entrypoint.sh resident --help`
+- **Slurm** — `./run_on_node.sh --help`
 
 | To change | Options |
 | --- | --- |
@@ -61,23 +63,33 @@ The runner controls tracing, thread count and budget separately.
 
 ### Prepare dependencies
 
-By default, the runner uses the chosen TOML file's `[inputs]` to fetch ELMM, PoisFFT,
-VkFFT and the Poisson solver. The source cache (`--cache DIR` or `CACHE_ROOT`) must be visible to workers.
-Slurm defaults to `WORKSPACE/.cache`. With Git and Python 3.11+ the submission host prefetches inputs.
-Workers fetch missing revisions. To populate the cache on a host with network access, run
+The runner fetches ELMM, PoisFFT, VkFFT and the Poisson solver from the description's `[inputs]`.
+With Git and Python 3.11+, the Slurm submission host prefetches them. Workers fetch missing revisions.
+
+To populate the cache on a networked host, choose `master.toml`, `dev.toml` or `cut-cells.toml`.
 
 ```bash
 python3 containers/source_cache.py --cache .cache benchmarks/elmm/master.toml elmm PoisFFT VkFFT solver
 ```
 
-Use `dev.toml` or `cut-cells.toml` for those runs. Pinned commits download once.
-Branch and tag pins refresh on each run, falling back to the last cached commit with a warning
-if upstream is unavailable. Jobs share the cache through file locks. Apptainer mounts it
-writable at `/cache`. Native jobs reuse Python environments and pip downloads there.
+| Cache setting | Behavior |
+| --- | --- |
+| `--cache DIR` or `CACHE_ROOT` | Must be visible to workers. Slurm defaults to `WORKSPACE/.cache`. |
+| Apptainer | Mounts the cache writable at `/cache` |
+| Native jobs | Also reuse Python environments and pip downloads |
+| Commit pin | Download once. File locks coordinate concurrent jobs. |
+| Branch or tag | Refresh each run. If upstream is down, warn and use the last cached commit. |
 
-**Optional local checkouts.** Use `--deps "$DEPS_ROOT"` with `run_on_node.sh`.
-For a direct run, export `DEPS_ROOT` or specify `--app-root` and `--vkfft`. Create independent clean checkouts
-at the description's revisions or descendants. This example reads the pins directly.
+### Optional local checkouts
+
+| Launcher | Source paths |
+| --- | --- |
+| Slurm | `--deps "$DEPS_ROOT"` |
+| Direct | Export `DEPS_ROOT` or pass `--app-root` and `--vkfft` |
+| Separate solver | `--solver DIR` or `SOLVER_ROOT`. The runner snapshots and hashes local solver edits. |
+
+Use clean, independent application checkouts at the pinned revisions or descendants.
+Keep Git history for the ancestry check.
 
 ```bash
 export DEPS_ROOT="/work/$USER/elmm-deps"
@@ -95,14 +107,15 @@ for name in ("elmm", "PoisFFT", "VkFFT"):
 PY
 ```
 
-`--solver DIR` or `SOLVER_ROOT` selects a separate solver checkout. Keep Git history for
-the ancestry check. The runner snapshots and hashes local solver edits.
-
 ## On the MFF clusters
 
-Check `sinfo` and the [cluster guide](https://gitlab.mff.cuni.cz/mff/hpc/clusters) for availability.
-`hopper01` defaults to `gpu-ffa-gpulab` and `bw01` to `ffa-gpulab`. Other nodes require
-`--partition`. Use `--account` as needed.
+Check `sinfo` and the [cluster guide](https://gitlab.mff.cuni.cz/mff/hpc/clusters) before submitting.
+
+| Node | Default partition |
+| --- | --- |
+| `hopper01` | `gpu-ffa-gpulab` |
+| `bw01` | `ffa-gpulab` |
+| Other | Specify `--partition` and, if needed, `--account` |
 
 ```bash
 ./run_on_node.sh hopper01 --dry-run
@@ -111,21 +124,19 @@ Check `sinfo` and the [cluster guide](https://gitlab.mff.cuni.cz/mff/hpc/cluster
 ./run_on_node.sh hopper01 --jobs 16 --cpus 16 --mem 64G
 ```
 
-The launcher prints paths, then a job ID and monitoring commands. It runs only on an allocated worker.
-By default it waits and propagates job failure. Use `--no-wait` to submit and return, or
-`--interactive` for `srun`. Put resource and path options before `--` and extra resident arguments after it.
+The launcher prints paths, a job ID and monitoring commands. Execution requires an allocated worker.
+Put resource and path options before `--` and extra resident arguments after it.
 
-- **Resources.** Defaults are 8 CPUs, 32G, one GPU and 90 minutes (two hours for natural `channel`).
-  Site `SBATCH_*` settings can override these. `--cpus all --threads all` uses all requested cores.
-  Build jobs default to the CPU request, capped at the allocation unless explicitly set.
-- **Storage.** Results default to `results/runs/` and work to `OUTPUT_DIR/work`.
-  Use `--work-dir` for scratch. On Chimera, `$TMPDIR` counts against job memory.
-  Prefer `/scratch/tmp` for large builds. You manage scratch cleanup.
-- **Runtime.** `--runtime auto` uses an available Apptainer/Singularity image, otherwise native tools.
-  Select `native` or `apptainer` to require one. The launcher never builds images implicitly.
-- **Tools.** Check `modules.log` for worker module loads. Native jobs prefer `gfortran-15`.
-  Set `FC` or `PYTHON` to select alternatives. `PLOT_PYTHON` can select a separate
-  Python 3.9+ with NumPy and Matplotlib. Container runs use their bundled interpreter.
+| Setting | Default or override |
+| --- | --- |
+| Submission | Wait and propagate failure. `--no-wait` returns after submission. `--interactive` uses `srun`. |
+| Resources | 8 CPUs, 32G, one GPU, 90 minutes (two hours for natural `channel`). Check site `SBATCH_*` overrides. |
+| `--cpus all --threads all` | Use all requested cores. Build jobs default to the CPU request, capped at the allocation unless explicitly set. |
+| `--output-dir` | `results/runs/` |
+| `--work-dir` | `OUTPUT_DIR/work`. On Chimera, `$TMPDIR` counts against memory. Use `/scratch/tmp` for large builds and clean it up afterward. |
+| `--runtime auto` | Use an available Apptainer/Singularity image, otherwise native tools. Force `native` or `apptainer` as needed. Images must already exist. |
+| `FC` and `PYTHON` | Override native tools. Native jobs prefer `gfortran-15`. Check `modules.log` for worker modules. |
+| `PLOT_PYTHON` | Separate Python 3.9+ with NumPy and Matplotlib for native plots. Containers use their bundled interpreter. |
 
 ### Run with Apptainer on Slurm
 
@@ -148,21 +159,28 @@ Read `OUTPUT_DIR/resident/report.json` and `build.log`. Paths in container repor
 Diagnostics compare full fields and outputs for a native reference, a native repeat and a traced resident run.
 Timed samples compare outputs against the same reference.
 
-| Case | Required agreement |
+**Natural channel** means `--case channel --precision dp` with no step cap, custom configuration or overrides.
+The default timeout is one hour per process.
+
+| Natural channel check | Required result |
 | --- | --- |
-| Unmodified `channel`, double precision, no step cap or configuration override | Finish at the time limit with the reference step count. Retain all 20 fields and 114 outputs. Relative L2 error ≤ 1% per field and output component. For zero references use maximum absolute error ≤ `1e-6`. |
-| Other cases, including capped and custom runs | Pointwise checks on full fields, bounds and final or available averaged VTK output |
+| Completion | Reach the time limit in the reference step count |
+| Inventory | Match all 20 fields and 114 outputs, including bounds, layouts, coordinates and labels |
+| Each field and output component | Relative L2 error ≤ 1%. For a zero reference, maximum absolute error ≤ `1e-6`. |
+| Time columns | `atol=1e-6` and `rtol=1e-5` |
 
-The 1% rule still requires exact bounds, layouts, coordinates, labels and inventories.
-Time columns use `atol=1e-6` and `rtol=1e-5`. The report retains stricter pointwise results even
-when they fail. The natural channel has a one-hour per-process timeout by default.
+**Other cases** require pointwise agreement on full fields, bounds and final or available averaged VTK output.
+Natural channel reports retain pointwise results for comparison.
 
-The traced run has two further checks in [the report](resident_comparison.py).
-`gpu_activity` requires GPU launches for `subgrid::sgs_sigma_uniform` and `dynamics::convection`
-and rejects generated CPU events. `residency` requires at least one external
-commit per step on average, at most `max(2, steps // 4)` epochs, and at most
-`2 × distinct downloaded fields + steps` field downloads. Downloads at least half the largest
-allocation count. These totals can reveal repeated host transfers. They cannot identify the solver for each step.
+Check both [trace results](resident_comparison.py) in `report.json`.
+
+| Check | Requirement |
+| --- | --- |
+| `gpu_activity` | GPU launches for `subgrid::sgs_sigma_uniform` and `dynamics::convection`. No generated CPU events. |
+| `residency` | At least one external commit per step on average and at most `max(2, steps // 4)` epochs |
+| `residency` downloads | At most `2 × distinct downloaded fields + steps`. Count downloads at least half the largest allocation. |
+
+These totals can reveal repeated transfers. They cannot identify the solver for each step.
 
 To inspect existing dumps with the pointwise rule, use the experiment environment or its image.
 Neither command needs a GPU.
@@ -182,13 +200,19 @@ Timed runs alternate native and GPU order without tracing and validate against t
 Diagnostics and timings use separate kernel caches. Zero warmups include first-use compilation in the first sample.
 External load and CPU FFTW plan counts are uncontrolled. Treat capped runs as smoke tests.
 
-- `speedup` compares complete processes. `loop_speedup` isolates the time loop.
-  `phases` reports initialization, loop and finalization samples and medians.
-  Finalization includes output and GPU downloads. Remaining wall time appears as process overhead.
-- `--nsys` adds an isolated profile after timing. `--nsys-steps N` limits that profile.
-  Look under `resident/nsys/` for `resident.nsys-rep` and text and CSV summaries.
-  Trace graph nodes to see individual kernels. CUDA API time in `cudaMemcpyAsync` can include
-  waiting for queued kernels. A failed profile is recorded independently of comparison success.
+| Report field | What it measures |
+| --- | --- |
+| `speedup` | Complete processes |
+| `loop_speedup` | Time loop only |
+| `phases` | Samples and medians for initialization, loop and finalization. Finalization includes output and downloads. Remaining wall time counts as process overhead. |
+
+**Profiling**
+
+- `--nsys` adds an isolated profile after timing. Profile failures are reported separately.
+- `--nsys-steps N` limits the profile length.
+- `resident/nsys/` contains `resident.nsys-rep` and text and CSV summaries.
+
+Trace graph nodes for individual kernels. Time in `cudaMemcpyAsync` can include waits for queued kernels.
 
 ### Source basis
 
@@ -213,7 +237,8 @@ fixed summation order. The initial state depends on the thread count, so both mo
 | --- | --- |
 | Default | Strict math, `-O3` and no contraction for the native control |
 | `--fast-fp` | Native release options from `[build.native]`, GPU contraction and fast division and square root |
-| OpenMP | `OMP_PROC_BIND=close`, `OMP_PLACES=cores`, `OMP_DYNAMIC=FALSE`. Natural `channel` uses `OMP_SCHEDULE=static` for repeatability. Other runs use the runtime default. |
+| OpenMP | `OMP_PROC_BIND=close`, `OMP_PLACES=cores`, `OMP_DYNAMIC=FALSE` |
+| `OMP_SCHEDULE` | `static` for natural `channel` repeatability, runtime default otherwise |
 
 ## Build and inspect an image
 
@@ -251,5 +276,6 @@ OUTPUT_DIR=/work/USER/RUN ./containers/run-docker.sh reproduce-plots \
 
 ## Other commands
 
-`doctor` reports tools, GPU, CPU affinity and memory headroom. It also works without a GPU.
-`./containers/entrypoint.sh test` runs the container tests. Both launchers accept commands such as `bash`.
+- `doctor` reports tools, GPU, CPU affinity and memory headroom. It also works without a GPU.
+- `./containers/entrypoint.sh test` runs the container tests.
+- `bash` opens a shell with either launcher.

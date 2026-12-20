@@ -19,12 +19,20 @@ Start with the [CDU example](../README.md#adapting-an-application) or adapt a
 list sources, select Routines and define builds. Supply each pinned checkout or archive with `--input NAME=PATH`.
 
 ```bash
-python -m compiler.resident app.toml --input NAME=PATH --output out/app \
+python -m compiler.resident app/app.toml --input NAME=PATH --output out/app \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 ```
 
-Use a new output directory. `--prepare-only` needs just `--fortran` to preprocess the sources.
-`--variant` selects a configuration, `--jobs` limits parallel work and `--fast-fp` relaxes numerical options.
+Use a fresh output directory **outside the directory containing the TOML file**.
+
+| Option | Use |
+| --- | --- |
+| `--prepare-only` | Inspect sources without building. Only `--fortran` is needed from the toolchain. |
+| `--compare out/app` | Compare with `out/app/prepared.json`. Fail if any Routine yields less. |
+| `--build-prepared` | Build existing sources in the same `--output` directory. Omit `--prepare-only` and `--compare`. |
+| `--variant NAME` | Select a configuration |
+| `--jobs N` | Limit parallel work |
+| `--fast-fp` | Relax numerical options |
 
 FTC extracts Nests from Selected routines and groups adjacent ones into Entries.
 Preparation removes OpenMP directives in Selected routines so one caller dispatches Entries
@@ -42,11 +50,14 @@ which can now run serially. Empty iteration spaces need no launch.
 | `$program::box` or `$program::box::inner` | Main program or its internal Routine, by exact name |
 | `diffuse` or `outer::inner` | Match across modules, including matching names in the main program |
 
-Use `reach` to follow calls, `inline` to substitute eligible calls and `[[assume]]` for
-[configuration-dependent Specializations](../docs/resident-rewrites.md#specialization).
-`minimum_nests` fails preparation if coverage drops below a threshold.
-On the next preparation, use `--compare out/app` to check yields by Routine against
-`out/app/prepared.json`. Write the new preparation to a different directory.
+In the TOML description, use these keys to control coverage.
+
+| Key | Effect |
+| --- | --- |
+| `reach` | Follow calls |
+| `inline` | [Substitute eligible calls](../docs/resident-rewrites.md#inlining-before-export) |
+| `[[assume]]` | [Specialize for a configuration](../docs/resident-rewrites.md#specialization) |
+| `minimum_nests` | Fail preparation below the required Nest count |
 
 ### Inspect a preparation
 
@@ -60,8 +71,8 @@ Open `out/app/resident/prepared.json` before changing the source.
 | Where can values move? | `audit`, `followed`, `copies` and `temporaries` |
 | Which files should I inspect? | `sources` maps original files to build inputs. `entries` lists generated Entry directories. |
 
-Read `first_line` and `last_line` in the file named by each record's `source`.
-A rewritten Nest can point into `rewritten/`. The files under `sources/` include inserted calls, so line numbers can differ.
+For a reported span (`first_line` to `last_line`), open `source`.
+This may point to `rewritten/`. Inserted calls shift line numbers in `sources/`.
 
 ### Python API
 
@@ -154,12 +165,14 @@ for argument order, buffer lifetime and native fallback.
 python -m compiler --emit-scoped-runtime --json --output-dir out/scoped
 ```
 
-Use `scoped-runtime.json` for ABI, source hashes, languages and build order.
-Compile `fort_scoped_memory.f90` before its users. Compile `scoped_runtime.cu` once per executable
-with host OpenMP support (`-Xcompiler=-fopenmp`).
+| File | Use |
+| --- | --- |
+| `scoped-runtime.json` | Check ABI, source hashes, languages and build order |
+| `fort_scoped_memory.f90` | Compile before its Fortran users |
+| `scoped_runtime.cu` | Compile once per executable with `-Xcompiler=-fopenmp` |
 
-- [Runtime and memory](../docs/residency.md) covers directives, buffer registration, budgets, failure handling and the queue.
-- [Caller-owned domains](../docs/residency.md#caller-owned-domains) covers using individual Entries and external device code.
+See [runtime and memory](../docs/residency.md) for directives and resource limits,
+or [caller-owned domains](../docs/residency.md#caller-owned-domains) for external device code.
 
 ### Numerical contract
 
@@ -189,8 +202,10 @@ These limits apply to direct numerical Entries. Resident preparation can first
 | Arrays | Assumed shape, including `CONTIGUOUS` and `TARGET`. Omitted intent means `INOUT`. No pointers, direct LOGICAL arrays or explicit lower bounds on Entry dummies. |
 | Scalars | Read-only Entry arguments. Omitted intent means input. Helpers can update private scalars via explicit `INTENT(OUT/INOUT)`. |
 | Counted DO | Positive or negative invariant strides. Constant zero is rejected, runtime zero diagnosed at loop entry. Empty domains launch nothing. |
-| Control flow | `CONTINUE`, block and single-line IF, ELSEIF, ELSE, numeric comparisons, scalar LOGICAL literals and operators. The bridge converts logical arguments to `logical(c_bool)`. |
-| Temporaries | Define before every read on every reached path. Private values cannot escape a Parallel region. Sequential loops can carry values initialized within a Mapped iteration. |
+| Control flow | `CONTINUE`, block and single-line IF, ELSEIF, ELSE, numeric comparisons |
+| LOGICAL | Scalar literals and operators. The bridge converts arguments to `logical(c_bool)`. |
+| Temporaries | Define before each reached read. Private values stay within a Parallel region. |
+| Sequential loops | Can carry values initialized within a Mapped iteration |
 
 Host scalar and element assignments can surround Nests. Perfect and imperfect Nests can contain
 Sequential loops with outer-dependent bounds. Array rank and loop depth follow the native compiler's limits.
@@ -269,16 +284,20 @@ Numeric helpers evaluate arguments once. Multi-argument functions generally requ
 | Array | `SIZE`, `LBOUND`, `UBOUND` on whole arrays. Bounds require `DIM`. `SIZE` alone returns the element count. |
 | Selection | `MERGE` with matching numeric or logical scalars and a logical mask |
 
-`REAL` defaults to binary32 with optional constant kind 4 or 8. `DBLE` returns binary64.
-Integer conversion and array inquiry results use kind 4. `INT` truncates toward zero and `NINT` rounds ties away from zero.
-`MOD` follows the dividend's sign and `MODULO` the divisor's. `IEEE_IS_NAN(x)` from `IEEE_ARITHMETIC` uses `x /= x`.
+- `REAL` defaults to binary32 with optional constant kind 4 or 8. `DBLE` returns binary64.
+- `INT` truncates toward zero. `NINT` rounds ties away from zero.
+  Integer conversions and array inquiries return kind 4.
+- `MOD` follows the dividend's sign and `MODULO` the divisor's.
+- Import `IEEE_IS_NAN` from `IEEE_ARITHMETIC` to test for NaN.
 
 For array inquiries, runtime `DIM` must lie within the rank. Assumed-shape Entry dummies start at 1
 with upper bounds equal to extents, including zero. Private arrays retain their own bounds and empty-array behavior.
 
 `MIN` and `MAX` take at least two arguments. Mixed REAL kinds use the wider kind.
-The ordered two-argument contract covers signed zero and a separately checked finite leading literal.
-Multi-argument forms fold from the left. Unordered cases outside the contract stay native in new Helper closures.
+Multi-argument forms fold from the left. The ordered two-argument contract covers signed zero
+and a separately checked finite leading literal. Unordered cases outside the contract stay native
+in new Helper closures.
+
 Scoped runtime calls restore the caller's rounding mode, exception flags and trap mask.
 Small library differences can grow in ill-conditioned calculations. Check application field tolerances.
 
@@ -304,20 +323,21 @@ when changing the optimization level.
 
 | Compare | What can change |
 | --- | --- |
-| `--opt-level 0` vs `1` | [Fusion](transforms/) can combine loops with matching bounds and strides. Same-point operations keep their order. A shifted dependency can keep passes separate. |
-| `--schedule source` vs `auto` | The [schedule](scheduling/planner.py) can favor unit strides. Bounds still evaluate in source order. Empty outer loops suppress inner bounds. |
-| `--indexing source` vs `auto` | [Wide addressing](addressing/planner.py) can use signed 64-bit coordinates when each intermediate fits default INTEGER. For `do i = 2, n`, `i-1` can qualify while `i+1` keeps source arithmetic. |
+| `--opt-level 0` vs `1` | [Fusion](transforms/) can combine loops with matching bounds and strides. A shifted dependency can keep them separate. |
+| `--schedule source` vs `auto` | The [schedule](scheduling/planner.py) can favor unit strides. Empty outer loops still suppress inner bounds. |
+| `--indexing source` vs `auto` | [Wide addressing](addressing/planner.py) can use signed 64-bit coordinates if every intermediate fits default INTEGER. |
+
+Same-point operations and bound evaluation retain source order.
+For `do i = 2, n`, wide addressing can apply to `i-1` while `i+1` keeps source arithmetic.
 
 ## Development and validation
 
-```bash
-python -m pytest compiler/tests -m "not native and not cuda"
-python -m pytest compiler/tests/test_resident_application.py
-python -m pytest compiler/tests -n auto
-```
+| Tests | Command |
+| --- | --- |
+| Exclude native and CUDA tests | `python -m pytest compiler/tests -m "not native and not cuda"` |
+| Resident application, including box preparation with GNU Fortran | `python -m pytest compiler/tests/test_resident_application.py` |
+| Full compiler suite, including native and CUDA comparisons | `python -m pytest compiler/tests -n auto` |
 
-The first command selects parser and analysis tests without native or CUDA markers.
-The box preparation test needs GNU Fortran. The full suite includes native and CUDA comparisons.
 Check [skips and prerequisites](../docs/verification.md#passed-or-skipped).
 
 For compiler changes, start with the [driver](driver/pipeline.py), [analysis guide](../docs/change-analyses.md)

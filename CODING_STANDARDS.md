@@ -1,6 +1,7 @@
 # Coding standards
 
 Apply these rules to Python under `compiler/` and `scripts/`, including tests.
+The [test name rule](#leave-out-words-that-carry-nothing) also applies to `containers/tests/`.
 [READMEs](#readmes) and [Comments](#comments) also apply to repository READMEs and workflows under `.github/`.
 
 Write for a Python reader new to FTC. Use [glossary terms](GLOSSARY.md) in place of repeated explanations.

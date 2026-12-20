@@ -46,10 +46,11 @@ python -m compiler.resident benchmarks/elmm/master.toml \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 ```
 
-- Choose `--variant dp` (double) or `--variant sp` (single).
-- `--fast-fp` permits FMA contraction and fast CUDA division and square root.
-  It also uses ELMM's native release flags, so compare timings under the same settings.
-- `--build-cache DIRECTORY` shares the runtime library across compatible builds.
+| Option | Effect |
+| --- | --- |
+| `--variant dp` or `sp` | Double or single precision |
+| `--fast-fp` | ELMM release flags, FMA contraction and fast CUDA division and square root. Match settings when comparing times. |
+| `--build-cache DIRECTORY` | Share the runtime library across compatible builds |
 
 | Output in `out/elmm/build/` | Native | Resident |
 | --- | --- | --- |
@@ -67,9 +68,8 @@ In the convective boundary layer example, frames and wall stress profiles read f
 the host once per step.
 
 Both builds serialize the OpenMP pressure reference sum for repeatability.
-The device can sum in parts, so low bits may differ. The resident build uses
-[solver.cmake](elmm/solver.cmake) and the solver's `src/resident_binding.f90` to run the
-pressure solve on device within the remaining memory budget.
+The device can sum in parts, so low bits may differ. The [device pressure solver](elmm/solver.cmake)
+needs workspace within the remaining memory budget.
 
 ### Two revisions of the compiler
 
@@ -80,7 +80,7 @@ Check both reports before timing.
 | `out/elmm/prepared.json` | `yields` for coverage by Routine |
 | `out/elmm/resident/prepared.json` | `audit` for host statements that may bring arrays back |
 
-Use `--compare out/elmm` with a **new** output directory to check against that preparation.
+Use `--compare out/elmm` with a **new** output directory. Any Routine with a worse yield fails the comparison.
 To compare committed revisions without a GPU, run
 [`scripts/check_elmm.py`](../docs/verification.md#elmm-preparation-versus-builds).
 The [node report](../containers/README.md#validation) shows transfers during execution.
@@ -94,15 +94,16 @@ and uses the [template](polybench/benchmark.toml.in) for all 30 programs.
 
 ```bash
 curl -LO https://www.cs.colostate.edu/~pouchet/software/polybench/download/polybench-fortran-1.0.tar.gz
-python benchmarks/polybench/describe.py polybench-fortran-1.0.tar.gz out/polybench
-python -m compiler.resident out/polybench/gemm.toml \
+python benchmarks/polybench/describe.py polybench-fortran-1.0.tar.gz out/polybench/descriptions
+python -m compiler.resident out/polybench/descriptions/gemm.toml \
     --input polybench=polybench-fortran-1.0.tar.gz --output out/polybench/gemm --variant large \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 out/polybench/gemm/build/gemm-native
 out/polybench/gemm/build/gemm
 ```
 
-Choose `standard` (default), `mini`, `small`, `large` or `extralarge`.
+**Dataset** — Choose `standard` (default), `mini`, `small`, `large` or `extralarge` with `--variant`.
+
 Both programs print array checksums and kernel time (`POLYBENCH_TIME`). The native kernel is serial.
 The resident timing includes device initialization and transfers for that call.
 
