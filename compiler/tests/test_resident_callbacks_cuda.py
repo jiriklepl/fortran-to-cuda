@@ -9,6 +9,7 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.test_resident_callbacks import (
     CALLBACKS,
     OUTSIDE,
+    write_pointer_expression,
     write_work,
 )
 
@@ -71,13 +72,27 @@ def test_callbacks_observe_device_updates(
     )
 
 
-def test_callback_reenters_before_host_read(tmp_path, resident_builder):
+@pytest.mark.parametrize("source", ["reentry.f90", "replaced.f90"])
+def test_callback_reenters_before_host_read(tmp_path, resident_builder, source):
     check_runs(
         tmp_path,
         resident_builder,
-        CALLBACKS / "reentry.f90",
+        CALLBACKS / source,
         CALLBACKS / "library.f90",
         "2\n3\n3\n3\n",
         2,
         ("work::step", "work::advance"),
+    )
+
+
+def test_imported_pointer_expression_preserves_updates(
+    tmp_path, resident_builder
+):
+    check_runs(
+        tmp_path,
+        resident_builder,
+        write_pointer_expression("import :: fp"),
+        CALLBACKS / "library.c",
+        "4\n",
+        1,
     )

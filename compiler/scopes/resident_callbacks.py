@@ -6,7 +6,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import pair_actuals
 from compiler.frontend.component_bindings import find_source_scope
-from compiler.frontend.source_effects import Routine, Scope, SourceEffects
+from compiler.frontend.source_effects import Routine, Scope
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
@@ -23,9 +23,10 @@ from compiler.frontend.syntax import (
     list_reference_parts,
     require_part,
     unwrap_parentheses,
+    walk_ancestors,
 )
 from compiler.resident.associations import list_reassociated_objects
-from compiler.resident.callees import OutsideCall
+from compiler.resident.callees import OutsideCall, may_mean_intrinsic
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_declared_type,
@@ -33,10 +34,11 @@ from compiler.scopes.resident_calls import (
     list_call_sites,
     list_called,
     list_given_routines,
+    list_scope_nodes,
 )
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import find_epoch_exits
-from compiler.scopes.resident_syntax import REENTRANT
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, REENTRANT
 
 
 def _find_targets(
@@ -124,6 +126,15 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
     ):
         return False
 
+    # An internal routine can replace the object by host association
+    # without taking it as an actual argument.
+    internal = find_part(routine.scope.node, "Internal_Subprogram_Part")
+    if any(
+        kind_of(node) == "Name" and str(node).lower() == owner
+        for node in walk(internal)
+    ):
+        return False
+
     # An assignment to the whole object or a call taking it can supply
     # another target.
     # Only accept direct, unconditional pointer assignments.
@@ -133,7 +144,11 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
         if get_label(node) is not None or kind_of(node) == "Entry_Stmt":
             return False
         if node is value:
-            return assigned
+            # A later statement in a loop can change the next registration.
+            return assigned and not any(
+                kind_of(parent) in {DO_CONSTRUCT, "Block_Label_Do_Construct"}
+                for parent in walk_ancestors(value)
+            )
         if kind_of(node) != "Name" or str(node).lower() != owner:
             continue
         obj = get_parent(node)
@@ -149,20 +164,6 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
     return False
 
 
-def _may_mean_intrinsic(
-    analysis: SourceEffects, scope: Scope, name: str, intrinsic: str
-) -> bool:
-    """Follow USE renames and re-exports of an intrinsic module name."""
-    chain = [scope.node]
-    while scope.parent is not None:
-        scope = scope.parent
-        chain.append(scope.node)
-    origins = analysis.resolver.find_origins(chain, name)
-    return (
-        name == intrinsic if origins is None else intrinsic in origins.intrinsic
-    )
-
-
 def _read_callback(
     facts: ExportFacts,
     routine: Routine,
@@ -176,16 +177,21 @@ def _read_callback(
     scope = find_source_scope(analysis, value, routine.scope)
     if kind in {"Name", "Part_Ref", "Data_Ref"}:
         declared = find_declared_type(analysis, routine, value)
-        if declared is not None and _may_mean_intrinsic(
-            analysis, declared.scope, declared.name, "c_funptr"
-        ):
-            return {REENTRANT}
+        if declared is not None:
+            if declared.name and may_mean_intrinsic(
+                analysis.resolver,
+                list_scope_nodes(declared.scope),
+                declared.name,
+                "c_funptr",
+            ):
+                return {REENTRANT}
+
+            # A data component can share a name with a pointer to a routine
+            # in an unrelated type.
+            return set()
 
     if kind == "Name":
         name = str(value).lower()
-        binding = analysis._find_binding(scope, value)
-        if binding is not None:
-            return set()
         if name in routine.arguments or name in facts.routine_pointers:
             return _find_targets(facts, scope, value, routine)
         return {
@@ -209,8 +215,11 @@ def _read_funloc(facts: ExportFacts, routine: Routine, value: Base) -> set[str]:
     if kind_of(value) not in {"Part_Ref", "Function_Reference"}:
         return set()
     scope = find_source_scope(facts.analysis, value, routine.scope)
-    if not _may_mean_intrinsic(
-        facts.analysis, scope, get_reference_name(value), "c_funloc"
+    if not may_mean_intrinsic(
+        facts.analysis.resolver,
+        list_scope_nodes(scope),
+        get_reference_name(value),
+        "c_funloc",
     ):
         return set()
     return {

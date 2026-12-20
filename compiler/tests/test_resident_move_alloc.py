@@ -27,10 +27,36 @@ def write_move(arguments="box, other", *, dtype="type(token)"):
     )
 
 
+def write_renamed_move(arguments):
+    """Import the intrinsic under a local name."""
+    header = dedent("""\
+        module utils
+          intrinsic :: move_alloc
+        end module
+        module work
+          use utils, only: transfer_to => move_alloc
+        """)
+    return (
+        write_move(arguments)
+        .replace("module work", header)
+        .replace("call move_alloc(", "call transfer_to(")
+    )
+
+
 @pytest.mark.parametrize(
-    "source", [WORK, write_move(KEYWORDS)], ids=["positional", "keywords"]
+    ("source", "name"),
+    [
+        pytest.param(WORK, "move_alloc", id="positional"),
+        pytest.param(write_move(KEYWORDS), "move_alloc", id="keywords"),
+        pytest.param(
+            write_renamed_move("box, other"), "transfer_to", id="renamed"
+        ),
+        pytest.param(
+            write_renamed_move(KEYWORDS), "transfer_to", id="renamed_keywords"
+        ),
+    ],
 )
-def test_move_alloc_hands_back_arrays_before_final(source, tmp_path):
+def test_move_alloc_hands_back_arrays_before_final(source, name, tmp_path):
     report, text = prepare_sources(
         tmp_path,
         {WORK.name: source},
@@ -39,12 +65,12 @@ def test_move_alloc_hands_back_arrays_before_final(source, tmp_path):
     ).select_source(WORK.name)
     (finding,) = report["audit"]
     assert finding["procedure"] == "work::step"
-    assert finding["text"].startswith("CALL move_alloc(")
+    assert finding["text"].startswith(f"CALL {name}(")
     assert finding["access"] == "leave"
     assert (
         text.index("call resident_require(fort_device_run(")
         < text.index("call resident%end_epoch()")
-        < text.index("call move_alloc(")
+        < text.index(f"call {name}(")
     )
 
 
@@ -144,6 +170,7 @@ def test_reentry_during_move_alloc_ends_epoch_with_ordinary_storage(tmp_path):
     [
         pytest.param(WORK, MAIN, 2, id="positional"),
         pytest.param(REENTRY, MAIN, 21, id="reentry"),
+        pytest.param(write_renamed_move(KEYWORDS), MAIN, 2, id="renamed"),
         pytest.param(write_move(KEYWORDS), MAIN, 2, id="keywords"),
         pytest.param(
             write_move().replace("a(1) + x%id", "10*a(1) + x%id"),

@@ -39,8 +39,12 @@ def test_retained_callback_sees_each_device_write(tmp_path, form):
         )
 
 
-def test_reentry_ends_epoch_while_temporary_is_live(tmp_path):
-    source = CALLBACKS / "reentry.f90"
+@pytest.mark.parametrize(
+    "source",
+    [CALLBACKS / "reentry.f90", CALLBACKS / "replaced.f90"],
+    ids=["direct", "replaced"],
+)
+def test_reentry_ends_epoch_while_temporary_is_live(tmp_path, source):
     report, text = prepare_sources(
         tmp_path,
         (source,),
@@ -49,6 +53,7 @@ def test_reentry_ends_epoch_while_temporary_is_live(tmp_path):
     ).select_source(source.name)
     assert report["temporaries"] == []
     assert "%work(" not in text
+    text = text.split("subroutine step()", 1)[1]
     assert (
         text.index("allocate(old")
         < text.index("resident%end_epoch()")
@@ -277,11 +282,31 @@ def test_branch_can_keep_default_callback(tmp_path):
         assert finding["access"] == "leave"
 
 
-def test_c_function_pointer_dummy_protects_unknown_expression(tmp_path):
-    source = write_work("funloc").replace(
+def write_pointer_expression(interface):
+    """Pass an expression with a C function pointer as one alternative."""
+    source = write_work("funloc", repeat=True).replace(
         "call register(c_funloc(touch))",
         "call register(p=merge(c_funloc(touch), c_null_funptr, size(a)>0))",
     )
+    if interface is None:
+        return source
+    return (
+        source.replace(
+            "use iso_c_binding", "use iso_c_binding, fp => c_funptr", 1
+        )
+        .replace("      use iso_c_binding", f"      {interface}")
+        .replace("type(c_funptr)", "type(fp)")
+    )
+
+
+@pytest.mark.parametrize(
+    "interface",
+    [None, "use iso_c_binding, fp => c_funptr", "import :: fp", "import"],
+)
+def test_c_function_pointer_dummy_protects_unknown_expression(
+    tmp_path, interface
+):
+    source = write_pointer_expression(interface)
     report, _ = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
     )
@@ -291,3 +316,79 @@ def test_c_function_pointer_dummy_protects_unknown_expression(tmp_path):
     ]
     for finding in report["audit"]:
         assert "work::touch" in finding["calls"]
+
+
+def test_integer_component_named_like_callback_stays_data(tmp_path):
+    types = dedent("""\
+        type scalar
+          integer :: cb = 3
+        end type
+        type handler
+        """)
+    variables = dedent("""\
+        type(scalar) :: x
+        type(handler) :: obj
+        """)
+    source = (
+        write_work("component")
+        .replace("type handler", types)
+        .replace("type(handler) :: obj", variables)
+        .replace("procedure() :: p", "integer :: p")
+        .replace("call register(obj%cb)", "call register(x%cb)")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    assert report["selection"]["entries"] == 1
+    assert report["audit"] == []
+
+
+def test_user_type_named_c_funptr_keeps_calls_local_to_arguments(tmp_path):
+    declaration = dedent("""\
+        type c_funptr
+          integer :: value
+        end type
+        interface
+        """)
+    dummy = dedent("""\
+        import :: c_funptr
+        type(c_funptr), value :: p
+        """)
+    source = (
+        write_work("component")
+        .replace("  interface", declaration)
+        .replace("procedure() :: p", dummy)
+        .replace("call register(obj%cb)", "call register(c_funptr(3))")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    assert report["selection"]["entries"] == 1
+    assert report["audit"] == []
+
+
+def test_later_iteration_can_register_replaced_component(tmp_path):
+    setup = dedent("""\
+        subroutine alternate()
+          a(1) = a(1) + 1
+        end subroutine
+        subroutine step()
+        """)
+    registration = dedent("""\
+        do i = 1, 2
+          call register(obj%cb)
+          obj = handler(alternate)
+        end do
+        """)
+    source = (
+        write_work("component")
+        .replace("a(1) = a(1) + 1", "continue")
+        .replace("subroutine step()", setup)
+        .replace("call register(obj%cb)", registration)
+    )
+    _, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    ).select_source("work.f90")
+    before, after = text.split("do i = 1, 2")
+    assert "resident%end_epoch()" in before
+    assert "resident%end_epoch()" in after.split("call finish()")[0]

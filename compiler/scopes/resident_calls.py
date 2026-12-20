@@ -312,10 +312,18 @@ def list_given_routines(
     return known[key]
 
 
-class DeclaredType(NamedTuple):
-    """The local name of a derived type and the scope where it is used."""
+def list_scope_nodes(scope: Scope) -> Iterator[Base]:
+    """List the scopes for name resolution, innermost first."""
+    yield scope.node
+    while scope.parent is not None:
+        scope = scope.parent
+        yield scope.node
 
-    name: str
+
+class DeclaredType(NamedTuple):
+    """A data declaration, with its local type name for a derived type."""
+
+    name: str | None
     scope: Scope
 
 
@@ -332,7 +340,7 @@ def find_object_type(
     type of ``self`` declares.
     """
     found = find_declared_type(analysis, routine, designator)
-    if found is None:
+    if found is None or found.name is None:
         return None
 
     # A USE rename changes the local name, not the owner of the bindings.
@@ -343,7 +351,7 @@ def find_object_type(
 def find_declared_type(
     analysis: SourceEffects, routine: Routine, designator: Base
 ) -> DeclaredType | None:
-    """Find the derived type of an object, element or component."""
+    """Find the declared type of a variable, element or data component."""
     parts = (
         list_reference_parts(designator)
         if kind_of(designator) == "Data_Ref"
@@ -378,7 +386,7 @@ def find_declared_type(
         dtype, scope = member.dtype.replace(" ", ""), member.scope
 
     found = DERIVED_TYPE.fullmatch(dtype)
-    return DeclaredType(found[1], scope) if found else None
+    return DeclaredType(found[1] if found else None, scope)
 
 
 def list_callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:

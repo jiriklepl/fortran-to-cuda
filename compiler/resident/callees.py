@@ -22,6 +22,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Declared,
+    Resolver,
 )
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
@@ -61,6 +62,7 @@ from compiler.frontend.syntax import (
     read_specific_binding,
     require_part,
     unwrap_parentheses,
+    walk_ancestors,
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes, calls_function
@@ -83,6 +85,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     collapse_blanks,
+    is_unit,
     list_dummy_names,
     list_interface_bodies,
     list_names_in,
@@ -512,6 +515,34 @@ class OutsideCall(NamedTuple):
     c_funptrs: frozenset[str]
 
 
+def may_mean_intrinsic(
+    resolver: Resolver, chain: Iterable[Base], name: str, intrinsic: str
+) -> bool:
+    """Follow USE renames and re-exports of an intrinsic module name."""
+    origins = resolver.find_origins(chain, name)
+    return (
+        name == intrinsic if origins is None else intrinsic in origins.intrinsic
+    )
+
+
+def _list_interface_scopes(node: Base, name: str) -> Iterator[Base]:
+    """Look in the interface body, then in its hosts where IMPORT allows."""
+    yield node
+    for statement in _list_specification_statements(node):
+        if kind_of(statement) != "Import_Stmt":
+            continue
+        names = list_names_in(statement)
+        if not names or name in names:
+            yield from (
+                host
+                for host in walk_ancestors(node)
+                if is_unit(host)
+                or kind_of(host)
+                in {*_ROUTINES, "Main_Program", "Block_Construct"}
+            )
+            return
+
+
 def read_outside_call(code: OutsideCode, modules: Modules) -> OutsideCall:
     """Keep the dummy arguments that accept a C function pointer."""
     node = code.interface
@@ -524,10 +555,8 @@ def read_outside_call(code: OutsideCode, modules: Modules) -> OutsideCall:
         derived = _DERIVED.fullmatch(normalize(declaration.dtype))
         if derived is None or name not in dummies:
             continue
-        origins = modules.resolver.find_origins((node,), derived[1])
-        if derived[1] == "c_funptr" or (
-            origins is not None and "c_funptr" in origins.intrinsic
-        ):
+        chain = _list_interface_scopes(node, derived[1])
+        if may_mean_intrinsic(modules.resolver, chain, derived[1], "c_funptr"):
             pointers.add(name)
     return OutsideCall(code.described, dummies, frozenset(pointers))
 
@@ -2084,6 +2113,18 @@ def _resolve_generic(
 def _list_specification_statements(node: Base) -> Sequence[Base]:
     """List the statements of a scope's specification part."""
     return list_children(find_part(node, "Specification_Part"))
+
+
+def names_declared_intrinsic(
+    resolver: Resolver, chain: Iterable[Base], name: str, intrinsic: str
+) -> bool:
+    """Follow a local name to the INTRINSIC statement declaring it."""
+    found = resolver.find_visible_declaration(chain, name)
+    return (
+        found is not None
+        and found.name == intrinsic
+        and _declares_intrinsic(found, resolver.find_declaring_node(found))
+    )
 
 
 def _declares_intrinsic(found: Declared, node: Base) -> bool:
