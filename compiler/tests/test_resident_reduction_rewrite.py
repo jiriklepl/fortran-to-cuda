@@ -1655,6 +1655,149 @@ def test_split_keeps_volatile_read_in_expression(value):
     )
 
 
+def test_split_keeps_generic_call_whose_automatic_array_reads_ieee_flag():
+    # The subtraction between copies of evaluate can set the overflow flag.
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = evaluate(abs(b(i,j,k)))"),
+            (
+                "contains\n  subroutine residual",
+                dedent("""\
+                    interface evaluate
+                      module procedure measure
+                    end interface
+                    contains
+                    subroutine residual"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    real(8) function measure(x)
+                      real(8), intent(in) :: x
+                      real(8) :: work(extent(1))
+                      measure = x / huge(x) + size(work)
+                    end function
+                    pure integer function extent(n)
+                      use ieee_exceptions
+                      integer, intent(in) :: n
+                      logical :: overflow
+                      call ieee_get_flag(ieee_overflow, overflow)
+                      extent = merge(n, n+1, overflow)
+                    end function
+                    end module solve"""),
+            ),
+        ],
+    )
+    assert _is_split(text.replace("work(extent(1))", "work(2)"))
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "real(8) :: work(calls)",
+        "real(8), dimension(calls) :: work",
+        dedent("""\
+            real(8) :: work
+            dimension work(calls)"""),
+        dedent("""\
+            real(8) :: work
+            target work(calls)"""),
+        "character(len=calls) :: work",
+    ],
+)
+def test_split_keeps_volatile_extent_of_unused_local_in_subroutine(declaration):
+    text = _edit(
+        INNER,
+        [
+            (
+                "half = x / 2",
+                dedent("""\
+                    call observe()
+                    half = x / 2"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    subroutine observe()
+                      ! declaration
+                    end subroutine
+                    end module solve"""),
+            ),
+        ],
+    ).replace("! declaration", declaration)
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace("contains", "volatile :: calls\ncontains", 1)
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "real(8) :: work(probe())",
+        dedent("""\
+            real(8) :: work
+            dimension work(probe())"""),
+        dedent("""\
+            block
+              real(8) :: work(probe())
+            end block"""),
+    ],
+)
+def test_split_keeps_call_to_specification_function(declaration):
+    text = INNER.replace(
+        "contains",
+        dedent("""\
+            volatile :: calls
+            contains
+            pure integer function probe()
+              probe = 1 + calls
+            end function"""),
+        1,
+    ).replace(
+        "half = x / 2",
+        dedent("""\
+            ! declaration
+            half = x / 2""").replace("! declaration", declaration),
+    )
+    assert _is_split(text.replace("work(probe())", "work(1)"))
+    assert not _is_split(text)
+
+
+def test_split_keeps_volatile_read_in_function_header():
+    text = _edit(
+        INNER,
+        [
+            (
+                "half = x / 2",
+                dedent("""\
+                    character(10) :: temp
+                    call read_sample(temp)
+                    half = x / 2 + len_trim(temp)"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    subroutine read_sample(temp)
+                      character(10), intent(out) :: temp
+                      temp = sample()
+                    end subroutine
+                    character(len=calls+1) function sample()
+                      sample = repeat('x', len(sample))
+                    end function
+                    end module solve"""),
+            ),
+        ],
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace("contains", "volatile :: calls\ncontains", 1)
+    )
+
+
 def test_split_keeps_volatile_extent_of_automatic_array():
     text = INNER.replace(
         "half = x / 2",

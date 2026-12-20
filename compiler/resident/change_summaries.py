@@ -56,11 +56,13 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
+from compiler.frontend.resolver import SHAPING, UNKNOWN, Declared, Resolver
 from compiler.frontend.syntax import (
     find_header,
     find_part,
     get_actual_value,
+    get_array_specs,
+    get_header_prefix,
     get_parent,
     get_pointer_target,
     get_reference_name,
@@ -928,6 +930,69 @@ class FunctionSummaries:
             self._summaries[body.qualified] = followed[body.qualified]
         return True
 
+    def _can_repeat_specification(self, scopes: Scopes) -> bool:
+        """
+        Entering a routine or a BLOCK evaluates specification expressions,
+        even for an automatic array that no statement names.
+
+        The call graph follows executable statements. Accept a declaration
+        only where no call needs following and its reads are safe.
+        """
+
+        def can_repeat(part: Base) -> bool:
+            functions = self.list_functions(part, scopes)
+            return functions == frozenset() and not may_access_exposed_storage(
+                part, scopes
+            )
+
+        # Include BLOCKs and interface bodies.
+        # Check internal routines when a call reaches them.
+        parts = [
+            part
+            for part in list_children(scopes.routine.node)
+            if kind_of(part) not in _ROUTINE_PARTS
+        ]
+        for part in walk(
+            parts, (Fortran2003.Function_Stmt, Fortran2003.Specification_Part)
+        ):
+            if kind_of(part) == "Function_Stmt":
+                prefix = get_header_prefix(part)
+                if prefix is not None and not can_repeat(prefix):
+                    return False
+                continue
+
+            for statement in list_children(part):
+                kind = kind_of(statement)
+                if kind in {
+                    "Comment",
+                    "Use_Stmt",
+                    "Import_Stmt",
+                    "Interface_Block",
+                }:
+                    continue
+                if kind in SHAPING:
+                    # fparser's walk skips the list of DIMENSION bounds.
+                    if any(
+                        not can_repeat(shape)
+                        for shape in get_array_specs(statement).values()
+                        if shape is not None
+                    ):
+                        return False
+                elif kind not in {
+                    "Type_Declaration_Stmt",
+                    "Procedure_Declaration_Stmt",
+                    "Implicit_Part",
+                    "Intent_Stmt",
+                    "Value_Stmt",
+                    "Optional_Stmt",
+                    "Intrinsic_Stmt",
+                    "External_Stmt",
+                    "Save_Stmt",
+                    "Parameter_Stmt",
+                } or not can_repeat(statement):
+                    return False
+        return True
+
     def may_access_external_state(self, qualified: str) -> bool:
         """
         Follow calls to check for stops, I/O and access to external state.
@@ -941,15 +1006,7 @@ class FunctionSummaries:
                 self._read_body(routine)
             scopes = self._scopes[routine]
 
-            # A bound such as work(sensor) of an automatic array reads
-            # sensor on entry even if the body never names it.
-            specification = find_part(scopes.routine.node, "Specification_Part")
-            if any(
-                may_access_exposed_storage(statement, scopes)
-                for statement in list_children(specification)
-                if kind_of(statement)
-                in {"Type_Declaration_Stmt", "Dimension_Stmt"}
-            ):
+            if not self._can_repeat_specification(scopes):
                 return True
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
