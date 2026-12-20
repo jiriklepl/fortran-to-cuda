@@ -802,6 +802,13 @@ class Redefinitions(NamedTuple):
 _ANY_REDEFINITION = Redefinitions(finalizes=True, outside=True)
 
 
+class _ExposedImport(NamedTuple):
+    """An imported variable and the attribute added along a USE path."""
+
+    origin: Declared
+    exposure: str
+
+
 class Modules:
     """
     What the modules of a project declare, read from their sources when a name
@@ -818,6 +825,11 @@ class Modules:
         self._scopes = NodeCache(
             lambda node: _read_scope(node, self.resolver.find_scope_names(node))
         )
+
+        self._exposed_imports = NodeCache(self._read_exposed_imports)
+        self._exposed_exports: dict[
+            tuple[str, str], dict[str, _ExposedImport]
+        ] = {}
 
         # What each routine, by its node, and each module, by its name, the
         # nature of its USE statement and whether it is accessible, may give an
@@ -853,6 +865,82 @@ class Modules:
         name declared.
         """
         return self.read_scope(self.resolver.find_declaring_node(found))
+
+    def find_import_exposure(self, node: Base, found: Declared) -> str | None:
+        """Find attributes added to any local name of this import."""
+        for variable in self._exposed_imports.read(node).values():
+            if variable.origin == found:
+                return variable.exposure
+        return None
+
+    def _read_exposed_imports(self, node: Base) -> dict[str, _ExposedImport]:
+        """Collect attributes added to imports here or in a used module."""
+        names = self.resolver.find_scope_names(node)
+        exposed: dict[str, _ExposedImport] = {}
+        for alias in names.undecided:
+            origin = self.resolver.find_brought(names.imports, alias)
+            if isinstance(origin, Declared):
+                exposed[alias] = _ExposedImport(
+                    origin, self.read_scope(node).exposures[alias]
+                )
+
+        sources = {}
+        candidates: set[str] = set()
+        for used in names.imports:
+            exports = self._read_exposed_exports(used)
+            if exports:
+                sources[used.module, used.nature] = exports
+                candidates.update(used.names)
+                if not used.only:
+                    candidates.update(exports)
+
+        # A rename can exclude a name from another USE of the same module.
+        for alias in candidates:
+            for brought in list_brought_from(names.imports, alias):
+                offered = sources.get((brought.module, brought.nature))
+                if offered and brought.original_name in offered:
+                    exposed[alias] = offered[brought.original_name]
+        return exposed
+
+    def _read_exposed_exports(self, used: Import) -> dict[str, _ExposedImport]:
+        """Pass added attributes on under every public name of the import."""
+
+        def read_exports() -> dict[str, _ExposedImport]:
+            node = self.resolver.find_used(used)
+            if node is None:
+                return {}
+
+            exposed = self._exposed_imports.read(node)
+            if not exposed:
+                return {}
+
+            # A second path may bring the same variable by its original
+            # name or by a rename anywhere along that path.
+            origins = {
+                variable.origin: variable for variable in exposed.values()
+            }
+            aliases = self.resolver.list_offered(
+                used.module, local=lambda _: ()
+            )
+            candidates = aliases | {origin.name for origin in origins}
+            exports = {
+                name: variable
+                for name, variable in exposed.items()
+                if self.resolver.is_exported(used.module, name)
+            }
+            for alias in candidates:
+                if self.resolver.is_exported(used.module, alias):
+                    origin = self.resolver.find_within(used.module, alias)
+                    if isinstance(origin, Declared) and origin in origins:
+                        exports[alias] = origins[origin]
+            return exports
+
+        return compute_once(
+            self._exposed_exports,
+            (used.module, used.nature),
+            provisional={},
+            compute=read_exports,
+        )
 
     def may_redefine(self, routine: Procedure) -> bool:
         """
@@ -1194,13 +1282,12 @@ class VisibleNames:
             if found.module is None:
                 return None
 
-            # Two local names can designate the same imported variable.
-            # In USE m, ONLY: x => a, y => a, VOLATILE :: x exposes y too.
-            for alias in resolver.find_scope_names(node).undecided:
-                if resolver.find_brought(scope.imports, alias) == found:
-                    return scope.exposures.get(alias)
+            return self.modules.find_import_exposure(node, found) or (
+                self.modules.read_declaring(found).exposures.get(found.name)
+            )
 
-        # A re-export can add attributes under either name along a USE path.
+        # A separate VOLATILE statement may leave resolution undecided.
+        # Follow accessible imports of this name even without a declaration.
         for brought in list_brought_from(scope.imports, name):
             original = brought.original_name
             key = brought.module, original

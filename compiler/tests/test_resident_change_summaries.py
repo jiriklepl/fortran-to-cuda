@@ -193,6 +193,60 @@ def test_reexport_keeps_volatile_attribute_through_renames(array, export):
             assert reading[routine].changes_nothing()
 
 
+@pytest.mark.parametrize(
+    ("rename", "alias", "use", "direct"),
+    [
+        (
+            "use expose",
+            "size",
+            "use relay, only: x => size",
+            "use expose, only: size",
+        ),
+        ("use expose, only: x => size", "x", "use relay", "use expose"),
+        (
+            "use expose, x => size",
+            "x",
+            "use relay, y => x",
+            "use expose, only: size",
+        ),
+    ],
+)
+def test_volatile_alias_exposes_same_variable_from_second_module(
+    rename, alias, use, direct
+):
+    source = dedent(f"""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module relay
+          {rename}
+          !$ volatile :: {alias}
+        end module
+        module m
+        contains
+          integer function width()
+            {use}
+            {direct}
+            width = size(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+
+
+def test_only_public_aliases_expose_original_declaration():
+    source = (RESIDENT / "change_summaries/volatile_aliases.f90").read_text()
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::width")
+    assert not summaries.may_access_external_state("m::restricted")
+    assert not summaries.may_access_external_state("m::unrelated")
+    assert not summaries.may_access_external_state("m::local")
+
+
 def test_volatile_read_in_block_accesses_state_without_changing_variables():
     source = dedent("""\
         module expose
