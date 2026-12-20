@@ -261,7 +261,7 @@ class IntrinsicRoutine(NamedTuple):
     # ``c_loc(x)`` hands it ``x``.
     handed: frozenset[str] = frozenset()
 
-    # Whether it reads or changes state outside its arguments.
+    # Whether it synchronizes images or accesses state outside its arguments.
     external_state: bool = False
 
 
@@ -287,7 +287,9 @@ def _declare_intrinsic(
 
 _ATOMIC = _declare_intrinsic("atom value stat", "atom stat")
 _FETCHING = _declare_intrinsic("atom value old stat", "atom old stat")
-_COLLECTIVE = _declare_intrinsic("a result_image stat errmsg", "a stat errmsg")
+_COLLECTIVE = _declare_intrinsic(
+    "a result_image stat errmsg", "a stat errmsg", external_state=True
+)
 
 # The intrinsic subroutines of the standard (Fortran 2023, 16.9).
 _STANDARD_SUBROUTINES = {
@@ -305,12 +307,14 @@ _STANDARD_SUBROUTINES = {
     "atomic_ref": _declare_intrinsic("value atom stat", "value stat"),
     "atomic_xor": _ATOMIC,
     "co_broadcast": _declare_intrinsic(
-        "a source_image stat errmsg", "a stat errmsg"
+        "a source_image stat errmsg", "a stat errmsg", external_state=True
     ),
     "co_max": _COLLECTIVE,
     "co_min": _COLLECTIVE,
     "co_reduce": _declare_intrinsic(
-        "a operation result_image stat errmsg", "a stat errmsg"
+        "a operation result_image stat errmsg",
+        "a stat errmsg",
+        external_state=True,
     ),
     "co_sum": _COLLECTIVE,
     "cpu_time": _declare_intrinsic("time", "time", external_state=True),

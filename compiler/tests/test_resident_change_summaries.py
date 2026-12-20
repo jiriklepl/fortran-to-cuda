@@ -71,6 +71,45 @@ def test_external_state_search_follows_recursive_calls_once(
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        "!$omp barrier",
+        "!$omp taskwait",
+        "!$omp flush",
+        "call co_broadcast(width, 1)",
+        "call co_max(width)",
+        "call co_min(width)",
+        "call co_reduce(width, add)",
+        "call co_sum(width)",
+    ],
+)
+def test_synchronization_accesses_external_state_without_changing_variables(
+    statement,
+):
+    source = dedent(f"""\
+        module m
+        implicit none
+        contains
+          pure integer function add(i, j)
+            integer, intent(in) :: i, j
+            add = i + j
+          end function
+          integer function width()
+            width = 1
+            {statement}
+          end function
+          integer function wrapped()
+            wrapped = width()
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for name in ("m::width", "m::wrapped"):
+        assert summaries[name].changes_nothing()
+        assert summaries.may_access_external_state(name)
+
+
+@pytest.mark.parametrize(
     "routine",
     [
         dedent("""\
