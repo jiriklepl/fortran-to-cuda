@@ -1,26 +1,13 @@
 ## Commits
 
-Prefer multiple shorter commits.
-A short subject naming what changed, like `Refactor type spec lowering test`.
-The body of a commit that belongs to an issue must reference it, as `Part of #12`.
-The pull request that finishes the issue says `Closes #12` in its description.
-Only a short summary or clarification of a decision is allowed in the body.
-It is recommended that the body stays empty for most commits.
+Prefer small commits. Name the change in a short subject, e.g. `Refactor type spec lowering test`.
+Usually leave the body empty. For issue work, include `Part of #12` in the body. Keep any decision or summary brief.
+Use `Closes #12` in the PR that finishes the issue.
 
-## Verification
+## Guides
 
-Which checks fit which change: `docs/verification.md`.
-
-## Agent skills
-
-### Issue tracker
-
-For issues, agent briefs and PR descriptions, follow `docs/agents/issue-tracker.md`. Track issues via `gh` on `mntjams/ftc` only.
-
-### Triage labels
-
-Default five labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+- Before exploring code, read [domain guidance](docs/agents/domain.md).
+- For checks and prerequisites, see [verification](docs/verification.md).
+- For issues, agent briefs and PR descriptions, follow the [tracker guide](docs/agents/issue-tracker.md).
+  Use `gh` on `mntjams/ftc` only for this project's issues.
+- For triage, use the [label mapping](docs/agents/triage-labels.md).

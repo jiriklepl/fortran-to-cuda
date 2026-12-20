@@ -1,110 +1,113 @@
 # Verifying a change
 
-Which checks fit which change, what each needs, and how to tell a run that passed from one that skipped.
-Each check is documented where it is defined; this guide links there.
-Run every command from the repository root, in the virtual environment of the [README](../README.md#development-setup).
+Run from the [repository root](../README.md#setup) with `.venv` active.
+Pytest sets the import path via [pyproject.toml](../pyproject.toml), so it needs no `PYTHONPATH`.
+Start with focused checks. Inspect [skipped tests](#passed-or-skipped) before judging coverage.
 
 ## Which check for which change
 
-| Change | Check | Needs |
-| --- | --- | --- |
-| Any commit | The pre-commit checks: `scripts/pre-commit` | Nothing beyond `pip install --group dev` |
-| Compiler code, while you work | The tests of the area, such as `python -m pytest compiler/tests/test_language.py`; `-n auto` runs them in parallel | GNU Fortran, a C++ compiler or CUDA for some tests, see [Passed or skipped](#passed-or-skipped) |
-| Compiler code, before a pull request | The pyright errors it adds: `python scripts/check_pyright.py main` | `main` fetched |
-| Compiler code, all of it | The coding standards of the whole tree: `python scripts/check_standards.py --all`, see [Coding standards](#coding-standards) | Nothing |
-| A rebased branch | Dropped merge edits and tip differences: `python scripts/check_rebase.py <old-tip>`; add `--base <rev>` for a stacked branch and `--each` to check every commit | `<old-tip>` and the base present locally |
-| Scripts under `scripts/` | `python -m pyright --project pyright-scripts.json` and `python -m pytest scripts/tests` | The repository's `.venv` |
-| The ELMM node runner under `containers/` | `python -m pytest containers/tests` | Nothing |
-| What the compiler does with PolyBench | `python -m pytest compiler/tests/test_polybench.py -n auto` | The PolyBench archive and the CUDA tools, see [Supplying inputs](#supplying-inputs) |
-| What the compiler does with ELMM | `python scripts/check_elmm.py`, which prepares but builds nothing, see [ELMM](#elmm-preparation-versus-builds) | ELMM's pinned inputs |
-| An ELMM run on the GPU | `python -m compiler.resident` or `./run_on_node.sh` | ELMM's pinned inputs and the CUDA tools |
-| Any push | The pre-push hook checks compiler coding standards against the remote's `main` and runs the tests | As for the tests |
+| Change | Command or guide |
+| --- | --- |
+| Any commit | `scripts/pre-commit` |
+| Compiler | `python -m pytest compiler/tests/test_language.py` or the relevant test module |
+| Compiler types | [`python scripts/check_pyright.py main`](#types) |
+| Scripts | `python -m pytest scripts/tests` and `python -m pyright --project pyright-scripts.json` |
+| Node runner | `python -m pytest containers/tests` |
+| PolyBench | [Archive and tests](#supplying-inputs) |
+| ELMM | [Compare preparations](#elmm-preparation-versus-builds) or [run on a GPU](../containers/README.md) |
+| Rebased branch | [`python scripts/check_rebase.py <old-tip>`](#rebases) |
+| Full suite | `python -m pytest -n auto` |
 
-The CUDA tools are those that the README's [Setup](../README.md#setup) lists for building an application.
-Tests that run CUDA programs also need a device.
-`FORT_TEST_CUDA_ARCH=sm_86` builds the CUDA programs of a few tests for that architecture instead of the device found.
+### Push checks
 
-Before the tests, the pre-push hook checks each pushed commit's compiler coding standards against its merge base with the remote's `main`.
-It reads the committed modules from Git without modifying the working folder or index, using the current checkout’s checker and Ruff settings and the pushed commit’s glossary.
-The pre-push hook tests the commit of each pushed ref, not the working folder.
-It skips a ref whose push changes no tested file.
-When changes to tested files stay within either or both of these groups, the hook combines the selected tests in one pytest run.
+[Enable the hooks](../README.md#development-setup) once per checkout.
+[Pre-push](../scripts/pre-push) checks each pushed commit against its merge base with remote `main`.
+It uses the checkout's checker and Ruff settings with the commit's glossary.
+Tests run against the committed tip of each pushed ref in a temporary directory.
+Your working tree and index stay available.
 
-- Changes under `scripts/` select `scripts/tests`.
-- Changes to `test_*.py` modules directly under `compiler/tests/` select those modules and the test modules that import them directly or transitively.
+| Changes to tested files | Tests selected |
+| --- | --- |
+| None | Skip pytest |
+| Only `scripts/` | `scripts/tests` |
+| Only direct `compiler/tests/test_*.py` modules | Changed modules and direct or transitive test importers |
+| Both groups above | Combine selections in one run |
+| Other changes in `compiler/`, `benchmarks/`, `containers/`, `run_on_node.sh` or `pyproject.toml` | Full suite |
 
-Deleting only unimported compiler test modules skips pytest.
-If scripts also change, the hook runs just `scripts/tests`.
+Removing an unimported test alone selects nothing. Missing bases, unreadable modules,
+package star imports or imports by non-test modules can force a full run.
 
-Any other tested change runs the full suite, including changes to compiler test support files or subdirectories, compiler code, `benchmarks/`, `containers/`, `run_on_node.sh` or `pyproject.toml`.
-The hook also runs the full suite if it lacks a comparison base or cannot narrow compiler tests safely, for example because of unparseable or non-UTF-8 files, package star imports or non-test modules importing a changed test.
+Watch worker limits, elapsed time and the 20 slowest test phases (`--durations=20`) in the hook log.
 
-Before each run the hook reports the worker count and what set it.
-It subtracts the higher of the 1- and 5-minute load averages (rounded up) from the CPU count to allow for both spikes and sustained work.
-The CPU limit stays at or above a quarter of the CPUs (rounded down) so a busy host still makes progress.
-To protect against running out of memory, the hook also limits workers to one per 1,500 MB available, with at least one worker overall.
-It reports unavailable readings, using the CPU count when load is missing and dropping the memory limit when available memory is unknown.
-`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets your own budget of four workers, overriding both limits.
-For each tested commit, pytest lists the 20 slowest test phases (`--durations=20`) and the hook reports elapsed wall time in seconds, even on failure.
-The README's [Development setup](../README.md#development-setup) says more, and [`scripts/pre-push`](../scripts/pre-push) and [`scripts/pre-commit`](../scripts/pre-commit) are the hooks themselves.
+```bash
+tail -f "$(git rev-parse --git-path pre-push.log)"
+```
+
+The CPU limit subtracts the higher one- or five-minute load average rounded up, retaining at least
+a quarter of CPUs rounded down. Memory limits workers to one per 1,500 MB available. At least one runs.
+Missing load data uses the CPU count. Missing memory data removes the memory cap.
+`PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` overrides both. Git's `--no-verify` bypasses local hooks for
+a single commit or push, so avoid it for routine work.
 
 ## Coding standards
 
-[`CODING_STANDARDS.md`](../CODING_STANDARDS.md) holds the rules.
-`scripts/check_standards.py` checks the length of comments and docstrings in Python modules under `compiler/` and `scripts/`, including their tests.
-Under `compiler/` it also checks positional reads of fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on fparser nodes outside `compiler/frontend/syntax.py`, Fortran built without `dedent` and [glossary terms](../CODING_STANDARDS.md#glossary-terms).
-It also checks test names under `compiler/tests/`, `scripts/tests/` and `containers/tests/`.
-Each `test_` function or method with `a`, `an` or `the` as a whole word between underscores or at the end counts once.
+[Pre-commit](../scripts/pre-commit) runs these checks. See [coding standards](../CODING_STANDARDS.md)
+for the rules and examples.
 
-| Command | Checks | Prints |
-| --- | --- | --- |
-| `python scripts/check_standards.py` | New findings in staged modules | Each finding |
-| `python scripts/check_standards.py --summary` | New findings in staged modules | A summary |
-| `python scripts/check_standards.py --all` | Every finding in the working folder | Each finding |
-| `python scripts/check_standards.py --all --summary` | Every finding in the working folder | A summary |
-| `python scripts/check_standards.py --base <rev> --commit <rev>` | New findings between two revisions | Each finding |
-
-Without `--all` or `--commit` it compares the staged modules with `HEAD` (or `STANDARDS_BASE`, or `--base`), as the pre-commit hook does, and a finding that only moved does not count.
-With `--base` and `--commit` it reads both revisions from Git without touching the working folder or index; the pre-push hook runs this on each pushed commit against its merge base with the remote's `main`.
-With `--all` it reads every module in the working folder that Git does not ignore, including changes not staged and files not added.
-A finding prints as `compiler/module.py:12: wrap at 80 columns`: its file, line and correction.
-The summary counts the violations and the files that have them for each rule, then in total:
-
-```
-rule                          violations  files
-comment and docstring length           3      2
-positional fparser reads               0      0
-fparser parent reads                   0      0
-Fortran built without dedent           1      1
-glossary terms                         0      0
-articles in test names                 0      0
-total                                  4      2
-files scanned: 284
+```bash
+python -m ruff check .
+python -m ruff format --check .
+python scripts/check_glossary.py GLOSSARY.md
+python scripts/check_standards.py
 ```
 
-The files scanned are the modules it checked, with findings or without: the staged modules it compared, or with `--all` every module.
-A file with findings of two rules counts once in the total.
-It exits with 0 when it finds nothing, 1 when it finds something, and 2 when it cannot check.
-A module that does not parse or is not UTF-8 is not scanned: it is named and the exit status is 2.
+`check_standards.py` enforces the 80-column limit for comments and docstrings under
+`compiler/` and `scripts/`. It supplements Ruff W505 for cases such as trailing comments.
+Compiler checks cover fparser field and parent access, multiline Fortran construction and
+[glossary terms](../CODING_STANDARDS.md#glossary-terms). Test names under `compiler/`, `scripts/`
+and `containers/` count once if they contain an article (`a`, `an` or `the`) as a whole word.
+
+| `python scripts/check_standards.py` options | Scope |
+| --- | --- |
+| None | New findings in staged modules against `HEAD` or `STANDARDS_BASE` |
+| `--all` | All findings in tracked and non-ignored working files |
+| `--base REV --commit TIP` | New findings in committed modules, using the checked-out tool and the tip's glossary |
+| `--summary` | Counts by rule and total distinct files, instead of individual locations |
+
+Moving an existing finding within a module does not count as a new violation.
+Exit codes are 0 for clean, 1 for findings and 2 for incomplete checks (including invalid UTF-8 or syntax).
+
+## Types
+
+- **Compiler.** `python scripts/check_pyright.py main` checks changed modules and their direct importers
+  against the merge base with a fetched revision. Use `--exact` for the base itself.
+  Existing errors in the same module may move. Exit 1 means new errors, 2 means comparison failed.
+  See [settings](../pyproject.toml) and [fparser stubs](../typings/fparser-stubs/README.md).
+- **Scripts.** `python -m pyright --project pyright-scripts.json` checks every script and test.
+  The [project](../pyright-scripts.json) uses `.venv` and adds `scripts/` to the import path.
+- **CI.** Pull requests run both checks. Pushes to `main` run the scripts check.
+
+## Rebases
+
+`python scripts/check_rebase.py <old-tip>` looks for dropped merge edits and compares `HEAD` with a
+plain merge of the old tip and `main`. For stacked branches set `--base <parent>`.
+`--each` runs pre-commit checks and changed test modules on each rebased commit.
+Exit 1 indicates a missing edit or failed check, 2 means the check could not run.
+When a push replaces commits, the hook runs the comparison without `--each` as a warning.
 
 ## Supplying inputs
 
-The default test run skips one optional ELMM test unless you set `ELMM_CONFIGURED`.
-Inputs are environment variables and command-line flags; no settings file holds them.
-Keep your own paths in your shell, not in a tracked file.
-
-The PolyBench test downloads the suite's archive, or takes it from `POLYBENCH_ARCHIVE`:
+Keep local paths in your shell. PolyBench tests download the archive unless you supply it.
 
 ```bash
 POLYBENCH_ARCHIVE=/path/to/polybench-fortran-1.0.tar.gz python -m pytest compiler/tests/test_polybench.py -n auto
 ```
 
-The archive must match its pinned sha256, see [`benchmarks/README.md`](../benchmarks/README.md).
-Without the archive and without network, its tests skip.
+The archive must match the [pinned SHA-256](../benchmarks/polybench/describe.py).
+Tests skip if neither the archive nor the network is available.
 
-ELMM's inputs are source trees, one `--input NAME=PATH` for each that the description names.
-`benchmarks/elmm/master.toml` names `elmm`, `PoisFFT`, `VkFFT` and `solver`, and each must be a checkout of its pinned revision or a descendant.
-[`containers/README.md`](../containers/README.md) shows how to check them out.
+Supply the [ELMM checkouts](../containers/README.md#prepare-dependencies) with one
+`--input NAME=PATH` per source tree. Use the pinned revisions or their descendants.
 
 ### Optional ELMM test
 
@@ -128,8 +131,7 @@ Run `unset ELMM_CONFIGURED` to skip this test again.
 
 ## ELMM: preparation versus builds
 
-Preparing ELMM writes its resident sources and compiles nothing; it needs GNU Fortran and the inputs.
-Comparing what two revisions prepare catches most compiler changes that affect ELMM:
+Compare the resident sources from two revisions with GNU Fortran and the inputs. This needs no GPU.
 
 ```bash
 python scripts/check_elmm.py --base main \
@@ -137,10 +139,26 @@ python scripts/check_elmm.py --base main \
     --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
 ```
 
-The head defaults to the committed `HEAD`. Use `--head REV` to compare another commit.
-Each side uses its own committed compiler and description. The defaults are `benchmarks/elmm/master.toml` and variant `dp`.
+Each side uses its own committed compiler and description. Local compiler edits are excluded.
+
+| Option | Default | Example override |
+| --- | --- | --- |
+| `--head` | `HEAD` | `--head my-branch` |
+| `--description` | `benchmarks/elmm/master.toml` | `--description benchmarks/elmm/dev.toml` |
+| `--variant` | `dp` | `--variant sp` |
+| `--jobs` | 2 | `--jobs 4` |
+| `--fortran` | `gfortran` | `--fortran gfortran-15` |
+
 The head's compiler checks the inputs before either side runs, even on a cache hit, and compares the results.
-The gate exits with 0 for the same **Entries** and no regression, 1 for a worse yield, 2 for changed **Entries** with no regression, and 3 if it could not compare.
+
+| Exit | Result |
+| --- | --- |
+| 0 | Same Entries, no regression |
+| 1 | Worse yield |
+| 2 | Changed Entries without regression |
+| 3 | Comparison failed |
+
+### Shared runs and cache
 
 When queuing behind a shared lock, resolve the head **before waiting**.
 The shell expands `$(git rev-parse HEAD)` before it starts `flock`. A branch name passed to the gate can still move while it waits.
@@ -167,16 +185,15 @@ Only successful, readable preparations qualify, and the gate checks their conten
 Deleting a report leaves cached files in place. Clearing the cache breaks links from existing reports.
 To run with an empty cache, prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"`.
 
-Building ELMM compiles both executables and needs the CUDA tools.
-`python -m compiler.resident` prepares and builds from a description, as the README's [Adapting an application](../README.md#adapting-an-application) shows; `--prepare-only` stops after the preparation.
-`./run_on_node.sh` builds and runs ELMM on a GPU node and compares the native and the resident run, see [`containers/README.md`](../containers/README.md).
+### GPU builds
+
+[Build both executables](../benchmarks/README.md#elmm) with the CUDA tools or
+[compare runs on a node](../containers/README.md). Use `--prepare-only` to skip compilation.
 
 ## Passed or skipped
 
-A test whose tools or inputs are missing skips instead of failing, so a passing run may not have tested everything.
-A pytest run that you start ends with a list of the tests it skipped and why.
-The pre-push hook keeps pytest's failure and error details and groups skips by reason.
-After pytest finishes each commit, the console and `pre-push.log` show a report from that run, even when tests fail.
+Check the skip reasons at the end of pytest. Pre-push groups them by reason in the console
+and `pre-push.log`, including on failed runs.
 
 ```text
 pre-push: selected: 101 passed, 0 failed, 0 errored, 21 skipped
@@ -187,26 +204,18 @@ pre-push: skips: 20 (20 CUDA) missing nvcc
 pre-push: 0123456789abcdef0123456789abcdef01234567 elapsed 24s.
 ```
 
-`selected` counts each test once. A setup or teardown error takes precedence over the call result.
-The `cuda` row counts the subset marked `cuda`, including module marks.
-It says `no CUDA tests selected` when the selection contains none.
-In the example, all 20 CUDA tests were selected and skipped.
-Each skip count includes the CUDA share in parentheses.
-Subtests get a separate row. When tests and subtests skip for the same reason, that line gives both counts separately.
-An interrupted run, a worker crash or a missing report gives `test counts unavailable`.
-The report leaves the push decision to pytest.
+Here **all 20 CUDA tests skipped**. If the selection excludes them, the report says
+`no CUDA tests selected`. Use `-m "not cuda"` to exclude them deliberately.
 
-The usual reasons are a missing `nvcc` or CUDA device, a missing GNU Fortran or C++ compiler, and a missing PolyBench archive without network.
-`-m "not cuda"` leaves out the tests marked as needing CUDA, when you know your machine has none.
+- `selected` counts each test once. Setup and teardown errors take precedence.
+- `cuda` includes module marks. Skip counts show the CUDA share in parentheses.
+- Subtests count separately, even when they share a skip reason with tests.
+- `test counts unavailable` can mean interruption, worker failure or a missing report.
+  Pytest's exit status still determines whether the push proceeds.
+
+Check for a missing compiler (GNU Fortran, C++ or `nvcc`), CUDA device or PolyBench archive.
 
 GitHub runs both hooks on every pull request and every push to `main` ([`.github/workflows/hooks.yml`](../.github/workflows/hooks.yml)).
 Its runners have no GPU, so the tests marked `cuda` skip there.
 
-## Types
-
-`python -m pyright --project pyright-scripts.json` checks every Python module under `scripts/`, including tests, and fails on any type error.
-The [scripts project](../pyright-scripts.json) inherits the repository's settings, resolves packages from `.venv` and includes `scripts/` on the import path for scripts run directly.
-GitHub runs the same command in the pre-commit job on pull requests and pushes to `main`.
-
-`python scripts/check_pyright.py main` reports the pyright errors that the working folder adds to the compiler since it left `main`; the README's [Development setup](../README.md#development-setup) describes it.
-`[tool.pyright]` in [`pyproject.toml`](../pyproject.toml) holds its settings, and [`typings/fparser-stubs`](../typings/fparser-stubs/README.md) the types it uses for fparser.
+Some tests accept `FORT_TEST_CUDA_ARCH=sm_86` to select a build architecture. Execution still needs a compatible device.

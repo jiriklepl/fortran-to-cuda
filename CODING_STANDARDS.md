@@ -1,30 +1,17 @@
 # Coding standards
 
-How the Python code of the compiler, under `compiler/`, and of the scripts, under `scripts/`, is written.
-These rules are for a reviewer and for whoever writes the code.
-The sections "READMEs" and "Comments" also hold for the READMEs and the workflows under `.github/`.
+Apply these rules to Python under `compiler/` and `scripts/`, including tests.
+[READMEs](#readmes) and [Comments](#comments) also apply to repository READMEs and workflows under `.github/`.
 
-Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
-place of an explanation.
+Write for a Python reader new to FTC. Use [glossary terms](GLOSSARY.md) in place of repeated explanations.
 
 ## Formatting and lint
 
-`pyproject.toml` holds the formatting and lint rules, under `[tool.ruff]`. Code passes them when
-`python -m ruff check .` and `python -m ruff format --check .`, run from the repository root, both pass.
-The pre-commit hook `scripts/pre-commit` runs them.
-The rules ruff checks are not repeated here.
+Wrap comments and docstrings at 80 columns, including trailing comments.
+Follow [Ruff settings](pyproject.toml). From the repository root, run `scripts/pre-commit`
+for lint, formatting, glossary and staged standards checks.
 
-Comments and docstrings wrap at 80 columns.
-
-The pre-commit hook runs `scripts/check_standards.py` on staged Python changes under `compiler/` and `scripts/`, including tests.
-It checks the 80-column limit with Ruff's W505 and covers exceptions such as trailing comments.
-Under `compiler/` it also flags some positional reads of known fparser fields, `.parent` and `getattr(..., "parent", ...)` reads on
-fparser nodes outside `compiler/frontend/syntax.py`, multiline Fortran built without `dedent` and the glossary words described below.
-Existing findings in the same file can move to other lines without blocking a commit.
-GitHub runs the same check on the whole change.
-The pre-push hook runs it on each pushed commit against the remote's `main`.
-`python scripts/check_standards.py --all` checks every module in the working folder.
-`--summary` counts the violations of each rule; see [verification](docs/verification.md#coding-standards).
+See [verification](docs/verification.md#coding-standards) for check scope, commands and exit codes.
 
 ## Names over positions
 
@@ -79,13 +66,9 @@ if parent is not None:
 
 ## Docstrings: a brief description and an example
 
-A function's docstring opens with one short sentence that describes it. Then, where it helps, it shows a small
-concrete example, such as what a construct lowers to or the Fortran a function writes.
-
-A docstring covers what the caller needs. How other code works is documented at that code. Each fact appears once, in
-the docstring or in a comment.
-
-Why: the sentence says what the function is for, and the example shows what it does faster than more prose would.
+Start with one short sentence for the caller. Add a concrete example when useful,
+such as the Fortran the function writes. Explain other code where it lives.
+State each fact once, in the docstring or a comment.
 
 ```python
 def write_declaration_source(type_spec: str) -> Source:
@@ -253,7 +236,7 @@ A loop setting `f`'s result cannot become an entry.
 
 ## READMEs
 
-A README says what a tool does for its reader and how to run it; how it works belongs in the code's comments.
+A README explains what the tool does and how to run it. Put implementation details in code comments.
 
 ```markdown
 Not this:
@@ -284,11 +267,9 @@ NOT_A_RESULT_TYPE = Rejected("unsupported function result type")
 
 ### Comment a field when it helps the reader
 
-A field gets a comment when its name and type leave out something the reader needs: the form of its values, such as
-`("flow", "outer::scale")` for a **Routine key**, when it is None, or what it is used for. A field whose name and type
-say it all gets none.
-
-Why: a comment that repeats the name is one more line to read, and it hides the comments that say something.
+Comment on a field only when its name and type leave out something useful.
+For example, show the form of a **Routine key** (`("flow", "outer::scale")`),
+explain when a value is `None` or describe how callers use it.
 
 ```python
 # Not this:
@@ -306,11 +287,8 @@ intent: str | None
 
 ### Comment format
 
-Each line in a comment block is at most one sentence.
-A line in comment block can be empty (vertical visual separator).
-A long sentence may continue on the next line.
-
-Why: the reader takes in one fact per line, and a changed sentence does not rewrap the sentences around it.
+Use at most one sentence per comment line. Wrap long sentences and leave blank
+comment lines between groups. This keeps edits local to the changed sentence.
 
 ```python
 # Not this:
