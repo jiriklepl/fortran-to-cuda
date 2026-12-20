@@ -131,6 +131,34 @@ def test_bound_reads_volatile_import_in_associate_selector(selector, exposed):
     assert summaries.may_access_external_state("m::width") is exposed
 
 
+@pytest.mark.parametrize("array", ["size", "sensor"])
+def test_volatile_statement_exposes_import_until_shadowed(array):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module m
+          use expose
+          !$ volatile :: {array}
+        contains
+          integer function width()
+            width = sum({array})
+          end function
+          integer function local()
+            integer :: {array}(1)
+            {array} = 1
+            local = sum({array})
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert summaries.with_openmp.may_access_external_state("m::width")
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+        assert not reading.may_access_external_state("m::local")
+
+
 def test_volatile_read_in_block_accesses_state_without_changing_variables():
     source = dedent("""\
         module expose
@@ -326,6 +354,43 @@ def test_implied_do_call_changes_imported_array_element(array, actual):
     summaries = summarize_changes([source])
     for reading in (summaries, summaries.with_openmp):
         summary = reading["lines::width"]
+        assert summary.variables == {Variable("expose", array)}
+        assert not summary.stores_aliased
+
+
+@pytest.mark.parametrize("array", ["size", "sensor"])
+@pytest.mark.parametrize("index", ["j", "1"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        dedent("""\
+            associate (z => {array}({index}))
+              z = z + 1
+            end associate
+            """),
+        "read *, {array}({index})",
+    ],
+    ids=["associate", "read"],
+)
+def test_write_to_element_changes_imported_array(array, index, write):
+    source = dedent(f"""\
+        module expose
+          integer :: {array}(1) = [1]
+        end module
+        module lines
+        contains
+          subroutine update()
+            use expose
+            integer :: j
+            j = 1
+            {write.format(array=array, index=index)}
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        summary = reading["lines::update"]
         assert summary.variables == {Variable("expose", array)}
         assert not summary.stores_aliased
 

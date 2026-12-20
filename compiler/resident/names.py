@@ -1158,19 +1158,27 @@ class VisibleNames:
         self, name: str, *, include_common: bool = True
     ) -> str | None:
         """
-        Find what lets code reach the variable that the lower-case ``name``
-        stands for without naming it, as its declaring scope tells it (see
-        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
+        Find what exposes a visible variable, such as VOLATILE or COMMON.
 
         Pass include_common=False when checking COMMON blocks separately.
-        Returns None where nothing does, and where the sources do not show
-        where the variable is declared.
+        Returns None where the sources show no exposure.
         """
-        found = self.modules.resolver.find_declared(self.list_scopes(), name)
-        if found is None:
+        for node in self.list_scopes():
+            found = self.modules.resolver.find_in_scope(node, name)
+            if found is None:
+                continue
+
+            if isinstance(found, Declared):
+                scope = self.modules.read_declaring(found)
+                exposure = scope.exposures.get(found.name)
+            else:
+                # A VOLATILE or ASYNCHRONOUS statement exposes a name even
+                # where the resolver leaves its declaration undecided.
+                exposure = self.modules.read_scope(node).exposures.get(name)
+            break
+        else:
             return None
 
-        exposure = self.modules.read_declaring(found).exposures.get(found.name)
         if (
             not include_common
             and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
