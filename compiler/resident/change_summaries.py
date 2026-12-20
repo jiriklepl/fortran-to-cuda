@@ -617,7 +617,7 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
-    may_synchronize_threads: bool = False
+    may_access_external_state: bool = False
 
     # What they hand to **Outside code**.
     handed: Handed = Handed()
@@ -628,7 +628,7 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
-        self.may_synchronize_threads |= other.may_synchronize_threads
+        self.may_access_external_state |= other.may_access_external_state
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -823,7 +823,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self._accessing_external_state = {
             routine.qualified
             for routine in routines
-            if routine.own_changes.may_synchronize_threads
+            if routine.own_changes.may_access_external_state
             or any(
                 call.calls_outside() or call.callee in stateful_intrinsics
                 for call in routine.own_changes.calls
@@ -1152,6 +1152,13 @@ def _read_routine(
         for name in names.resolver.find_scope_names(block).named
         if names.modules.read_scope(block).find_one_call_local(name) is None
     }
+
+    # Specialization omits dummy arguments and results from changed variables.
+    # This can hide writes to a saved BLOCK variable with the same name.
+    changes = _collect_own_changes(scopes, routines, compiles_openmp)
+    if blocks & escaping:
+        changes.may_access_external_state = True
+
     return _Routine(
         qualified=scopes.routine.qualified,
         changed_dummies=list_changed_dummies(names.node, names.modules),
@@ -1167,7 +1174,7 @@ def _read_routine(
         )
         - escaping,
         saves_all=names.scopes[0].saves_all,
-        own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
+        own_changes=changes,
     )
 
 
@@ -1512,7 +1519,7 @@ def _read_comment(
 
     # Executable directives can synchronize threads even when they
     # change no variables, as with a barrier.
-    changes.may_synchronize_threads = read.name not in _DECLARING | {
+    changes.may_access_external_state = read.name not in _DECLARING | {
         "threadprivate"
     }
 

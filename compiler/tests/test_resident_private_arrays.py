@@ -839,6 +839,38 @@ def test_bound_function_needs_known_summary_without_changes(effect, expanded):
         assert_refused(source, CALLING)
 
 
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+def test_bound_keeps_saved_block_variable_distinct_from_result(bound):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              integer :: count
+              block
+                integer, save :: width = 0
+                width = width + 1
+                count = width
+              end block
+              width = merge(2, 1, count == 1)
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    assert_refused(source, CALLING)
+
+    stable = source.replace(
+        "integer, save :: width = 0",
+        dedent("""\
+            integer :: width
+            width = 0"""),
+    )
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
 def assert_two_width_calls(tmp_path, text, *flags):
     """Run the two-column sample and count calls to width."""
     # Add I/O only after the compiler decides whether to split the loop.

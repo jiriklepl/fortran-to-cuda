@@ -247,6 +247,32 @@ def test_only_public_aliases_expose_original_declaration():
     assert not summaries.may_access_external_state("m::local")
 
 
+@pytest.mark.parametrize("name", ["n", "result_width"])
+def test_block_save_hiding_dummy_or_result_prevents_repeated_calls(name):
+    source = dedent(f"""\
+        module m
+        contains
+          integer function width(n) result(result_width)
+            integer, intent(in) :: n
+            !$ block
+            !$   integer :: {name} = 0
+            !$   {name} = {name} + 1
+            !$ end block
+            result_width = n
+          end function
+          integer function wrapped()
+            wrapped = width(2)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    for routine in ("m::width", "m::wrapped"):
+        assert not summaries.may_access_external_state(routine)
+        assert summaries.with_openmp.may_access_external_state(routine)
+        for reading in (summaries, summaries.with_openmp):
+            assert reading[routine].changes_nothing()
+
+
 def test_volatile_read_in_block_accesses_state_without_changing_variables():
     source = dedent("""\
         module expose
