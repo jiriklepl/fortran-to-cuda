@@ -1,7 +1,8 @@
 # Fortran on the GPU
 
-A source-to-source compiler that moves the nests of loops of a Fortran application to a GPU. These are the words it
-uses for what it reads and what it makes of it.
+[Routines](#routines) · [Fortran source](#fortran-source) · [Arrays of constant size](#arrays-of-constant-size) ·
+[Nests](#nests) · [Index arrays](#index-arrays) · [Host and GPU](#the-host-and-the-gpu) ·
+[Lent storage](#lent-storage) · [Builds](#builds)
 
 ## Routines
 

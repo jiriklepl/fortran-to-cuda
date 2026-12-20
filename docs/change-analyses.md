@@ -1,18 +1,81 @@
 # What code may change
 
-Several analyses tell whether code may change a variable.
-They differ in how much code they look at, whether they follow calls, and what
-they do with a call they cannot resolve.
-Pick one by the question it answers.
+Choose the analysis by the decision you need to make. An unresolved call has a different
+meaning for each analysis. For example, an empty list of known callees cannot establish purity.
 
-| Question | Where | Looks at | Variables as | A call it cannot resolve | Runs |
-| --- | --- | --- | --- | --- | --- |
-| What may this statement change? | `resident.associations`: `list_changes`, `list_changed_references`, `calls_function`, `list_given_names` | one statement | names as spelled, with the objects of a namelist that a READ fills | every name in its arguments counts as changed | in the rewrites: writing out ASSOCIATE constructs; in the change summaries below; **Specialization** reads `list_given_names` and `calls_function` here |
-| Which variable does this name stand for, and what besides the routine may change it? | `resident.names.Names`: `find_entity`, `find_variable`, `find_reach`, `read_aliasing`, `may_redefine`, `find_exposure`, `find_include` | one **Routine** and its hosts | `Entity`, where two names of one variable give one, but every variable of a routine or its hosts has `module=None`; `Variable` (`find_variable`), which keys a variable by the scope that declares it | not followed: `find_reach` answers `CALLS` or `ANYTHING` | in the rewrites; in **Specialization**, `find_variable`, `find_exposure` and `find_include` for each tested variable |
-| Does this **Helper** change only its own variables? | `scopes.helper_closure`: `is_pure`, `collect_helper_closure` | the helper and what it calls | its locals and its INTENT(OUT) or INTENT(INOUT) **Dummy arguments**; any other change makes it not pure | makes it not pure | where an **Entry**'s loops call helpers |
-| May a **Nest** set a scalar that its **Index check** reads? | `scopes.resident_index_writes`: `_list_names_set_otherwise`, `_find_forwarded_scalars` | one nest of an **Entry**, and the INTENT of the **Dummy arguments** of the **Helpers** that its CALL statements name; not their bodies | names as spelled, in lower case: the variables of its DO loops, and the plain names that its CALL statements pass to a dummy argument without INTENT(IN) | every name it passes counts as set. A helper changes nothing else: `collect_helper_closure` refuses the nest where a helper is not pure | export: the **Checked tuples** of an entry (`list_indirect_writes`) |
-| May a function that a **Nest** calls change or read the **Lists** that it gathers? | `resident.list_gathers`: `_check_called`, `_may_read_lists` | the function, found in the routine, its hosts or its module, or as a module routine that a USE statement brings from any source, and what it calls in turn | none changed: the function must be declared PURE. Lists by the path of components that names them; a path through a list, or one the sources do not declare, may read one | refuses the nest. A CALL statement in the nest refuses it too | in the rewrites: gathering the lists of a **Table** |
-| Which routines may this call reach? | `scopes.resident_calls.list_callees` | one call | routines of the sources | left out of the answer | export |
-| Which arrays may the host routines behind these calls change? | `scopes.resident_uses.collect_array_uses`, `HostAudit.collect_reached` in `resident.project` | the routines the calls reach, and what they call | arrays and pointers, by their declaring scope; scalars are not recorded | sets the flag that the call may reach unknown code | after export |
-| What may this **Routine** change, following its calls? | `resident.change_summaries`: `summarize_changes`, `ChangeSummary`, `ChangeSummaries.handed`; `resident.callees.resolve_call` resolves each call | every routine of the sources, and every routine that each call may run, without matching types: the specific routines of a generic interface, every binding of a name, the routines of an operator or assignment, intrinsic routines, and **Outside code**, which the description's `outside_code` lists, and which changes its **Actual arguments** and runs what the sources hand it; none where a routine of the sources takes a call's arguments by type, kind and rank, nor for an operation that the standard gives a meaning by the types and ranks of its operands, unless a module that no source holds may bring a name in an inner scope that hides the declared one; the routine of a defined operation keeps an operand only through a pointer; the list items that the clauses of an OpenMP directive change, such as `linear(k)` or `reduction(+: s)`, and with `default(private)` the variables that the statements of its construct name and that no clause keeps | `names.Variable`: the scope that declares it and its name there; its own **Dummy arguments** listed by name; its locals that live for one call left out | gives a reason, which makes the summary unknown: a routine that no source defines or whose body is elsewhere, a dummy procedure, a procedure pointer, a FINAL binding, an intrinsic it does not know, an OpenMP directive that may run a routine or that it does not know, an OpenMP construct whose end it does not find, an INCLUDE line in a routine's specification part. A module that no source holds brings a name only where `outside_code` matches it (see `summarize_changes`), so a call of a name that no such pattern matches calls a routine that no source defines | built once per preparation. **Specialization** and private array expansion use `ChangeSummaries.list_statement_changes` for each statement of the routine or loop. **Specialization** uses `trace_statement_changes` for the calls on the way to a change. Private array expansion checks each loop bound with `list_functions` and `may_stop_or_do_io` |
-| What do the names of the whole program stand for? | `frontend.source_effects.SourceEffects` | all sources, read from disk | bindings such as `module::name` and `module::routine::name` | no binding | in the selection of reached routines, before the edits, and in export, after the rewrites |
+| API | Task for a single Entry |
+| --- | --- |
+| [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) | Lower source to IR |
+| [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) | Analyze the IR |
+| [`prepare_function`](../compiler/driver/pipeline.py) | Get optimized IR and a checked plan |
+| [`compiler.emission.generate_sources`](../compiler/emission/driver.py) | Emit sources from both |
+
+## Name and statement queries
+
+| Question | API | Scope |
+| --- | --- | --- |
+| What does a name denote? | `frontend.source_effects.SourceEffects` | All sources at selection and export. Unresolved names have no binding. |
+| Which names alias? | `resident.names.Names.find_entity` | A Routine and its hosts. Local and host variables share `module=None`. |
+| Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
+| Which names can change? | `resident.associations.list_changes` | Names as written, including namelist READ objects |
+| Which references can change? | `list_changed_references` | An unresolved call may change every name in its arguments. |
+| What can a call reach? | `scopes.resident_calls.list_callees` | Known source Routines only |
+
+- **Reach** — `Names.find_reach` may return `CALLS` or `ANYTHING` without following calls.
+- **Exposure and aliasing** — `find_exposure`, `find_include`, `read_aliasing` and `may_redefine`.
+- **Specialization** — `associations.calls_function` and `list_given_names`.
+
+## Decisions during preparation
+
+### Can an Entry inline a Helper?
+
+`scopes.helper_closure.is_pure` and `collect_helper_closure` inspect transitive calls.
+Only locals and `INTENT(OUT/INOUT)` Dummy arguments may change.
+An unresolved call prevents the purity proof.
+
+### Can a Nest invalidate its Index check?
+
+`scopes.resident_index_writes.list_indirect_writes` uses `_list_names_set_otherwise` and
+`_find_forwarded_scalars`. These track lowercase names, DO variables and plain names passed to
+dummies without `INTENT(IN)`. Every name passed to an unresolved call counts as set.
+The analysis relies on Helper purity and reads dummy intents without walking Helper bodies.
+
+### Can a function read Lists during gathering?
+
+`resident.list_gathers._check_called` and `_may_read_lists` follow functions visible locally,
+through hosts or modules and via USE across sources. Require declared PURE functions.
+A component path through a List or an undeclared path may read one.
+Unresolved calls and CALL statements in the Nest prevent gathering.
+
+### Which arrays can host code change?
+
+`scopes.resident_uses.collect_array_uses` and `resident.project.HostAudit.collect_reached`
+follow calls after export. They track arrays and pointers by declaring scope, omit scalars
+and flag calls that might reach unknown code.
+
+## Changes across Routines
+
+[Specialization and private array expansion](resident-rewrites.md) use
+`resident.change_summaries.summarize_changes` once per preparation.
+A `ChangeSummary` tracks `names.Variable` by declaring scope and name, lists a Routine's own dummies
+by name and excludes locals that live for one call.
+
+| API | Task |
+| --- | --- |
+| `ChangeSummaries.list_statement_changes` or `trace_statement_changes` | Query a statement or trace the route to a change |
+| `ChangeSummaries.handed` | Account for Actual arguments passed on |
+| `list_functions` and `may_stop_or_do_io` | Check repeated bound evaluation |
+
+`resident.callees.resolve_call` considers generic specifics, type bindings, defined operators,
+assignments, intrinsics and Outside code. It can include multiple possible callees.
+A matching source Routine or intrinsic operation can rule out an outside candidate unless an
+inner import may hide it. Defined operations can retain an operand through a pointer.
+
+- `outside_code` patterns describe names brought in by missing modules. Outside code can
+  change Actual arguments and invoke Routines passed to it. An unmatched external call
+  without a source definition makes the summary unknown.
+- OpenMP clauses such as `linear(k)` and `reduction(+: s)` can change listed items.
+  With `default(private)`, account for referenced variables unless a clause preserves them.
+- Unknown summaries include a reason. Check for missing bodies, dummy Routines, procedure pointers,
+  FINAL bindings, unsupported intrinsics, unknown or call-capable OpenMP directives,
+  unmatched constructs and INCLUDE lines in a Routine's specification part.
