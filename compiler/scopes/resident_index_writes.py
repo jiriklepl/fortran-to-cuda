@@ -392,6 +392,7 @@ def list_indirect_writes(
                 around = _list_enclosing_loops(reference, loop)
                 enclosing = [read_do_statement(node) for node in around]
                 subscripts = list_subscripts_of(reference)
+
                 # Each checked tuple must name just one element.
                 if any(
                     kind_of(part) in {"Subscript_Triplet", "Array_Constructor"}

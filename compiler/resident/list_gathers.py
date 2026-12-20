@@ -1301,20 +1301,13 @@ def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
         return kinds
 
     for name in list_kind_names(selector):
-        for node in scope.chain:
-            found = names.resolver.find_in_scope(node, name)
-            if found is None:
-                continue
-
-            if isinstance(found, Declared):
-                node = names.resolver.find_declaring_node(found)
-                declaring = KindScope(find_part(node, "Specification_Part"))
-                kinds.values[name] = _evaluate_kind(
-                    found.name, scope, declaring
-                )
-            else:
-                kinds.values[name] = names.find_intrinsic_kind(node, name)
-            break
+        found = names.find_kind_source(name, scope.chain)
+        if isinstance(found, Declared):
+            node = names.resolver.find_declaring_node(found)
+            declaring = KindScope(find_part(node, "Specification_Part"))
+            kinds.values[name] = _evaluate_kind(found.name, scope, declaring)
+        elif found is not None:
+            kinds.values[name] = found
     return kinds
 
 

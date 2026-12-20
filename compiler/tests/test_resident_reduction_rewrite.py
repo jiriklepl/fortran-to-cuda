@@ -474,7 +474,7 @@ def test_temporary_that_what_follows_assigns_before_it_reads_it_is_nests_own():
     assert records[0].get("variables")
 
 
-def _cell_sum(temporary, following, directive=""):
+def _write_cell_sum(temporary, following, directive=""):
     return dedent(f"""\
         module m
           implicit none
@@ -505,7 +505,7 @@ def _cell_sum(temporary, following, directive=""):
     "following", ["p(k)%x = s", "p(1)%y(k) = s", "a(k) = s", "p(1)%x = k"]
 )
 def test_assignment_after_nest_reads_temporary_in_subscript_or_value(following):
-    source = _cell_sum("k", following)
+    source = _write_cell_sum("k", following)
     text, (record,) = lower_reductions(source, ["m::*"])
     assert record.get("reason") == (
         "k is read after the nest and no private clause names it"
@@ -514,12 +514,16 @@ def test_assignment_after_nest_reads_temporary_in_subscript_or_value(following):
 
 
 def test_component_name_after_nest_does_not_read_temporary():
-    _, (record,) = lower_reductions(_cell_sum("x", "p(1)%x = s"), ["m::*"])
+    _, (record,) = lower_reductions(
+        _write_cell_sum("x", "p(1)%x = s"), ["m::*"]
+    )
     assert record.get("variables") == ["s"]
 
 
 def test_private_clause_allows_rewrite_despite_later_subscript():
-    source = _cell_sum("k", "p(k)%x = s", "!$fort reduction(+: s) private(k)")
+    source = _write_cell_sum(
+        "k", "p(k)%x = s", "!$fort reduction(+: s) private(k)"
+    )
     _, records = lower_reductions(source, ["m::*"])
     assert any(record.get("variables") == ["s"] for record in records)
 

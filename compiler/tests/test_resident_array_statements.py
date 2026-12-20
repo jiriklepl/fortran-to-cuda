@@ -9,7 +9,10 @@ import pytest
 
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    require_fortran,
+)
 
 HEAD = """module work
   implicit none
@@ -68,9 +71,7 @@ def test_whole_array_statement_becomes_nest_over_assigned_array():
 
 
 def prepare_assignment(tmp_path, bounds):
-    fortran = find_fortran_compiler()
-    if fortran is None:
-        pytest.skip("gfortran is required")
+    fortran = require_fortran()
 
     source = tmp_path / "work.f90"
     source.write_text(
@@ -592,9 +593,7 @@ MASKED = dedent("""\
 def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
-    fortran = find_fortran_compiler()
-    if fortran is None:
-        pytest.skip("gfortran is required")
+    fortran = require_fortran()
 
     source = tmp_path / "masked.f90"
     source.write_text(MASKED)

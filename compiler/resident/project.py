@@ -1449,8 +1449,8 @@ def rewrite_sources(
         )
     )
 
-    # Report successful forwarding. If both passes refuse, keep the reason
-    # the array could not be expanded.
+    # Report successful forwarding.
+    # If both passes refuse, keep the reason the array could not be expanded.
     scratch = {
         (record["procedure"], record["array"]): record for record in forwarded
     }

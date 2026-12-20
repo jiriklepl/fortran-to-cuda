@@ -1136,27 +1136,37 @@ class Names:
     ) -> Variable | int | None:
         """
         Find a named constant by identity, or an intrinsic module kind by
-        value. An enumerator or an unknown import gives no proof.
+        value.
+        An enumerator or an unknown import gives no proof.
+        """
+        found = self.find_kind_source(name, chain)
+        if not isinstance(found, Declared):
+            return found
+
+        scope = self.modules.read_declaring(found)
+        declaration = scope.variables.get(found.name)
+        if declaration is None or "parameter" not in declaration.attributes:
+            return None
+        return Variable(self.read_scope_name(found), found.name)
+
+    def find_kind_source(
+        self, name: str, chain: Sequence[Base]
+    ) -> Declared | int | None:
+        """
+        Find the first visible declaration or intrinsic module kind value.
+
+        Follow renames and imports through other modules.
+        Return None where the origin is uncertain.
         """
         for node in chain:
             found = self.resolver.find_in_scope(node, name)
-            if found is None:
-                continue
             if found is UNKNOWN:
-                return self.find_intrinsic_kind(node, name)
+                break
+            if found is not None:
+                return found
+        else:
+            return None
 
-            scope = self.modules.read_declaring(found)
-            declaration = scope.variables.get(found.name)
-            if declaration is None or "parameter" not in declaration.attributes:
-                return None
-            return Variable(self.read_scope_name(found), found.name)
-        return None
-
-    def find_intrinsic_kind(self, node: Base, name: str) -> int | None:
-        """
-        Read the value of an intrinsic module kind, even through a rename
-        or another module. None where its origin is uncertain.
-        """
         origins = self.resolver.find_origins((node,), name)
         if (
             origins is None

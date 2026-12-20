@@ -240,6 +240,7 @@ def test_failed_eviction_reports_wait_failure_first(
 ):
     scope = Scope(acquisition)
     scope.check(acquisition.fort_scope_set_device_budget(scope.handle, 128))
+
     # Two dirty 64-byte buffers must both move to make room for the third.
     for identity in (1, 2):
         _, handle = register(scope, identity)

@@ -175,7 +175,7 @@ def test_field_read_through_element_version_of_other_module_is_current(
     params=CALLBACK_DECLARATIONS.values(),
     ids=list(CALLBACK_DECLARATIONS),
 )
-def callback(request, tmp_path_factory, resident_builder):
+def build_callback_binaries(request, tmp_path_factory, resident_builder):
     tmp_path = tmp_path_factory.mktemp("callback")
     prepared = prepare_callback(
         tmp_path, request.param, resident_builder.get_fortran()
@@ -189,16 +189,19 @@ def callback(request, tmp_path_factory, resident_builder):
 
 
 @pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])
-def test_write_through_dummy_argument_reaches_index_check(callback, queue):
-    native = run_program(callback["callback-native"])
+def test_write_through_dummy_argument_reaches_index_check(
+    build_callback_binaries, queue
+):
+    native = run_program(build_callback_binaries["callback-native"])
     device = run_program(
-        callback["callback"],
+        build_callback_binaries["callback"],
         FORT_RUNTIME_TRACE="1",
         FORT_SCOPE_GRAPH_QUEUE=queue,
     )
     assert native.output == "va(8), va(10):      3.0     1.0\n"
     assert device.output == native.output, "\n".join(device.trace[-40:])
 
-    # The first step launches. After touch, the second check finds that points
-    # 4 and 5 both add to cell 8 and the loop runs on the host.
+    # The first step launches.
+    # After touch, the second check finds that points 4 and 5 both add to
+    # cell 8 and the loop runs on the host.
     assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
