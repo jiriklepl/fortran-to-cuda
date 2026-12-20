@@ -93,7 +93,9 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 Reads refresh host values and keep device copies. Possible writes first refresh the host and invalidate
 the corresponding device values. The handover finishes before the statement, so an early return needs
 no cleanup. Release precedes deallocation. `MOVE_ALLOC(from,to)` retires the old target and keeps the
-source allocation's registration under the new name.
+source allocation's registration under the new name. If the old target may run a FINAL binding,
+FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
+Fortran runs the finalizer only when the old target was allocated.
 
 - **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
   it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
