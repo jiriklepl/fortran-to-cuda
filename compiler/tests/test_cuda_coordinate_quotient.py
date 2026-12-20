@@ -8,7 +8,6 @@ from __future__ import annotations
 import ctypes
 import itertools
 import math
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -17,6 +16,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.emission.common.resources import read_common_header
 from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import (
     generate_kernel,
@@ -34,12 +34,12 @@ from compiler.ir import (
     ScalarType,
     Symbol,
 )
-from compiler.tests.test_scheduling import (
+from compiler.tests.ir_support import (
     LOCATION,
-    _build_example,
-    _compile_shared,
-    _make_integer,
+    build_example,
+    make_integer,
 )
+from compiler.tests.native_support import compile_cpp, require_nvcc
 
 
 class LoopBounds(NamedTuple):
@@ -113,7 +113,7 @@ def _build_case(rank, order, reverse, identifier):
         LoopBounds(lower, lower + (count - 1) * step, step)
         for lower, count, step in zip(LOWERS[:rank], counts, steps, strict=True)
     )
-    _function, plan = _build_example(rank, bounds)
+    _function, plan = build_example(rank, bounds)
     original = plan.regions[0]
     assignment = original.assignments[0]
 
@@ -125,10 +125,10 @@ def _build_case(rank, order, reverse, identifier):
             "+",
             Binary(
                 "/",
-                Binary("-", Reference(loop.iterator), _make_integer(lower)),
-                _make_integer(step),
+                Binary("-", Reference(loop.iterator), make_integer(lower)),
+                make_integer(step),
             ),
-            _make_integer(1),
+            make_integer(1),
         )
         for loop, (lower, _upper, step) in zip(
             original.loops, bounds, strict=True
@@ -139,9 +139,7 @@ def _build_case(rank, order, reverse, identifier):
     )
     visits = Symbol(100, "visits", ScalarType.INTEGER, rank, "inout", True)
     cell = ArrayAccess(visits, indices)
-    count_visit = Assignment(
-        cell, Binary("+", cell, _make_integer(1)), LOCATION
-    )
+    count_visit = Assignment(cell, Binary("+", cell, make_integer(1)), LOCATION)
     region = replace(
         original,
         id=identifier,
@@ -151,6 +149,32 @@ def _build_case(rank, order, reverse, identifier):
         schedule=RegionSchedule(order),
     )
     return Case(region, bounds, counts)
+
+
+def _extract_decoder(kernel):
+    start = next(
+        index
+        for index, line in enumerate(kernel)
+        if "std::size_t fort_internal_index = fort_internal_point;" in line
+    )
+    end = next(
+        index
+        for index in range(start + 1, len(kernel))
+        if "const int " in kernel[index]
+    )
+    return kernel[start:end]
+
+
+def _bind_case_function(library, identifier):
+    function = getattr(library, f"case_{identifier}")
+    function.argtypes = [
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_int,
+    ]
+    return function
 
 
 @pytest.fixture(scope="module")
@@ -202,16 +226,6 @@ def coordinate_program(tmp_path_factory):
 
         # Compile the actual emitted decoder separately to sample huge domains
         # without allocating their arrays or iterating billions of work items.
-        start = next(
-            index
-            for index, line in enumerate(kernel)
-            if "std::size_t fort_internal_index = fort_internal_point;" in line
-        )
-        end = next(
-            index
-            for index in range(start + 1, len(kernel))
-            if "const int " in kernel[index]
-        )
         source.append(
             f'extern "C" void decode_{identifier}(std::size_t flat,const std::size_t *extents,std::size_t *out) {{'
         )
@@ -225,7 +239,7 @@ def coordinate_program(tmp_path_factory):
             + "*".join(f"extents[{a}]" for a in range(rank))
             + ";"
         )
-        source.extend(kernel[start:end])
+        source.extend(_extract_decoder(kernel))
         source.extend(
             f"    out[{axis}]=fort_internal_ordinal{axis};"
             for axis in range(rank)
@@ -236,7 +250,11 @@ def coordinate_program(tmp_path_factory):
     )
     source.extend(write_checked_product("total", ("a", "b", "c")))
     source.extend(["return total;", "}"])
-    return _compile_shared(directory, "\n".join(source)), cases
+    (directory / "support.cuh").write_text(read_common_header())
+    library = compile_cpp(
+        directory, "\n".join(source), "-O0", shared=True, timeout=30
+    )
+    return ctypes.CDLL(str(library)), cases
 
 
 @pytest.mark.native
@@ -250,14 +268,7 @@ def test_generated_coordinates_cover_each_signed_work_item_once(
     total = math.prod(counts)
     values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
     visits = (ctypes.c_int * (total + 2))()
-    function = getattr(library, f"case_{identifier}")
-    function.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_int,
-    ]
+    function = _bind_case_function(library, identifier)
     function(values, visits, *grid, -1)
     expected = [SENTINEL] * (total + 2)
     for ordinals in itertools.product(*(range(count) for count in counts)):
@@ -283,14 +294,7 @@ def test_empty_extent_at_each_schedule_position_skips_decoder(
     library, cases = coordinate_program
     identifier, _bounds, counts = cases[(rank, order, reverse)]
     total = math.prod(counts)
-    function = getattr(library, f"case_{identifier}")
-    function.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_int,
-    ]
+    function = _bind_case_function(library, identifier)
     for axis in order:
         values = (ctypes.c_int * (total + 2))(*([SENTINEL] * (total + 2)))
         visits = (ctypes.c_int * (total + 2))()
@@ -425,25 +429,10 @@ def test_only_final_axis_uses_quotient_and_launch_policy_is_preserved():
 
 @pytest.mark.cuda
 def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
-    nvcc, host = (
-        shutil.which("nvcc"),
-        shutil.which("g++-14") or shutil.which("g++"),
-    )
-    if not nvcc or not host:
-        pytest.skip("CUDA toolkit required")
-
+    nvcc = require_nvcc()
     order = (4, 2, 0, 3, 1)
     region, _, _ = _build_case(5, order, False, 0)
-    lines = generate_kernel(region)
-    start = next(
-        i
-        for i, line in enumerate(lines)
-        if "std::size_t fort_internal_index = fort_internal_point;" in line
-    )
-    end = next(
-        i for i in range(start + 1, len(lines)) if "const int " in lines[i]
-    )
-    decoder = "\n".join(lines[start:end])
+    decoder = "\n".join(_extract_decoder(generate_kernel(region)))
     declarations = "\n".join(
         f"const std::size_t fort_internal_extent{a}=r.extents[{a}];"
         for a in range(5)
@@ -461,12 +450,9 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     binary = tmp_path / "decoder"
     compiled = subprocess.run(
         [
-            nvcc,
+            *nvcc,
             "-O3",
             "-std=c++17",
-            "-arch=sm_86",
-            "-ccbin",
-            host,
             str(path),
             "-o",
             str(binary),

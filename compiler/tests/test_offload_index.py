@@ -1,42 +1,27 @@
 """Section bounds are the exact integers, and say when they cannot be."""
 
-import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
+from compiler.tests.native_support import compile_cpp
 from compiler.tests.source_paths import LANGUAGE
 
 
 def test_wide_bounds_are_exact_integers_and_say_when_they_cannot_be(
     tmp_path,
 ):
-    cxx = shutil.which("g++-14") or shutil.which("g++")
-    if cxx is None:
-        pytest.skip("C++ compiler required")
-
-    build = subprocess.run(
-        [
-            cxx,
-            "-O2",
-            "-std=c++17",
-            "-fsanitize=undefined",
-            "-fno-sanitize-recover=all",
-            "-I",
-            str(Path(__file__).resolve().parents[1] / "runtime"),
-            str(WIDE),
-            "-o",
-            str(tmp_path / "wide"),
-        ],
-        text=True,
-        capture_output=True,
-        timeout=60,
+    executable = compile_cpp(
+        tmp_path,
+        WIDE,
+        "-O2",
+        "-fsanitize=undefined",
+        "-fno-sanitize-recover=all",
+        "-I",
+        str(Path(__file__).resolve().parents[1] / "runtime"),
     )
-    assert build.returncode == 0, build.stdout + build.stderr
 
     run = subprocess.run(
-        [str(tmp_path / "wide")], text=True, capture_output=True, timeout=30
+        [executable], text=True, capture_output=True, timeout=30
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert (

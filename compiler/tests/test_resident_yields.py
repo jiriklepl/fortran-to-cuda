@@ -608,23 +608,30 @@ def test_collect_entry_sequential_reads_legacy_region_key():
     }
 
 
-def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_request(
-    tmp_path, capsys
-):
+@pytest.fixture(scope="module")
+def prepare_cdu(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("cdu") / "baseline"
     application = load(ROOT / "benchmarks/cdu/cdu.toml")
     first = prepare(
         application,
         {},
-        tmp_path / "first",
+        directory,
         variant="default",
         fortran=require_fortran(),
     )
+    return directory, first
+
+
+def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_request(
+    tmp_path, capsys, prepare_cdu
+):
+    application = load(ROOT / "benchmarks/cdu/cdu.toml")
+    baseline, first = prepare_cdu
     found = first["yields"]
     assert sum(found["compiled"].values()) >= 4
     assert found["host"] == {}
     assert (
-        json.loads((tmp_path / "first/prepared.json").read_text())["yields"]
-        == found
+        json.loads((baseline / "prepared.json").read_text())["yields"] == found
     )
 
     # The same preparation yields what the earlier one did.
@@ -635,12 +642,9 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
         tmp_path / "same",
         variant="default",
         fortran=require_fortran(),
-        earlier=tmp_path / "first",
+        earlier=baseline,
     )
-    assert (
-        f"yields what the one in {tmp_path / 'first'} does"
-        in capsys.readouterr().out
-    )
+    assert f"yields what the one in {baseline} does" in capsys.readouterr().out
 
     # The sources change under the description: one loop of a nest now needs
     # what its last iteration left, so it runs its iterations one after another.
@@ -664,7 +668,7 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
             tmp_path / "less",
             variant="default",
             fortran=require_fortran(),
-            earlier=tmp_path / "first",
+            earlier=baseline,
         )
     assert (
         "set: entries run 1 loops one iteration after another, 0 before"
@@ -705,7 +709,8 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
     # Said before anything is prepared.
     assert not (tmp_path / "none").exists()
 
-    (tmp_path / "first/prepared.json").write_text(
+    old = shutil.copytree(baseline, tmp_path / "legacy")
+    (old / "prepared.json").write_text(
         json.dumps(
             {key: value for key, value in first.items() if key != "yields"}
         )
@@ -719,25 +724,17 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
             tmp_path / "old",
             variant="default",
             fortran=require_fortran(),
-            earlier=tmp_path / "first",
+            earlier=old,
         )
 
 
 def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_packages(
-    tmp_path, capsys
+    tmp_path, capsys, prepare_cdu
 ):
     shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
     source = tmp_path / "cdu/src/cdu.f90"
     changed_app = load(tmp_path / "cdu/cdu.toml")
-    base_app = load(ROOT / "benchmarks/cdu/cdu.toml")
-
-    prepare(
-        base_app,
-        {},
-        tmp_path / "base",
-        variant="default",
-        fortran=require_fortran(),
-    )
+    baseline, _ = prepare_cdu
 
     anchor = indent(
         dedent("""\
@@ -771,7 +768,7 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
         tmp_path / "with_packages",
         variant="default",
         fortran=require_fortran(),
-        earlier=tmp_path / "base",
+        earlier=baseline,
     )
     out = capsys.readouterr().out
     # The new nest also moves the three entries that follow it.
@@ -781,7 +778,8 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
 
     # Without packages.json in the earlier preparation, comparison falls back
     # to routine-level sequential totals and catches the increase.
-    (tmp_path / "base/packages.json").unlink()
+    old = shutil.copytree(baseline, tmp_path / "base")
+    (old / "packages.json").unlink()
     with pytest.raises(
         ValueError,
         match="set: entries run 1 loops one iteration after another, 0 before",
@@ -792,5 +790,5 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
             tmp_path / "without_packages",
             variant="default",
             fortran=require_fortran(),
-            earlier=tmp_path / "base",
+            earlier=old,
         )

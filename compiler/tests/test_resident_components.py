@@ -3,12 +3,12 @@ An allocatable array that one object of derived type holds is bound like any
 array.
 """
 
-import re
 from textwrap import dedent
 
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.resident_components_support import (
     PROCEDURES,
@@ -24,18 +24,12 @@ def prepare_text(directory, text):
     ).select_source("profiling.f90")
 
 
-def find_routine(text, name):
-    return re.split(
-        r"\nend (?:subroutine|function)", text[text.index(name) :], maxsplit=1
-    )[0]
-
-
 def test_nests_bind_arrays_of_object_and_host_code_asks_for_them_by_where_they_stand(
     tmp_path,
 ):
     prepared, text = prepare_text(tmp_path, PROFILING_SOURCE)
     assert prepared["selection"]["rejected"] == []
-    planes = find_routine(text, "subroutine planes")
+    planes = read_routine_text(text, "planes")
 
     # Each array is bound under the object's name, with its own bounds.
     for name in ("energy", "flux"):
@@ -49,7 +43,7 @@ def test_nests_bind_arrays_of_object_and_host_code_asks_for_them_by_where_they_s
     # It asks for the array it reads by the name it has there, and for the one
     # it changes through its polymorphic dummy.
     assert prepared["followed"] == ["profiling::add"]
-    add = find_routine(text, "subroutine add")
+    add = read_routine_text(text, "add")
     order = [
         "fort_host1 = allocated(profs%energy)",
         "fort_host2 = allocated(self%energy)",
@@ -60,7 +54,7 @@ def test_nests_bind_arrays_of_object_and_host_code_asks_for_them_by_where_they_s
     assert [add.index(item) for item in order] == sorted(
         add.index(item) for item in order
     )
-    step = find_routine(text, "subroutine step")
+    step = read_routine_text(text, "step")
 
     # A function that is not looked into is handed the object whole: every array
     # of it comes up to date.
@@ -99,7 +93,7 @@ def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
         "arrays",
         ["current%energy", "current%flux"],
     )
-    step = find_routine(text, "subroutine step")
+    step = read_routine_text(text, "step")
 
     # The assignment may allocate the arrays anew: the domain lets go of them
     # first.

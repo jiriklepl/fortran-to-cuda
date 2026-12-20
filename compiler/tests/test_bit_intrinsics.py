@@ -3,10 +3,10 @@ The bit intrinsics and HYPOT: lowered as Fortran has them, and computed as GNU
 Fortran's code computes them.
 """
 
-import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -20,6 +20,7 @@ from compiler.ir import (
     walk_expr,
 )
 from compiler.tests.ir_support import narrow
+from compiler.tests.native_support import compile_cpp
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
@@ -60,28 +61,71 @@ def find_intrinsic_call(tmp_path, statement):
     )
 
 
+class Call(NamedTuple):
+    statement: str
+    name: str
+    dtype: ScalarType
+    rendered: str | None = None
+
+
 @pytest.mark.parametrize(
-    ("statement", "name", "dtype"),
+    "case",
     [
-        ("a(1) = merge(1, 0, btest(n, m))", "btest", ScalarType.LOGICAL),
-        ("a(1) = merge(1, 0, btest(pos=31, i=n))", "btest", ScalarType.LOGICAL),
-        ("a(1) = ibset(n, 31)", "ibset", ScalarType.INTEGER),
-        ("a(1) = ibclr(n, 0)", "ibclr", ScalarType.INTEGER),
-        ("a(1) = iand(n, m)", "iand", ScalarType.INTEGER),
-        ("a(1) = ior(n, 12)", "ior", ScalarType.INTEGER),
-        ("a(1) = ieor(n, m)", "ieor", ScalarType.INTEGER),
-        ("a(1) = not(n)", "not", ScalarType.INTEGER),
-        ("a(1) = ishft(n, -32)", "ishft", ScalarType.INTEGER),
-        ("a(1) = ishft(n, m)", "ishft", ScalarType.INTEGER),
-        ("r(1) = hypot(x, 2 * x)", "hypot", ScalarType.REAL32),
-        ("d(1) = hypot(y, y)", "hypot", ScalarType.REAL),
+        Call(
+            "a(1) = merge(1, 0, btest(n, m))",
+            "btest",
+            ScalarType.LOGICAL,
+            "::generated_kernels::numeric::btest(fort_v3_n, fort_v4_m)",
+        ),
+        Call(
+            "a(1) = merge(1, 0, btest(pos=31, i=n))",
+            "btest",
+            ScalarType.LOGICAL,
+        ),
+        Call("a(1) = ibset(n, 31)", "ibset", ScalarType.INTEGER),
+        Call("a(1) = ibclr(n, 0)", "ibclr", ScalarType.INTEGER),
+        Call("a(1) = iand(n, m)", "iand", ScalarType.INTEGER),
+        Call("a(1) = ior(n, 12)", "ior", ScalarType.INTEGER),
+        Call("a(1) = ieor(n, m)", "ieor", ScalarType.INTEGER),
+        Call(
+            "a(1) = not(n)",
+            "not",
+            ScalarType.INTEGER,
+            "::generated_kernels::numeric::complement(fort_v3_n)",
+        ),
+        Call("a(1) = ishft(n, -32)", "ishft", ScalarType.INTEGER),
+        Call(
+            "a(1) = ishft(n, m)",
+            "ishft",
+            ScalarType.INTEGER,
+            "::generated_kernels::numeric::ishft(fort_v3_n, fort_v4_m)",
+        ),
+        Call("r(1) = hypot(x, 2 * x)", "hypot", ScalarType.REAL32),
+        Call(
+            "r(1) = hypot(x, x)",
+            "hypot",
+            ScalarType.REAL32,
+            "::hypotf(fort_v5_x, fort_v5_x)",
+        ),
+        Call(
+            "d(1) = hypot(y, y)",
+            "hypot",
+            ScalarType.REAL,
+            "::hypot(fort_v6_y, fort_v6_y)",
+        ),
     ],
+    ids=lambda case: f"{case.statement}-{case.name}-{case.dtype}",
 )
 def test_bit_intrinsics_and_hypot_lower_to_calls_of_their_result_type(
-    tmp_path, statement, name, dtype
+    tmp_path, case: Call
 ):
-    call = find_intrinsic_call(tmp_path, statement)
-    assert (call.name, call.dtype) == (name, dtype)
+    call = find_intrinsic_call(tmp_path, case.statement)
+    assert (call.name, call.dtype) == (case.name, case.dtype)
+
+    # HYPOT is the library's hypot, which does not overflow where the squares of
+    # the arguments would.
+    if case.rendered is not None:
+        assert render_expression(call) == case.rendered
 
 
 @pytest.mark.parametrize(
@@ -120,63 +164,27 @@ def test_what_fortran_does_not_allow_or_compiler_does_not_take_is_refused(
         lower_file(source, "entry")
 
 
-@pytest.mark.parametrize(
-    ("statement", "rendered"),
-    [
-        (
-            "a(1) = merge(1, 0, btest(n, m))",
-            "::generated_kernels::numeric::btest(fort_v3_n, fort_v4_m)",
-        ),
-        (
-            "a(1) = not(n)",
-            "::generated_kernels::numeric::complement(fort_v3_n)",
-        ),
-        (
-            "a(1) = ishft(n, m)",
-            "::generated_kernels::numeric::ishft(fort_v3_n, fort_v4_m)",
-        ),
-        ("r(1) = hypot(x, x)", "::hypotf(fort_v5_x, fort_v5_x)"),
-        ("d(1) = hypot(y, y)", "::hypot(fort_v6_y, fort_v6_y)"),
-    ],
-)
-def test_bits_are_runtime_helpers_and_hypot_is_math_library_s(
-    tmp_path, statement, rendered
-):
-    # HYPOT is the library's hypot, which does not overflow where the squares of
-    # the arguments would.
-    assert (
-        render_expression(find_intrinsic_call(tmp_path, statement)) == rendered
-    )
-
-
 @pytest.mark.native
 def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     tmp_path,
 ):
-    compiler, fortran = shutil.which("g++"), find_fortran_compiler()
-    if compiler is None or fortran is None:
-        pytest.skip("Native capability unavailable: g++ and gfortran")
+    fortran = find_fortran_compiler()
+    if fortran is None:
+        pytest.skip("Native capability unavailable: gfortran")
 
     runtime = Path(__file__).resolve().parents[1] / "runtime"
     sources = LANGUAGE / "bit_intrinsics"
-    builds = (
-        [
-            compiler,
-            "-std=c++17",
-            "-O2",
-            "-I",
-            str(runtime),
-            str(sources / "bits.cpp"),
-            "-o",
-            "cpp",
-        ],
-        [fortran, "-O2", str(sources / "bits.f90"), "-o", "f90"],
+    cpp = compile_cpp(
+        tmp_path, sources / "bits.cpp", "-O2", "-I", str(runtime), timeout=120
     )
-    for command in builds:
-        built = subprocess.run(
-            command, cwd=tmp_path, text=True, capture_output=True, timeout=120
-        )
-        assert built.returncode == 0, built.stdout + built.stderr
+    built = subprocess.run(
+        [fortran, "-O2", str(sources / "bits.f90"), "-o", "f90"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
 
     # Positions and shifts within what Fortran allows, and beyond: GNU Fortran's
     # code takes a bit position modulo 32, and a shift of 32 places or more
@@ -188,14 +196,14 @@ def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     )
     results = [
         subprocess.run(
-            [f"./{name}"],
+            [program],
             cwd=tmp_path,
             input=pairs,
             text=True,
             capture_output=True,
             timeout=30,
         )
-        for name in ("cpp", "f90")
+        for program in (cpp, tmp_path / "f90")
     ]
     assert all(result.returncode == 0 for result in results), [
         result.stderr for result in results

@@ -25,12 +25,10 @@ from compiler.ir import (
     If,
     IntegerRange,
     IntrinsicCall,
-    Literal,
     Loop,
     ParallelRegion,
     Reference,
     RegionAddressing,
-    RegionReport,
     RegionSchedule,
     ScalarType,
     Size,
@@ -39,7 +37,12 @@ from compiler.ir import (
     Unary,
 )
 from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN
-from compiler.tests.ir_support import narrow
+from compiler.tests.ir_support import (
+    EMPTY_REPORT,
+    evaluate,
+    make_integer,
+    narrow,
+)
 
 INTEGER = ScalarType.INTEGER
 ITERATOR = Symbol(0, "i", INTEGER)
@@ -51,10 +54,6 @@ INDICES = Symbol(5, "indices", INTEGER, rank=1, intent="in", parameter=True)
 LOCATION = SourceLocation(FileLine("addressing.f90", 12), ())
 POINT = Reference(ITERATOR)
 OTHER = Reference(INNER)
-
-
-def make_integer(value):
-    return Literal(str(value), INTEGER)
 
 
 def make_intrinsic(name, *arguments):
@@ -76,7 +75,7 @@ def make_region(*, body=None, lower=None, upper=None, step=1):
         (),
         (),
         (A, N),
-        RegionReport("", "", "", "", "", "", ""),
+        EMPTY_REPORT,
         body,
         schedule=RegionSchedule((0,)),
     )
@@ -198,50 +197,6 @@ def test_unsafe_intermediates_cannot_be_hidden_by_parent_expressions(
     assert reason in proof.reason
 
 
-def _evaluate(expression, values):
-    """
-    Evaluate `expression` exactly, independently of the compiler.
-
-    Every intermediate of the source arithmetic is validated: a zero divisor
-    or a result outside the default INTEGER raises `ArithmeticError`.
-    """
-    if isinstance(expression, Literal):
-        result = int(expression.value)
-    elif isinstance(expression, Reference):
-        result = values[expression.symbol]
-    elif isinstance(expression, Unary):
-        result = -_evaluate(expression.operand, values)
-    elif isinstance(expression, IntrinsicCall):
-        arguments = [
-            _evaluate(argument, values) for argument in expression.arguments
-        ]
-        result = (
-            abs(arguments[0])
-            if expression.name == "abs"
-            else {"min": min, "max": max}[expression.name](arguments)
-        )
-    else:
-        left = _evaluate(expression.left, values)
-        right = _evaluate(expression.right, values)
-        if expression.operator == "+":
-            result = left + right
-        elif expression.operator == "-":
-            result = left - right
-        elif expression.operator == "*":
-            result = left * right
-        else:
-            if right == 0:
-                raise ArithmeticError("zero divisor")
-
-            quotient, _ = divmod(abs(left), abs(right))
-            result = quotient if (left >= 0) == (right >= 0) else -quotient
-
-    if not INTEGER_MIN <= result <= INTEGER_MAX:
-        raise ArithmeticError("integer overflow")
-
-    return result
-
-
 @pytest.mark.parametrize(
     "expression",
     [
@@ -281,7 +236,12 @@ def test_range_proofs_are_sound_against_enumerated_source_arithmetic(
             range(left.lower, left.upper + 1),
             range(right.lower, right.upper + 1),
         ):
-            result = _evaluate(expression, {ITERATOR: x, INNER: y})
+            result = evaluate(
+                expression,
+                {ITERATOR: x, INNER: y},
+                key=lambda symbol: symbol,
+                checked=True,
+            )
             assert proof.interval.lower <= result <= proof.interval.upper
     assert accepted
 

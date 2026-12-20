@@ -15,20 +15,19 @@ from compiler.ir import (
     Reference,
     walk_expr,
 )
+from compiler.tests.frontend_support import write_module
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import LANGUAGE
 
 
 def write_source(tmp_path, routines, module="renamed_math"):
-    path = tmp_path / "closures.f90"
-    path.write_text(f"""\
-module {module}
-implicit none
-contains
-{routines}
-end module
-""")
-    return path
+    return write_module(
+        tmp_path,
+        routines,
+        module=module,
+        filename="closures.f90",
+        specification="implicit none",
+    )
 
 
 CLOSURE = LANGUAGE / "numerical_closures.f90"
@@ -272,72 +271,3 @@ def test_empty_private_vector_dot_product_is_zero(tmp_path):
     value = narrow(function.body.statements[0], Assignment).value
     assert not any(isinstance(node, Reference) for node in walk_expr(value))
     build_execution_plan(function)
-
-
-SPECTRAL = dedent("""
-    subroutine advance(a,b,n)
-    real(WP),intent(in)::a(:,:)
-    real(WP),intent(out)::b(:,:)
-    integer,intent(in)::n
-    integer::i
-    real(WP)::g(-1:1,-1:1),x,y,z,d
-    do i=1,n
-    call gradient(g,i)
-    call spectrum(x,y,z,g)
-    d=z*(x-y)*(y-z)/(x*x)
-    b(1,i)=x
-    b(2,i)=y
-    b(3,i)=z
-    b(4,i)=max(0.0_WP,d)
-    enddo
-    contains
-    pure subroutine gradient(g,k)
-    real(WP),intent(out)::g(0:2,0:2)
-    integer,intent(in)::k
-    g(0,0)=a(1,k)
-    g(1,0)=a(2,k)
-    g(2,0)=a(3,k)
-    g(0,1)=a(4,k)
-    g(1,1)=a(5,k)
-    g(2,1)=a(6,k)
-    g(0,2)=a(7,k)
-    g(1,2)=a(8,k)
-    g(2,2)=a(9,k)
-    end subroutine
-    pure subroutine spectrum(x,y,z,t)
-    real(WP),intent(out)::x,y,z
-    real(WP),intent(in)::t(3,3)
-    real(WP)::h(-1:1,-1:1),trace,trace2,c1,c2,c3,p,q,angle,c
-    real(WP),parameter::pi=3.1415926535897932384626433832795_WP
-    h(-1,-1)=dot_product(t(:,1),t(:,1))
-    h(-1,0)=dot_product(t(:,1),t(:,2))
-    h(-1,1)=dot_product(t(:,1),t(:,3))
-    h(0,-1)=h(-1,0)
-    h(0,0)=dot_product(t(:,2),t(:,2))
-    h(0,1)=dot_product(t(:,2),t(:,3))
-    h(1,-1)=h(-1,1)
-    h(1,0)=h(0,1)
-    h(1,1)=dot_product(t(:,3),t(:,3))
-    trace=h(-1,-1)+h(0,0)+h(1,1)
-    trace2=dot_product(h(:,-1),h(:,-1))+dot_product(h(:,0),h(:,0))+dot_product(h(:,1),h(:,1))
-    c1=trace
-    c2=(trace**2-trace2)/2
-    c3=det(h)
-    p=max((c1**2)/9-c2/3,0.0_WP)
-    q=(c1**3)/27-c1*c2/6+c3/2
-    c=q/sqrt(p**3)
-    c=max(-1.0_WP,min(1.0_WP,c))
-    angle=acos(c)/3
-    c=2*sqrt(p)
-    x=sqrt(c1/3+c*cos(angle))
-    y=sqrt(max(c1/3-c*cos(pi/3+angle),0.0_WP))
-    z=sqrt(max(c1/3-c*cos(pi/3-angle),0.0_WP))
-    end subroutine
-    pure function det(t) result(value)
-    real(WP),intent(in)::t(3,3)
-    real(WP)::value
-    value=t(1,1)*t(2,2)*t(3,3)-t(1,1)*t(2,3)*t(3,2)-t(1,2)*t(2,1)*t(3,3)&
-          +t(1,2)*t(2,3)*t(3,1)+t(1,3)*t(2,1)*t(3,2)-t(1,3)*t(2,2)*t(3,1)
-    end function
-    end subroutine
-    """)

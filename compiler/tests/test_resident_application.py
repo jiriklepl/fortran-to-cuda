@@ -26,6 +26,7 @@ from compiler.tests.resident_application_support import (
     read_compiler_report,
     read_entry_source,
     read_execution_plans,
+    read_routine_text,
     require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -159,11 +160,8 @@ def test_entries_are_called_while_resident_and_original_loops_run_otherwise(
 ):
     directory, _prepared = box
     stepper = (directory / "sources/stepper.f90").read_text()
-    store = stepper[
-        stepper.index("subroutine store(a, b)") : stepper.index(
-            "end subroutine store"
-        )
-    ]
+    store = read_routine_text(stepper, "store")
+    assert "subroutine store(a, b)" in store.splitlines()[0]
 
     # Where the nest has no iteration, the original statements have nothing to
     # do either.
@@ -244,11 +242,7 @@ def test_directives_in_source_place_epoch_and_host_reads(box):
 
     # The energy loop was not selected: it stays host code and keeps no entry
     # call.
-    report = diagnostics[
-        diagnostics.index("subroutine report") : diagnostics.index(
-            "end subroutine report"
-        )
-    ]
+    report = read_routine_text(diagnostics, "report")
     assert "fort_device_run" not in report
 
 
@@ -284,11 +278,7 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
     # folds those of a long one.
     # Either way only the folded values come back to the host.
     diagnostics = (directory / "sources/diagnostics.f90").read_text()
-    summary = diagnostics[
-        diagnostics.index("subroutine summary") : diagnostics.index(
-            "end subroutine summary"
-        )
-    ]
+    summary = read_routine_text(diagnostics, "summary")
     assert summary.count("call resident_require(fort_device_run(") == 2
     call = summary.rindex("call resident_require(fort_device_run(")
     observe = summary.index("call resident%observe(fort_observed)")
@@ -312,11 +302,7 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
 
     # A function's loop is rewritten the same way, with its result as the
     # accumulated scalar.
-    peak = diagnostics[
-        diagnostics.index("function peak") : diagnostics.index(
-            "end function peak"
-        )
-    ]
+    peak = read_routine_text(diagnostics, "peak")
     assert "peak = max(peak, fort_red2_q1(fort_red2_slot))" in peak
     assert (
         "fort_red2_i1 = fort_red_ieee_value(peak, fort_red_negative_inf)"
@@ -623,10 +609,16 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
 
     # The array then goes to a routine that is not selected and so runs on the
     # host.
-    assert (second["arrays"], second["calls"], second["text"]) == (
+    assert (
+        second["arrays"],
+        second["calls"],
+        second["text"],
+        second["access"],
+    ) == (
         ["a"],
         ["audited::finish"],
         "CALL finish(a)",
+        "arrays",
     )
 
     # The line is that of the preprocessed source the entries were exported
@@ -638,6 +630,16 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
 
     assert first["id"] != second["id"]
 
+    text = (tmp_path / "prepared/sources/audited.f90").read_text()
+    call = text[text.index("b(1) = a(n)") : text.index("n = n + 1")]
+    call = call[call.index("end block") :]
+
+    # finish takes its array INTENT(INOUT): the host takes it before the call,
+    # and the device copy is stale.
+    assert call.index("call resident%host_takes([ &") < call.index(
+        "call finish(a)"
+    )
+
     # Statements that name no array are not reported.
     # A selected routine without a nest of its own still answers for what it
     # does to the arrays it is handed: its callers hand them over as they are.
@@ -648,26 +650,6 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
         for item in everything
         if item["procedure"] == "audited::untouched"
     ] == [("c(1) = 0", ["c"])]
-
-
-def test_directive_or_selected_callee_answers_finding(tmp_path):
-    # With finish selected, the call hands the array to code that manages it;
-    # the copy remains.
-    (finding,) = list_audit_findings(
-        tmp_path / "callee", ("audited::step", "audited::finish")
-    )
-    assert finding["text"] == "b(1) = a(n)"
-
-    # A directive directly before the statement says the host values are current
-    # there.
-    assert (
-        list_audit_findings(
-            tmp_path / "directive",
-            ("audited::step", "audited::finish"),
-            before="!$fort observe(a)",
-        )
-        == []
-    )
 
 
 def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
@@ -734,10 +716,11 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
 
 
 def test_host_statements_get_their_access_generated(tmp_path):
+    # With finish selected, only the copy needs Host access here.
     (finding,) = list_audit_findings(
         tmp_path / "report", ("audited::step", "audited::finish")
     )
-    assert finding["access"] == "arrays"
+    assert (finding["text"], finding["access"]) == ("b(1) = a(n)", "arrays")
 
     # The copy reads a and changes b: a is brought up to date and stays on the
     # device, b is taken by the host before the statement runs.
@@ -776,24 +759,6 @@ def test_host_statements_get_their_access_generated(tmp_path):
             n = n + 1
             """)
         in (tmp_path / "directive/prepared/sources/audited.f90").read_text()
-    )
-
-
-def test_call_into_host_code_hands_over_what_callee_may_change(tmp_path):
-    first, second = list_audit_findings(tmp_path, ("audited::step",))
-    assert (first["access"], second["access"], second["calls"]) == (
-        "arrays",
-        "arrays",
-        ["audited::finish"],
-    )
-    text = (tmp_path / "prepared/sources/audited.f90").read_text()
-    call = text[text.index("b(1) = a(n)") : text.index("n = n + 1")]
-    call = call[call.index("end block") :]
-
-    # finish takes its array INTENT(INOUT): the host takes it before the call,
-    # and the device copy is stale.
-    assert call.index("call resident%host_takes([ &") < call.index(
-        "call finish(a)"
     )
 
 
@@ -895,9 +860,8 @@ def test_array_assignment_that_stays_on_host_changes_array_its_dummy_is_associat
 def test_fields_of_array_of_derived_type_are_bound_through_domain(box):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
-    sense = text[
-        text.index("subroutine sense(a)") : text.index("end subroutine sense")
-    ]
+    sense = read_routine_text(text, "sense")
+    assert "subroutine sense(a)" in sense.splitlines()[0]
 
     # Each field the nest uses is one resource; the one it writes is marked so,
     # and the array needs TARGET.
@@ -933,9 +897,8 @@ def test_write_through_indices_is_checked_per_write_version_and_falls_back(
 ):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
-    inject = text[
-        text.index("subroutine inject(a)") : text.index("end subroutine inject")
-    ]
+    inject = read_routine_text(text, "inject")
+    assert "subroutine inject(a)" in inject.splitlines()[0]
     check = inject.index(
         "if (any(fort_checked /= [resident%generation, resident%written(["
     )
@@ -1672,7 +1635,7 @@ def test_host_access_does_not_repeat_function_call_in_loop_bound(
         ("work::scale",),
     )
     text = texts["work.f90"]
-    scale = text.split("subroutine scale", 1)[1].split("end subroutine", 1)[0]
+    scale = read_routine_text(text, "scale")
     assert f"fort_host = resident%active{comparison}\n" in scale
     assert f"do i = 1, {bound}" in scale
     if bound.startswith(("pick(", "draw(")):

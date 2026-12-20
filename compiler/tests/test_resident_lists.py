@@ -7,6 +7,7 @@ from textwrap import dedent
 
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.resident_lists_support import LISTS, MAIN
 from compiler.tests.source_paths import RESIDENT
@@ -16,17 +17,6 @@ from compiler.tests.source_paths import RESIDENT
 # firsts goes from list to list in a loop that is no nest.
 # normals reads a vector field of a list.
 RULES = RESIDENT / "lists/rules.f90"
-
-
-def _find_routine(text, name):
-    """
-    Find the text of the routine ``name``, such as ``subroutine shift``.
-
-    It runs from that header up to the next ``end subroutine``, or the next
-    ``end function`` for a function.
-    """
-    start = text.index(name)
-    return text[start : text.index("end " + name.split()[0], start)]
 
 
 def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_every_name(
@@ -79,7 +69,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
     }
     (path,) = (tmp_path / "prepared" / "spliced").glob("*_lists.f90")
     spliced = path.read_text()
-    shift = _find_routine(spliced, "subroutine shift")
+    shift = read_routine_text(spliced, "shift")
     one = "table(i, 2)%points"
     block = shift[shift.index("do i = 1, 3") :]
 
@@ -104,7 +94,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
     assert [block.index(text) for text in order] == sorted(
         block.index(text) for text in order
     )
-    step = _find_routine(spliced, "subroutine step")
+    step = read_routine_text(spliced, "step")
     assert (
         dedent("""\
             call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper,kind=c_size_t))
@@ -133,7 +123,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
         "      if (resident%active) call resident%publish()\nbox%points(2)%ustar = box%points(2)%ustar + 4 * by"
         in step
     )
-    mean = _find_routine(spliced, "function mean")
+    mean = read_routine_text(spliced, "mean")
 
     # One entry sums a short list at once, another a long one in parts: neither
     # brings a field to the host, but where the device does not run them, their
@@ -193,7 +183,7 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
     ]
     (path,) = (tmp_path / "prepared" / "spliced").glob("*_rules.f90")
     spliced = path.read_text()
-    both = _find_routine(spliced, "subroutine both")
+    both = read_routine_text(spliced, "both")
 
     # The field it writes comes back and is forgotten, and every list of the
     # table it reads comes up to date.
@@ -209,7 +199,7 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
 
     # Statements that choose the list themselves have every list of the table
     # brought up to date, once around the loop they stand in.
-    firsts = _find_routine(spliced, "subroutine firsts")
+    firsts = read_routine_text(spliced, "firsts")
     one = "table(fort_t1, fort_t2)%points"
     order = [
         "do fort_t2 = lbound(table, 2), ubound(table, 2)",
@@ -225,7 +215,7 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
 
     # A vector field of the elements of a list is bound with its own axis, as
     # that of a named array is.
-    normals = _find_routine(spliced, "subroutine normals")
+    normals = read_routine_text(spliced, "normals")
     one = "table(1, 1)%points"
     assert f"extent=size({one}(lbound({one},1))%pad,kind=c_size_t))" in normals
     assert (
@@ -257,6 +247,6 @@ def test_list_helper_chooses_stays_with_host(tmp_path):
         )
     ]
     (path,) = (tmp_path / "prepared" / "spliced").glob("*_interpolation.f90")
-    apply = _find_routine(path.read_text(), "subroutine apply")
+    apply = read_routine_text(path.read_text(), "apply")
     assert "fort_device_run" not in apply
     assert "points(p)" not in apply

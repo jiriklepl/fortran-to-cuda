@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from compiler.resident.anchors import find_routine_span
 from compiler.resident.build import FORTRAN_OPTIONS, Toolchain, fill_cache_entry
 from compiler.resident.project import (
     PreparedProject,
@@ -20,6 +21,7 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
+from compiler.tests.native_support import detect_compute_capability
 from compiler.tests.source_paths import resolve_source
 
 BOX = Path(__file__).resolve().parent / "apps/box"
@@ -458,6 +460,15 @@ def read_execution_plans(prepared: PreparedProject) -> list[str]:
     ]
 
 
+def read_routine_text(text: str, name: str) -> str:
+    """Read the named routine from its header through its END statement."""
+    try:
+        start, end = find_routine_span(text, name)
+    except ValueError:
+        start, end = find_routine_span(text, name, kind="function")
+    return text[start:end]
+
+
 def read_entry_source(directory: str | Path) -> str:
     """
     Read the source that an **Entry** of a preparation was compiled from.
@@ -512,20 +523,11 @@ def require_cuda_toolchain() -> Toolchain:
     ):
         pytest.skip("CUDA, Fortran, CMake and Ninja are required")
 
-    probe = subprocess.run(
-        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if probe.returncode or not probe.stdout.strip():
-        pytest.skip("CUDA device unavailable")
-
     return Toolchain.resolve(
         nvcc=nvcc,
         cxx=host,
         fortran=fortran,
-        architecture=probe.stdout.splitlines()[0].strip().replace(".", ""),
+        architecture=detect_compute_capability(),
     )
 
 

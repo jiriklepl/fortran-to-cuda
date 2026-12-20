@@ -17,6 +17,7 @@ import pytest
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    read_routine_text,
     require_fortran,
 )
 from compiler.tests.scoped_runtime_support import (
@@ -243,7 +244,7 @@ PLANE = 8 * 8 * 4
 def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     reference_domain, tmp_path
 ):
-    intact, after, _ = run(
+    intact, after, next_shape = run(
         reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
     )
     assert intact == "T"
@@ -251,14 +252,6 @@ def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     # Each slot past the limit went as it came back: those of the two outermost
     # calls, which came back last, stay.
     assert int(after) == (1 + 2) * PLANE
-
-
-def test_new_shape_after_recursion_retires_slot_idle_longest(
-    reference_domain, tmp_path
-):
-    *_, next_shape = run(
-        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
-    )
 
     # The outermost call returned its slot last: it and the new one stay.
     assert int(next_shape) == (1 + 20) * PLANE
@@ -397,7 +390,7 @@ def test_stand_in_registration_binds_array_past_default_integer_count(
 ):
     _, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
     text = prepared_texts["heat.f90"]
-    step = text[text.index("subroutine step") :].split("end subroutine", 1)[0]
+    step = read_routine_text(text, "step")
     lines = step.splitlines()
 
     # From the test of whether t has an element to the end of the stand-in's

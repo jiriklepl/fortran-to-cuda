@@ -6,7 +6,6 @@ import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.driver.options import CompilerOptions
-from compiler.frontend import lower_file
 from compiler.ir import (
     Assignment,
     CompilationError,
@@ -16,32 +15,8 @@ from compiler.ir import (
     ScalarType,
     walk_expr,
 )
+from compiler.tests.frontend_support import lower_language_entry as lower
 from compiler.tests.ir_support import narrow
-
-
-def lower(tmp_path, body, declarations="", arguments="a,n"):
-    """Write an entry whose statements are `body` to a file, and lower it."""
-    path = tmp_path / "language.f90"
-    path.write_text(
-        dedent("""\
-            ! kernels
-            module language_case
-            integer,parameter::knd=kind(1.d0)
-            contains
-            ! kernel
-            subroutine entry({arguments})
-            real(knd),intent(inout)::a(:)
-            integer,intent(in)::n
-            integer::i
-            {declarations}
-            {body}
-            end subroutine
-            end module
-            """).format(
-            arguments=arguments, declarations=declarations, body=body
-        )
-    )
-    return lower_file(path, "entry")
 
 
 def test_block_elseif_and_single_line_conditions_are_typed(tmp_path):

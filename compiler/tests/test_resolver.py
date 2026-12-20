@@ -88,16 +88,22 @@ def _find_routine(text: str, qualified: str) -> Procedure:
     )
 
 
+def _analyze(tmp_path: Path, *texts: str) -> SourceEffects:
+    paths = []
+    for index, text in enumerate(texts):
+        path = tmp_path / f"source{index}.f90"
+        path.write_text(text)
+        paths.append(path)
+    return SourceEffects(paths)
+
+
 def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Answers:
     """Ask the three users what `x` means in `host::s` of ``host``."""
     routine = _find_routine(host, "host::s")
     located = Names(routine, Modules.read(host, [sources])).locate("x")
     value = collect_integer_constants([sources, host]).find_values(routine)
 
-    paths = [tmp_path / "modules.f90", tmp_path / "host.f90"]
-    paths[0].write_text(sources)
-    paths[1].write_text(host)
-    analysis = SourceEffects(paths)
+    analysis = _analyze(tmp_path, sources, host)
     binding = analysis.variables.resolve(
         analysis.routines["host::s"].scope, "x"
     )
@@ -123,11 +129,31 @@ NOTHING_KNOWN = Answers(None, None, None)
         ("use used, z => x", HOSTS),
         # A rename beside a USE statement without ONLY, and two such
         # statements (Fortran 2018, 14.2.2).
-        ("use used, only: z => x\nuse used", HOSTS),
-        ("use used, z => x\nuse used", HOSTS),
-        ("use used\nuse used, z => x", HOSTS),
+        (
+            dedent("""\
+                use used, only: z => x
+                use used"""),
+            HOSTS,
+        ),
+        (
+            dedent("""\
+                use used, z => x
+                use used"""),
+            HOSTS,
+        ),
+        (
+            dedent("""\
+                use used
+                use used, z => x"""),
+            HOSTS,
+        ),
         # Another name of the same named constant.
-        ("use used, only: x\nuse used, only: z => x", USED),
+        (
+            dedent("""\
+                use used, only: x
+                use used, only: z => x"""),
+            USED,
+        ),
         # PRIVATE and PUBLIC.
         ("use kept", HOSTS),
         ("use listed", Answers("listed", 5, "listed::x")),
@@ -166,7 +192,9 @@ def test_name_of_inner_statement_hides_host_constant(tmp_path, statement):
 
 def test_routine_written_inside_hides_host_constant(tmp_path):
     host = HOST.format(statements="").replace(
-        "v = x\nend subroutine",
+        dedent("""\
+            v = x
+            end subroutine"""),
         dedent("""\
             v = x()
             contains
@@ -263,7 +291,7 @@ KIND_HOST = dedent("""\
     contains
     subroutine s()
     {statements}
-    real(wp) :: a
+    {declaration}
     a = 1
     end subroutine
     end module
@@ -272,10 +300,7 @@ KIND_HOST = dedent("""\
 
 def _read_kind(tmp_path: Path, host: str) -> int | None:
     """Read the kind that the frontend gives `a` of `host::s` in ``host``."""
-    paths = [tmp_path / "kinds.f90", tmp_path / "host.f90"]
-    paths[0].write_text(KINDS)
-    paths[1].write_text(host)
-    analysis = SourceEffects(paths)
+    analysis = _analyze(tmp_path, KINDS, host)
     binding = analysis.variables.resolve(
         analysis.routines["host::s"].scope, "a"
     )
@@ -284,29 +309,59 @@ def _read_kind(tmp_path: Path, host: str) -> int | None:
 
 
 @pytest.mark.parametrize(
-    ("statements", "kind"),
+    ("statements", "declaration", "kind"),
     [
-        ("use kinds", 4),
-        ("use kinds, only: wp", 4),
-        ("use kinds, only: other => wp", 8),
-        ("use kinds, only: other => wp\nreal(other) :: b", 8),
-        ("use kinds, only: other => wp\nuse kinds", 8),
-        ("use kinds, other => wp\nuse kinds", 8),
-        ("use outside", None),
-        ("include 'kinds.inc'", None),
-        # The included file may make `wp` private.
-        ("use including", None),
+        *[
+            pytest.param(
+                statements, "real(wp) :: a", kind, id=f"{statements}-{kind}"
+            )
+            for statements, kind in [
+                ("use kinds", 4),
+                ("use kinds, only: wp", 4),
+                ("use kinds, only: other => wp", 8),
+                (
+                    dedent("""\
+                        use kinds, only: other => wp
+                        real(other) :: b"""),
+                    8,
+                ),
+                (
+                    dedent("""\
+                        use kinds, only: other => wp
+                        use kinds"""),
+                    8,
+                ),
+                (
+                    dedent("""\
+                        use kinds, other => wp
+                        use kinds"""),
+                    8,
+                ),
+                ("use outside", None),
+                ("include 'kinds.inc'", None),
+                # The included file may make `wp` private.
+                ("use including", None),
+            ]
+        ],
+        pytest.param(
+            "use kinds, only: other => wp",
+            "real(other) :: a",
+            4,
+            id="kind_constant_comes_by_its_new_name",
+        ),
     ],
 )
-def test_kind_constant_means_what_resolver_says(tmp_path, statements, kind):
-    host = KIND_HOST.format(statements=statements)
+def test_kind_constant_means_what_resolver_says(
+    tmp_path, statements, declaration, kind
+):
+    host = KIND_HOST.format(statements=statements, declaration=declaration)
     assert _read_kind(tmp_path, host) == kind
 
 
 def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
     # Without IMPLICIT NONE, the statement makes `wp` a named constant of `s`.
     host = KIND_HOST.replace("implicit none\n", "").format(
-        statements="parameter (wp = 4)"
+        statements="parameter (wp = 4)", declaration="real(wp) :: a"
     )
     # The frontend may read the named constant, or know only that it is the
     # routine's own.
@@ -316,7 +371,12 @@ def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
 @pytest.mark.parametrize(
     ("statements", "expected"),
     [
-        ("use used\nnamelist /settings/ x", USED),
+        (
+            dedent("""\
+                use used
+                namelist /settings/ x"""),
+            USED,
+        ),
         ("namelist /settings/ x", HOSTS),
     ],
 )
@@ -383,13 +443,6 @@ def test_constants_keep_no_tree_of_routine_asked_about():
     assert kept() is None
 
 
-def test_kind_constant_comes_by_its_new_name(tmp_path):
-    host = KIND_HOST.format(statements="use kinds, only: other => wp").replace(
-        "real(wp) :: a", "real(other) :: a"
-    )
-    assert _read_kind(tmp_path, host) == 4
-
-
 # Modules that may bring names that no source shows: through a module that
 # uses one that no source holds, and through an INCLUDE line.
 HIDDEN = dedent("""\
@@ -417,17 +470,14 @@ HIDDEN = dedent("""\
 def test_names_that_sources_do_not_show_leave_intrinsics_uncertain(
     tmp_path, statements, unknown
 ):
-    paths = [tmp_path / "hidden.f90", tmp_path / "host.f90"]
-    paths[0].write_text(HIDDEN)
-    paths[1].write_text(HOST.format(statements=statements))
-    analysis = SourceEffects(paths)
+    analysis = _analyze(tmp_path, HIDDEN, HOST.format(statements=statements))
     scope = analysis.routines["host::s"].scope
     assert analysis._has_unknown_exports(scope) == unknown
 
 
 def test_renamed_ieee_routine_leaves_host_routine_to_its_name(tmp_path):
-    path = tmp_path / "host.f90"
-    path.write_text(
+    analysis = _analyze(
+        tmp_path,
         dedent("""\
             module host
             implicit none
@@ -444,9 +494,8 @@ def test_renamed_ieee_routine_leaves_host_routine_to_its_name(tmp_path):
               v = ieee_is_nan(x)
             end subroutine
             end module
-            """)
+            """),
     )
-    analysis = SourceEffects([path])
     scope = analysis.routines["host::s"].scope
     assert analysis._list_candidates(scope, "ieee_is_nan") == [
         "host::ieee_is_nan"
@@ -454,13 +503,10 @@ def test_renamed_ieee_routine_leaves_host_routine_to_its_name(tmp_path):
 
 
 def test_routine_of_module_that_includes_file_is_no_known_routine(tmp_path):
-    host = KIND_HOST.format(statements="use including").replace(
-        "a = 1", "a = f()"
-    )
-    paths = [tmp_path / "kinds.f90", tmp_path / "host.f90"]
-    paths[0].write_text(KINDS)
-    paths[1].write_text(host)
-    analysis = SourceEffects(paths)
+    host = KIND_HOST.format(
+        statements="use including", declaration="real(wp) :: a"
+    ).replace("a = 1", "a = f()")
+    analysis = _analyze(tmp_path, KINDS, host)
     scope = analysis.routines["host::s"].scope
     assert analysis._list_candidates(scope, "f") == []
 
@@ -502,9 +548,7 @@ def test_generic_constructor_leaves_type_to_its_name(tmp_path):
     assert w is not None
     assert w.module == "shapes"
 
-    path = tmp_path / "boxes.f90"
-    path.write_text(CONSTRUCTED)
-    analysis = SourceEffects([path])
+    analysis = _analyze(tmp_path, CONSTRUCTED)
     scope = analysis.routines["boxes::fill"].scope
     schema = analysis.derived_types.resolve(scope, "box")
     assert schema is not None
@@ -619,50 +663,64 @@ HANDING_SET = dedent("""\
     """)
 
 
+SET = Declared("settings", "set")
+
+
 @pytest.mark.parametrize(
-    ("outside_patterns", "meaning", "outside"),
+    ("text", "routine", "name", "patterns", "meaning", "declared", "outside"),
     [
-        pytest.param((), Declared("settings", "set"), False, id="none"),
+        *[
+            pytest.param(
+                HANDING_SET,
+                "config::inspect",
+                "set",
+                patterns,
+                meaning,
+                (SET,),
+                outside,
+                id=f"name_that_outside_module_cannot_bring_means_host_routine-{case}",
+            )
+            for case, patterns, meaning, outside in [
+                ("none", (), SET, set()),
+                ("others", ("run_it", "ext"), SET, set()),
+                # Where `outside` may bring it, its meaning is undecided.
+                ("names set", ("run_it", "set"), UNKNOWN, {"outside"}),
+            ]
+        ],
         pytest.param(
-            ("run_it", "ext"), Declared("settings", "set"), False, id="others"
+            dedent("""\
+                module m
+                  use mpi
+                  implicit none
+                  integer, target :: t = 1
+                contains
+                  subroutine s()
+                    integer :: ierr
+                    call mpi_barrier(mpi_comm_world, ierr)
+                  end subroutine
+                end module
+                """),
+            "m::s",
+            "mpi_comm_world",
+            ("MPI_*",),
+            UNKNOWN,
+            (),
+            {"mpi"},
+            id="name_that_only_outside_module_brings_is_its_own",
         ),
-        # Where `outside` may bring it, its meaning is undecided.
-        pytest.param(("run_it", "set"), UNKNOWN, True, id="names set"),
     ],
 )
-def test_name_that_outside_module_cannot_bring_means_host_routine(
-    outside_patterns, meaning, outside
+def test_meaning_and_origins_beside_outside_module(
+    text, routine, name, patterns, meaning, declared, outside
 ):
-    inspect = _find_routine(HANDING_SET, "config::inspect")
-    resolver = Resolver.read([HANDING_SET], outside_patterns)
-
-    origins = resolver.find_origins(inspect.chain, "set")
-
-    assert resolver.find_meaning(inspect.chain, "set") == meaning
+    scope = _find_routine(text, routine)
+    resolver = Resolver.read([text], patterns)
+    origins = resolver.find_origins(scope.chain, name)
+    actual = resolver.find_meaning(scope.chain, name)
+    if meaning is UNKNOWN:
+        assert actual is UNKNOWN
+    else:
+        assert actual == meaning
     assert origins is not None
-    assert origins.declared == (Declared("settings", "set"),)
-    assert bool(origins.outside) == outside
-
-
-def test_name_that_only_outside_module_brings_is_its_own():
-    text = dedent("""\
-        module m
-          use mpi
-          implicit none
-          integer, target :: t = 1
-        contains
-          subroutine s()
-            integer :: ierr
-            call mpi_barrier(mpi_comm_world, ierr)
-          end subroutine
-        end module
-        """)
-    s = _find_routine(text, "m::s")
-    resolver = Resolver.read([text], ("MPI_*",))
-
-    origins = resolver.find_origins(s.chain, "mpi_comm_world")
-
-    assert resolver.find_meaning(s.chain, "mpi_comm_world") is UNKNOWN
-    assert origins is not None
-    assert not origins.declared
-    assert origins.outside == {"mpi"}
+    assert origins.declared == declared
+    assert origins.outside == outside

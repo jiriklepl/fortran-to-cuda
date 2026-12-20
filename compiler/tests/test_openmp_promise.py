@@ -67,45 +67,11 @@ def list_reasons(result):
     return [item["reason"] for item in result["selection"]["rejected"]]
 
 
-@pytest.mark.parametrize(
-    "directive",
-    [
-        DIRECTIVE,
-        dedent(f"""\
-            {DIRECTIVE}
-            ! 1
-            ! 2
-            ! 3
-            ! 4
-            ! 5
-            ! 6
-            ! 7
-            ! 8
-            ! 9
-            ! 10"""),
-        DIRECTIVE + " ! if(.false.)",
-    ],
-)
-def test_list_loop_runs_on_device_on_promise_of_its_directive(
-    tmp_path, directive
-):
-    result = prepare_source(
-        tmp_path, write_fill_source(directive), "solid::fill"
-    )
-    assert result["selection"]["entries"] == 1
-    assert list_reasons(result) == []
-    (plan,) = read_execution_plans(result)
-    assert "1 mapped loops" in plan
-    assert (
-        "independence: promised by the OpenMP directive of the loop at" in plan
-    )
-
-
-def test_promise_covers_what_pure_function_of_loop_reads(tmp_path):
+def write_fill_with_pure_function():
     # As ELMM's FillSolidTemperature asks ScalarSolid whether a neighbour is
     # solid: the frontend inlines the function, whose statements stand on its
     # own lines.
-    source = (
+    return (
         write_fill_source()
         .replace("prtype(i-1,j,k) <= 0", ".not. solid(i-1,j,k)")
         .replace("prtype(i+1,j,k) <= 0", ".not. solid(i+1,j,k)")
@@ -120,11 +86,43 @@ def test_promise_covers_what_pure_function_of_loop_reads(tmp_path):
         )
     )
 
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        *[
+            pytest.param(write_fill_source(directive), id=directive)
+            for directive in [
+                DIRECTIVE,
+                dedent(f"""\
+                    {DIRECTIVE}
+                    ! 1
+                    ! 2
+                    ! 3
+                    ! 4
+                    ! 5
+                    ! 6
+                    ! 7
+                    ! 8
+                    ! 9
+                    ! 10"""),
+                DIRECTIVE + " ! if(.false.)",
+            ]
+        ],
+        pytest.param(
+            write_fill_with_pure_function(),
+            id="promise_covers_what_pure_function_of_loop_reads",
+        ),
+    ],
+)
+def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
     result = prepare_source(tmp_path, source, "solid::fill")
-    assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
+    assert result["selection"]["entries"] == 1
+    assert list_reasons(result) == []
+    (plan,) = read_execution_plans(result)
+    assert "1 mapped loops" in plan
     assert (
-        "independence: promised by the OpenMP directive of the loop at"
-        in read_execution_plans(result)[0]
+        "independence: promised by the OpenMP directive of the loop at" in plan
     )
 
 
@@ -210,17 +208,6 @@ SHIFT = dedent("""\
     end subroutine
     end module
     """)
-
-
-def test_conflict_between_exactly_modelled_accesses_keeps_loop_on_host(
-    tmp_path,
-):
-    result = prepare_source(tmp_path, SHIFT, "shift::step")
-    assert result["selection"]["entries"] == 0
-    (reason,) = list_reasons(result)
-    assert (
-        "Cannot parallelize: RAW loop-carried conflict involving a;" in reason
-    )
 
 
 # Each row takes the element after each of its elements, through an index array:
@@ -317,17 +304,34 @@ SCRATCH = dedent("""\
     """)
 
 
-def test_no_promise_where_directive_makes_array_private(tmp_path):
-    result = prepare_source(tmp_path, SCRATCH, "scratch::smooth")
-    assert result["selection"]["entries"] == 0
-    (reason,) = list_reasons(result)
-    assert "possible loop-carried conflict" in reason
-
-
-def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("source", "routine", "reason"),
+    [
+        pytest.param(
+            SHIFT,
+            "shift::step",
+            "Cannot parallelize: RAW loop-carried conflict involving a;",
+            id="conflict_between_exactly_modelled_accesses_keeps_loop_on_host",
+        ),
+        pytest.param(
+            SCRATCH,
+            "scratch::smooth",
+            "possible loop-carried conflict",
+            id="no_promise_where_directive_makes_array_private",
+        ),
+    ],
+)
+def test_directive_leaves_conflicting_loop_on_host(
+    tmp_path, source, routine, reason
 ):
-    source = (
+    result = prepare_source(tmp_path, source, routine)
+    assert result["selection"]["entries"] == 0
+    (diagnostic,) = list_reasons(result)
+    assert reason in diagnostic
+
+
+def write_fill_calling_store(body, helpers=""):
+    return (
         write_fill_source()
         .replace(
             "  temperature(i,j,k) = t / n\n",
@@ -341,12 +345,22 @@ def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
                 real(8), intent(inout) :: temperature(-2:,-2:,-2:)
                 integer, intent(in) :: i, j, k
                 real(8), intent(in) :: value
-                !$omp critical
-                temperature(i,j,k) = value
-                !$omp end critical
+                {body}
                 end subroutine
-                end module"""),
+                {helpers}
+                end module""").format(body=body, helpers=helpers),
         )
+    )
+
+
+def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
+    tmp_path,
+):
+    source = write_fill_calling_store(
+        dedent("""\
+            !$omp critical
+            temperature(i,j,k) = value
+            !$omp end critical""")
     )
     result = prepare_source(tmp_path, source, "solid::fill")
     (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
@@ -358,31 +372,15 @@ def test_call_in_loop_leaves_no_promise_for_what_its_callee_may_synchronize(
 def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
     # The same callee without its CRITICAL construct, reached through another
     # routine that holds none either.
-    source = (
-        write_fill_source()
-        .replace(
-            "  temperature(i,j,k) = t / n\n",
-            "  call store(temperature, i, j, k, t / n)\n",
-        )
-        .replace(
-            "end subroutine\nend module",
-            dedent("""\
-                end subroutine
-                subroutine store(temperature, i, j, k, value)
-                real(8), intent(inout) :: temperature(-2:,-2:,-2:)
-                integer, intent(in) :: i, j, k
-                real(8), intent(in) :: value
-                call put(temperature(i,j,k), value)
-                end subroutine
-                subroutine put(element, value)
-                real(8), intent(out) :: element
-                real(8), intent(in) :: value
-                element = value
-                end subroutine
-                end module"""),
-        )
+    source = write_fill_calling_store(
+        "call put(temperature(i,j,k), value)",
+        helpers=dedent("""\
+            subroutine put(element, value)
+            real(8), intent(out) :: element
+            real(8), intent(in) :: value
+            element = value
+            end subroutine"""),
     )
-
     result = prepare_source(tmp_path, source, "solid::fill")
     (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
     assert (

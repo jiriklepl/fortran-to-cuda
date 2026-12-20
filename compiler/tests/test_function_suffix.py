@@ -115,6 +115,19 @@ class BindingCase(NamedTuple):
 
 
 BINDING_CASES = (
+    pytest.param(
+        BindingCase(
+            dedent("""\
+                &
+                & result(r) &
+                & bind(c, &
+                & name='x')"""),
+            True,
+            "'x'",
+            "Char_Literal_Constant",
+        ),
+        id="header_gives_binding_across_continuation_lines",
+    ),
     BindingCase("", False),
     BindingCase("result(r)", False),
     BindingCase("", False, keyword="subroutine"),
@@ -142,16 +155,14 @@ BINDING_CASES = (
 @pytest.mark.parametrize(
     "case",
     BINDING_CASES,
-    ids=[
-        f"{case.keyword} {case.suffix or 'no suffix'}" for case in BINDING_CASES
-    ],
+    ids=lambda case: f"{case.keyword} {case.suffix or 'no suffix'}",
 )
 def test_header_gives_binding(case: BindingCase) -> None:
     tree = parse_fortran(
-        dedent(f"""\
-            {case.keyword} f(i) {case.suffix}
-            end {case.keyword}
-            """)
+        dedent("""\
+            {keyword} f(i) {suffix}
+            end {keyword}
+            """).format(keyword=case.keyword, suffix=case.suffix)
     )
     (statement,) = walk(tree, (Function_Stmt, Subroutine_Stmt))
     binding = get_header_binding(statement)
@@ -166,24 +177,6 @@ def test_header_gives_binding(case: BindingCase) -> None:
         assert binding.name is not None
         assert str(binding.name) == case.name_text
         assert kind_of(binding.name) == case.name_kind
-
-
-def test_header_gives_binding_across_continuation_lines() -> None:
-    tree = parse_fortran(
-        dedent("""\
-            function f(i) &
-                & result(r) &
-                & bind(c, &
-                & name='x')
-            end function
-            """)
-    )
-    (statement,) = walk(tree, Function_Stmt)
-    binding = get_header_binding(statement)
-    assert isinstance(binding, HeaderBinding)
-    assert binding.name is not None
-    assert str(binding.name) == "'x'"
-    assert kind_of(binding.name) == "Char_Literal_Constant"
 
 
 def test_name_getters_keep_written_case_when_asked() -> None:
@@ -205,31 +198,40 @@ def test_name_getters_keep_written_case_when_asked() -> None:
     assert get_routine_name(statement, lower=False) == "ScaleGrid"
 
 
+def write_example_module(routines: str, *, specification: str = "") -> str:
+    """Wrap routines in a module that defines the C binding label."""
+    return dedent("""\
+        module example
+        character(*), parameter :: label = 'x'
+        {specification}contains
+        {routines}
+        end module
+        """).format(specification=specification, routines=routines.rstrip())
+
+
 def write_called_function(tmp_path: Path, suffix: FunctionSuffix) -> Path:
     path = tmp_path / "example.f90"
     path.write_text(
-        dedent(f"""\
-            module example
-            character(*), parameter :: label = 'x'
-            contains
-            subroutine entry(a)
-                real(8), intent(out) :: a(:)
-                call middle(a)
-            end subroutine
-            subroutine middle(a)
-                real(8), intent(out) :: a(:)
-                a(1) = f(1)
-            end subroutine
-            subroutine alone(a)
-                real(8), intent(out) :: a(:)
-                a(1) = 1
-            end subroutine
-            pure real(8) function f(i) {suffix.text}
-                integer, intent(in) :: i
-                {suffix.result_name} = i
-            end function
-            end module
-            """)
+        write_example_module(
+            dedent(f"""\
+                subroutine entry(a)
+                    real(8), intent(out) :: a(:)
+                    call middle(a)
+                end subroutine
+                subroutine middle(a)
+                    real(8), intent(out) :: a(:)
+                    a(1) = f(1)
+                end subroutine
+                subroutine alone(a)
+                    real(8), intent(out) :: a(:)
+                    a(1) = 1
+                end subroutine
+                pure real(8) function f(i) {suffix.text}
+                    integer, intent(in) :: i
+                    {suffix.result_name} = i
+                end function
+                """)
+        )
     )
     return path
 
@@ -263,20 +265,18 @@ def analyze_loop_setting_result(
 ) -> SourceEffects:
     path = tmp_path / "example.f90"
     path.write_text(
-        dedent(f"""\
-            module example
-            character(*), parameter :: label = 'x'
-            contains
-            real(8) function f(a) {suffix.text}
-                real(8), intent(inout) :: a(:)
-                integer :: k
-                do k = 1, size(a)
-                    {suffix.result_name} = a(k)
-                    a(k) = 2
-                end do
-            end function
-            end module
-            """)
+        write_example_module(
+            dedent(f"""\
+                real(8) function f(a) {suffix.text}
+                    real(8), intent(inout) :: a(:)
+                    integer :: k
+                    do k = 1, size(a)
+                        {suffix.result_name} = a(k)
+                        a(k) = 2
+                    end do
+                end function
+                """)
+        )
     )
     return SourceEffects([path])
 
@@ -328,23 +328,21 @@ def test_embedded_helper_assigns_to_own_result(
     # The entry gets `fort_helper_0`, an embedded helper copied from `f`.
     # Without a RESULT clause, `f = i` must become `fort_helper_0 = i`.
     path.write_text(
-        dedent(f"""\
-            module example
-            character(*), parameter :: label = 'x'
-            contains
-            subroutine fill(a)
-                real(8), intent(inout) :: a(:)
-                integer :: k
-                do k = 1, size(a)
-                    a(k) = f(k)
-                end do
-            end subroutine
-            pure real(8) function f(i) {suffix.text}
-                integer, intent(in) :: i
-                {suffix.result_name} = i
-            end function
-            end module
-            """)
+        write_example_module(
+            dedent(f"""\
+                subroutine fill(a)
+                    real(8), intent(inout) :: a(:)
+                    integer :: k
+                    do k = 1, size(a)
+                        a(k) = f(k)
+                    end do
+                end subroutine
+                pure real(8) function f(i) {suffix.text}
+                    integer, intent(in) :: i
+                    {suffix.result_name} = i
+                end function
+                """)
+        )
     )
     analysis = SourceEffects([path])
     routine = analysis.routines["example::fill"]
@@ -374,11 +372,8 @@ def test_result_leaves_function_by_own_name(
 
 
 def write_sum_into_result(suffix: FunctionSuffix) -> str:
-    return dedent(f"""\
-        module example
-            character(*), parameter :: label = 'x'
-            real(8), allocatable :: mass(:)
-        contains
+    return write_example_module(
+        dedent(f"""\
             real(8) function f() {suffix.text}
                 integer :: q
                 {suffix.result_name} = 0
@@ -387,8 +382,9 @@ def write_sum_into_result(suffix: FunctionSuffix) -> str:
                     {suffix.result_name} = {suffix.result_name} + mass(q)
                 end do
             end function
-        end module
-        """)
+            """),
+        specification="real(8), allocatable :: mass(:)\n",
+    )
 
 
 @each_bind_alone
@@ -420,25 +416,23 @@ def test_pruned_copy_assigns_to_own_result(
     # Selected routine `fill` calls `f` without its optional `factor`.
     # For that call, `prepare_helpers` writes `f_fort_1`, a pruned copy of `f`
     # without `factor`.
-    source = dedent(f"""\
-        module example
-        character(*), parameter :: label = 'x'
-        contains
-        subroutine fill(a)
-            real(8), intent(inout) :: a(:)
-            integer :: k
-            do k = 1, size(a)
-                a(k) = f(a(k))
-            end do
-        end subroutine
-        pure real(8) function f(x, factor) {suffix.text}
-            real(8), intent(in) :: x
-            real(8), intent(in), optional :: factor
-            {suffix.result_name} = x
-            if (present(factor)) {suffix.result_name} = factor * x
-        end function
-        end module
-        """)
+    source = write_example_module(
+        dedent(f"""\
+            subroutine fill(a)
+                real(8), intent(inout) :: a(:)
+                integer :: k
+                do k = 1, size(a)
+                    a(k) = f(a(k))
+                end do
+            end subroutine
+            pure real(8) function f(x, factor) {suffix.text}
+                real(8), intent(in) :: x
+                real(8), intent(in), optional :: factor
+                {suffix.result_name} = x
+                if (present(factor)) {suffix.result_name} = factor * x
+            end function
+            """)
+    )
     text, (record,) = prepare_helpers(source, ["example::fill"])
     assert "version" in record
     assert record["version"] == "f_fort_1"

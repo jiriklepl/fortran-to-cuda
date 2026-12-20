@@ -17,6 +17,11 @@ from typing import NamedTuple
 import pytest
 
 from compiler.resident.build import fill_cache_entry
+from compiler.tests.cli_support import (
+    ROOT,
+    assert_standalone_outputs,
+    run_compiler,
+)
 from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.scoped_runtime_support import (
     SIZE,
@@ -28,8 +33,6 @@ from compiler.tests.scoped_runtime_support import (
     make_access,
 )
 from compiler.tests.source_paths import NATIVE, SCOPED
-
-ROOT = Path(__file__).resolve().parents[2]
 
 ENTRIES = SCOPED / "entries"
 HOST_COHERENCE = NATIVE / "native_host_coherence.f90"
@@ -100,26 +103,22 @@ def _build_entries(directory, scoped_cuda, fortran):
         # native worker, which would stop exercising the mixed continuation.
         optimization = ["--opt-level", "0"] if name == "guarded_value" else []
 
-        report = json.loads(
-            _run(
-                [
-                    sys.executable,
-                    "-m",
-                    "compiler",
-                    "--input",
-                    str(source),
-                    "--kernel",
-                    name,
-                    "--json",
-                    "--output-dir",
-                    str(output),
-                    *optimization,
-                ],
-                directory=directory,
-                env=env,
-            ).stdout
+        result = run_compiler(
+            "--input",
+            source,
+            "--kernel",
+            name,
+            "--json",
+            "--output-dir",
+            output,
+            *optimization,
+            cwd=directory,
+            env=env,
+            timeout=120,
         )
-        reports[name] = report
+        assert result.returncode == 0, result.stdout + result.stderr
+        reports[name] = json.loads(result.stdout)
+        assert_standalone_outputs(output, reports[name]["outputs"])
         target = output / "shared.o"
         _run(
             [
@@ -227,11 +226,6 @@ def build_generated_entries(build_cache, scoped_cuda):
             item["role"] in {"common_runtime", "shared_entry"}
             for item in report["build_sources"]
         )
-        assert not {
-            "generated_code.cu",
-            "generated_cpp_impl.cpp",
-            "generated_interface.f90",
-        } & set(report["outputs"])
         assert report["scoped"]["abi_version"] == 1
         assert report["scoped"]["entry_abi_version"] == 3
         assert report["scoped"]["runtime"]["link_once"] is True

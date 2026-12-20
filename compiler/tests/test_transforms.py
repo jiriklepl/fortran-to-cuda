@@ -190,10 +190,7 @@ def test_unequal_domains_retain_original_regions(tmp_path: Path) -> None:
     assert any("different domains" in report for report in plan.reports)
 
 
-@pytest.mark.parametrize("second", ["b(j+3)=j", "b(j+3)=a(j+3)"])
-def test_constant_width_shifted_domains_preserve_source_coordinates(
-    tmp_path, second
-):
+def _lower_shifted(tmp_path: Path, second: str):
     source = tmp_path / "shifted.f90"
     source.write_text(
         dedent("""\
@@ -213,7 +210,14 @@ def test_constant_width_shifted_domains_preserve_source_coordinates(
             end module
             """).format(second=second)
     )
-    function = lower_file(source, "entry")
+    return lower_file(source, "entry")
+
+
+@pytest.mark.parametrize("second", ["b(j+3)=j", "b(j+3)=a(j+3)"])
+def test_constant_width_shifted_domains_preserve_source_coordinates(
+    tmp_path, second
+):
+    function = _lower_shifted(tmp_path, second)
     _, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )
@@ -231,26 +235,7 @@ def test_constant_width_shifted_domains_preserve_source_coordinates(
 def test_shifted_domain_cross_point_dependencies_still_prevent_fusion(
     tmp_path, second
 ):
-    source = tmp_path / "shifted_conflict.f90"
-    source.write_text(
-        dedent("""\
-            module shifted_conflict
-            contains
-            subroutine entry(a,b,n)
-            integer,intent(inout)::a(:),b(:)
-            integer,intent(in)::n
-            integer::i,j
-            do i=n+1,n+3
-              a(i-n)=i
-            enddo
-            do j=-2,0
-              {second}
-            enddo
-            end subroutine
-            end module
-            """).format(second=second)
-    )
-    function = lower_file(source, "entry")
+    function = _lower_shifted(tmp_path, second)
     unchanged, plan = optimize_function(function)
     assert unchanged is function
     assert len(plan.regions) == 2

@@ -14,8 +14,8 @@ import pytest
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
-from compiler.frontend import lower_file
 from compiler.ir import CompilationError, format_ir
+from compiler.tests.frontend_support import lower_source
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
@@ -93,12 +93,6 @@ def write_fill_source(
         end subroutine
         end module
         """).format(extra=extra, free=free, every=every)
-
-
-def lower_source(tmp_path: Path, source: str):
-    path = tmp_path / "source.f90"
-    path.write_text(source)
-    return lower_file(path, "entry")
 
 
 def test_sums_that_nothing_reads_go(tmp_path: Path) -> None:

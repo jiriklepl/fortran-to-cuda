@@ -6,8 +6,6 @@ compiles them.
 import json
 import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -20,10 +18,9 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     make_compiling_pool,
 )
+from compiler.tests.cli_support import ROOT, run_compiler
 from compiler.tests.resident_application_support import read_compiler_report
 from compiler.tests.source_paths import RESIDENT
-
-ROOT = Path(__file__).resolve().parents[2]
 
 SOURCE = dedent("""\
     module grid
@@ -155,10 +152,7 @@ def test_in_process_compilation_writes_entry_as_command_line_writes_it(
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "direct"
     )
-    command = [
-        sys.executable,
-        "-m",
-        "compiler",
+    result = run_compiler(
         "--input",
         entry["input_path"],
         "--kernel",
@@ -172,15 +166,10 @@ def test_in_process_compilation_writes_entry_as_command_line_writes_it(
         "runtime.hpp",
         "--host-threads",
         "4",
-    ]
-    result = subprocess.run(
-        command,
-        cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
-        capture_output=True,
-        text=True,
-        check=True,
+        timeout=None,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
 
     # The command line writes the scoped runtime beside the entry as well, for a
     # consumer that does not have it.
