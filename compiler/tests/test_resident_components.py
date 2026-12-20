@@ -733,6 +733,14 @@ def write_update_solver(call):
     )
 
 
+@pytest.mark.parametrize("actual", ["d%bcs", "a=d%bcs", "a=d%bcs(:)"])
+def test_stay_ends_before_function_receives_component(tmp_path, actual):
+    statement = f"v = update({actual})"
+    caller = prepare_solver_init(tmp_path, write_update_solver(statement))
+
+    assert "resident%end_epoch()" in caller[: caller.index(statement)]
+
+
 def write_indirect_function_solver(*, block=False):
     """Forward the component to the Entry through a function pointer."""
     indirect = dedent("""\
@@ -862,6 +870,15 @@ def test_stay_ends_before_function_pointer_can_forward_component(
     assert (
         "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
     )
+
+
+def test_stay_ends_before_function_pointer_receives_keyword_argument(tmp_path):
+    solver = write_indirect_function_solver(block=True).replace(
+        "q(d%bcs)", "q(a=d%bcs)"
+    )
+    caller = prepare_solver_init(tmp_path, solver)
+
+    assert "resident%end_epoch()" in caller[: caller.index("v = q(a=d%bcs)")]
 
 
 def write_imported_solver(*, block):
@@ -1427,6 +1444,8 @@ def write_reading_solver(statement, type_spec="integer(c_int)"):
         "call assign(t, d%bcs)",
         "t = .consume. d%bcs",
         "t = consume(d%bcs)",
+        "t = consume(a=d%bcs)",
+        "t = add(a=d%bcs, offset=pair(0))",
         "t = pair(0) + d%bcs",
         "t = .consume. (d%bcs(:))",
     ],
@@ -1456,7 +1475,9 @@ def test_defined_operator_can_receive_forwarded_component(tmp_path):
     assert caller.count("resident%end_epoch()") == 2
 
 
-@pytest.mark.parametrize("statement", ["t = d%bcs", "t = .consume. d%bcs"])
+@pytest.mark.parametrize(
+    "statement", ["t = d%bcs", "t = .consume. d%bcs", "t = consume(a=d%bcs)"]
+)
 def test_known_integer_operand_keeps_entry_active(tmp_path, statement):
     caller = prepare_solver_init(
         tmp_path, write_reading_solver(statement, "integer")

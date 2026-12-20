@@ -71,6 +71,7 @@ from compiler.frontend.syntax import (
     list_declared_names,
     list_operands,
     list_reference_parts,
+    parse_alone,
     require_header,
     unwrap_parentheses,
     walk_ancestors,
@@ -491,10 +492,19 @@ def _cannot_track_component(
     seen: set[str] = set()
     while pending:
         value = pending.pop()
-        if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+        scope = find_source_scope(analysis, value, routine.scope)
+
+        # With a keyword in f(d%x, n=1) or f(a=d%x), fparser can read
+        # d%x as a function pointer.
+        # Try the data reference in its original scope, keeping enclosing
+        # ASSOCIATE constructs visible.
+        if kind_of(value) == "Proc_Component_Ref":
+            reference = parse_alone(Data_Ref, str(value))
+            reference.parent = get_parent(value)
+            value = reference
+        elif kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
             continue
 
-        scope = find_source_scope(analysis, value, routine.scope)
         alias = find_stand_in(analysis, routine, value)
         if alias is not None:
             scope, value = alias.scope, alias.reference
