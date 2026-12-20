@@ -5,7 +5,6 @@ its region runs the loops of a nest in another order.
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,10 +14,13 @@ import pytest
 
 from compiler.driver.kernel_entry import compile_entry, emit_entry
 from compiler.driver.options import CompilerOptions
-from compiler.emission.common.resources import read_scoped_runtime
+from compiler.emission.common.resources import (
+    read_scoped_runtime,
+)
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 from compiler.tests.ir_support import narrow
+from compiler.tests.native_support import require_nvcc
 from compiler.tests.source_paths import LANGUAGE
 
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
@@ -90,7 +92,6 @@ def _compile_cuda(
         [
             *nvcc,
             "-std=c++17",
-            "-arch=" + os.environ.get("FORT_TEST_CUDA_ARCH", "native"),
             *list_cuda_compile_options(),
             "-I",
             str(runtime),
@@ -112,15 +113,10 @@ def nvcc() -> list[str]:
     Its host compiler is g++-14, or g++ where there is none. Skips the tests
     that build where nvcc, a host compiler or gfortran is missing.
     """
-    executable = shutil.which("nvcc")
-    host = shutil.which("g++-14") or shutil.which("g++")
-    if not (executable and host and shutil.which("gfortran")):
-        pytest.skip("nvcc, g++ and gfortran are required")
-
+    if not shutil.which("gfortran"):
+        pytest.skip("gfortran is required")
     return [
-        executable,
-        "-ccbin",
-        host,
+        *require_nvcc(),
         "-Xcompiler=-fopenmp,-fsanitize=undefined,-fno-sanitize-recover=all",
     ]
 

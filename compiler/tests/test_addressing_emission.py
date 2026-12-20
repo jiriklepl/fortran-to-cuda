@@ -2,7 +2,6 @@
 Address plans change subscript arithmetic without changing source value types.
 """
 
-import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +36,7 @@ from compiler.ir import (
     Unary,
 )
 from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN
+from compiler.tests.native_support import compile_cpp
 
 ITERATOR = Symbol(0, "i", ScalarType.INTEGER)
 J = Symbol(1, "j", ScalarType.INTEGER)
@@ -176,10 +176,6 @@ def test_predicate_and_nested_body_accesses_promote_but_retained_headers_stay_so
 def test_promoted_integer_intrinsics_and_grouping_have_signed_wide_types(
     tmp_path,
 ):
-    compiler = shutil.which("g++")
-    if compiler is None:
-        pytest.skip("Native capability unavailable: g++")
-
     point = Reference(ITERATOR)
     loaded = ArrayAccess(INDICES, (point,))
     expressions = (
@@ -227,16 +223,8 @@ def test_promoted_integer_intrinsics_and_grouping_have_signed_wide_types(
             (f"    (void){access};", f"    assert(recorded == {expected}LL);")
         )
     source.append("}")
-    (tmp_path / "test.cpp").write_text("\n".join(source))
+    executable = compile_cpp(tmp_path, "\n".join(source), "-Wall", "-Werror")
     result = subprocess.run(
-        [compiler, "-std=c++17", "-Wall", "-Werror", "test.cpp", "-o", "run"],
-        cwd=tmp_path,
-        text=True,
-        capture_output=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run(
-        ["./run"], cwd=tmp_path, text=True, capture_output=True, timeout=30
+        [executable], cwd=tmp_path, text=True, capture_output=True, timeout=30
     )
     assert result.returncode == 0, result.stdout + result.stderr

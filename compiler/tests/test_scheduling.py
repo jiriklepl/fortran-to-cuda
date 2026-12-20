@@ -4,17 +4,9 @@ Check schedule selection and execute emitted coordinate maps without a GPU.
 
 from __future__ import annotations
 
-import ctypes
-import os
-import shutil
-import subprocess
 from dataclasses import replace
-from pathlib import Path
-
-import pytest
 
 from compiler.driver.options import CompilerOptions
-from compiler.emission.common.resources import read_common_header
 from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import generate_kernel, generate_launch
 from compiler.ir import (
@@ -359,38 +351,6 @@ def test_cuda_launch_is_bounded_and_products_are_checked() -> None:
     )
     assert "while (fort_internal_" in kernel
     assert "gridDim.x" in kernel
-
-
-def _compile_shared(
-    tmp_path: Path, source: str, *, openmp: bool = False
-) -> ctypes.CDLL:
-    compiler = shutil.which("g++")
-    if compiler is None:
-        pytest.skip("Native capability unavailable: g++ is not installed")
-    (tmp_path / "support.cuh").write_text(read_common_header())
-    (tmp_path / "test.cpp").write_text(source)
-    library = tmp_path / "test.so"
-    result = subprocess.run(
-        [
-            compiler,
-            "-std=c++17",
-            "-O0",
-            "-shared",
-            "-fPIC",
-            *("-fopenmp",) * openmp,
-            "test.cpp",
-            "-o",
-            str(library),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    os.environ.setdefault("OMP_NUM_THREADS", "2")
-    return ctypes.CDLL(str(library))
 
 
 def test_constant_integer_division_stride_receives_locality_credit() -> None:

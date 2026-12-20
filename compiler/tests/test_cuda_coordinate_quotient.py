@@ -8,7 +8,6 @@ from __future__ import annotations
 import ctypes
 import itertools
 import math
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -17,6 +16,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.emission.common.resources import read_common_header
 from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import (
     generate_kernel,
@@ -34,10 +34,10 @@ from compiler.ir import (
     ScalarType,
     Symbol,
 )
+from compiler.tests.native_support import compile_cpp, require_nvcc
 from compiler.tests.test_scheduling import (
     LOCATION,
     _build_example,
-    _compile_shared,
     _make_integer,
 )
 
@@ -252,7 +252,11 @@ def coordinate_program(tmp_path_factory):
     )
     source.extend(write_checked_product("total", ("a", "b", "c")))
     source.extend(["return total;", "}"])
-    return _compile_shared(directory, "\n".join(source)), cases
+    (directory / "support.cuh").write_text(read_common_header())
+    library = compile_cpp(
+        directory, "\n".join(source), "-O0", shared=True, timeout=30
+    )
+    return ctypes.CDLL(str(library)), cases
 
 
 @pytest.mark.native
@@ -427,13 +431,7 @@ def test_only_final_axis_uses_quotient_and_launch_policy_is_preserved():
 
 @pytest.mark.cuda
 def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
-    nvcc, host = (
-        shutil.which("nvcc"),
-        shutil.which("g++-14") or shutil.which("g++"),
-    )
-    if not nvcc or not host:
-        pytest.skip("CUDA toolkit required")
-
+    nvcc = require_nvcc()
     order = (4, 2, 0, 3, 1)
     region, _, _ = _build_case(5, order, False, 0)
     decoder = "\n".join(_decoder(generate_kernel(region)))
@@ -454,12 +452,9 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     binary = tmp_path / "decoder"
     compiled = subprocess.run(
         [
-            nvcc,
+            *nvcc,
             "-O3",
             "-std=c++17",
-            "-arch=sm_86",
-            "-ccbin",
-            host,
             str(path),
             "-o",
             str(binary),

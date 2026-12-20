@@ -2,8 +2,6 @@
 The default INTEGER ABI has checked constants and unchanged runtime arithmetic.
 """
 
-import shutil
-import subprocess
 from textwrap import dedent
 
 import pytest
@@ -40,6 +38,7 @@ from compiler.ir.integers import (
     evaluate_integer,
     truncate_quotient,
 )
+from compiler.tests.native_support import compile_cpp
 
 INTEGER = ScalarType.INTEGER
 LOCATION = SourceLocation(FileLine("integer_case.f90", 17), ())
@@ -273,32 +272,14 @@ def test_manually_constructed_ir_has_identical_integer_validation(expression):
 
 @pytest.mark.native
 def test_manually_constructed_int_min_has_cpp_int_type(tmp_path):
-    executable = shutil.which("g++")
-    if executable is None:
-        pytest.skip("C++ compiler is unavailable")
     rendered = render_expression(make_literal(INTEGER_MIN))
-    path = tmp_path / "minimum.cpp"
-    path.write_text(f"""\
+    source = f"""\
 #include <type_traits>
 #include <limits>
 static_assert(std::is_same_v<decltype({rendered}), int>);
 static_assert({rendered} == std::numeric_limits<int>::min());
-""")
-    result = subprocess.run(
-        [
-            executable,
-            "-std=c++17",
-            "-c",
-            str(path),
-            "-o",
-            str(tmp_path / "minimum.o"),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+"""
+    compile_cpp(tmp_path, source, "-c", timeout=30)
 
 
 BOUNDARY_BODY = """a(1)=2147483647

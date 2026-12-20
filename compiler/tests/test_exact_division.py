@@ -3,7 +3,6 @@ Exact power-of-two division keeps scalar types and exceptional bit patterns.
 """
 
 import os
-import shutil
 import subprocess
 
 import pytest
@@ -12,6 +11,7 @@ from compiler.emission import read_common_header
 from compiler.emission.common.c_family import render_expression
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.ir import Binary, Literal, Reference, ScalarType, Symbol
+from compiler.tests.native_support import require_nvcc
 from compiler.tests.source_paths import LANGUAGE
 
 
@@ -55,12 +55,7 @@ def test_integer_division_and_constant_floating_divisors_retain_original_lowerin
 def test_cuda_exact_division_matches_original_bits_across_exponents_and_special_values(
     tmp_path,
 ):
-    nvcc, host = (
-        shutil.which("nvcc"),
-        shutil.which("g++-14") or shutil.which("g++"),
-    )
-    if not nvcc or not host:
-        pytest.skip("CUDA and C++ compiler required")
+    nvcc = require_nvcc()
     if os.environ.get("NVCC_PREPEND_FLAGS") or os.environ.get(
         "NVCC_APPEND_FLAGS"
     ):
@@ -70,13 +65,10 @@ def test_cuda_exact_division_matches_original_bits_across_exponents_and_special_
     (tmp_path / "runtime.hpp").write_text(read_common_header())
     source = LANGUAGE / "exact_division.cu"
     command = [
-        nvcc,
-        "-ccbin",
-        host,
+        *nvcc,
         "-std=c++17",
         "-O3",
         "-Xcompiler=-fopenmp",
-        "-arch=" + os.environ.get("FORT_TEST_CUDA_ARCH", "native"),
         "-I",
         str(tmp_path),
         *list_cuda_compile_options(),

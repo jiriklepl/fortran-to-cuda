@@ -3,7 +3,6 @@ The bit intrinsics and HYPOT: lowered as Fortran has them, and computed as GNU
 Fortran's code computes them.
 """
 
-import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
@@ -21,6 +20,7 @@ from compiler.ir import (
     walk_expr,
 )
 from compiler.tests.ir_support import narrow
+from compiler.tests.native_support import compile_cpp
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
@@ -168,30 +168,23 @@ def test_what_fortran_does_not_allow_or_compiler_does_not_take_is_refused(
 def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     tmp_path,
 ):
-    compiler, fortran = shutil.which("g++"), find_fortran_compiler()
-    if compiler is None or fortran is None:
-        pytest.skip("Native capability unavailable: g++ and gfortran")
+    fortran = find_fortran_compiler()
+    if fortran is None:
+        pytest.skip("Native capability unavailable: gfortran")
 
     runtime = Path(__file__).resolve().parents[1] / "runtime"
     sources = LANGUAGE / "bit_intrinsics"
-    builds = (
-        [
-            compiler,
-            "-std=c++17",
-            "-O2",
-            "-I",
-            str(runtime),
-            str(sources / "bits.cpp"),
-            "-o",
-            "cpp",
-        ],
-        [fortran, "-O2", str(sources / "bits.f90"), "-o", "f90"],
+    cpp = compile_cpp(
+        tmp_path, sources / "bits.cpp", "-O2", "-I", str(runtime), timeout=120
     )
-    for command in builds:
-        built = subprocess.run(
-            command, cwd=tmp_path, text=True, capture_output=True, timeout=120
-        )
-        assert built.returncode == 0, built.stdout + built.stderr
+    built = subprocess.run(
+        [fortran, "-O2", str(sources / "bits.f90"), "-o", "f90"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
 
     # Positions and shifts within what Fortran allows, and beyond: GNU Fortran's
     # code takes a bit position modulo 32, and a shift of 32 places or more
@@ -203,14 +196,14 @@ def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     )
     results = [
         subprocess.run(
-            [f"./{name}"],
+            [program],
             cwd=tmp_path,
             input=pairs,
             text=True,
             capture_output=True,
             timeout=30,
         )
-        for name in ("cpp", "f90")
+        for program in (cpp, tmp_path / "f90")
     ]
     assert all(result.returncode == 0 for result in results), [
         result.stderr for result in results
