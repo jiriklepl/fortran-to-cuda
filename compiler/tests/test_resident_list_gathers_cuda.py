@@ -5,6 +5,7 @@ values are the native program's, also after the host changes a list.
 
 import os
 import subprocess
+from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -51,11 +52,11 @@ class _Run(NamedTuple):
 def _run_interpolating(
     tmp_path,
     resident_builder,
-    walls,
-    program_text=INTERPOLATING,
+    walls: Path | str,
+    program_text: Path | str = INTERPOLATING,
     *,
     also_select=(),
-    driver=None,
+    driver: Path | None = None,
 ):
     """
     Prepare, build and run the program that interpolates with the module
