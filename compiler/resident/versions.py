@@ -123,6 +123,9 @@ def _write_header(
             if kind_of(header) == "Function_Stmt" and has_result_clause(header)
             else ""
         )
+    elif kind != "pruned":
+        suffix += code.comments[-1]
+
     return (
         code.text[: match.start("name")]
         + name

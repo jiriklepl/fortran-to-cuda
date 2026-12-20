@@ -1637,6 +1637,18 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
     )
 
 
+def test_element_and_gathered_versions_keep_trailing_header_comment(tmp_path):
+    suffix = "result(s)  ! no bind(c) here"
+    texts = {
+        "walls": ELEMENT_WALLS.replace("result(s)", suffix),
+        "driver": ELEMENT_DRIVER,
+    }
+    prepared, _ = _prepare_sources(tmp_path, texts, ("driver::interpolate",))
+    assert prepared["selection"]["entries"] == 1
+    walls = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert walls.count(suffix) == 3
+
+
 # The point's Helper hands it on to the Helper beside it that reads its list,
 # as ELMM's TIBPoint_Viscosity does to TIBPoint_Interpolate.
 NESTED_ELEMENT_WALLS = ELEMENT_WALLS.replace(
