@@ -376,7 +376,8 @@ class _ArrayUses:
             else None
         )
         if stand_in is None:
-            return self.analysis._find_binding(self.routine.scope, name)
+            scope = find_source_scope(self.analysis, name, self.routine.scope)
+            return self.analysis._find_binding(scope, name)
 
         reference = stand_in.reference
         if kind_of(reference) == "Data_Ref":
@@ -393,7 +394,7 @@ class _ArrayUses:
     def note_hidden_names(self, node: Base) -> None:
         """
         Note the references of ``node`` through associate names whose stand-in
-        another associate name hides (see ``StandIn.hidden``).
+        is hidden (see ``StandIn.hidden``).
 
         The access cannot name what they reach.
         """

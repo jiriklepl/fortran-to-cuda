@@ -417,11 +417,34 @@ def write_labelled_solver():
     )
 
 
-def test_stay_ends_before_labelled_do_terminating_with_entry(tmp_path):
-    routine = prepare_solver_init(tmp_path, write_labelled_solver())
+def write_shared_solver():
+    """Re-enter the stay and branch to the shared DO termination."""
+    loop = dedent("""\
+        integer i, j
+        7 do 11, i = 1, 2
+          do 0011 j = 1, 1
+            !$fort enter
+            if (i == 2) go to 11
+        11 call write_values(d%bcs)""")
+    return write_solver("integer(c_int)").replace(
+        "call write_values(d%bcs)", loop
+    )
 
-    assert "11 call write_values(d%bcs)" in routine
-    assert "call resident%end_epoch()" in routine[: routine.index("do 11")]
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        pytest.param(write_labelled_solver(), id="plain"),
+        pytest.param(write_shared_solver(), id="shared"),
+    ],
+)
+def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path, solver):
+    routine = prepare_solver_init(tmp_path, solver)
+
+    before_call = routine[
+        routine.index("11 continue") : routine.index("call write_values")
+    ]
+    assert "call resident%end_epoch()" in before_call
 
 
 def write_indirect_function_solver():
@@ -450,3 +473,58 @@ def test_stay_ends_before_function_pointer_can_forward_component(tmp_path):
     assert (
         "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
     )
+
+
+def write_nested_solver(function):
+    """Call the Entry with a pointer and a function of the component."""
+    header = dedent("""\
+        subroutine write_values(a, n)
+          integer, optional :: n""")
+    call = dedent(f"""\
+        integer, pointer :: y(:)
+        integer, target :: r(6)
+        q => update
+        r = 3
+        y => r
+        call write_values(y, {function}(d%bcs))""")
+    return (
+        write_indirect_function_solver()
+        .replace("subroutine write_values(a)", header)
+        .replace("q => update\nv = q(d%bcs)", call)
+    )
+
+
+@pytest.mark.parametrize("function", ["q", "update"])
+def test_stay_ends_before_function_in_call_handing_copy(tmp_path, function):
+    routine = prepare_solver_init(
+        tmp_path, write_nested_solver(function), entries=2
+    )
+
+    before = routine[: routine.index("call write_values(")]
+    assert "call resident%end_epoch()" in before
+
+
+def write_hidden_solver():
+    """Hide the selector's object with both an associate name and a local."""
+    use = dedent("""\
+        associate (part => d%bcs, d => other)
+          block
+            integer :: d
+            call write_values(part)
+            v = sum(part(1:2))
+          end block
+        end associate""")
+    return (
+        write_solver("integer")
+        .replace("contains", "type(solver) :: other\ncontains")
+        .replace("call write_values(d%bcs)\n    v = sum(d%bcs(1:2))", use)
+    )
+
+
+def test_block_hiding_stand_in_keeps_declaration_before_host_access(tmp_path):
+    routine = prepare_solver_init(tmp_path, write_hidden_solver())
+
+    body = routine[routine.index("associate (part") : routine.index("v = sum")]
+    assert "block\n    integer :: d" in body
+    assert "resident%held(d%bcs)" not in body
+    assert "resident%publish()" in body

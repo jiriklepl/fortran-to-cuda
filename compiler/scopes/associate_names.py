@@ -47,8 +47,8 @@ class StandIn(NamedTuple):
     # for an element or a section of it.
     whole: bool
 
-    # Whether another associate name hides the variable of ``reference`` where
-    # the reference stands, so that it cannot be written there.
+    # Whether a local declaration or associate name hides the variable of
+    # ``reference`` where the Stand-in would be written.
     hidden: bool = False
 
     @property
@@ -231,8 +231,10 @@ def find_stand_in(
         return None
 
     variable = str(find_leading_name(followed.reference)).lower()
+    scope = find_source_scope(analysis, reference, routine.scope)
     return followed._replace(
-        hidden=_find_selector(analysis, variable, reference) is not None
+        hidden=analysis._find_binding(scope, variable)
+        is not analysis._find_binding(followed.scope, variable)
     )
 
 

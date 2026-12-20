@@ -19,10 +19,13 @@ from compiler.tests.test_resident_components import (
     ASSOCIATING,
     write_block_solver,
     write_forwarding_solver,
+    write_hidden_solver,
     write_indirect_function_solver,
     write_indirect_solver,
     write_labelled_solver,
+    write_nested_solver,
     write_shadowed_solver,
+    write_shared_solver,
     write_solver,
 )
 from compiler.tests.test_resident_host_writes import (
@@ -232,6 +235,9 @@ def check_component_sum(binaries, expected, launches):
         pytest.param(write_indirect_solver("integer"), 1, id="pointer-default"),
         pytest.param(write_indirect_solver("integer(c_int)"), 0, id="pointer"),
         pytest.param(write_indirect_function_solver(), 0, id="function"),
+        pytest.param(write_nested_solver("q"), 0, id="nested-pointer"),
+        pytest.param(write_nested_solver("update"), 0, id="nested"),
+        pytest.param(write_hidden_solver(), 1, id="hidden"),
         pytest.param(write_shadowed_solver(), 0, id="shadowed"),
         pytest.param(write_block_solver(), 0, id="block"),
     ],
@@ -250,13 +256,20 @@ def test_component_sum_reads_values_written_by_dummy_argument(
     check_component_sum(binaries, ["4", "2"], launches)
 
 
+@pytest.mark.parametrize(
+    "solver",
+    [
+        pytest.param(write_labelled_solver(), id="plain"),
+        pytest.param(write_shared_solver(), id="shared"),
+    ],
+)
 def test_component_sum_includes_both_iterations_of_labelled_do(
-    tmp_path, resident_builder
+    tmp_path, resident_builder, solver
 ):
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
-        {"solver.f90": write_labelled_solver()},
+        {"solver.f90": solver},
         {"check_sum": RESIDENT / "components/sum.f90"},
         ("fft_dp::init", "fft_dp::write_values"),
     )

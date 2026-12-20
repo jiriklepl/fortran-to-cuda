@@ -112,17 +112,8 @@ _INSIDE = frozenset(
 def find_exit_statement(node: Base) -> Base:
     """Find the statement before which the call ends the stay."""
     statement = find_statement_of(node)
-    parent = get_parent(statement)
     if kind_of(statement) in _INSIDE:
-        statement = parent
-
-    # A branch to a DO termination must still execute the call.
-    # Keep its label and end the stay before the outermost DO sharing it.
-    if (
-        kind_of(parent) == "Action_Term_Do_Construct"
-        and list_children(parent)[-1] is statement
-    ):
-        statement = parent
+        statement = get_parent(statement)
 
     for above in walk_ancestors(statement):
         if kind_of(above) in {"Where_Construct", "Forall_Construct"}:

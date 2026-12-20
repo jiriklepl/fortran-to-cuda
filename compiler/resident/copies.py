@@ -54,6 +54,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -69,8 +70,10 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_construct_name,
     get_item_span,
     get_label,
+    get_parent,
     kind_of,
     list_children,
     parse_fortran,
@@ -238,6 +241,11 @@ def place_copies(
             else []
         )
 
+    # Separate loop termination from the branch target before moving labels.
+    loops = _expand_terminal_loops(lines, found)
+    if loops:
+        return place_copies("".join(apply_edits(lines, loops)), calls)
+
     # A statement with two calls or references that hand copies is written in
     # one branch only: as it stands.
     shared = Counter(
@@ -245,6 +253,15 @@ def place_copies(
         for nodes in found
         for node in nodes
     )
+
+    # An inner function can force the stay to end before an outer CALL.
+    # Leave the CALL intact so the Fortran compiler manages its copies.
+    leaving = {
+        get_item_span(find_statement_of(node))[0]
+        for item, nodes in zip(calls, found, strict=True)
+        if "leave" in item
+        for node in nodes
+    }
 
     # The statements written already, by their first line.
     written: set[int] = set()
@@ -266,6 +283,15 @@ def place_copies(
                 {**record, "reason": "the call is not in the resident source"}
             )
             continue
+
+        if "leave" not in item:
+            nodes = [
+                node
+                for node in nodes
+                if get_item_span(find_statement_of(node))[0] not in leaving
+            ]
+            if not nodes:
+                continue
 
         tested = untested = ""
         for node in nodes:
@@ -339,9 +365,7 @@ def _rewrite_statement(
     statement = find_statement_of(node)
     arguments = item["arguments"]
     if not arguments:
-        return _Rewriting(
-            _end_stay_before(node, lines, scope.node), "", item["leave"]
-        )
+        return _Rewriting(_end_stay_before(node, lines), "", item["leave"])
 
     whole = [argument for argument in arguments if argument["whole"]]
 
@@ -395,13 +419,13 @@ def _rewrite_statement(
     )
     if "leave" not in item:
         return _Rewriting(
-            _rewrite_call(node, arguments, lines, scope.node, names, test),
+            _rewrite_call(node, arguments, lines, names, test),
             test,
             why,
         )
 
     if why:
-        return _Rewriting(_end_stay_before(node, lines, scope.node), test, why)
+        return _Rewriting(_end_stay_before(node, lines), test, why)
 
     # A function's reference: the statement once with pointers, once after the
     # end of the stay.
@@ -412,7 +436,7 @@ def _rewrite_statement(
             + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines, scope.node)
+    before, line = _move_label(statement, lines)
     indent = read_indent(line)
     tested = _write_call_block(
         node, arguments, indent + "  ", names, pointed=True, statement=statement
@@ -473,34 +497,64 @@ def _is_target(scope: Procedure, name: str) -> bool:
     )
 
 
-def _move_label(
-    statement: Base, lines: Sequence[str], procedure: Base
-) -> tuple[list[str], str]:
+def _expand_terminal_loops(
+    lines: Sequence[str], found: Sequence[Sequence[Base]]
+) -> list[Edit]:
     """
-    Move the label of a statement to a CONTINUE statement of its own.
+    Give each DO ending at a rewritten statement its own END DO.
 
-    Returns the lines that go before the statement, and the first line of the
-    statement without its label. For ``10 call scale(y)``, they are
-    ``10 continue`` and ``   call scale(y)``; for a statement without a
-    label, no lines and its first line as it is.
+    The statement keeps its label for branches, which must also reach the
+    generated Host access on every iteration.
+    """
+    edits = []
+    seen: set[int] = set()
+    for node in chain.from_iterable(found):
+        statement = find_statement_of(node)
+        parent = get_parent(statement)
+        if (
+            kind_of(parent) != "Action_Term_Do_Construct"
+            or list_children(parent)[-1] is not statement
+            or id(statement) in seen
+        ):
+            continue
 
-    Branches to the label then reach the CONTINUE statement first. A label
-    that ends a DO loop cannot go, since the statements put in would stand
-    outside the loop's last one: ValueError.
+        seen.add(id(statement))
+        ends = []
+        for header in list_children(parent):
+            if kind_of(header) != "Label_Do_Stmt":
+                continue
+
+            first, last = get_item_span(header)
+            if shares_lines(lines[first - 1 : last]):
+                raise ValueError("A labelled DO shares its lines")
+
+            indent = read_indent(lines[first - 1])
+            label = get_label(header)
+            name = get_construct_name(header)
+            opening = f"{label} " if label else ""
+            if name:
+                opening += f"{name}: "
+            control = find_part(header, "Loop_Control")
+            opening += "do" if control is None else f"do {control}"
+            edits.append(Edit(first, last, wrap_statement(opening, indent)))
+            end = f"end do {name}" if name else "end do"
+            ends.append(f"{indent}{end}\n")
+
+        edits.append(Edit.insert_after(get_item_span(statement)[1], ends[::-1]))
+    return edits
+
+
+def _move_label(statement: Base, lines: Sequence[str]) -> tuple[list[str], str]:
+    """
+    Move a statement label to a CONTINUE before its generated code.
+
+    Branches to ``10 call scale(y)`` reach ``10 continue`` first.
     """
     first, _last = get_item_span(statement)
     line = lines[first - 1]
     label = get_label(statement)
     if label is None:
         return [], line
-
-    if any(
-        kind_of(node) == "Label_Do_Stmt" and str(node.items[1]) == str(label)
-        for node in walk(procedure)
-    ):
-        raise ValueError(
-            f"A call that hands copies ends the DO loop of label {label}: {line.strip()}"
-        )
 
     statement_text = re.sub(rf"^\s*0*{label}\s+", "", line)
     return [f"{read_indent(line)}{label} continue\n"], " " * (
@@ -523,7 +577,7 @@ def _write_stay_end(indent: str) -> list[str]:
     return [indent + line for line in block.splitlines(keepends=True)]
 
 
-def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
+def _end_stay_before(node: Base, lines: Sequence[str]) -> Edit:
     """
     End the stay on the device before the statement that holds a call or a
     reference.
@@ -535,7 +589,7 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     head = find_exit_statement(node)
     first, _last = get_item_span(head)
     block = _write_stay_end(read_indent(lines[first - 1]))
-    before, line = _move_label(head, lines, procedure)
+    before, line = _move_label(head, lines)
     if not before:
         return Edit.insert_before(first, block)
     return Edit(first, first, [*before, *block, line])
@@ -545,7 +599,6 @@ def _rewrite_call(
     node: Base,
     arguments: Sequence[Mapping[str, Any]],
     lines: Sequence[str],
-    procedure: Base,
     names: _Names,
     test: str,
 ) -> Edit:
@@ -569,7 +622,7 @@ def _rewrite_call(
             f"A call that {what} shares its lines: " + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines, procedure)
+    before, line = _move_label(statement, lines)
     indent = read_indent(line)
     inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
     if test:
