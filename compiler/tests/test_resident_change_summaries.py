@@ -45,6 +45,31 @@ SETTINGS = dedent("""\
     """)
 
 
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [("return", False), ("stop", True), ("print *, k", True)],
+)
+def test_external_state_search_follows_recursive_calls_once(
+    statement, expected
+):
+    source = dedent(f"""\
+        module m
+        contains
+          recursive subroutine outer(k)
+            integer :: k
+            if (k > 0) call inner(k - 1)
+          end subroutine
+          recursive subroutine inner(k)
+            integer :: k
+            call outer(k)
+            {statement}
+          end subroutine
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert summaries.may_access_external_state("m::outer") is expected
+
+
 STEP = dedent("""\
     module config
       implicit none

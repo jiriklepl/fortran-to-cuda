@@ -96,6 +96,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -120,10 +121,12 @@ from compiler.frontend.syntax import (
 from compiler.resident.editing import (
     INDENT,
     Edit,
+    Numbered,
     Prefix,
     apply_edits,
     change_outside_literals,
     compile_name_pattern,
+    find_free_name,
     read_code,
     read_comment,
     read_indent,
@@ -155,6 +158,7 @@ from compiler.resident.procedures import (
     read_header,
     read_line_span,
 )
+from compiler.scopes.reach import compute_closure
 
 from .associations import write_out_association
 from .calls import (
@@ -192,14 +196,6 @@ _INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a routine has few of them.
 _ROUNDS = 64
-
-# How the numbers are found in a text that the flags and counters of rewritten
-# loops carry, and those of the flags that say a RETURN was reached: a rewrite
-# takes the number after the greatest.
-_LOOP_NAMES = re.compile(
-    rf"(?i)\b(?:{Prefix.LOOP_GOES}|{Prefix.ITERATION_GOES}|{Prefix.LOOP_TRIP})(\d+)\b"
-)
-_LEFT_NAMES = re.compile(rf"(?i)\b{Prefix.RETURNED}(\d+)\b")
 
 # How much of the name of a routine a version of it keeps: a name is no longer
 # than 63 characters.
@@ -1337,30 +1333,21 @@ def _find_reached(
     """
     tree = parse_fortran(text)
     scopes = {scope.qualified: scope for scope in list_procedures(tree)}
-    reached: set[str] = set()
-    pending = [
-        scope
-        for name, scope in scopes.items()
-        if name in selected or name in also
-    ]
-    while pending:
-        scope = pending.pop()
-        if scope.qualified in reached:
-            continue
 
-        reached.add(scope.qualified)
+    def list_called(qualified: str) -> Iterable[str]:
+        scope = scopes[qualified]
         execution = find_part(scope.node, "Execution_Part")
         for call in walk(execution) if execution is not None else ():
             # Calls, and references to functions of the source.
             name = read_called_name(call)
-            callee = (
-                find_called(scope, call, name.lower(), scopes, resolver)
-                if name is not None
-                else None
-            )
+            if name is None:
+                continue
+            callee = find_called(scope, call, name.lower(), scopes, resolver)
             if callee is not None:
-                pending.append(callee)
-    return scopes, reached
+                yield callee.qualified
+
+    seeds = (name for name in scopes if name in selected or name in also)
+    return scopes, set(compute_closure(seeds, list_called))
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
@@ -1469,16 +1456,8 @@ class _Versioning:
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
         texts = ["".join(self.lines), *self.others]
 
-        def is_taken(name: str) -> bool:
-            pattern = compile_name_pattern(name)
-            return name in self.versions.values() or any(
-                pattern.search(text) for text in texts
-            )
-
-        number = 1
-        while is_taken(f"{base}{Prefix.VERSION}{number}"):
-            number += 1
-        return f"{base}{Prefix.VERSION}{number}"
+        candidates = (f"{base}{Prefix.VERSION}{number}" for number in count(1))
+        return find_free_name(candidates, texts, self.versions.values())
 
     def _add(
         self,
@@ -2151,17 +2130,11 @@ class _Step:
     def execution(self) -> Base | None:
         return find_part(self.scope.node, "Execution_Part")
 
-    def find_free_number(self, numbered: re.Pattern[str]) -> int:
-        """
-        Find the number after the greatest that the names ``numbered`` finds in
-        the text carry.
-
-        For the names of the loops' flags and counters, it is 3 where the text
-        has ``fort_go_1`` and ``fort_trip_2``, and 1 where it has none.
-        """
-        return 1 + max(
-            (int(found) for found in numbered.findall(self.text)), default=0
-        )
+    def find_loop_number(self) -> int:
+        """Find the next number shared by loop flags and counters."""
+        return Numbered.after(
+            Prefix.LOOP_GOES, self.text, Prefix.ITERATION_GOES, Prefix.LOOP_TRIP
+        ).next
 
 
 class _Rewrite(NamedTuple):
@@ -2217,7 +2190,7 @@ def _try_left_rule(step: _Step) -> _Rewrite | None:
             step.scope.node,
             list(execution.content),
             step.lines,
-            step.find_free_number(_LOOP_NAMES),
+            step.find_loop_number(),
         )
         if execution is not None
         else None
@@ -2269,7 +2242,7 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
 
     # Where the statements after a RETURN cannot simply become a branch, a flag
     # says it was reached.
-    flag = f"{Prefix.RETURNED}{step.find_free_number(_LEFT_NAMES)}"
+    flag = Numbered.after(Prefix.RETURNED, step.text).take_name()
     flagged = _flag_returns(list(execution.content), step.lines, flag)
     if flagged is None:
         return _Rewrite(
@@ -2301,7 +2274,7 @@ def _try_capped_rule(step: _Step) -> _Rewrite | None:
         _write_counted_loop(
             list(execution.content),
             step.lines,
-            step.find_free_number(_LOOP_NAMES),
+            step.find_loop_number(),
         )
         if execution is not None
         else None
@@ -2525,17 +2498,6 @@ class _Elsewhere[Source: Hashable]:
             self._resolved = _Resolved(texts, Resolver.read(texts))
         return self._resolved.resolver
 
-    def find_definition(
-        self, scope: Routine, call: Base, name: str
-    ) -> ModuleDefinition[Source] | None:
-        """
-        Find the module routine that ``name`` means at ``call`` in the texts
-        as they are (see ``ModuleRoutines.find_definition``).
-        """
-        return self.routines.find_definition(
-            scope, call, name, self.read_resolver()
-        )
-
 
 class _VersionElsewhere[Source: Hashable](NamedTuple):
     """
@@ -2596,7 +2558,9 @@ def _make_element_versions_elsewhere[Source: Hashable](
     defined: dict[str, ModuleDefinition[Source]] = {}
 
     def find(call: Base, name: str) -> Routine | None:
-        definition = elsewhere.find_definition(scope, call, name)
+        definition = elsewhere.routines.find_definition(
+            scope, call, name, elsewhere.read_resolver()
+        )
         if definition is None:
             return None
 
@@ -2801,22 +2765,21 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     name = written.lower()
+                    resolver = elsewhere.read_resolver()
                     if (
-                        find_called(
-                            scope, call, name, scopes, elsewhere.read_resolver()
-                        )
+                        find_called(scope, call, name, scopes, resolver)
                         is not None
                     ):
                         continue
 
-                    definition = elsewhere.find_definition(scope, call, name)
-                    if definition is None:
+                    resolved = elsewhere.routines.resolve_call(
+                        scope, call, name, resolver
+                    )
+                    if resolved is None:
                         continue
 
+                    definition, reason = resolved
                     other, callee, module = definition
-                    reason = find_reason_in_caller(
-                        scope, call, name, callee, elsewhere.read_resolver()
-                    )
                     if (
                         reason is None
                         and callee.qualified not in also[other]

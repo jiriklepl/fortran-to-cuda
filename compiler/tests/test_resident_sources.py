@@ -664,3 +664,28 @@ def test_inline_omp_comment_does_not_change_call_span(remark):
          & 2)""")
     (call,) = find_all_calls(source, "log")
     assert call.text == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        dedent("""\
+            call log('a&
+            #define MSG 3
+            &)!b', 1)"""),
+        dedent("""\
+            call log('a&
+            #define MSG \\
+              42
+            &)b', 1)"""),
+        dedent("""\
+            call log('a&
+            #ifdef DEBUG
+            &debug&
+            #endif
+            &)!b', 1)"""),
+    ],
+)
+def test_preprocessor_lines_inside_continued_literal_keep_full_call(source):
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source

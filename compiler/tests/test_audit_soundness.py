@@ -588,10 +588,10 @@ def test_read_declarations_preserves_attributes_after_dimension_and_rename_in_li
         """)
     scope = next(list_procedures(parse_fortran(src)))
     decls = read_declarations(scope.node)
-    assert "allocatable" in decls["a"][1]
-    assert decls["a"][2] == ":"
-    assert "pointer" in decls["p"][1]
-    assert decls["p"][2] == ":"
+    assert "allocatable" in decls["a"].attributes
+    assert decls["a"].bounds == ":"
+    assert "pointer" in decls["p"].attributes
+    assert decls["p"].bounds == ":"
 
     lines = ["  if (a .ne. b) ne = ne + 1\n"]
     renamed = rename_in_lines(lines, {"ne": "fort_inl1_ne"})
