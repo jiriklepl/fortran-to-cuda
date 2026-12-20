@@ -1096,7 +1096,7 @@ def _read_routine(
         for block in walk(find_part(names.node, "Execution_Part"))
         if kind_of(block) == "Block_Construct"
         for name in names.resolver.find_scope_names(block).named
-        if _keeps_block_value(Declared(None, name, block), names)
+        if names.modules.read_scope(block).find_one_call_local(name) is None
     }
     return _Routine(
         qualified=scopes.routine.qualified,
@@ -1112,7 +1112,7 @@ def _read_routine(
             | blocks
         )
         - escaping,
-        saves_all=names.program or names.saving,
+        saves_all=names.scopes[0].saves_all,
         own_changes=_collect_own_changes(scopes, routines, compiles_openmp),
     )
 
@@ -2027,7 +2027,8 @@ def find_variable_at(
             )
         found = origins.declared[0]
     if is_block_local(found):
-        if _keeps_block_value(found, scopes.names):
+        block = scopes.names.modules.read_declaring(found)
+        if block.find_one_call_local(found.name) is None:
             return Variable(routine.qualified, name)
         return None
     return Variable(scopes.names.read_scope_name(found), found.name)
@@ -2072,28 +2073,6 @@ def _is_outside_variable(name: str, at: Base, scopes: Scopes) -> bool:
         origins is not None
         and not origins.declared
         and bool(origins.outside or origins.intrinsic)
-    )
-
-
-def _keeps_block_value(found: Declared, names: Names) -> bool:
-    """
-    Tell whether a variable that a BLOCK construct declares keeps its value
-    from one run of the construct to the next: by SAVE, an initializer, or
-    a statement besides its type declaration.
-    """
-    scope = names.modules.read_declaring(found)
-    declared = scope.variables.get(found.name)
-    return (
-        declared is None
-        or declared.initialized
-        or "save" in declared.attributes
-        or found.name in scope.attributed
-        or any(
-            kind_of(statement) == "Save_Stmt"
-            for statement in list_children(
-                find_part(found.node, "Specification_Part")
-            )
-        )
     )
 
 

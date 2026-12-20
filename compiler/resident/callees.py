@@ -74,6 +74,7 @@ from compiler.resident.names import (
     Redefinitions,
     Variable,
     VisibleNames,
+    declaration_keeps_value,
     list_path_parts,
     list_subscripts,
     read_generic_specs,
@@ -116,7 +117,6 @@ _INTENT = re.compile(r"intent\((in|out|inout)\)")
 
 _VALUE = re.compile(r"\bvalue\b")
 _POINTER = re.compile(r"\bpointer\b")
-_SAVE = re.compile(r"\bsave\b")
 
 # An intrinsic type spec, in normalized text: ``real(8)``, ``character(*)``.
 _INTRINSIC_TYPE = re.compile(
@@ -1182,7 +1182,7 @@ def _declares_finalized(scope: Base, names: Names) -> bool:
         if name in dummies:
             if intent is not None and intent[1] == "out":
                 return True
-        elif not (declared.initialized or _SAVE.search(attributes)):
+        elif not declaration_keeps_value(declared, query="finalization"):
             return True
     return False
 

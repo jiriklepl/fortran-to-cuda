@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from itertools import dropwhile
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from fparser.two.utils import Base, walk
 
@@ -72,7 +72,6 @@ from compiler.resident.procedures import (
     normalize,
     read_chain_scope_name,
     read_declarations,
-    read_header,
     read_unit_name,
 )
 
@@ -347,6 +346,56 @@ class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
     value: Offered
 
 
+# SAVE or an initializer such as taken => null() keeps a pointer to a routine.
+_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
+
+
+def declaration_keeps_value(
+    declared: Declaration,
+    *,
+    query: Literal["variable", "version", "finalization"],
+) -> bool:
+    """Tell whether a declaration alone keeps storage between calls.
+
+    Variable analysis conservatively counts every initializer and mention
+    of SAVE. Versions can copy named constants. Finalization checks the
+    normalized attributes of variables only.
+    """
+    attributes = declared.attributes
+    if query == "variable":
+        return declared.initialized or "save" in attributes
+    if query == "finalization":
+        attributes = normalize(attributes)
+
+    return bool(re.search(r"\bsave\b", attributes)) or (
+        declared.initialized and "parameter" not in attributes
+    )
+
+
+def keeps_values(node: Base) -> bool:
+    """
+    Tell whether copying a routine would split storage between calls.
+
+    Include its BLOCKs and initialized pointers to routines.
+    """
+    scopes = [node]
+    for item in walk(node):
+        kind = kind_of(item)
+        if kind in {"Save_Stmt", "Data_Stmt"} or (
+            kind == "Procedure_Declaration_Stmt"
+            and _KEPT_POINTER.search(str(item))
+        ):
+            return True
+        if kind == "Block_Construct":
+            scopes.append(item)
+
+    return any(
+        declaration_keeps_value(declared, query="version")
+        for scope in scopes
+        for declared in read_declarations(scope).values()
+    )
+
+
 class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
@@ -403,6 +452,26 @@ class _Scope(NamedTuple):
     # The first INCLUDE line of the scope's own, whose file may add attributes
     # (see ``resolver.ScopeNames``).
     include: str | None
+
+    # A main program or a scope with a SAVE statement.
+    saves_all: bool
+
+    def keeps_value(self, declared: Declaration) -> bool:
+        """Tell whether this scope or declaration keeps the variable."""
+        return self.saves_all or declaration_keeps_value(
+            declared, query="variable"
+        )
+
+    def find_one_call_local(self, name: str) -> Declaration | None:
+        """Exclude unknown storage and separate attributes."""
+        declared = self.variables.get(name)
+        if (
+            declared is None
+            or name in self.attributed
+            or self.keeps_value(declared)
+        ):
+            return None
+        return declared
 
 
 def compute_once[Key, Value](
@@ -637,6 +706,9 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     declared = read_declarations(node)
     elsewhere = _read_elsewhere(node)
     return _Scope(
+        saves_all=kind_of(node) == "Main_Program"
+        or find_part(find_part(node, "Specification_Part"), "Save_Stmt")
+        is not None,
         declarations=declared,
         variables={
             **dict.fromkeys(names.named),
@@ -1144,24 +1216,8 @@ class Names(VisibleNames):
 
         self.own = self.scopes[0].declarations
         self.scope = scope
-        header = read_header(scope.node)
-
-        # The arrays of a main program live as long as the run, like a module's.
-        self.program = kind_of(header) == "Program_Stmt"
-
-        # A main program has no arguments.
         self.dummies = set(list_dummy_names(scope.node))
-
         self.node = scope.node
-
-        # Whether a SAVE statement may keep any variable of the routine from
-        # one call to the next.
-        self.saving = any(
-            kind_of(statement) == "Save_Stmt"
-            for statement in list_children(
-                find_part(scope.node, "Specification_Part")
-            )
-        )
 
     def look_at(self, at: Base) -> VisibleNames:
         """Look up names from enclosing BLOCKs out to the routine and hosts."""
@@ -1924,29 +1980,18 @@ class Names(VisibleNames):
         storage, a value or an attribute, such as SAVE, DATA or TARGET (see
         ``_Scope``).
         """
-        found = self.scopes[0].variables.get(name)
-        lasting = (
+        found = self.scopes[0].find_one_call_local(name)
+        if (
             found is None
-            or name in self.scopes[0].attributed
             or name in self.dummies
-            or self.keeps_value(found)
             or _LASTING.search(found.attributes)
-        )
-        return None if lasting else found
+        ):
+            return None
+        return found
 
     def keeps_value(self, declared: Declaration) -> bool:
-        """
-        Tell whether a variable of the routine's own keeps its value from one
-        call to the next.
-
-        It does in a main program, by SAVE, or by an initial value.
-        """
-        return (
-            self.program
-            or self.saving
-            or declared.initialized
-            or "save" in declared.attributes
-        )
+        """Tell whether this routine keeps a variable between calls."""
+        return self.scopes[0].keeps_value(declared)
 
     def is_private(self, name: str) -> bool:
         """
