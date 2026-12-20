@@ -18,6 +18,25 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
 
+## Pairwise tests
+
+Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
+one input should behave alike. Define a `NamedTuple` with one hashable field
+per choice. Keep expected results separate from those fields.
+
+1. Pass every valid row as `valid`. Filter out illegal combinations here.
+   Pass an ordered table of common cases as `defaults` and name the family's
+   environment variable with `exhaustive_env`.
+2. Call `cases.assert_coverage(required=regressions)` in a test. It checks
+   that defaults include every pair found in valid rows and retain each
+   required regression. Add rows when the test names uncovered pairs.
+3. Parametrize tests with `cases.select()`. For expensive checks, use
+   `cases.select(sample=representatives)` with a subset of defaults.
+   Setting the variable to `1` expands both selections to all valid rows.
+
+See the [small declaration example](../compiler/tests/test_pairwise_support.py)
+and the [callback tests](../compiler/tests/test_resident_components.py).
+
 ## Component callbacks
 
 The default callback tests keep six whole-array regressions and cover every

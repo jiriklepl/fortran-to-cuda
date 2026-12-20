@@ -17,9 +17,9 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import (
     ASSOCIATING,
+    CALLBACKS,
     CUDA_CALLBACKS,
     READ_ASSOCIATED_COMPONENT,
-    select_callback_cases,
     write_activating_solver,
     write_block_solver,
     write_bound_function_solver,
@@ -241,7 +241,7 @@ def check_component_sum(binaries, expected, launches):
 
 
 @pytest.mark.parametrize(
-    "case", select_callback_cases(CUDA_CALLBACKS), ids="-".join
+    "case", CALLBACKS.select(sample=CUDA_CALLBACKS), ids="-".join
 )
 def test_callback_keywords_component_sum(tmp_path, resident_builder, case):
     _, binaries = build_programs(

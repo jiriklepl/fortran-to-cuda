@@ -3,14 +3,14 @@ An allocatable array that one object of derived type holds is bound like any
 array.
 """
 
-import os
-from itertools import combinations, product
+from itertools import product
 from textwrap import dedent, indent
 from typing import NamedTuple
 
 import pytest
 
 from compiler.scopes.resident_entries import export_resident_entries
+from compiler.tests.pairwise_support import PairwiseCases
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
@@ -839,53 +839,45 @@ CALLBACK_CALLS = {
     "mixed": "call q({x}, a=1)",
 }
 CALLBACK_ARRAYS = {"whole": "d%bcs", "section": "d%bcs(:)"}
-ALL_CALLBACKS = [
-    CallbackCase(*values)
-    for values in product(
-        COMPONENT_LAUNCHES, CALLBACK_CALLS, CALLBACK_ARRAYS, ("direct", "alias")
-    )
-]
+
 CUDA_CALLBACKS = [
     CallbackCase("integer", "positional", "section", "direct"),
     CallbackCase("integer", "positional", "whole", "alias"),
     CallbackCase("integer(c_int)", "keyword", "section", "alias"),
     CallbackCase("integer", "mixed", "section", "alias"),
 ]
-CALLBACK_PAIRS = [
-    CallbackCase("integer", "positional", "whole", "direct"),
-    CallbackCase("integer", "keyword", "whole", "direct"),
-    CallbackCase("integer", "mixed", "whole", "direct"),
-    CallbackCase("integer(c_int)", "positional", "whole", "direct"),
-    CallbackCase("integer(c_int)", "keyword", "whole", "direct"),
-    CallbackCase("integer(c_int)", "mixed", "whole", "direct"),
-    *CUDA_CALLBACKS,
-]
+CALLBACKS = PairwiseCases(
+    valid=(
+        CallbackCase(*values)
+        for values in product(
+            COMPONENT_LAUNCHES,
+            CALLBACK_CALLS,
+            CALLBACK_ARRAYS,
+            ("direct", "alias"),
+        )
+    ),
+    defaults=[
+        CallbackCase("integer", "positional", "whole", "direct"),
+        CallbackCase("integer", "keyword", "whole", "direct"),
+        CallbackCase("integer", "mixed", "whole", "direct"),
+        CallbackCase("integer(c_int)", "positional", "whole", "direct"),
+        CallbackCase("integer(c_int)", "keyword", "whole", "direct"),
+        CallbackCase("integer(c_int)", "mixed", "whole", "direct"),
+        *CUDA_CALLBACKS,
+    ],
+    exhaustive_env="FORT_TEST_CALLBACK_EXHAUSTIVE",
+)
 
 
 def test_callback_keywords_cover_pairs():
-    def collect_pairs(cases):
-        return {
-            pair
-            for case in cases
-            for pair in combinations(case._asdict().items(), 2)
-        }
-
-    assert len(set(CALLBACK_PAIRS)) == len(CALLBACK_PAIRS)
-    assert set(CALLBACK_PAIRS) <= set(ALL_CALLBACKS)
-    missing = collect_pairs(ALL_CALLBACKS) - collect_pairs(CALLBACK_PAIRS)
-    assert not missing, sorted(missing)
-
-    for case in ALL_CALLBACKS:
-        if case.array == "whole" and case.reference == "direct":
-            assert case in CALLBACK_PAIRS
-
+    CALLBACKS.assert_coverage(
+        required=(
+            case
+            for case in CALLBACKS.valid
+            if case.array == "whole" and case.reference == "direct"
+        )
+    )
     assert {case.count_expected_launches() for case in CUDA_CALLBACKS} == {0, 1}
-
-
-def select_callback_cases(default):
-    if os.environ.get("FORT_TEST_CALLBACK_EXHAUSTIVE") == "1":
-        return ALL_CALLBACKS
-    return default
 
 
 def write_keyword_callback_solver(case):
@@ -919,9 +911,7 @@ def write_keyword_callback_solver(case):
     )
 
 
-@pytest.mark.parametrize(
-    "case", select_callback_cases(CALLBACK_PAIRS), ids="-".join
-)
+@pytest.mark.parametrize("case", CALLBACKS.select(), ids="-".join)
 def test_callback_keywords_follow_interface(tmp_path, case):
     solver = write_keyword_callback_solver(case)
     prepared, text = prepare_sources(
@@ -940,9 +930,7 @@ def test_callback_keywords_follow_interface(tmp_path, case):
         assert "resident%held(d%bcs)" in before_sum
 
 
-@pytest.mark.parametrize(
-    "case", select_callback_cases(CALLBACK_PAIRS), ids="-".join
-)
+@pytest.mark.parametrize("case", CALLBACKS.select(), ids="-".join)
 def test_callback_keywords_native_sum(tmp_path, case):
     solver = write_keyword_callback_solver(case)
     output = run_fortran_program(
