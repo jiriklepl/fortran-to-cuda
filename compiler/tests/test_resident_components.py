@@ -1017,3 +1017,67 @@ def test_block_hiding_stand_in_keeps_declaration_before_host_access(tmp_path):
     assert "block\n    integer :: d" in body
     assert "resident%held(d%bcs)" not in body
     assert "resident%publish()" in body
+
+
+def write_external_solver(declaration):
+    """Pass the updating function as a Dummy argument."""
+    work = dedent(f"""\
+        subroutine work(q, d, v)
+          {declaration}
+          type(solver) :: d
+          integer :: v
+          v = q(d%bcs)
+        end subroutine
+        """)
+    return (
+        write_update_solver("call work(update, d, v)")
+        .replace("integer, contiguous :: a(:)", "integer :: a(6)")
+        .replace("end module", work + "end module")
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "integer, external :: q",
+        "integer :: q; external q",
+        "procedure(integer) :: q",
+    ],
+)
+def test_external_function_may_forward_component(tmp_path, declaration):
+    source = write_external_solver(declaration)
+    _, text = prepare_sources(
+        tmp_path, {"solver.f90": source}, ("fft_dp::*",)
+    ).select_source("solver.f90")
+    work = read_routine_text(text, "work")
+
+    assert "call resident%end_epoch()" in work[: work.index("v = q(d%bcs)")]
+
+
+def write_pointed_solver(type_spec, argument="p"):
+    """Pass an array component through a contiguous pointer."""
+    call = dedent(f"""\
+        integer, contiguous, pointer :: p(:)
+        p => d%bcs
+        call write_values({argument})""")
+    return (
+        write_solver(type_spec)
+        .replace(
+            "type(solver), intent(inout)", "type(solver), target, intent(inout)"
+        )
+        .replace("call write_values(d%bcs)", call)
+    )
+
+
+@pytest.mark.parametrize("argument", ["p", "p(:)"])
+@pytest.mark.parametrize("type_spec", ["integer(c_int)", "integer"])
+def test_pointer_keeps_host_access_to_its_target(tmp_path, type_spec, argument):
+    routine = prepare_solver_init(
+        tmp_path, write_pointed_solver(type_spec, argument)
+    )
+    before, after = routine.split(f"call write_values({argument})")
+    if type_spec == "integer":
+        assert "call resident%end_epoch()" not in before
+        assert "resident%observe(" in after[: after.index("v = sum")]
+    else:
+        assert "call resident%end_epoch()" in before

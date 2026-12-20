@@ -6,7 +6,7 @@ others do with arrays.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
 
@@ -18,13 +18,16 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_designator,
     get_item_span,
+    get_parent,
     kind_of,
     list_children,
+    list_reference_parts,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
+    find_declared_type,
     find_routine,
     is_followable,
     list_call_sites,
@@ -615,7 +618,7 @@ def _names_routine_pointer(facts: ExportFacts, scope: Scope, name: str) -> bool:
     return False
 
 
-def is_opaque_call(
+def _is_opaque_call(
     facts: ExportFacts, routine: Routine, site: CallSite
 ) -> bool:
     """Tell whether a call can reach unknown code of the application."""
@@ -638,15 +641,40 @@ def is_opaque_call(
     ):
         return True
 
-    # A function reference can also parse as an array element.
-    return (
-        not site.names
-        and may_be_ours(facts, routine, name)
-        and (
-            kind_of(site.node) == "Call_Stmt"
-            or facts.analysis._find_binding(scope, designator) is None
+    if site.names:
+        return False
+
+    # A typed function reference parses like an array element.
+    # EXTERNAL can appear on the type declaration or separately.
+    binding = facts.analysis._find_binding(scope, designator)
+    if kind_of(site.node) != "Call_Stmt" and binding is not None:
+        declared = binding.declaring_scope or scope
+        return binding.root.startswith("argument::") and (
+            "external" in binding.attributes
+            or binding.name in declared.externals
         )
-    )
+
+    return may_be_ours(facts, routine, name)
+
+
+def list_possible_calls(
+    facts: ExportFacts, routine: Routine
+) -> Iterator[CallSite]:
+    """List possible calls, marking Opaque calls that can reach any Entry."""
+    for site in list_call_sites(facts, routine):
+        # In h%q(a), q(a) parses like a subscripted array component.
+        # Look for data in the type of h, ignoring unrelated names q.
+        parent = get_parent(site.node)
+        if (
+            kind_of(parent) == "Data_Ref"
+            and list_reference_parts(parent)[-1] is site.node
+        ):
+            if find_declared_type(facts.analysis, routine, parent) is None:
+                yield CallSite(site.node, [OPAQUE])
+        elif _is_opaque_call(facts, routine, site):
+            yield CallSite(site.node, [OPAQUE])
+        else:
+            yield site
 
 
 def find_epoch_exits(
@@ -679,8 +707,8 @@ def find_epoch_exits(
         # An unresolved call through a pointer can reach a routine with
         # an exit even when there is no edge to it in the call graph.
         calls[name] = set()
-        for site in list_call_sites(facts, routine):
-            if is_opaque_call(facts, routine, site):
+        for site in list_possible_calls(facts, routine):
+            if OPAQUE in site.names:
                 lines.add(get_item_span(find_statement_of(site.node))[0])
             else:
                 calls[name].update(site.names)
@@ -696,7 +724,7 @@ def find_epoch_exits(
         routine = facts.analysis.routines[name]
         exits.setdefault(name, set()).update(
             get_item_span(find_statement_of(site.node))[0]
-            for site in list_call_sites(facts, routine)
+            for site in list_possible_calls(facts, routine)
             if not closing.isdisjoint(site.names)
         )
     return exits

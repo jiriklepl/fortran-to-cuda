@@ -406,3 +406,51 @@ def test_repeated_component_call_can_end_epoch_while_old_is_allocated(tmp_path):
 
     assert text.count("call resident%end_epoch()") == 2
     assert result["temporaries"] == []
+
+
+def write_smooth_with_function():
+    """Call a function through a component before deallocating old."""
+    module = dedent("""\
+        module smooth
+        use fft_dp
+        type(solver) :: d
+        type holder
+          procedure(work), pointer, nopass :: q
+          integer :: work(1)
+        end type
+        """)
+    local = dedent("""\
+        type(holder) :: h
+        h%q => work
+        h%work = 1
+        d%bcs = 1
+        allocate(old(""")
+    function = dedent("""\
+        integer function work(x)
+        integer :: x
+        call write_values(d%bcs)
+        work = x
+        end function
+        end module
+        """)
+    return (
+        write_smooth("i = h%q(1)")
+        .replace("module smooth", module)
+        .replace("allocate(old(", local)
+        .replace("end module", function)
+    )
+
+
+@pytest.mark.parametrize(("member", "lent"), [("q", False), ("work", True)])
+def test_function_component_can_end_epoch_but_array_element_cannot(
+    tmp_path, member, lent
+):
+    source = write_smooth_with_function().replace("h%q(1)", f"h%{member}(1)")
+    result, text = prepare_sources(
+        tmp_path,
+        {"solver.f90": write_solver("integer(c_int)"), SOURCE.name: source},
+        ("smooth::twice", "smooth::work", "fft_dp::write_values"),
+    ).select_source(SOURCE.name)
+
+    assert "call resident%end_epoch()" in text
+    assert bool(result["temporaries"]) is lent

@@ -36,8 +36,8 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Data_Ref
-from fparser.two.utils import Base
+from fparser.two.Fortran2003 import Data_Ref, Pointer_Assignment_Stmt
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.component_bindings import find_member, find_source_scope
@@ -51,11 +51,13 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_actual_value,
+    get_assignment_target,
     get_bound_name,
     get_call_receiver,
     get_designator,
     get_item_span,
     get_parent,
+    get_pointer_target,
     get_result_name,
     get_routine_interface,
     is_declared_pure,
@@ -77,14 +79,12 @@ from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_bound_targets,
-    find_declared_type,
     find_object_type,
     find_routine,
-    list_call_sites,
 )
 from compiler.scopes.resident_export import make_host_statement_id
 from compiler.scopes.resident_facts import CallSite, ExportFacts
-from compiler.scopes.resident_followed import HostRecord, is_opaque_call
+from compiler.scopes.resident_followed import HostRecord, list_possible_calls
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
     OPAQUE,
@@ -442,24 +442,77 @@ def _find_reached_procedures(
             yield callee, associated
 
 
+def _find_pointer_root(
+    analysis: SourceEffects, scope: Scope, value: Base
+) -> str:
+    """Identify a pointer by its declaration, ignoring array subscripts."""
+    parts = (
+        list_reference_parts(value)
+        if kind_of(value) in {"Data_Ref", "Data_Pointer_Object"}
+        else [value]
+    )
+    first, *members = [find_leading_name(part) for part in parts]
+    binding = analysis._find_binding(scope, first)
+    root = binding.root if binding is not None else str(first).lower()
+    return "%".join([root, *(str(item).lower() for item in members)])
+
+
+def _collect_pointer_targets(
+    analysis: SourceEffects, routine: Routine
+) -> dict[str, list[Base]]:
+    """Keep every association in the Routine, across branches and loops."""
+    targets: dict[str, list[Base]] = {}
+    for statement in walk(routine.execution, Pointer_Assignment_Stmt):
+        scope = find_source_scope(analysis, statement, routine.scope)
+        key = _find_pointer_root(
+            analysis, scope, get_assignment_target(statement)
+        )
+        targets.setdefault(key, []).append(get_pointer_target(statement))
+    return targets
+
+
 def _cannot_track_component(
     analysis: SourceEffects,
     routine: Routine,
+    targets: Mapping[str, list[Base]],
+    actual: Base,
+    *,
+    integer_dummy: bool,
+) -> bool:
+    """Tell whether Host access can miss an INTEGER component or alias."""
+    pending = [actual]
+    seen: set[str] = set()
+    while pending:
+        value = pending.pop()
+        if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+            continue
+
+        scope = find_source_scope(analysis, value, routine.scope)
+        alias = find_stand_in(analysis, routine, value)
+        if alias is not None:
+            scope, value = alias.scope, alias.reference
+
+        if kind_of(value) == "Data_Ref" and _is_untracked_component(
+            analysis, scope, value, integer_dummy=integer_dummy
+        ):
+            return True
+
+        if targets:
+            key = _find_pointer_root(analysis, scope, value)
+            if key not in seen:
+                seen.add(key)
+                pending.extend(targets.get(key, ()))
+    return False
+
+
+def _is_untracked_component(
+    analysis: SourceEffects,
     scope: Scope,
     value: Base,
     *,
     integer_dummy: bool,
 ) -> bool:
     """Tell whether Host access cannot name an INTEGER array component."""
-    if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
-        return False
-
-    alias = find_stand_in(analysis, routine, value)
-    if alias is not None:
-        scope, value = alias.scope, alias.reference
-
-    if kind_of(value) != "Data_Ref":
-        return False
     if find_known_access(analysis, scope, value) is not None:
         return False
 
@@ -537,23 +590,11 @@ def _calls_pure_scalar_function(
 def _list_handing_sites(
     facts: ExportFacts, routine: Routine
 ) -> Iterator[CallSite]:
-    """List possible calls, marking Opaque calls that can reach any Entry."""
-    for site in list_call_sites(facts, routine):
-        # In h%q(a), q(a) parses like a subscripted array component.
-        # Look for data in the type of h, ignoring unrelated names q.
-        parent = get_parent(site.node)
-        if (
-            kind_of(parent) == "Data_Ref"
-            and list_reference_parts(parent)[-1] is site.node
+    """List possible calls except PURE scalar callbacks."""
+    for site in list_possible_calls(facts, routine):
+        if OPAQUE not in site.names or not _calls_pure_scalar_function(
+            facts.analysis, routine, site.node
         ):
-            if find_declared_type(facts.analysis, routine, parent) is None:
-                yield CallSite(site.node, [OPAQUE])
-        elif is_opaque_call(facts, routine, site):
-            if not _calls_pure_scalar_function(
-                facts.analysis, routine, site.node
-            ):
-                yield CallSite(site.node, [OPAQUE])
-        else:
             yield site
 
 
@@ -600,6 +641,7 @@ def _find_handing_calls(
         if routine is None or routine.execution is None:
             continue
 
+        targets = _collect_pointer_targets(analysis, routine)
         for site in _list_handing_sites(facts, routine):
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: dict[str, None] = {}
@@ -611,7 +653,7 @@ def _find_handing_calls(
                 for argument in list_actual_arguments(site.node):
                     value = get_actual_value(argument)
                     if _cannot_track_component(
-                        analysis, routine, scope, value, integer_dummy=False
+                        analysis, routine, targets, value, integer_dummy=False
                     ):
                         untracked.append(write_text_of(value))
 
@@ -627,7 +669,7 @@ def _find_handing_calls(
                     # Even a contiguous component can be bound under a Dummy
                     # argument when Host access cannot track the same storage.
                     if dummy.dtype == "integer" and _cannot_track_component(
-                        analysis, routine, scope, value, integer_dummy=True
+                        analysis, routine, targets, value, integer_dummy=True
                     ):
                         untracked.append(write_text_of(value))
                         reached[callee] = None
