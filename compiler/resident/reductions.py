@@ -99,7 +99,6 @@ from fparser.two.utils import Base, NoMatchError, walk
 from compiler.frontend.openmp import is_ordinary_comment
 from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
-    find_header,
     find_index_of,
     find_parent_of_kind,
     find_part,
@@ -108,7 +107,6 @@ from compiler.frontend.syntax import (
     get_reference_name,
     is_inside,
     kind_of,
-    list_children,
     list_constructor_values,
     parse_alone,
     parse_fortran_once,
@@ -117,12 +115,11 @@ from compiler.frontend.syntax import (
     walk_parent_pairs,
     widen_to_one_line_if,
 )
-from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import Scopes
 from compiler.resident.change_summaries import (
     FunctionSummaries,
     list_explicit_calls,
-    list_own_statements,
+    may_access_exposed_storage,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -140,7 +137,6 @@ from compiler.resident.editing import (
     rename_in_lines,
     split_comment,
 )
-from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.elements import (
     ELEMENT_OPERATIONS,
     list_element_places,
@@ -152,7 +148,6 @@ from compiler.resident.names import (
     Entity,
     Modules,
     Names,
-    compute_once,
     list_subscripts,
 )
 from compiler.resident.procedures import (
@@ -173,7 +168,6 @@ from compiler.resident.procedures import (
     find_do_variable,
     list_names_in,
     list_procedures,
-    list_referenced_names,
     list_type_declarations,
     normalize,
     read_constant_bounds,
@@ -2023,31 +2017,12 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
-def _list_declaration_parts(scope: Base) -> Iterator[Base]:
-    """Include lines that could define a routine after CONTAINS."""
-    yield from list_children(find_part(scope, "Specification_Part"))
-
-    # fparser puts comments between routines either in the surrounding
-    # part or before the next routine's header.
-    # Statements inside a routine matter only when a call reaches it.
-    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
-        for item in list_children(find_part(scope, part)):
-            if kind_of(item) == "Comment":
-                yield item
-            else:
-                for leading in list_children(item):
-                    if kind_of(leading) != "Comment":
-                        break
-                    yield leading
-
-
 class SplitSources:
     """Declarations and call summaries for both passes over the same texts."""
 
     def __init__(self, texts: Sequence[str], outside_code: Sequence[str] = ()):
         self._texts = tuple(texts)
         self._outside_code = tuple(outside_code)
-        self._conditional_modules: dict[int, frozenset[str] | None] = {}
 
         # A missing module may bring any name for declaration lookups.
         self.modules = Modules(Resolver.read(self._texts))
@@ -2059,83 +2034,6 @@ class SplitSources:
     def read_calls(self, routine: _Routine) -> _SplitCalls:
         """Read calls only once a pass finds a candidate routine."""
         return _SplitCalls(Scopes(routine.scope, routine.names), self)
-
-    def has_conditional_lines(self, scopes: Scopes) -> bool:
-        """
-        A line compiled only with OpenMP may add an effect or change a name.
-        Check the routine, its hosts and the modules they use.
-        """
-        routine = scopes.routine
-        parts = [
-            part
-            for scope in routine.chain
-            for part in _list_declaration_parts(scope)
-        ]
-        parts.extend(list_own_statements(routine))
-        parts.extend(
-            header
-            for scope in routine.chain
-            if (header := find_header(scope)) is not None
-        )
-        return self._collect_conditional_names(parts) is None
-
-    def _collect_conditional_names(
-        self, parts: Sequence[Base]
-    ) -> frozenset[str] | None:
-        """
-        Return names that may change with OpenMP, or None for an unsafe scope.
-
-        An ONLY list of ordinary names limits what a conditional module
-        can add. Refuse renames, operators, assignments and any use of
-        those names, including in declarations. Carry unused names on to
-        scopes that might see them through another USE.
-        """
-        names: set[str] = set()
-        for part in parts:
-            if kind_of(part) != "Use_Stmt":
-                if any(
-                    OPENMP_ONLY_LINE.match(str(comment))
-                    for comment in walk(part, Fortran2003.Comment)
-                ):
-                    return None
-                continue
-
-            used = read_use_statement(part)
-            module = self.modules.resolver.find_used(used)
-            if module is None:
-                continue
-            imported = self._read_conditional_names(module)
-            if imported == frozenset():
-                continue
-            if any(
-                item.renamed or not item.local.isidentifier()
-                for item in used.items
-            ):
-                return None
-            if used.only:
-                names.update(item.local for item in used.items)
-            elif imported is None:
-                return None
-            else:
-                names.update(imported)
-
-        if names:
-            for part in parts:
-                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
-                    list_referenced_names(part)
-                ):
-                    return None
-        return frozenset(names)
-
-    def _read_conditional_names(self, module: Base) -> frozenset[str] | None:
-        return compute_once(
-            self._conditional_modules,
-            id(module),
-            provisional=None,
-            compute=lambda: self._collect_conditional_names(
-                list(_list_declaration_parts(module))
-            ),
-        )
 
 
 @dataclass(frozen=True)
@@ -2149,7 +2047,7 @@ class _SplitCalls:
     def _can_resolve(self) -> bool:
         return not (
             self.scopes.names.modules.may_redefine(self.scopes.routine)
-            or self.sources.has_conditional_lines(self.scopes)
+            or self.sources.summaries.has_conditional_lines(self.scopes)
         )
 
     def can_repeat(
@@ -2166,8 +2064,10 @@ class _SplitCalls:
         functions = self.sources.summaries.list_repeatable_functions(
             statement, self.scopes
         )
+        if functions is None:
+            return False
         if not functions:
-            return functions is not None
+            return not may_access_exposed_storage(statement, self.scopes)
 
         protected = set(hidden) | set(unseen)
         host = self.scopes.routine.qualified
@@ -2181,11 +2081,8 @@ class _SplitCalls:
                 for call in list_explicit_calls(statement, self.scopes)
             )
             and all(
-                not self.sources.has_conditional_lines(called)
-                and (
-                    not called.routine.qualified.startswith(host + "::")
-                    or protected.isdisjoint(list_names_in(called.routine.node))
-                )
+                not called.routine.qualified.startswith(host + "::")
+                or protected.isdisjoint(list_names_in(called.routine.node))
                 for called in self.sources.summaries.walk_called_scopes(
                     functions
                 )

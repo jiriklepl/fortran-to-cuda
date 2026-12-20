@@ -1155,6 +1155,41 @@ class VisibleNames:
         """Find each meaning this name may have here."""
         return self.modules.resolver.find_origins(self.list_scopes(), name)
 
+    def _find_declared(self, name: str) -> Declared | None:
+        """
+        Find where the scope's ``name`` is declared (see
+        ``resolver.Resolver.find_declared``).
+        """
+        return self.modules.resolver.find_declared(self.list_scopes(), name)
+
+    def find_exposure(self, name: str) -> str | None:
+        """
+        Find what lets code reach the variable that the lower-case ``name``
+        stands for without naming it, as its declaring scope tells it (see
+        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
+
+        Returns None where nothing does, and where the sources do not show
+        where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).exposures.get(found.name)
+
+    def find_include(self, name: str) -> str | None:
+        """
+        Find the INCLUDE line of the scope that declares a variable.
+
+        ``name`` is the variable's lower-case name in the routine.
+        The included file may give the variable any attribute.
+        Returns None where the scope has no INCLUDE line, and where the
+        sources do not show where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).include
+
     def find_visible_module_variable(self, name: str) -> Entity | None:
         """Find a visible module variable, including names brought by BLOCKs."""
         found = self.modules.resolver.find_visible_declaration(
@@ -1564,13 +1599,6 @@ class Names(VisibleNames):
         """
         return self._read_named(self.find_meaning(name))
 
-    def _find_declared(self, name: str) -> Declared | None:
-        """
-        Find where the routine's ``name`` is declared (see
-        ``resolver.Resolver.find_declared``).
-        """
-        return self.resolver.find_declared(self.chain, name)
-
     def find_named_in(self, block: Base, name: str) -> Named | None:
         """
         Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
@@ -1614,34 +1642,6 @@ class Names(VisibleNames):
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def find_exposure(self, name: str) -> str | None:
-        """
-        Find what lets code reach the variable that the lower-case ``name``
-        stands for without naming it, as its declaring scope tells it (see
-        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
-
-        Returns None where nothing does, and where the sources do not show
-        where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).exposures.get(found.name)
-
-    def find_include(self, name: str) -> str | None:
-        """
-        Find the INCLUDE line of the scope that declares a variable.
-
-        ``name`` is the variable's lower-case name in the routine.
-        The included file may give the variable any attribute.
-        Returns None where the scope has no INCLUDE line, and where the
-        sources do not show where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).include
 
     def find_entity(self, name: str) -> Entity | None:
         """

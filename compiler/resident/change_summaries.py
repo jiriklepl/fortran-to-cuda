@@ -56,16 +56,19 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.syntax import (
+    find_header,
     find_part,
     get_actual_value,
     get_parent,
     get_pointer_target,
+    get_reference_name,
     kind_of,
     list_children,
     parse_fortran,
 )
+from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import (
     Change,
     Scopes,
@@ -99,11 +102,13 @@ from compiler.resident.callees import (
 from compiler.resident.directives import read_active_variable
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
+    CALL_REFERENCES,
     DEFINED_OPERATIONS,
     Modules,
     Names,
     Redefinitions,
     Variable,
+    compute_once,
     read_generic_specs,
 )
 from compiler.resident.openmp_directives import read_directive
@@ -116,6 +121,7 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     list_procedures,
+    list_referenced_names,
     map_units,
     normalize,
 )
@@ -686,6 +692,66 @@ class _Routine(NamedTuple):
     own_changes: _Changes
 
 
+def _list_declaration_parts(scope: Base) -> Iterator[Base]:
+    """Include lines that could define a routine after CONTAINS."""
+    yield from list_children(find_part(scope, "Specification_Part"))
+
+    # fparser puts comments between routines either in the surrounding
+    # part or before the next routine's header.
+    # Statements inside a routine matter only when a call reaches it.
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        for item in list_children(find_part(scope, part)):
+            if kind_of(item) == "Comment":
+                yield item
+            else:
+                for leading in list_children(item):
+                    if kind_of(leading) != "Comment":
+                        break
+                    yield leading
+
+
+def _may_change_dispatch(comment: Base) -> bool:
+    """
+    Even an imported interface can redirect a call with DECLARE VARIANT.
+    Refuse directives whose effect on the target is unknown.
+    """
+    if OPENMP_ONLY_LINE.match(str(comment)):
+        return True
+    directive = read_directive(comment)
+    return directive is None or (
+        bool(directive) and _split_directive_name(directive) is None
+    )
+
+
+def may_access_exposed_storage(node: Base, scopes: Scopes) -> bool:
+    """
+    Code outside the routine can change exposed storage between reads.
+
+    Check the declaration behind a USE rename or an associate name.
+    An INCLUDE line can add VOLATILE even to an ordinary declaration.
+    """
+    names = Counter(list_names_in(node))
+
+    # Call resolution checks the routine itself, including intrinsic
+    # module routines such as c_funloc that have no source declaration.
+    for call in list_explicit_calls(node, scopes):
+        if kind_of(call) in CALL_REFERENCES | {"Part_Ref", "Call_Stmt"}:
+            names[get_reference_name(call)] -= 1
+
+    for name, count in names.items():
+        if count <= 0:
+            continue
+        variable = scopes.find_standing_for(name, node)
+        lookup = scopes.names.look_at(variable.at)
+        if (
+            lookup.find_meaning(variable.name) is UNKNOWN
+            or lookup.find_exposure(variable.name) is not None
+            or lookup.find_include(variable.name) is not None
+        ):
+            return True
+    return False
+
+
 class FunctionSummaries:
     """
     Summarize calls in expressions using all the sources for resolution.
@@ -731,9 +797,89 @@ class FunctionSummaries:
         )
 
         self._scopes = {scopes.routine.qualified: scopes for scopes in named}
+        self._conditional_modules: dict[int, frozenset[str] | None] = {}
         self._called: dict[str, frozenset[str]] = {}
         self._accessing_external_state: set[str] = set()
         self._summaries: dict[str, ChangeSummary] = {}
+
+    def has_conditional_lines(self, scopes: Scopes) -> bool:
+        """
+        Check the routine, its hosts and imports for OpenMP changes to calls.
+
+        A line compiled only with OpenMP may add an effect or change a name.
+        A directive in an interface may change which routine a call runs.
+        """
+        routine = scopes.routine
+        parts = [
+            part
+            for scope in routine.chain
+            for part in _list_declaration_parts(scope)
+        ]
+        parts.extend(list_own_statements(routine))
+        parts.extend(
+            header
+            for scope in routine.chain
+            if (header := find_header(scope)) is not None
+        )
+        return self._collect_conditional_names(parts) is None
+
+    def _collect_conditional_names(
+        self, parts: Sequence[Base]
+    ) -> frozenset[str] | None:
+        """
+        Return names that may change with OpenMP, or None for an unsafe scope.
+
+        An ONLY list of ordinary names limits what a conditional module
+        can add. Refuse renames, operators, assignments and any use of
+        those names, including in declarations. Carry unused names on to
+        scopes that might see them through another USE.
+        """
+        names: set[str] = set()
+        for part in parts:
+            if kind_of(part) != "Use_Stmt":
+                if any(
+                    _may_change_dispatch(comment)
+                    for comment in walk(part, Fortran2003.Comment)
+                ):
+                    return None
+                continue
+
+            used = read_use_statement(part)
+            module = self.modules.resolver.find_used(used)
+            if module is None:
+                continue
+            imported = self._read_conditional_names(module)
+            if imported == frozenset():
+                continue
+            if any(
+                item.renamed or not item.local.isidentifier()
+                for item in used.items
+            ):
+                return None
+            if used.only:
+                names.update(item.local for item in used.items)
+            elif imported is None:
+                return None
+            else:
+                names.update(imported)
+
+        if names:
+            for part in parts:
+                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
+                    list_referenced_names(part)
+                ):
+                    return None
+        return frozenset(names)
+
+    def _read_conditional_names(self, module: Base) -> frozenset[str] | None:
+        return compute_once(
+            self._conditional_modules,
+            id(module),
+            provisional=None,
+            compute=lambda: self._collect_conditional_names(
+                list(_list_declaration_parts(module))
+            ),
+        )
 
     def _read_body(self, qualified: str) -> _Routine:
         """Read one routine and record which routines it can call."""
@@ -784,20 +930,32 @@ class FunctionSummaries:
 
     def may_access_external_state(self, qualified: str) -> bool:
         """
-        Tell whether a routine may stop, do I/O or access external state,
-        including clocks, IEEE flags and OpenMP synchronization, calls followed.
+        Follow calls to check for stops, I/O and access to external state.
+
+        This includes exposed storage, clocks, IEEE flags and OpenMP barriers.
 
         For a known summary, only **Outside code** has no body to inspect.
         """
         for routine in walk_closure([qualified], self.list_called_routines):
             if routine not in self._called:
                 self._read_body(routine)
+            scopes = self._scopes[routine]
+
+            # A bound such as work(sensor) of an automatic array reads
+            # sensor on entry even if the body never names it.
+            specification = find_part(scopes.routine.node, "Specification_Part")
+            if any(
+                may_access_exposed_storage(statement, scopes)
+                for statement in list_children(specification)
+                if kind_of(statement)
+                in {"Type_Declaration_Stmt", "Dimension_Stmt"}
+            ):
+                return True
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
-                for statement in list_own_statements(
-                    self._scopes[routine].routine
-                )
+                or may_access_exposed_storage(statement, scopes)
+                for statement in list_own_statements(scopes.routine)
             ):
                 return True
         return False
@@ -836,12 +994,22 @@ class FunctionSummaries:
         functions read.
         """
         functions = self.list_functions(expression, scopes)
+        if functions and (
+            may_access_exposed_storage(expression, scopes)
+            or self.has_conditional_lines(scopes)
+        ):
+            return None
         if functions is None or not self._summarize_functions(functions):
             return None
         if any(
             not self._summaries[function].changes_nothing()
             or self.may_access_external_state(function)
             for function in functions
+        ):
+            return None
+        if any(
+            self.has_conditional_lines(called)
+            for called in self.walk_called_scopes(functions)
         ):
             return None
         return functions

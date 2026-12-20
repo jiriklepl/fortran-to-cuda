@@ -1644,6 +1644,131 @@ def test_split_checks_conditional_internal_routines(following):
     assert not _is_split(text)
 
 
+@pytest.mark.parametrize("value", ["t + sensor", "half(t + sensor)"])
+def test_split_keeps_volatile_read_in_expression(value):
+    text = INNER.replace("half(t)", value)
+    assert _is_split(text.replace("integer :: nx", "integer :: sensor, nx"))
+    assert not _is_split(
+        text.replace(
+            "integer :: nx", "integer, volatile :: sensor\n  integer :: nx"
+        )
+    )
+
+
+def test_split_keeps_volatile_extent_of_automatic_array():
+    text = INNER.replace(
+        "half = x / 2",
+        dedent("""\
+            real(8) :: work(calls)
+            half = x / 2 + size(work)"""),
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace("contains", "volatile :: calls\ncontains", 1)
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "real(8), volatile :: sensor",
+        "real(8) :: sensor\nvolatile :: sensor",
+        "real(8), asynchronous :: sensor",
+        "real(8), codimension[*] :: sensor",
+        "real(8), bind(c) :: sensor",
+    ],
+)
+def test_split_keeps_exposed_read_in_helper_of_copied_assignment(declaration):
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent("""\
+                    real(8) :: y
+                    call read_sensor(y)
+                    half = x / 2 + y"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    subroutine read_sensor(y)
+                      use device, only: sample => sensor
+                      real(8), intent(out) :: y
+                      y = sample
+                    end subroutine
+                    end module solve"""),
+            ),
+        ],
+    )
+    module = dedent("""\
+        module device
+          real(8) :: sensor
+        end module
+        """)
+    assert _is_split(text, [module])
+    assert not _is_split(
+        text, [module.replace("real(8) :: sensor", declaration)]
+    )
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$omp declare variant(counting) match(implementation={vendor(gnu)})",
+        dedent("""\
+            !$omp declare &
+            !$omp& variant(counting) match(implementation={vendor(gnu)})"""),
+    ],
+)
+def test_split_keeps_openmp_variant_in_explicit_interface(local, directive):
+    interface = dedent("""\
+        interface
+          real(8) function stable(x)
+            ! directive
+            real(8), intent(in) :: x
+          end function
+        end interface
+        """)
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+          ! interface
+        contains
+          real(8) function counting(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            counting = x / 2 + seen
+          end function
+        end module
+        real(8) function stable(x)
+          real(8), intent(in) :: x
+          stable = x / 2
+        end function
+        """)
+    if local:
+        declaration = "use observers, only: counting\n" + interface
+    else:
+        declaration = "use observers, only: stable\n"
+        sources = sources.replace("! interface", interface)
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (HALF, declaration + HALF.replace("x / 2", "stable(x)")),
+        ],
+    )
+    assert _is_split(text, [sources])
+    assert not _is_split(
+        text.replace("! directive", directive),
+        [sources.replace("! directive", directive)],
+    )
+
+
 @pytest.mark.parametrize(
     "directive",
     [
