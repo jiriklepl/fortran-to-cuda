@@ -1,15 +1,11 @@
-"""Marker-free selection, honest eligibility, and declared REAL kinds."""
+"""Entry selection and declared kinds."""
 
-import json
-import subprocess
-import sys
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
 from compiler.driver.pipeline import prepare_function
-from compiler.frontend import EntryCandidate, discover_file, lower_file
+from compiler.frontend import lower_file
 from compiler.ir import Assignment, CompilationError, Literal, ScalarType
 from compiler.tests.ir_support import narrow
 
@@ -52,32 +48,6 @@ def test_unmarked_helpers_are_inlined_and_unrelated_io_is_lazy(tmp_path):
     function, plan = prepare_function(lower_file(source, "advance"))
     assert len(plan.regions) == 1
     assert function.body.statements[0].location.inlined_through_chain
-    records = {item.name: item for item in discover_file(source)}
-    assert records["helper"].lowerable
-    assert records["advance"].lowerable
-    assert not any(item.annotated for item in records.values())
-    assert not records["log_state"].lowerable
-    assert "Print_Stmt" in narrow(records["log_state"].reason, str)
-
-
-def test_discovery_reports_module_subroutines_as_entry_candidates(tmp_path):
-    source = write_module(
-        tmp_path,
-        dedent("""
-            subroutine Advance(a,n)
-            real(8),intent(inout)::a(:)
-            integer,intent(in)::n
-            integer::i
-            do i=1,n
-            a(i)=a(i)+1.0_8
-            enddo
-            end subroutine
-            """),
-    )
-    (candidate,) = discover_file(source)
-    assert isinstance(candidate, EntryCandidate)
-    assert candidate.qualified_name == "ordinary::Advance"
-    assert lower_file(source, candidate.qualified_name).name == "Advance"
 
 
 @pytest.mark.parametrize(
@@ -326,50 +296,3 @@ def test_module_qualification_disambiguates_same_named_entries(tmp_path):
     with pytest.raises(CompilationError, match="ambiguous"):
         lower_file(path, "entry")
     assert lower_file(path, "RIGHT::ENTRY").module == "right"
-
-
-def test_cli_discovery_checks_dependence_legality_without_publishing(tmp_path):
-    source = write_module(
-        tmp_path,
-        dedent("""
-            subroutine independent(a,n)
-            real(8),intent(inout)::a(:)
-            integer,intent(in)::n
-            integer::i
-            do i=1,n
-            a(i)=a(i)+1.0_8
-            enddo
-            end subroutine
-            subroutine recurrence(a,n)
-            real(8),intent(inout)::a(:)
-            integer,intent(in)::n
-            integer::i
-            do i=2,n
-            a(i)=a(i-1)+1.0_8
-            enddo
-            end subroutine
-            """),
-    )
-    output = tmp_path / "not-created"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--list-candidates",
-            "--json",
-            "--output-dir",
-            str(output),
-        ],
-        cwd=Path(__file__).resolve().parents[2],
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    records = {record["name"]: record for record in json.loads(result.stdout)}
-    assert records["independent"]["supported"]
-    assert not records["recurrence"]["supported"]
-    assert "RAW" in records["recurrence"]["reason"]
-    assert not output.exists()

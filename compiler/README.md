@@ -122,7 +122,7 @@ print(built["binaries"])
 
 ## Command line
 
-For one Entry, save this module as `input.f90`. Explicit selection needs no annotation.
+Save this module as `input.f90` and name the Entry with `--kernel`.
 
 ```fortran
 module example
@@ -144,7 +144,6 @@ end module example
 ```
 
 ```bash
-python -m compiler --input input.f90 --list-candidates
 python -m compiler --input input.f90 --kernel example::scale --json --output-dir out/scale
 ```
 
@@ -155,7 +154,6 @@ for argument order, buffer lifetime and native fallback.
 
 | Option | Effect |
 | --- | --- |
-| `--list-candidates` | Check every module subroutine. With `--json`, `annotated` flags a `! kernel` comment just before the subroutine header. |
 | `--opt-level 0` | Disable fusion and scalar motion. Default to source indexing and scheduling. Distribution and Interchange can still expose parallel work. |
 | `--opt-level 1` (default) | Enable checked fusion, scalar motion, automatic indexing and scheduling |
 | `--schedule source` or `auto` | Override axis ordering |

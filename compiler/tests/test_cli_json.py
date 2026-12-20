@@ -143,6 +143,12 @@ endif
     [
         (
             "advance",
+            "a(1,1)=b(1,1)+1.0_8",
+            "Host thread budget must be positive",
+            ("--host-threads", "0"),
+        ),
+        (
+            "advance",
             dedent("""\
                 do i=2,n
                 a(i,1)=a(i-1,1)
@@ -194,65 +200,3 @@ def test_json_generation_distinguishes_valid_host_only_entry(tmp_path):
     assert result.returncode == 0, result.stderr
     assert report["supported"]
     assert report["parallel_regions"] == 0
-
-
-def test_json_candidate_list_retains_existing_record_shape(tmp_path):
-    compile_report(
-        tmp_path,
-        dedent("""\
-            do i=1,n
-            a(i,1)=2.0_8
-            enddo"""),
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(tmp_path / "input.f90"),
-            "--list-candidates",
-            "--json",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    )
-    (record,) = json.loads(result.stdout)
-    assert set(record) == {
-        "module",
-        "name",
-        "qualified_name",
-        "path",
-        "line",
-        "annotated",
-        "supported",
-        "reason",
-    }
-    assert record["supported"]
-
-    # A host-thread budget the compiler cannot use is the command's error, not
-    # every candidate's reason.
-    refused = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(tmp_path / "input.f90"),
-            "--list-candidates",
-            "--json",
-            "--host-threads",
-            "0",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert refused.returncode != 0
-    assert (
-        "Host thread budget must be positive" in refused.stdout + refused.stderr
-    )

@@ -8,7 +8,7 @@ from typing import NamedTuple
 import pytest
 
 from compiler.analysis import build_execution_plan
-from compiler.frontend import discover_file, lower_file
+from compiler.frontend import lower_file
 from compiler.frontend.lowering import _Lowerer, _parse_file
 from compiler.ir import (
     ArrayAccess,
@@ -29,15 +29,12 @@ from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import STENCILS
 
 
-def write_source_file(
-    tmp_path: Path, routines: str, *, annotated: bool = True
-) -> Path:
+def write_source_file(tmp_path: Path, routines: str) -> Path:
     """
     Write a file whose module `example` holds `routines`, and return its path.
 
     The file is:
 
-    ! kernels
     module example
     implicit none
     integer, parameter :: knd = kind(1.0d0)
@@ -47,12 +44,10 @@ def write_source_file(
 
     `knd` is the kind of a double precision REAL, so `real(knd)` means
     `real(8)`.
-    The first line is `! other` when `annotated` is false.
     """
     path = tmp_path / "kernels.f90"
     path.write_text(
-        ("! kernels\n" if annotated else "! other\n")
-        + dedent("""\
+        dedent("""\
             module example
             implicit none
             integer, parameter :: knd = kind(1.0d0)
@@ -72,11 +67,8 @@ def write_one_routine(
 
     `specification` holds the declarations and `execution` the statements,
     each as lines of Fortran; `arguments` are the names in the header.
-    The line `! kernel` above the subroutine is the marker that discovery
-    reports as `annotated`.
     """
     return dedent("""\
-        ! kernel
         subroutine entry({arguments})
         {specification}
         {execution}
@@ -112,7 +104,7 @@ def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
     assert isinstance(assignment, Assignment)
     assert assignment.target.symbol is function.parameters[0]
     assert assignment.location.file_line.path == str(path)
-    assert assignment.location.file_line.line == 12
+    assert assignment.location.file_line.line == 10
     with pytest.raises(FrozenInstanceError):
         function.name = "changed"  # type: ignore[misc]
 
@@ -631,7 +623,7 @@ def test_helper_initializer_error_names_declaration_and_call(
         lower_file(path, "entry")
 
     assert str(failure.value) == (
-        f"{path}:10 (inlined through entry at {path}:7 -> helper): "
+        f"{path}:9 (inlined through entry at {path}:6 -> helper): "
         "unknown or undeclared variable missing"
     )
 
@@ -667,12 +659,12 @@ def test_internal_helper_without_host_names_header_and_call(
         )
 
     assert str(failure.value) == (
-        f"{path}:9 (inlined through entry at {path}:{call_line} -> helper): "
+        f"{path}:8 (inlined through entry at {path}:{call_line} -> helper): "
         "internal helper requires its lexical host activation"
     )
 
 
-def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
+def test_entry_calls_helper_without_arguments(tmp_path: Path) -> None:
     path = write_source_file(
         tmp_path,
         dedent("""\
@@ -685,21 +677,6 @@ def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
         ),
     )
     assert lower_file(path, "entry").name == "entry"
-
-
-def test_marker_comments_remain_discovery_metadata_without_file_header(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n", ""
-        ),
-        annotated=False,
-    )
-    assert lower_file(path, "entry").name == "entry"
-    (candidate,) = discover_file(path)
-    assert candidate.annotated
 
 
 @pytest.mark.parametrize("component", ["u", "v", "w"])
