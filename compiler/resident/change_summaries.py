@@ -785,7 +785,7 @@ class FunctionSummaries:
     def may_access_external_state(self, qualified: str) -> bool:
         """
         Tell whether a routine may stop, do I/O or access external state,
-        including clocks and IEEE flags, calls followed.
+        including clocks, IEEE flags and OpenMP synchronization, calls followed.
 
         For a known summary, only **Outside code** has no body to inspect.
         """
@@ -1462,6 +1462,10 @@ def _read_comment(
             "has an OpenMP directive that the summary does not recognize: "
             + written
         )
+
+    # Even a directive that changes no variables can synchronize threads.
+    # Repeating a barrier can leave a thread waiting forever.
+    changes.may_access_external_state = read.name not in _DECLARING
 
     named = [(item, comment) for item in read.items]
     if read.kept is not None:

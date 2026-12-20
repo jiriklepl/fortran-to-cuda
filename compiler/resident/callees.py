@@ -1155,8 +1155,8 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     )
 
     # Repeating the call also requires ruling out unseen FINAL bindings.
-    # A BLOCK can give a type name a different meaning. A function result
-    # declared in the header may be finalized by the caller.
+    # A BLOCK can give a type name a different meaning.
+    # A function result declared in the header may be finalized by the caller.
     header = find_part(routine.node, "Function_Stmt")
     derived_result = header is not None and any(
         kind_of(spec) == "Declaration_Type_Spec"
@@ -1874,9 +1874,9 @@ def _resolve_intrinsic(
     if not _is_subroutine_call(call) and (
         of_module or _is_intrinsic_function(name)
     ):
-        # A pure function may still read changing state. Keep image
-        # inquiries, REDUCE (which calls its operation) and functions of
-        # intrinsic modules without a model in place.
+        # A pure function may still read changing state.
+        # Keep image inquiries, REDUCE (which calls its operation) and
+        # functions of intrinsic modules without a model in place.
         stateful = {"failed_images", "image_status", "stopped_images", "reduce"}
         return Callees(external_state=of_module or name in stateful)
     return Callees(

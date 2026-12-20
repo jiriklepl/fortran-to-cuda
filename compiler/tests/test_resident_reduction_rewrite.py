@@ -1644,30 +1644,44 @@ def test_split_checks_conditional_internal_routines(following):
     assert not _is_split(text)
 
 
-def test_split_preserves_calls_in_openmp_only_lines():
-    text = INNER.replace(
-        "end module solve",
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$ calls = calls + 1",
+        "!$omp barrier",
         dedent("""\
-            subroutine observe()
-              !$ calls = calls + 1
-            end subroutine
-            end module solve"""),
-    )
+            !$omp single
+            !$omp end single"""),
+        "!$omp atomic read",
+    ],
+)
+def test_split_keeps_openmp_effects_in_helper_of_copied_assignment(directive):
     text = _edit(
-        text,
+        INNER,
         [
             ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
-            ("bnorm = max(bnorm, half(t))", "bnorm = max(bnorm, t)"),
+            ("half(t)", "t"),
+            (
+                "end module solve",
+                dedent("""\
+                    subroutine observe()
+                      integer :: sample
+                      ! directive
+                      sample = calls
+                    end subroutine
+                    end module solve"""),
+            ),
         ],
     )
-    assert _is_split(text)
-    text = text.replace(
+    with_call = text.replace(
         "      half = x / 2",
         dedent("""\
             call observe()
             half = x / 2"""),
     )
-    assert not _is_split(text)
+    assert _is_split(text.replace("! directive", directive))
+    assert _is_split(with_call)
+    assert not _is_split(with_call.replace("! directive", directive))
 
 
 @pytest.mark.parametrize(
