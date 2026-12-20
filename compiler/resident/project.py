@@ -1449,14 +1449,20 @@ def rewrite_sources(
         )
     )
 
-    # The record of such an array says what became of it in the end.
-    looked_at = {(record["procedure"], record["array"]) for record in forwarded}
-    private_arrays = [
-        record
-        for record in private_arrays
-        if "reason" not in record
-        or (record["procedure"], record["array"]) not in looked_at
-    ] + forwarded
+    # Report successful forwarding.
+    # If both passes refuse, keep the reason the array could not be expanded.
+    scratch = {
+        (record["procedure"], record["array"]): record for record in forwarded
+    }
+    kept = []
+    for record in private_arrays:
+        key = (record["procedure"], record["array"])
+        if "reason" not in record or key not in scratch:
+            kept.append(record)
+        elif "reason" in scratch[key]:
+            scratch[key] = record
+
+    private_arrays = kept + list(scratch.values())
 
     strips = sources.rewrite_each(
         lambda original, text: join_strips(

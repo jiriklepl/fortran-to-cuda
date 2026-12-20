@@ -35,11 +35,13 @@ from compiler.frontend.syntax import (
     get_assignment_value,
     get_designator,
     get_keyword_argument,
+    get_operator,
     get_parent,
     get_reference_name,
     kind_of,
     list_actual_arguments,
     list_children,
+    list_operands,
     list_reference_parts,
     require_part,
     walk_ancestors,
@@ -390,6 +392,15 @@ def list_indirect_writes(
                 around = _list_enclosing_loops(reference, loop)
                 enclosing = [read_do_statement(node) for node in around]
                 subscripts = list_subscripts_of(reference)
+
+                # Each checked tuple must name just one element.
+                if any(
+                    kind_of(part) in {"Subscript_Triplet", "Array_Constructor"}
+                    for part in subscripts
+                ):
+                    refused.add(root)
+                    continue
+
                 read = (
                     *enclosing,
                     *subscripts,
@@ -2696,26 +2707,31 @@ def _translate_expr(
             node, frame, state, facts, in_condition=in_condition
         )
 
-    if kind == "Data_Ref":
+    if kind not in {
+        "Level_2_Unary_Expr",
+        "Level_2_Expr",
+        "Add_Operand",
+        "Mult_Operand",
+        "Level_4_Expr",
+        "And_Operand",
+        "Or_Operand",
+        "Equiv_Operand",
+        "Level_5_Expr",
+    }:
         return None
 
-    # Generic fparser operator / list nodes: rebuild while translating children.
-    items = getattr(node, "items", None)
-    if not items:
-        return write_text_of(node)
-
-    pieces: list[str] = []
-    for item in items:
-        if isinstance(item, Base):
-            text = _translate_expr(
-                item, frame, state, facts, in_condition=in_condition
-            )
-            if text is None:
-                return None
-            pieces.append(text)
-        elif item is not None:
-            pieces.append(str(item))
-    return " ".join(pieces)
+    operands: list[str] = []
+    for operand in list_operands(node):
+        text = _translate_expr(
+            operand, frame, state, facts, in_condition=in_condition
+        )
+        if text is None:
+            return None
+        operands.append(text)
+    operator = get_operator(node)
+    if len(operands) == 1:
+        return f"{operator} {operands[0]}"
+    return f"{operands[0]} {operator} {operands[1]}"
 
 
 def _translate_do_statement(

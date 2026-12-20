@@ -16,10 +16,12 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from functools import cached_property
+from itertools import dropwhile
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.resolver import (
     SHAPING,
     UNKNOWN,
@@ -34,11 +36,14 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     declares_procedure_pointers,
+    find_kind_selector,
     find_parent_begun_by,
     find_parent_of_kind,
     find_part,
     get_array_specs,
     get_extended_type,
+    get_keyword_argument,
+    get_literal_kind,
     get_module_name,
     get_reference_name,
     kind_of,
@@ -1011,6 +1016,33 @@ def read_scope_name(
     raise ValueError(f"Expected {found.name} to be named in a routine")
 
 
+def list_kind_names(selector: Base) -> list[str]:
+    """
+    List the lower-case names that a kind selector reads.
+
+    ``wp`` for ``wp``, and for ``kind(0.0_wp)``, whose literal constant gives
+    its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
+    names an argument.
+    """
+    literal_kind = get_literal_kind(selector)
+    if literal_kind is not None:
+        return [] if literal_kind.isdigit() else [literal_kind.lower()]
+
+    keyword = get_keyword_argument(selector)
+    if keyword is not None:
+        return list_kind_names(keyword.value)
+
+    if kind_of(selector) in {"Name", "Data_Ref"}:
+        return list_names_in(selector)
+
+    return [
+        name
+        for child in list_children(selector)
+        if isinstance(child, Base)
+        for name in list_kind_names(child)
+    ]
+
+
 class Names:
     """
     What the scopes of one routine declare, and what reaches them from
@@ -1066,6 +1098,89 @@ class Names:
             name.lower(), lambda offer: offer.variables
         )
         return None if found is None else Located(found.module, found.value)
+
+    def find_changed_kind(
+        self, spec: Base, module: str | None, *, variable: str | None = None
+    ) -> str | None:
+        """
+        Find the first kind name a copy of a type spec may read differently.
+
+        Compare the routine with the declaring module. For a variable of
+        the routine or a host, start at the scope that declares it.
+        """
+        selector = find_kind_selector(spec)
+        if selector is None:
+            return None
+
+        origin = self.chain
+        if module is not None:
+            node = self.modules.find_module(module)
+            origin = () if node is None else (node,)
+        elif variable is not None:
+            declared = self._find_declared(variable)
+            if declared is not None:
+                origin = tuple(
+                    dropwhile(
+                        lambda node: node is not declared.node, self.chain
+                    )
+                )
+
+        for name in list_kind_names(selector):
+            here = self._find_kind(name, self.chain)
+            if here is None or here != self._find_kind(name, origin):
+                return name
+        return None
+
+    def _find_kind(
+        self, name: str, chain: Sequence[Base]
+    ) -> Variable | int | None:
+        """
+        Find a named constant by identity, or an intrinsic module kind by
+        value.
+        An enumerator or an unknown import gives no proof.
+        """
+        found = self.find_kind_source(name, chain)
+        if not isinstance(found, Declared):
+            return found
+
+        scope = self.modules.read_declaring(found)
+        declaration = scope.variables.get(found.name)
+        if declaration is None or "parameter" not in declaration.attributes:
+            return None
+        return Variable(self.read_scope_name(found), found.name)
+
+    def find_kind_source(
+        self, name: str, chain: Sequence[Base]
+    ) -> Declared | int | None:
+        """
+        Find the first visible declaration or intrinsic module kind value.
+
+        Follow renames and imports through other modules.
+        Return None where the origin is uncertain.
+        """
+        for node in chain:
+            found = self.resolver.find_in_scope(node, name)
+            if found is UNKNOWN:
+                break
+            if found is not None:
+                return found
+        else:
+            return None
+
+        origins = self.resolver.find_origins((node,), name)
+        if (
+            origins is None
+            or origins.declared
+            or origins.outside
+            or len(origins.intrinsic) != 1
+        ):
+            return None
+
+        (original,) = origins.intrinsic
+        for kinds in INTRINSIC_KINDS.values():
+            if original in kinds:
+                return kinds[original]
+        return None
 
     def find_module_variable(self, name: str) -> Entity | None:
         """
@@ -1655,9 +1770,13 @@ class Names:
                 f"{name} is a pointer and may share storage with another array"
             )
 
-        if "*" in found.bounds:
+        dimensions = find_top_level_parts(found.bounds, ",")
+        first, last = dimensions[-1]
+        dimension = found.bounds[first:last]
+        start, end = find_top_level_parts(dimension, ":")[-1]
+        if dimension[start:end].strip() == "*":
             raise Unchanged(f"{name} has no declared extent")
-        return len(find_top_level_parts(found.bounds, ","))
+        return len(dimensions)
 
     def is_allocatable(self, name: str) -> bool:
         """

@@ -51,6 +51,28 @@ def test_nest_that_reads_beside_its_index_writes_checks_reads_too(
     assert "fort_seen_1(points(i) % xi) = fort_count" in text
 
 
+@pytest.mark.parametrize("case", ["section", "helper_section"])
+def test_section_read_beside_index_write_stays_on_host(tmp_path, case):
+    source = RESIDENT / "index_reads" / case / "work.f90"
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    ("case", "index"),
+    [("section", "points(i)%left"), ("helper_section", "k")],
+)
+def test_vector_read_beside_index_write_stays_on_host(tmp_path, case, index):
+    source = (RESIDENT / "index_reads" / case / "work.f90").read_text()
+    vector = source.replace(f"{index}:{index} + 1", f"[{index}, {index} + 1]")
+    prepared = prepare_source(tmp_path, vector, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert rejected["reason"]
+
+
 def test_tuple_read_in_helper_is_checked(tmp_path):
     # The check follows the helper's read into the caller's terms.
     with_helper = (
@@ -719,12 +741,14 @@ def test_read_through_what_check_does_not_key_stays_on_host(
         ("integer :: off", "off"),
         ("real(8), parameter :: half = 0.5d0", "nint(half) - 1"),
         ("", "abs(points(i)%flag)"),
+        ("", "size(v)"),
         ("integer :: offsets(2)", "offsets(1)"),
     ],
     ids=[
         "an integer scalar",
         "a real constant",
         "an intrinsic of a field",
+        "a scalar array inquiry",
         "an element passed as a value",
     ],
 )
@@ -2017,6 +2041,21 @@ def test_helper_read_keeps_caller_and_helper_guards(tmp_path):
 
     (read,) = list_read_checked_tuples(tmp_path)
     assert read["guards"] == [["points(i) % flag > 0", "points(i) % left > 0"]]
+
+
+def test_helper_preserves_scalar_arithmetic_and_logical_guard(tmp_path):
+    source = HELPER_GUARDED.replace("k > 0", "k > 0 .and. k < 500").replace(
+        "f(k)", "f(k + 1)"
+    )
+    prepare_source(tmp_path, source, "walls::fill")
+    (read,) = list_read_checked_tuples(tmp_path)
+    assert read["indices"] == ["(points(i) % left + 1) - 1 + lbound(v, 1)"]
+    assert read["guards"] == [
+        [
+            "points(i) % flag > 0",
+            "points(i) % left > 0 .AND. points(i) % left < 500",
+        ]
+    ]
 
 
 @pytest.mark.parametrize(

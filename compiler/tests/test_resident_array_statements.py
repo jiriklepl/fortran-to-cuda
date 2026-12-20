@@ -69,6 +69,43 @@ def test_whole_array_statement_becomes_nest_over_assigned_array():
     )
 
 
+def prepare_assignment(tmp_path, bounds):
+    source = dedent(f"""\
+        module work
+          implicit none
+        contains
+          subroutine run(a, n, m)
+            integer, intent(in) :: n, m
+            real(8), intent(inout) :: a({bounds})
+            a = 2 * a + 1
+          end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::run",)
+    )
+    return prepared
+
+
+@pytest.mark.parametrize("bounds", ["2*n", "0:2*n", "max(2*n,m)", "m"])
+def test_assignment_with_explicit_bounds_becomes_entry(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    row = prepared["selection"]
+    assert (row["entries"], row["nests"]) == (1, 1)
+    text = (tmp_path / "prepared" / "sources" / "work.f90").read_text()
+    assert "do fort_arr1_1 = lbound(a,1), ubound(a,1)" in text
+    assert "a(fort_arr1_1) = 2 * a(fort_arr1_1) + 1" in text
+
+
+@pytest.mark.parametrize("bounds", ["n,*", "n,0:*"])
+def test_assignment_to_assumed_size_array_stays_on_host(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    assert prepared["selection"]["nests"] == 0
+    assert (
+        prepared["array_statements"][0]["reason"] == "a has no declared extent"
+    )
+
+
 def test_sections_run_over_their_own_bounds_and_scalar_subscripts_stay():
     body, _records = lower_statement(
         "a(2:n, j) = sqrt(b(1:n-1, j)) + a(2:n, j) - max(b(0, 0), w)"
@@ -552,12 +589,8 @@ MASKED = dedent("""\
 def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
-    fortran = find_fortran_compiler()
-    if fortran is None:
-        pytest.skip("gfortran is required")
-
     prepared, _ = prepare_sources(
-        tmp_path, {"masked.f90": MASKED}, ("masked::solve",), fortran=fortran
+        tmp_path, {"masked.f90": MASKED}, ("masked::solve",)
     )
     row = prepared["selection"]
 

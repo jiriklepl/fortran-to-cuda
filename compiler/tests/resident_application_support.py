@@ -383,27 +383,35 @@ def count_launches(trace: Sequence[str]) -> int:
     return count_events(trace, "launch", "graph_kernel")
 
 
-def run_before_and_after(tmp_path, source, main, rewritten):
+def run_before_and_after(tmp_path, source, main: str | Path, rewritten):
     """Return the words printed before and after a rewrite."""
     return [
-        run_fortran_program(tmp_path / name, [text, main]).split()
+        run_fortran_program(tmp_path / name, [text], main=main).split()
         for name, text in (("before", source), ("after", rewritten))
     ]
 
 
 def run_fortran_program(
-    directory: Path, texts: Sequence[str], flags: Sequence[str] = ()
+    directory: Path,
+    texts: Sequence[str],
+    flags: Sequence[str] = (),
+    *,
+    main: str | Path | None = None,
 ) -> str:
     """
     Build the texts, in order, as one program with GNU Fortran, run it, and
     return what it prints.
 
+    Compile a separate main program in place when given a checked-in path.
     ``directory`` is made for the build.
     """
     directory.mkdir()
-    (directory / "all.f90").write_text("".join(texts))
+    sources = [directory / "all.f90"]
+    sources[0].write_text("".join(texts))
+    if main is not None:
+        sources.append(resolve_source(main, directory / "main.f90"))
     built = subprocess.run(
-        [require_fortran(), *flags, "all.f90", "-o", "run"],
+        [require_fortran(), *flags, *sources, "-o", "run"],
         cwd=directory,
         capture_output=True,
         text=True,

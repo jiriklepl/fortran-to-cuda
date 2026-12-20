@@ -21,6 +21,7 @@ from compiler.tests.resident_application_support import (
     count_launches,
     find_fortran_compiler,
     prepare_sources,
+    run_before_and_after,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -499,3 +500,118 @@ def test_bound_of_kind_and_one_that_names_constant_are_read_as_front_end_reads_t
     assert _read_affine_form("k / 2", names) is None
     assert _has_constant_extent(_Section("k", "k + n - 1_8", None), names)
     assert not _has_constant_extent(_Section("1", "k", None), names)
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["module", "routine"])
+def test_sum_keeps_double_precision_when_wp_is_shadowed(tmp_path, local):
+    wp = "integer, parameter :: wp = kind(1.0)"
+    source = dedent(f"""\
+        module kinds
+          implicit none
+          integer, parameter :: wp = kind(1.0d0)
+        end module kinds
+
+        module fields
+          use kinds, only: wp
+          implicit none
+          real(wp), allocatable :: x(:)
+        end module fields
+
+        module m
+          use fields, only: x
+          implicit none
+          {"" if local else wp}
+        contains
+          subroutine total(t)
+            {wp if local else ""}
+            real(kind(1.0d0)), intent(out) :: t
+            t = sum(x)
+          end subroutine total
+        end module m
+        """)
+    prepared, texts = prepare_sources(
+        tmp_path, {"fields.f90": source}, ("m::*",)
+    )
+    rewritten = texts["fields.f90"]
+    before, after = run_before_and_after(
+        tmp_path,
+        source,
+        RESIDENT / "section_operations/total.f90",
+        rewritten,
+    )
+    assert after == before == ["1.0000000030000000E+00"]
+    assert "t = sum(x)" in rewritten
+    (record,) = prepared["section_operations"]
+    assert record["procedure"] == "m::total"
+    assert "wp" in record["reason"]
+
+
+@pytest.mark.parametrize(
+    ("wp", "matches"),
+    [
+        ("use fields, only: wp", True),
+        ("use iso_fortran_env, only: wp => real64", True),
+        ("use iso_fortran_env, only: wp => real32", False),
+        ("", False),
+    ],
+)
+def test_section_reductions_require_matching_intrinsic_kinds(wp, matches):
+    source = dedent(f"""\
+        module fields
+          use iso_fortran_env, only: wp => real64
+          real(wp), allocatable :: x(:)
+        end module
+        module m
+          use fields, only: x
+          {wp}
+        contains
+          subroutine reduce(t)
+            double precision :: t
+            t = sum(x)
+            t = maxval(x)
+            t = minval(x)
+            t = dot_product(x,x)
+          end subroutine
+        end module
+        """)
+    text, records = lower_section_operations(source, ["m::reduce"])
+    if matches:
+        assert [record.get("loops") for record in records] == [
+            ["sum"],
+            ["maxval"],
+            ["minval"],
+            ["dot_product"],
+        ]
+    else:
+        assert text == source
+        assert len(records) == 4
+        assert all("wp" in record.get("reason", "") for record in records)
+
+
+def test_reductions_check_both_declarations_with_same_type_spec():
+    source = dedent("""\
+        module fields
+          integer, parameter :: wp = 8
+          real(wp), allocatable :: x(:)
+        end module
+        module m
+          use fields, only: x
+          integer, parameter :: wp = 4
+        contains
+          subroutine reduce(y,t)
+            real(wp) :: y(:)
+            double precision :: t
+            t = sum(x*y)
+            t = dot_product(y,x)
+            t = sum(y)
+          end subroutine
+        end module
+        """)
+    text, (summed, product, local) = lower_section_operations(
+        source, ["m::reduce"]
+    )
+    assert "t = sum(x*y)" in text
+    assert "t = dot_product(y,x)" in text
+    assert "wp of x" in summed.get("reason", "")
+    assert "wp of x" in product.get("reason", "")
+    assert local.get("loops") == ["sum"]
