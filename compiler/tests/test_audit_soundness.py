@@ -1345,9 +1345,6 @@ def test_long_routine_exports_nests_in_either_order(
 def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     tmp_path: Path, argument: str
 ):
-    from compiler.scopes.resident_calls import list_given_routines
-    from compiler.scopes.resident_facts import ExportFacts
-
     source = tmp_path / "given.f90"
     source.write_text(
         dedent(f"""\
@@ -1377,12 +1374,16 @@ def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
             end module
             """)
     )
-    analysis = SourceEffects([source])
-
-    # The call under the name a USE gives the routine hands it touch_b.
-    assert list_given_routines(
-        ExportFacts(analysis), analysis.routines["work::apply"], "f"
-    ) == (
+    exported = export_resident_entries(
+        [source], ["work::apply"], tmp_path / "out"
+    )
+    (call,) = [
+        item
+        for item in exported["host_statements"]
+        if item["procedure"] == "work::apply"
+    ]
+    assert call["opaque"]
+    assert exported["callees"]["work::apply"] == [
         "work::touch_a",
         "work::touch_b",
-    )
+    ]

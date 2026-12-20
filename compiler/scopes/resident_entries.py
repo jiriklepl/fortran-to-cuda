@@ -19,7 +19,6 @@ from typing import Any
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, walk_ancestors
 from compiler.ir import CompilationError
-from compiler.resident.callees import OutsideCall
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
@@ -40,7 +39,6 @@ from compiler.scopes.resident_export import (
     export_split,
     make_host_statement_id,
 )
-from compiler.scopes.resident_facts import BoundProcedures as _BoundProcedures
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import (
     HostRecord,
@@ -61,7 +59,6 @@ from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
-    "_BoundProcedures",
     "compile_resident_entries",
     "compile_resident_entry",
     "export_resident_entries",
@@ -144,7 +141,10 @@ def _build_analysis(
 
 
 def list_reached_procedures(
-    paths: Iterable[Path], procedures: Sequence[str]
+    paths: Iterable[Path],
+    procedures: Sequence[str],
+    *,
+    outside_code: Sequence[str] = (),
 ) -> list[str]:
     """
     List the routines that the given ones reach by calls where their entries
@@ -159,7 +159,7 @@ def list_reached_procedures(
     routine that the threads of a construct elsewhere call is not among them.
     """
     analysis = _build_analysis(tuple(paths), _list_programs(procedures))
-    facts = ExportFacts(analysis)
+    facts = ExportFacts(analysis, outside_code)
     return find_reached_selection(
         facts, _resolve_procedures(analysis, procedures)
     )
@@ -285,13 +285,7 @@ def _list_callees_of(
     for name in sorted(procedures):
         routine = facts.analysis.routines.get(name)
         if routine is not None and routine.execution is not None:
-            found[name] = sorted(
-                {
-                    callee
-                    for site in list_call_sites(facts, routine)
-                    for callee in site.names
-                }
-            )
+            found[name] = sorted(set(list_called(facts, name)))
     return found
 
 
@@ -340,7 +334,8 @@ def _find_called_in_loops(
         if routine is None or routine.execution is None:
             continue
 
-        for call, names in list_call_sites(facts, routine):
+        for site in list_call_sites(facts, routine):
+            call, names = site.node, site.names
             if not names:
                 continue
 
@@ -363,7 +358,7 @@ def export_resident_entries(
     directory: Path,
     *,
     stays: Stays | None = None,
-    outside_calls: Mapping[str, set[OutsideCall]] | None = None,
+    outside_code: Sequence[str] = (),
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -409,11 +404,9 @@ def export_resident_entries(
 
     analysis = _build_analysis(paths, programs)
     directory.mkdir(parents=True, exist_ok=False)
-    facts = ExportFacts(analysis)
+    facts = ExportFacts(analysis, outside_code)
     selected_routines = _resolve_procedures(analysis, procedures)
-    facts.callbacks = collect_callbacks(
-        facts, selected_routines, outside_calls or {}
-    )
+    facts.callbacks = collect_callbacks(facts, selected_routines)
 
     followed, reaching, launching = find_followed_procedures(
         facts, selected_routines

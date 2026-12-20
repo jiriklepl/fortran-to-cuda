@@ -693,7 +693,10 @@ def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
     assert [
         (finding["procedure"], finding["text"], finding["arrays"])
         for finding in result["audit"]
-    ] == [("work::touch", "xis(5) = xis(4)", ["xis"])]
+    ] == [
+        ("work::step", "CALL f", []),
+        ("work::touch", "xis(5) = xis(4)", ["xis"]),
+    ]
     text = texts["work.f90"]
     before = text[
         text.index("subroutine touch") : text.index("xis(5) = xis(4)")

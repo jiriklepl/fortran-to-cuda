@@ -29,7 +29,6 @@ from compiler.resident.array_statements import (
 )
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
-from compiler.resident.callees import OutsideCall
 from compiler.resident.change_summaries import (
     ChangeSummaries,
     summarize_changes,
@@ -1344,7 +1343,6 @@ class _Rewrites(NamedTuple):
     inlined: list[InlineRecord]
     passes: dict[str, _Outcome]
     selection: Selection
-    outside_calls: dict[str, set[OutsideCall]]
 
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
@@ -1526,7 +1524,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag",),
         ),
     )
-    return _Rewrites(inlined, passes, selection, summaries.outside_calls)
+    return _Rewrites(inlined, passes, selection)
 
 
 def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
@@ -1630,9 +1628,7 @@ def prepare(
     # or the edit opens it.
     stays = find_stay_holders({**sources.texts, **edited}.values())
 
-    inlined, passes, selection, outside_calls = rewrite_sources(
-        sources, project.selection
-    )
+    inlined, passes, selection = rewrite_sources(sources, project.selection)
     selected = selection.selected
     lowered = [
         record for record in passes["reductions"].records if "tag" in record
@@ -1646,7 +1642,7 @@ def prepare(
         selected.patterns,
         directory / EXTRACTED,
         stays=stays,
-        outside_calls=outside_calls,
+        outside_code=selection.outside_code,
     )
     followed: list[str] = extracted["followed"]
 
@@ -1805,7 +1801,9 @@ def _select_reached(
     )
     sources = _configure(roots, directory / REACH, fortran=fortran, jobs=jobs)
     reached = list_reached_procedures(
-        list(sources.files.values()), roots.selection.selected.patterns
+        list(sources.files.values()),
+        roots.selection.selected.patterns,
+        outside_code=roots.selection.outside_code,
     )
     return replace(
         roots,

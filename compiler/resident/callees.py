@@ -59,7 +59,6 @@ from compiler.frontend.syntax import (
     list_reference_parts,
     list_written_in,
     parse_alone,
-    parse_fortran,
     read_binding_label,
     read_generic_binding,
     read_label,
@@ -89,7 +88,6 @@ from compiler.resident.names import (
 from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     Declaration,
-    Procedure,
     collapse_blanks,
     is_unit,
     list_dummy_names,
@@ -461,6 +459,10 @@ class Callee(NamedTuple):
     # None where the call passes no object.
     passed: str | None = None
 
+    # A caller uses the names of the interface body. Associate those with
+    # the implementation by position, even if it uses the same names reordered.
+    interface_dummies: tuple[str, ...] | None = None
+
 
 class ArgumentType(NamedTuple):
     """
@@ -562,6 +564,13 @@ def read_outside_call(code: OutsideCode, modules: Modules) -> OutsideCall:
     return OutsideCall(code.described, dummies, frozenset(pointers))
 
 
+class DummyRoutine(NamedTuple):
+    """The routine and dummy name that identify a callback argument."""
+
+    routine: str
+    name: str
+
+
 class Callees(NamedTuple):
     """The routines that a call may run, or why it may run another."""
 
@@ -576,6 +585,9 @@ class Callees(NamedTuple):
     # An intrinsic can depend on external state even when its arguments
     # never change, as IMAGE_STATUS does.
     external_state: bool = False
+
+    # A known caller can supply a target without proving completeness.
+    dummies: tuple[DummyRoutine, ...] = ()
 
 
 def join_callees(found: Iterable[Callees]) -> Callees:
@@ -599,6 +611,7 @@ def join_callees(found: Iterable[Callees]) -> Callees:
         ),
         "; ".join(dict.fromkeys(reasons)) if reasons else None,
         external_state=any(callees.external_state for callees in found),
+        dummies=tuple(dummy for callees in found for dummy in callees.dummies),
     )
 
 
@@ -685,6 +698,7 @@ class SourceRoutines(NamedTuple):
 
 def read_source_routines(
     texts: Sequence[str],
+    trees: Sequence[Base],
     units: Mapping[str, Base],
     routines: Sequence[Scopes],
     modules: Modules,
@@ -737,8 +751,8 @@ def read_source_routines(
         ),
         outside_types=any(
             modules.resolver.may_bring_any_name(read_use_statement(statement))
-            for text in texts
-            for statement in walk(parse_fortran(text))
+            for tree in trees
+            for statement in walk(tree)
             if kind_of(statement) == "Use_Stmt"
         ),
         includes=any(_INCLUDE.search(text) for text in texts),
@@ -938,30 +952,6 @@ def _collect_labels(
     return labels
 
 
-def may_call_source_binding(
-    node: Base, name: str, labels: set[str | None]
-) -> bool:
-    """Tell whether a BIND(C) interface may name a body in the sources."""
-    if not labels:
-        return False
-
-    declaration = _find_routine_declaration(node, name)
-    if declaration is not None:
-        # A named interface can supply BIND(C) without an attribute on
-        # the declaration itself.
-        # Its binding label does not carry over.
-        binding = get_declared_binding(declaration)
-        label = name if binding is None else read_binding_label(binding, name)
-        return label is None or None in labels or label in labels
-
-    for _, header in list_interface_bodies(node, abstract=False):
-        if get_routine_name(header) == name and _binds_to_c(header):
-            label = read_label(header)
-            if label is None or None in labels or label in labels:
-                return True
-    return False
-
-
 def _bind(
     callees: Callees, attributes: Sequence[str], routines: SourceRoutines
 ) -> Callees:
@@ -1019,6 +1009,9 @@ class Call(NamedTuple):
     # An operation, assignment or finalization may run a binding
     # without identifying its receiver.
     implicit_binding: bool = False
+
+    # For copy protection the exporter needs each operation's own operands.
+    operation: Base | None = None
 
 
 def list_calls(
@@ -1276,58 +1269,21 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
             yield declared
 
 
-def list_possible_implicit_calls(
-    modules: Modules,
-    name: str,
-    chain: Iterable[Base],
-    *,
-    defines_io: bool,
-    operations_only: bool = False,
+def list_lifetime_and_io_sites(
+    scopes: Scopes, routines: SourceRoutines
 ) -> Iterator[Base]:
-    """Yield calls by defined operations, defined I/O and finalization."""
-    node, *hosts = chain
-    routine = Procedure(name, node, tuple(hosts))
+    """Yield potential finalization and defined I/O sites for Lent storage."""
+    routine = scopes.routine
     part = find_part(routine.node, "Execution_Part")
-    visible = modules.read_redefinitions(routine)
-    for block in walk(part):
-        if kind_of(block) == "Block_Construct":
-            visible = visible.join(modules.read_redefinitions_in(block))
-
-    # An object can be finalized by a statement or on leaving its scope.
-    # Include the Routine itself even if it has no executable statement.
-    if visible.finalizes and not operations_only:
+    blocks = (node for node in walk(part) if kind_of(node) == "Block_Construct")
+    visible = read_redefinitions(scopes, blocks, routines)
+    if visible.finalizes:
         yield read_header(routine.node)
-        yield from (
-            node
-            for node in walk(part)
-            if getattr(node, "item", None) is not None
-        )
-        return
-
-    scopes = Scopes(routine, Names(routine, modules)) if visible.specs else None
     for node in walk(part):
-        kind = kind_of(node)
-        if kind in DEFINED_OPERATIONS or (
-            not operations_only and defines_io and kind in TRANSFERRING
+        if (visible.finalizes and getattr(node, "item", None) is not None) or (
+            routines.defines_io and kind_of(node) in TRANSFERRING
         ):
             yield node
-        elif scopes is None:
-            continue
-        elif kind == "Assignment_Stmt" and "assignment(=)" in visible.specs:
-            if not _is_intrinsic_assignment(
-                get_assignment_target(node),
-                get_assignment_value(node),
-                node,
-                scopes,
-            ):
-                yield node
-        elif kind in _INTRINSIC_OPERATIONS:
-            spec = read_generic_specs(f"operator({get_operator(node)})")
-            if (
-                spec & visible.specs
-                and _read_operation_type(node, node, scopes) is None
-            ):
-                yield node
 
 
 def list_hidden_calls(
@@ -1335,6 +1291,8 @@ def list_hidden_calls(
     parts: Iterable[Base],
     scopes: Scopes,
     routines: SourceRoutines,
+    *,
+    operations_only: bool = False,
 ) -> list[Call]:
     """
     List the calls of a statement that no name shows: of the routines of the
@@ -1348,6 +1306,9 @@ def list_hidden_calls(
     redefinitions = read_redefinitions(
         scopes, scopes.routine.list_blocks_at(statement), routines
     )
+    if operations_only:
+        # Export handles lifetime changes at the object being finalized.
+        redefinitions = Redefinitions(specs=redefinitions.specs)
     if not redefinitions.may_run():
         return []
 
@@ -1362,22 +1323,38 @@ def list_hidden_calls(
         if kind_of(node) in _INTRINSIC_OPERATIONS
         and _read_operation_type(node, statement, scopes) is None
     ]
-    specs = {
-        spec
-        for operation in defined
-        for spec in read_generic_specs(f"operator({get_operator(operation)})")
-    }
-    operands = [
-        operand for operation in defined for operand in list_operands(operation)
+    operations = [
+        (node, read_generic_specs(f"operator({get_operator(node)})"))
+        for node in defined
     ]
     if kind_of(statement) == "Assignment_Stmt":
         target = get_assignment_target(statement)
         value = get_assignment_value(statement)
         if not _is_intrinsic_assignment(target, value, statement, scopes):
-            specs.add("assignment(=)")
-            operands += [target, value]
+            operations.append((statement, frozenset({"assignment(=)"})))
 
-    possible = specs & redefinitions.specs
+    if operations_only:
+        return [
+            Call(
+                join_callees(
+                    routines.operators[spec]
+                    for spec in sorted(applicable)
+                    if spec in routines.operators
+                ),
+                [],
+                implicit_binding=True,
+                operation=node,
+            )
+            for node, specs in operations
+            if (applicable := specs & redefinitions.specs)
+        ]
+
+    operands = [
+        value for node, _ in operations for value in list_operands(node)
+    ]
+    possible = {
+        spec for _, specs in operations for spec in specs
+    } & redefinitions.specs
     found = join_callees(
         [
             *(
@@ -1841,10 +1818,15 @@ def _resolve_binding(
     holds may define such types, unless the object's declaration gives it a
     type of the sources that extends none of those.
     """
-    if name in routines.pointer_components:
-        return Callees(reason=f"calls the procedure pointer component {name}")
-
     found = routines.bindings.get(name)
+    if name in routines.pointer_components:
+        found = join_callees(
+            [
+                found or Callees(),
+                Callees(reason=f"calls the procedure pointer component {name}"),
+            ]
+        )
+
     if (
         receiver is not None
         and _read_type_name(receiver, at, scopes) in routines.closed_types
@@ -2042,7 +2024,10 @@ def _resolve_declared(
     if name in scope.pointers:
         return Callees(reason=f"calls the procedure pointer {name}")
     if kind_of(node) in _ROUTINES and name in list_dummy_names(node):
-        return Callees(reason=f"calls the dummy procedure {name}")
+        return Callees(
+            reason=f"calls the dummy procedure {name}",
+            dummies=(DummyRoutine(lookup.read_scope_name(found), name),),
+        )
 
     qualified = _read_qualified_name(found, lookup)
     if qualified is not None and qualified in routines.dummy_names:
@@ -2063,6 +2048,16 @@ def _resolve_declared(
     resolved = _resolve_external(name, routines) or _resolve_interface(
         name, body, routines
     )
+    if body is not None and resolved.routines:
+        names = list_dummy_names(body)
+        resolved = resolved._replace(
+            routines=tuple(
+                target._replace(interface_dummies=names)
+                if names != routines.dummy_names[target.routine]
+                else target
+                for target in resolved.routines
+            )
+        )
     if (
         resolved.reason is None
         and body is not None
@@ -2117,6 +2112,22 @@ def _resolve_declared_procedure(
     ``_resolve_interface``).
     No binding label of that interface is the routine's.
     """
+    binding = get_declared_binding(declaration)
+    if binding is not None:
+        label = read_binding_label(binding, name)
+        if label is not None and label in routines.labels:
+            return Callees(
+                tuple(Callee(each) for each in routines.labels[label])
+            )
+        if label is not None and len(routines.bound_to_c) == sum(
+            map(len, routines.labels.values())
+        ):
+            return Callees(
+                outside=(
+                    OutsideCode(described=_is_listed_outside(name, routines)),
+                )
+            )
+
     if not _is_listed_outside(name, routines):
         return Callees(reason=f"calls {name}, which no source defines")
 
@@ -2243,18 +2254,6 @@ def _resolve_generic(
 def _list_specification_statements(node: Base) -> Sequence[Base]:
     """List the statements of a scope's specification part."""
     return list_children(find_part(node, "Specification_Part"))
-
-
-def names_declared_intrinsic(
-    resolver: Resolver, chain: Iterable[Base], name: str, intrinsic: str
-) -> bool:
-    """Follow a local name to the INTRINSIC statement declaring it."""
-    found = resolver.find_visible_declaration(chain, name)
-    return (
-        found is not None
-        and found.name == intrinsic
-        and _declares_intrinsic(found, resolver.find_declaring_node(found))
-    )
 
 
 def _declares_intrinsic(found: Declared, node: Base) -> bool:

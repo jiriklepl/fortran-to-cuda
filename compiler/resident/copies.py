@@ -61,7 +61,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import (
     Call_Stmt,
+    Data_Ref,
     Function_Reference,
+    Intrinsic_Function_Reference,
     Part_Ref,
     Structure_Constructor,
 )
@@ -107,7 +109,13 @@ if TYPE_CHECKING:
 _PLAIN = frozenset({"Assignment_Stmt", "Call_Stmt", "If_Stmt"})
 
 # What a reference that is not a CALL statement can be.
-_REFERENCES = (Part_Ref, Function_Reference, Structure_Constructor)
+_REFERENCES = (
+    Part_Ref,
+    Function_Reference,
+    Structure_Constructor,
+    Data_Ref,
+    Intrinsic_Function_Reference,
+)
 
 
 class CopyWriter:

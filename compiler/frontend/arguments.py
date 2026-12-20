@@ -80,6 +80,13 @@ class Actual[Dummy](NamedTuple):
     dummy: Dummy | None
 
 
+def list_explicit_dummies(
+    dummies: Iterable[str], passed: str | None
+) -> list[str]:
+    """Omit the passed object wherever PASS places it in the header."""
+    return [name for name in dummies if name != passed]
+
+
 def pair_actuals(
     dummies: Sequence[str],
     actuals: Iterable[Base],

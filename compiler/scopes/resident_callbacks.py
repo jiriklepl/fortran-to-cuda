@@ -1,6 +1,6 @@
 """Callbacks that Outside code may run during registration or a later call."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 
 from fparser.two.utils import Base, walk
 
@@ -11,7 +11,6 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_actual_value,
-    get_designator,
     get_initial_target,
     get_label,
     get_parent,
@@ -26,7 +25,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.associations import list_reassociated_objects
-from compiler.resident.callees import OutsideCall, may_mean_intrinsic
+from compiler.resident.callees import may_mean_intrinsic, read_outside_call
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_declared_type,
@@ -247,11 +246,8 @@ def _protect_callbacks(
 def collect_callbacks(
     facts: ExportFacts,
     selected: Collection[str],
-    outside_calls: Mapping[str, set[OutsideCall]],
 ) -> dict[int, set[str]]:
     """Each call of Outside code may run any callback handed to it."""
-    if not outside_calls:
-        return {}
     components = _collect_components(facts)
     described: set[str] = set()
     other: set[str] = set()
@@ -260,23 +256,16 @@ def collect_callbacks(
     for routine in analysis.routines.values():
         if routine.execution is None:
             continue
-        for call, names in list_call_sites(facts, routine):
-            possible = outside_calls.get(get_reference_name(call))
+        for site in list_call_sites(facts, routine):
+            possible = site.call.callees.outside
             if not possible:
                 continue
-            if names and all(find_routine(analysis, name) for name in names):
-                continue
-            if (
-                kind_of(call) != "Call_Stmt"
-                and analysis._find_binding(routine.scope, get_designator(call))
-                is not None
-            ):
-                continue
-            sites[id(call)] = all(code.described for code in possible)
-            for code in possible:
+            sites[id(site.node)] = all(code.described for code in possible)
+            for outside in possible:
+                code = read_outside_call(outside, facts.model.modules)
                 pool = described if code.described else other
                 for value, dummy in pair_actuals(
-                    code.dummies, list_actual_arguments(call)
+                    code.dummies, site.call.actuals
                 ):
                     targets = _read_callback(facts, routine, value, components)
                     if not targets and dummy in code.c_funptrs:

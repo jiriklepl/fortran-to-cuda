@@ -11,16 +11,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
-from fparser.two.Fortran2003 import (
-    Call_Stmt,
-    Function_Reference,
-    Part_Ref,
-    Structure_Constructor,
-)
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.arguments import Actual, pair_actuals
-from compiler.frontend.call_bindings import find_called_procedure
+from compiler.frontend.arguments import (
+    Actual,
+    list_explicit_dummies,
+    pair_actuals,
+)
+from compiler.frontend.call_bindings import matches_generic_arguments
 from compiler.frontend.component_bindings import find_member, find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
@@ -29,287 +27,27 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_part,
+    get_bound_name,
     get_designator,
     kind_of,
-    list_actual_arguments,
     list_prefix_specs,
     list_reference_parts,
     require_header,
 )
-from compiler.ir import CompilationError
-from compiler.scopes.reach import compute_closure, invert_edges
+from compiler.resident.associations import calls_function
+from compiler.resident.callees import (
+    Call,
+    Callee,
+    Callees,
+    DummyRoutine,
+    join_callees,
+    list_calls,
+    list_hidden_calls,
+    resolve_name_at,
+)
 from compiler.scopes.resident_facts import CallSite, ExportFacts
-from compiler.scopes.resident_syntax import DERIVED_TYPE, FUNCTION_NAMES
-
-
-def find_bound_targets(
-    facts: ExportFacts, declared: str | None, name: str
-) -> set[tuple[str, bool]] | None:
-    """
-    Find what a call through the binding ``name`` of an object may reach.
-
-    ``declared`` is the declared type of the object. Returns the routines, each
-    with whether the object is passed as its first argument, or None if unknown.
-
-    The object may be of the declared type, where the binding may be inherited
-    from any type it extends, or of a type that extends it and binds the name
-    anew. With no declared type (the object is a component, say) every type of
-    the sources counts. That is more than the call reaches and never less.
-    """
-    bound = facts.bound_procedures
-    owners = {owner for owner, _name in (*bound["specific"], *bound["generic"])}
-    if declared is not None:
-        parents = bound["parents"]
-        extended = set(
-            compute_closure([declared], lambda owner: parents.get(owner, ()))
-        )
-        children = invert_edges(parents)
-        owners &= extended | set(
-            compute_closure(
-                [declared], lambda owner: children.get(owner, set()) - extended
-            )
-        )
-
-    names = compute_closure(
-        [name],
-        lambda current: [
-            generic
-            for owner in owners
-            for generic in bound["generic"].get((owner, current), ())
-        ],
-    )
-    specific = [
-        bound["specific"].get((owner, current), set())
-        for current in names
-        for owner in owners
-    ]
-    if None in specific:
-        return None
-    return {
-        target for found in specific if found is not None for target in found
-    }
-
-
-def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
-    """
-    Find the routine of the sources that a qualified name names.
-
-    Returns None where it names none, and for no name.
-    """
-    return (
-        analysis.routines.get(name) or analysis.numerical_helpers.get(name)
-        if name is not None
-        else None
-    )
-
-
-def bind_actuals(
-    callee: Routine | None, actuals: Iterable[Base], first: int = 0
-) -> Iterator[Actual[Binding]]:
-    """Look up each actual argument's dummy binding, including unknown calls."""
-    dummies = callee.arguments if callee is not None else ()
-    for value, name in pair_actuals(dummies, actuals, first):
-        dummy = (
-            callee.scope.bindings.get(name)
-            if callee is not None and name is not None
-            else None
-        )
-        yield Actual(value, dummy)
-
-
-def list_writable_actuals(
-    callee: Routine | None, actuals: Iterable[Base], first: int = 0
-) -> Iterator[Base]:
-    """Yield actual arguments the callee may change, including unknown calls."""
-    for value, dummy in bind_actuals(callee, actuals, first):
-        if dummy is None or dummy.intent != "in":
-            yield value
-
-
-def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
-    """
-    Find the first dummy argument of a routine of the sources.
-
-    None where the routine has none, or is not known.
-    """
-    callee = find_routine(analysis, name)
-    return (
-        callee.scope.bindings.get(callee.arguments[0])
-        if callee is not None and callee.arguments
-        else None
-    )
-
-
-def _read_type_spec(binding: Binding) -> str:
-    """
-    Read the **Type spec** of a variable without spaces, in lower case:
-    ``type(box)`` for ``TYPE (Box)``.
-    """
-    return binding.dtype.replace(" ", "").lower()
-
-
-def _takes_type(facts: ExportFacts, dummy: Binding, variable: Binding) -> bool:
-    """
-    Tell whether a dummy argument takes ``variable``, of any rank.
-
-    A ``class(box)`` dummy takes a ``box`` and every type that extends it, and
-    a ``class(*)`` dummy takes any.
-    """
-    dummy_spec, variable_spec = (
-        _read_type_spec(dummy),
-        _read_type_spec(variable),
-    )
-    if dummy_spec == "class(*)":
-        return True
-
-    dummy_type = DERIVED_TYPE.fullmatch(dummy_spec)
-    variable_type = DERIVED_TYPE.fullmatch(variable_spec)
-    if dummy_type is None or variable_type is None:
-        return dummy_spec == variable_spec and (
-            None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
-        )
-
-    if dummy_spec.startswith("type("):
-        return dummy_type[1] == variable_type[1]
-
-    parents = facts.bound_procedures["parents"]
-    return dummy_type[1] in compute_closure(
-        [variable_type[1]], lambda owner: parents.get(owner, ())
-    )
-
-
-def list_assigning_routines(
-    facts: ExportFacts, routine: Routine, target: Binding | None
-) -> list[str] | None:
-    """
-    List the routines that an assignment to ``target`` in ``routine`` may run as
-    a defined assignment.
-
-    They are the routines of the ``assignment(=)`` interfaces that ``routine``
-    sees, and those that the type of ``target`` or a type it extends binds to
-    ``assignment(=)``. Of them, those count whose first dummy argument takes
-    the type of ``target``, of any rank: an elemental routine takes an array.
-    Where the type of ``target`` is not known (None), every routine of the
-    interfaces counts. None where what the type binds is not known.
-    """
-    analysis = facts.analysis
-    candidates = list(analysis._list_candidates(routine.scope, "assignment(=)"))
-    declared = (
-        DERIVED_TYPE.fullmatch(_read_type_spec(target))
-        if target is not None
-        else None
-    )
-    if declared is not None:
-        bound = find_bound_targets(facts, declared[1], "assignment(=)")
-        if bound is None:
-            return None
-
-        candidates += sorted(name for name, _object_first in bound)
-
-    return [
-        name
-        for name in candidates
-        if target is None
-        or (first := find_first_dummy(analysis, name)) is None
-        or _takes_type(facts, first, target)
-    ]
-
-
-def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
-    """
-    Tell whether a call that did not resolve may still reach a routine of the
-    sources.
-
-    A routine given as a dummy argument may be any of them, and so may a
-    pointer at a routine. Another name is one of them only if the sources
-    define a routine of that name; else it is an intrinsic or a library's,
-    which sees no array it is not handed.
-    """
-    return (
-        name in routine.scope.procedure_arguments
-        or name in facts.routine_pointers
-        or name in facts.procedure_names
-    )
-
-
-def list_given_routines(
-    facts: ExportFacts, routine: Routine, name: str
-) -> tuple[str, ...]:
-    """
-    List the routines that a dummy procedure of ``routine`` stands for.
-
-    They are what each call of the routine gives it, sorted. The sources are the
-    whole application, so the calls of a routine are all in them, whatever name
-    a USE or a generic interface calls it by. Empty where a call gives something
-    other than the name of one routine of the sources, where no call is found,
-    where a call may reach the routine through a binding of a type, or where the
-    routine is given to another routine, which may then call it with anything.
-    """
-    if (
-        name not in routine.arguments
-        or name not in routine.scope.procedure_arguments
-    ):
-        return ()
-
-    analysis, known = facts.analysis, facts.given_procedures
-    key = (routine.qualified, name)
-    if key in known:
-        return known[key]
-
-    known[key] = ()
-    found: set[str] = set()
-    for caller in {**analysis.routines, **analysis.numerical_helpers}.values():
-        for call in (
-            walk(caller.execution, Call_Stmt)
-            if caller.execution is not None
-            else ()
-        ):
-            arguments = list_actual_arguments(call)
-            if any(
-                kind_of(item) == "Name"
-                and routine.qualified
-                in analysis._list_candidates(caller.scope, item)
-                for item in walk(arguments)
-            ):
-                return ()
-
-            designator = get_designator(call)
-            if kind_of(designator) != "Name":
-                if routine.qualified in list_callees(facts, caller, call):
-                    return ()
-                continue
-
-            targets = analysis._list_candidates(caller.scope, designator)
-            if routine.qualified not in targets:
-                continue
-            if len(targets) != 1:
-                return ()
-
-            actual = next(
-                (
-                    value
-                    for value, dummy in pair_actuals(
-                        routine.arguments, arguments
-                    )
-                    if dummy == name
-                ),
-                None,
-            )
-            given = (
-                analysis._list_candidates(caller.scope, actual)
-                if actual is not None and kind_of(actual) == "Name"
-                else []
-            )
-            if (
-                len(given) != 1
-                or str(actual).lower() in caller.scope.procedure_arguments
-            ):
-                return ()
-
-            found.add(given[0])
-
-    known[key] = tuple(sorted(found))
-    return known[key]
+from compiler.scopes.resident_syntax import DERIVED_TYPE
 
 
 def list_scope_nodes(scope: Scope) -> Iterator[Base]:
@@ -325,27 +63,6 @@ class DeclaredType(NamedTuple):
 
     name: str | None
     scope: Scope
-
-
-def find_object_type(
-    analysis: SourceEffects, routine: Routine, designator: Base
-) -> str | None:
-    """
-    Find the declared type of the object a type-bound procedure is called
-    through.
-
-    Returns the name of the type, or None where it is not known. The object
-    is a variable, an element of one, or a component of either, to any depth:
-    ``self%profiles%save`` is called through ``profiles``, whose type the
-    type of ``self`` declares.
-    """
-    found = find_declared_type(analysis, routine, designator)
-    if found is None or found.name is None:
-        return None
-
-    # A USE rename changes the local name, not the owner of the bindings.
-    schema = analysis.derived_types.resolve(found.scope, found.name)
-    return schema.name if schema is not None else found.name
 
 
 def find_declared_type(
@@ -389,42 +106,231 @@ def find_declared_type(
     return DeclaredType(found[1] if found else None, scope)
 
 
-def list_callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
+def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
     """
-    List the routines of the sources that a call may reach, where known.
+    Find the routine of the sources that a qualified name names.
 
-    ``call`` is a CALL statement or a function reference. The answer is kept
-    with the node.
+    Returns None where it names none, and for no name.
     """
-    return facts.answers(
-        "callees", (call,), lambda: _resolve_callees(facts, routine, call)
+    return (
+        analysis.routines.get(name) or analysis.numerical_helpers.get(name)
+        if name is not None
+        else None
     )
 
 
-def list_call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
-    """
-    List the calls and references in the statements of a routine.
+def pair_call_arguments(
+    dummies: tuple[str, ...], actuals: Iterable[Base], target: Callee | None
+) -> Iterator[Actual[str]]:
+    """Associate written arguments through PASS and interface keywords."""
+    if target is None:
+        yield from pair_actuals(dummies, actuals)
+        return
+    if target.interface_dummies is None:
+        yield from pair_actuals(
+            list_explicit_dummies(dummies, target.passed), actuals
+        )
+        return
+    mapped = dict(zip(target.interface_dummies, dummies, strict=False))
+    for value, name in pair_actuals(target.interface_dummies, actuals):
+        yield Actual(value, mapped.get(name) if name else None)
 
-    They come in their order, each with what it may reach.
-    """
-    known = facts.call_sites.get(routine.qualified)
-    if known is None:
-        known = facts.call_sites[routine.qualified] = [
-            CallSite(call, list_callees(facts, routine, call))
-            for call in walk(
-                routine.execution,
-                (
-                    Call_Stmt,
-                    Part_Ref,
-                    Function_Reference,
-                    Structure_Constructor,
-                ),
+
+def bind_actuals(
+    callee: Routine | None,
+    actuals: Iterable[Base],
+    target: Callee | None = None,
+) -> Iterator[Actual[Binding]]:
+    """Look up each actual argument's dummy binding, including unknown calls."""
+    dummies = callee.arguments if callee is not None else ()
+    for value, name in pair_call_arguments(dummies, actuals, target):
+        dummy = (
+            callee.scope.bindings.get(name)
+            if callee is not None and name is not None
+            else None
+        )
+        yield Actual(value, dummy)
+
+
+def list_writable_actuals(
+    callee: Routine | None,
+    actuals: Iterable[Base],
+    target: Callee | None = None,
+) -> Iterator[Base]:
+    """Yield actual arguments the callee may change, including unknown calls."""
+    for value, dummy in bind_actuals(callee, actuals, target):
+        if dummy is None or dummy.intent != "in":
+            yield value
+
+
+def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
+    """Resolve this node in its own lexical scope, including implicit calls."""
+    model = facts.model
+    scopes = model.scopes[name]
+    kind = kind_of(node)
+    calls: list[Call] = []
+    if kind == "Call_Stmt" or calls_function(node, node, scopes):
+        calls.extend(list_calls(node, scopes, model.routines))
+    if kind.endswith("_Stmt"):
+        calls.extend(
+            list_hidden_calls(
+                node, [node], scopes, model.routines, operations_only=True
             )
-            if kind_of(call) == "Call_Stmt"
-            or kind_of(call.items[0])
-            in {"Procedure_Designator", *FUNCTION_NAMES}
+        )
+    return [
+        CallSite(call.operation if call.operation is not None else node, call)
+        for call in calls
+        if call.callees.routines or call.callees.reason or call.callees.outside
+    ]
+
+
+def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
+    """Read each routine's statements once, before following any callbacks."""
+    if name not in facts.direct_sites:
+        execution = find_part(
+            facts.model.scopes[name].routine.node, "Execution_Part"
+        )
+        facts.direct_sites[name] = (
+            [
+                site
+                for node in walk(execution)
+                for site in _list_calls(facts, name, node)
+            ]
+            if execution is not None
+            else []
+        )
+    return facts.direct_sites[name]
+
+
+def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
+    """A caller can supply targets without proving completeness."""
+    supplied: dict[DummyRoutine, list[Callees]] = {}
+    model = facts.model
+    for name, scopes in model.scopes.items():
+        for site in _list_direct_sites(facts, name):
+            for target in site.call.callees.routines:
+                dummies = model.routines.dummy_names[target.routine]
+                for value, dummy in pair_call_arguments(
+                    dummies, site.call.actuals, target
+                ):
+                    if dummy is None or kind_of(value) != "Name":
+                        continue
+                    given = resolve_name_at(
+                        str(value).lower(), value, scopes, model.routines
+                    )
+                    if given is not None:
+                        supplied.setdefault(
+                            DummyRoutine(target.routine, dummy), []
+                        ).append(given)
+    return {key: join_callees(values) for key, values in supplied.items()}
+
+
+def list_given_routines(
+    facts: ExportFacts, routine: Routine, name: str
+) -> list[str]:
+    """Collect known callback targets without assuming all callers are known."""
+    if facts.given is None:
+        facts.given = _collect_given(facts)
+    return [
+        target.routine
+        for target in facts.given.get(
+            DummyRoutine(routine.qualified, name), Callees()
+        ).routines
+    ]
+
+
+def _resolve_site_arguments(
+    facts: ExportFacts, routine: Routine, site: CallSite
+) -> CallSite:
+    """Include known callback targets and check ordinary generic arguments."""
+    call = site.call
+    found = call.callees
+    if (
+        found.outside
+        and call.receiver is not None
+        and kind_of(site.node) == "Call_Stmt"
+    ):
+        # USE can rename a type whose methods are all local.
+        # Keep every binding, including any from Outside code, but omit the
+        # extra outside candidate for an unknown receiver type.
+        declared = find_declared_type(facts.analysis, routine, call.receiver)
+        if declared is not None and declared.name is not None:
+            schema = facts.analysis.derived_types.resolve(
+                declared.scope, declared.name
+            )
+            routines = facts.model.routines
+            if (
+                schema
+                and schema.parent is None
+                and schema.name in routines.closed_types
+            ):
+                name = get_bound_name(get_designator(site.node))
+                binding = routines.bindings.get(name)
+                if binding is not None:
+                    found = found._replace(outside=binding.outside)
+    if found.dummies:
+        if facts.given is None:
+            facts.given = _collect_given(facts)
+        found = join_callees(
+            [
+                found,
+                *(
+                    facts.given[dummy]
+                    for dummy in found.dummies
+                    if dummy in facts.given
+                ),
+            ]
+        )
+    elif (
+        kind_of(site.node) == "Call_Stmt"
+        and call.receiver is None
+        and len(found.routines) > 1
+    ):
+        scope = find_source_scope(facts.analysis, site.node, routine.scope)
+        matches = tuple(
+            target
+            for target in found.routines
+            if (callee := find_routine(facts.analysis, target.routine)) is None
+            or target.interface_dummies is not None
+            or matches_generic_arguments(
+                facts.analysis, scope, callee, call.actuals
+            )
+        )
+        if matches:
+            found = found._replace(routines=matches)
+    # Some source bodies (e.g. external functions) have no array analysis.
+    # Preserve the edge, but never assume such a body has no effects.
+    if any(find_routine(facts.analysis, name) is None for name in site.names):
+        found = found._replace(
+            reason=found.reason or "source body unavailable to export"
+        )
+    return CallSite(site.node, call._replace(callees=found))
+
+
+def list_call_sites(
+    facts: ExportFacts, routine: Routine, part: Base | None = None
+) -> Iterator[CallSite]:
+    """Yield each call of this routine or part, in statement order."""
+    name = routine.qualified
+    if name not in facts.resolved_sites:
+        facts.resolved_sites[name] = [
+            _resolve_site_arguments(facts, routine, site)
+            for site in _list_direct_sites(facts, name)
         ]
-    return known
+    sites = facts.resolved_sites[name]
+    if part is None:
+        yield from sites
+    elif sites:
+        nodes = {id(node) for node in walk(part)}
+        yield from (site for site in sites if id(site.node) in nodes)
+
+
+def list_callees(
+    facts: ExportFacts, routine: Routine, part: Base
+) -> Iterator[str]:
+    """Yield the known source targets of the calls in a statement or loop."""
+    for site in list_call_sites(facts, routine, part):
+        yield from site.names
 
 
 def list_called(facts: ExportFacts, name: str) -> list[str]:
@@ -441,44 +347,6 @@ def list_called(facts: ExportFacts, name: str) -> list[str]:
         callee
         for site in list_call_sites(facts, routine)
         for callee in site.names
-    ]
-
-
-def _resolve_callees(
-    facts: ExportFacts, routine: Routine, call: Base
-) -> list[str]:
-    """Work out what ``list_callees`` answers for a call."""
-    analysis = facts.analysis
-    designator = get_designator(call)
-    if kind_of(designator) == "Procedure_Designator":
-        return sorted(
-            name
-            for name, _first in find_bound_targets(
-                facts,
-                find_object_type(analysis, routine, designator.items[0]),
-                str(designator.items[2]).lower(),
-            )
-            or ()
-        )
-    if kind_of(designator) not in FUNCTION_NAMES:
-        return []
-    if kind_of(call) == "Call_Stmt":
-        try:
-            return [
-                find_called_procedure(analysis, routine.scope, call).qualified
-            ]
-        except CompilationError:
-            pass
-        given = list_given_routines(facts, routine, str(designator).lower())
-        if given:
-            return list(given)
-    elif analysis._find_binding(routine.scope, designator) is not None:
-        # An element of an array.
-        return []
-    return [
-        name
-        for name in analysis._list_candidates(routine.scope, designator)
-        if not name.startswith("$")
     ]
 
 

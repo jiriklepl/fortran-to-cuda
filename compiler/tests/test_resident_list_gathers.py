@@ -1295,7 +1295,10 @@ def test_change_of_unallocated_table_moves_key_of_gathered_copies(tmp_path):
         1,
     )
     prepared, prepared_texts = prepare_sources(
-        tmp_path, {"walls.f90": walls}, ("walls::interpolate", "walls::drive")
+        tmp_path,
+        {"walls.f90": walls},
+        ("walls::interpolate", "walls::drive"),
+        outside_code=("build",),
     )
     assert [r["compiled"] for r in prepared["gathered_lists"]] == [True]
     text = prepared_texts["walls.f90"]

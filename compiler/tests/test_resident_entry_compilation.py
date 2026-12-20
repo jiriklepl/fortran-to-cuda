@@ -19,7 +19,10 @@ from compiler.scopes.resident_entries import (
     make_compiling_pool,
 )
 from compiler.tests.cli_support import ROOT, run_compiler
-from compiler.tests.resident_application_support import read_compiler_report
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_compiler_report,
+)
 from compiler.tests.source_paths import RESIDENT
 
 SOURCE = dedent("""\
@@ -679,3 +682,45 @@ def test_trace_ids_of_entry_are_same_wherever_it_stands(tmp_path):
         )
     assert ids[0]
     assert ids[0] == ids[1]
+
+
+def test_pointer_component_does_not_hide_binding_from_selection(tmp_path):
+    source = RESIDENT / "application/binding_pointer.f90"
+    result, _ = prepare_sources(tmp_path, (source,), (), reach=("work::step",))
+    assert result["selection"]["entries"] == 1
+    (call,) = result["audit"]
+    assert set(call["calls"]) == {"$unresolved", "work::touch"}
+    assert call["access"] == "leave"
+
+
+def test_export_lists_both_bindings_of_each_name(tmp_path):
+    result = export_resident_entries(
+        [RESIDENT / "application/frames.f90"],
+        ["frames::save_all", "frames::frame_save"],
+        tmp_path / "export",
+    )
+    assert result["callees"]["frames::save_all"] == [
+        "frames::frame_save",
+        "frames::record_save",
+    ]
+    assert result["callees"]["frames::frame_save"] == [
+        "frames::plane_fill",
+        "frames::record_fill",
+    ]
+
+
+def test_selection_and_export_follow_defined_operator(tmp_path):
+    source = RESIDENT / "application/defined_operator.f90"
+    selected = ["ops::step"]
+    reached, _ = prepare_sources(
+        tmp_path, (source,), (), reach=tuple(selected), outside_code=("mpi_*",)
+    )
+    result = export_resident_entries(
+        [source], selected, tmp_path / "export", outside_code=("mpi_*",)
+    )
+    assert reached["selection"]["entries"] == 2
+    assert result["callees"]["ops::step"] == ["ops::touch"]
+    assert [
+        (item["text"], item.get("opaque", False))
+        for item in result["host_statements"]
+    ] == [("CALL missing", True), ("DO i = 1, SIZE(a) a(i) = x END DO", False)]
