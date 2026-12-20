@@ -11,6 +11,8 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.tests.entry_report_support import assert_gpu_entry_report
+
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUTS = {
     "shared_entry.cu",
@@ -98,7 +100,7 @@ enddo
     assert report["kernel"] == "advance"
     assert set(report["outputs"]) >= OUTPUTS
     assert {path.name for path in output.iterdir()} == set(report["outputs"])
-    assert report["artifact_schema_version"] == 2
+    assert_gpu_entry_report(report)
     assert "generated_cpp_impl.cpp" not in report["outputs"]
     assert "offload" not in report
     assert report["execution_plan"].count("parallel legality PROVEN") == 2
@@ -136,7 +138,26 @@ endif
     assert report["parallel_regions"] == 2
     assert "host conditional" in report["execution_plan"]
     assert "sequential loops: 1" in report["execution_plan"]
-    assert len(report["scoped"]["region_execution"]) == 2
+    regions = report["scoped"]["region_execution"]
+    assert [r["sequential_loops"] for r in regions] == [1, 0]
+
+
+def test_real_sum_checks_numerical_environment_and_uses_host_thread_budget(
+    tmp_path,
+):
+    result, _, output = compile_report(
+        tmp_path,
+        dedent("""\
+            do j=1,m
+              b(1,j)=sum(a(1:3,j))
+            enddo"""),
+        "--host-threads",
+        "7",
+    )
+    assert result.returncode == 0, result.stderr
+    cuda = (output / "shared_entry.cu").read_text()
+    assert "if (!fort_runtime::numerical_environment_supported())" in cuda
+    assert "#pragma omp parallel num_threads(7)" in cuda
 
 
 @pytest.mark.parametrize(

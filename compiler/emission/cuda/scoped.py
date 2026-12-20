@@ -68,21 +68,12 @@ class ScalarParameter(TypedDict):
     passing: str
 
 
-class NumericalEnvironment(TypedDict):
-    required: bool
-    check: str
-
-
 class RegionExecution(TypedDict):
     region: int
     gpu_available: bool
     protected_scalars: list[str]
     native_footprints: str
     reason: str | None
-
-    # The loops whose iterations run at the same time, and those inside them
-    # that run one iteration after another.
-    parallel_loops: int
     sequential_loops: int
 
 
@@ -104,18 +95,12 @@ class ScopedReport(TypedDict):
     numerical_contract: NumericalContract
     entry: str
     fortran_module: str
-    fortran_procedure: str
-    cuda_source: str
-    fortran_source: str
     array_parameters: list[ArrayParameter]
     scalar_parameters: list[ScalarParameter]
     argument_order: list[str]
     modes: dict[str, int]
     conditions: list[str]
-    numerical_environment: NumericalEnvironment
     runtime_provenance: dict[str, Any]
-    host_threads: int
-    definition_changes: list[str]
     sized: list[str]
     parallel_regions: int
     source: str
@@ -145,7 +130,7 @@ FORTRAN_SOURCE = "shared_interface.f90"
 
 # The versions of the entry's report and of the runtime ABI its code is written
 # against.
-_REPORT_SCHEMA_VERSION = 1
+_REPORT_SCHEMA_VERSION = 2
 _RUNTIME_ABI_VERSION = 1
 
 
@@ -425,7 +410,6 @@ def _write_fortran_interface(
 def _build_report(
     function: FunctionIR,
     plan: ExecutionPlan,
-    config: OffloadConfig,
     analysis: EntryAnalysis,
     identity: EntryIdentity,
     launches: list[GraphLaunchGroup],
@@ -442,9 +426,6 @@ def _build_report(
         "numerical_contract": make_numerical_build_contract(),
         "entry": identity.c_name,
         "fortran_module": identity.name,
-        "fortran_procedure": "run",
-        "cuda_source": CUDA_SOURCE,
-        "fortran_source": FORTRAN_SOURCE,
         "array_parameters": [
             {
                 "name": s.name,
@@ -474,13 +455,7 @@ def _build_report(
         "conditions": [
             _render_condition(condition) for condition in analysis.assumptions
         ],
-        "numerical_environment": {
-            "required": function.requires_numerical_environment,
-            "check": "fort_runtime::numerical_environment_supported",
-        },
         "runtime_provenance": identity.provenance.make_report(),
-        "host_threads": config.host_threads,
-        "definition_changes": [s.name for s in arrays if s.intent == "out"],
         # The arrays of whose extents the entry makes a value.
         # Any other array it only reaches into, so that a caller may hand it
         # something else where a right program reads none of its elements.
@@ -508,7 +483,6 @@ def _build_report(
                     if protected[r.id]
                     else None
                 ),
-                "parallel_loops": len(r.loops),
                 "sequential_loops": sum(1 for _ in walk_loops(r.body)),
             }
             for r in plan.regions
@@ -557,7 +531,7 @@ def generate_scoped(
     ]
     fortran = _write_fortran_interface(analysis, identity)
     report = _build_report(
-        function, plan, config, analysis, identity, list(body.launches.values())
+        function, plan, analysis, identity, list(body.launches.values())
     )
     return ScopedEmission(
         write_numerical_source_prologue() + "\n".join(lines),

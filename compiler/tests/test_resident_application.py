@@ -14,6 +14,7 @@ import pytest
 
 from compiler.resident.build import ENTRY_SOURCES
 from compiler.resident.project import PreparedProject, Selection
+from compiler.tests.entry_report_support import assert_gpu_entry_report
 from compiler.tests.resident_application_support import (
     BOX,
     BOX_MAIN,
@@ -22,6 +23,7 @@ from compiler.tests.resident_application_support import (
     BOX_SELECTION,
     UNITS,
     prepare_sources,
+    read_compiler_report,
     read_entry_source,
     read_execution_plans,
     require_fortran,
@@ -109,6 +111,21 @@ def test_box_is_prepared_from_its_description(box):
         (BOX / (name + ".f90")).read_text().count("resident%") == 0
         for name in UNITS
     )
+
+
+def test_box_packages_publish_each_scoped_entry_report(box):
+    directory, prepared = box
+    packages = json.loads((directory / "packages.json").read_text())
+    entries = {
+        item["directory"]: item["entry"]
+        for package in packages
+        for item in package["entries"]
+    }
+    assert set(entries) == set(prepared["entries"])
+    for path, entry in entries.items():
+        report = read_compiler_report(path)
+        assert_gpu_entry_report(report)
+        assert entry == report["scoped"]
 
 
 def test_entries_are_called_while_resident_and_original_loops_run_otherwise(

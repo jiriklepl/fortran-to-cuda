@@ -563,6 +563,11 @@ def test_active_worker_keeps_conditional_scalar_protected(
         entry == "guarded_host",
         True,
     ]
+    assert public["region_execution"][0]["reason"] == (
+        None
+        if entry == "guarded_host"
+        else "CUDA value capture would evaluate a protected scalar"
+    )
     assert public["region_execution"][0]["protected_scalars"] == (
         [] if entry == "guarded_host" else ["protected"]
     )
