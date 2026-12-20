@@ -28,6 +28,7 @@ from compiler.frontend.syntax import (
     find_header,
     find_part,
     get_designator,
+    get_literal_kind,
     get_module_name,
     get_result_name,
     get_routine_name,
@@ -41,6 +42,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
     walk_ancestors,
+    walk_nodes,
 )
 from compiler.frontend.syntax import (
     find_entity_bounds as find_entity_bounds,
@@ -280,6 +282,23 @@ def list_names_in(node: Any) -> list[str]:
     if children is None:
         children = getattr(node, "content", ())
     return [name for child in children for name in list_names_in(child)]
+
+
+def list_referenced_names(node: Base) -> Iterator[str]:
+    """
+    Yield the names of ``list_names_in`` and those without a ``Name`` node.
+
+    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
+    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
+    """
+    yield from list_names_in(node)
+    for item in walk_nodes(node):
+        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
+            yield str(item).lower()
+
+        kind = get_literal_kind(item)
+        if kind is not None and not kind.isdigit():
+            yield kind.lower()
 
 
 def is_unit(node: Base) -> bool:
