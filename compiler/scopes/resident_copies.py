@@ -464,11 +464,12 @@ def _cannot_track_component(
 
     # An array Dummy argument can receive an Element field such as points%i.
     # Only an array component itself, such as point%indices, is at issue.
-    # If its declaration is unavailable, rely on the Dummy argument.
+    # A missing declaration (e.g. an implicit parent component) cannot
+    # exclude an INTEGER array, even at an Opaque call.
     first, *parts = list_reference_parts(value)
     owner = analysis._find_binding(scope, find_leading_name(first))
     if owner is None:
-        return integer_dummy
+        return True
 
     dtype, scope = owner.dtype, owner.declaring_scope or scope
     member = None
@@ -476,7 +477,7 @@ def _cannot_track_component(
         name = str(find_leading_name(part)).lower()
         member = find_member(analysis, scope, dtype, name)
         if member is None:
-            return integer_dummy
+            return True
 
         dtype, scope = member.dtype, member.scope
 
@@ -716,8 +717,26 @@ def find_copied_calls(
         facts, sorted(chosen | set(forwarders)), chosen | carriers, launched
     ):
         key = record["procedure"], record["call"]
-        if key not in calls or "untracked" in record:
+        previous = calls.get(key)
+        if previous is None:
             calls[key] = record
+            continue
+
+        # Preserve a copy if no Entry can run through the untracked
+        # component. Identical calls can name different routines in a BLOCK.
+        if record["arguments"] and not previous["arguments"]:
+            calls[key] = record
+        if "untracked" in previous or "untracked" in record:
+            calls[key]["untracked"] = sorted(
+                set(previous.get("untracked", ())).union(
+                    record.get("untracked", ())
+                )
+            )
+            calls[key]["untracked_reaches"] = sorted(
+                set(previous.get("untracked_reaches", ())).union(
+                    record.get("untracked_reaches", ())
+                )
+            )
 
     # A leave is inserted at every matching call.
     # Any can fall between allocation and deallocation of Lent storage.

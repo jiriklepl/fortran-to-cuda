@@ -575,6 +575,26 @@ def test_indirect_entry_ends_stay_only_for_unknown_component_kind(
     assert ("call resident%end_epoch()" in before_call) == ends_stay
 
 
+def write_parent_solver():
+    """Pass the inherited array through the parent component."""
+    types = dedent("""\
+        end type
+        type, extends(parent) :: solver
+        end type""")
+    return (
+        write_indirect_solver("integer(c_int)")
+        .replace("type solver", "type parent")
+        .replace("end type", types)
+        .replace("call q(d%bcs)", "call q(d%parent%bcs)")
+    )
+
+
+def test_stay_ends_before_pointer_receives_parent_component(tmp_path):
+    routine = prepare_solver_init(tmp_path, write_parent_solver())
+
+    assert "call resident%end_epoch()" in routine[: routine.index("call q(")]
+
+
 def write_labelled_solver():
     """End a labelled DO with the call of the Entry."""
     loop = dedent("""\
@@ -689,7 +709,43 @@ def test_stay_ends_before_function_pointer_can_forward_component(
     )
 
 
-def test_block_pointer_hides_module_function(tmp_path):
+def write_imported_solver(*, block):
+    """Call a function pointer through a USE rename."""
+    extra = dedent("""\
+        module extra
+          implicit none
+          abstract interface
+            integer function update_sig(a)
+              integer, contiguous :: a(:)
+            end function
+          end interface
+          procedure(update_sig), pointer :: holder
+        end module
+        """)
+    solver = write_indirect_function_solver(block=block)
+    pointer = "procedure(update), pointer :: q"
+    use = "use extra, only: q => holder"
+    if block:
+        return extra + solver.replace(pointer, use)
+
+    header = dedent(f"""\
+        subroutine init(d, v)
+          {use}""")
+    return extra + solver.replace(pointer, "").replace(
+        "subroutine init(d, v)", header
+    )
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_use_rename_preserves_pointer_target(tmp_path, block):
+    solver = write_imported_solver(block=block)
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "call resident%end_epoch()" in routine[: routine.index("v = q(")]
+
+
+def write_repeated_solver(*, pointer_first):
+    """Call a pointer and a module function with identical text."""
     other = dedent("""\
         integer function q(a)
           integer :: a(:)
@@ -701,10 +757,63 @@ def test_block_pointer_hides_module_function(tmp_path):
         .replace("integer q(1)", "")
         .replace("end module", other + "end module")
     )
+    if pointer_first:
+        after = dedent("""\
+            end block
+            v = q(d%bcs)""")
+        return solver.replace("end block", after)
 
+    before = dedent("""\
+        v = q(d%bcs)
+        block""")
+    return solver.replace("block", before, 1)
+
+
+@pytest.mark.parametrize("pointer_first", [False, True])
+def test_identical_calls_retain_opaque_target(tmp_path, pointer_first):
+    solver = write_repeated_solver(pointer_first=pointer_first)
     routine = prepare_solver_init(tmp_path, solver)
 
+    before, between, _ = routine.split("v = q(d%bcs)")
+    assert "call resident%end_epoch()" in before
+    assert "call resident%end_epoch()" in between
+
     assert "resident%end_epoch()" in routine[: routine.index("if (.true.)")]
+
+    enter = dedent("""\
+        !$fort enter
+        block""")
+    opening = solver.replace("block", enter, 1)
+    prepare_solver_init(tmp_path / "opening", opening, entries=0)
+
+
+def test_block_import_hides_same_named_module_routine(tmp_path):
+    writer = write_solver("integer").replace("fft_dp", "writer")
+    calls = dedent("""\
+        block
+          use writer, only: q => write_values
+          call q(d%bcs)
+        end block
+        call q(d%bcs)""")
+    other = dedent("""\
+        subroutine q(a)
+          integer, contiguous :: a(:)
+        end subroutine
+        """)
+    solver = (
+        write_solver("integer(c_int)")
+        .replace("call write_values(d%bcs)", calls)
+        .replace("end module", other + "end module")
+    )
+    prepared, text = prepare_sources(
+        tmp_path,
+        {"writer.f90": writer, "solver.f90": solver},
+        ("fft_dp::init", "writer::write_values"),
+    ).select_source("solver.f90")
+
+    assert prepared["selection"]["entries"] == 1
+    routine = read_routine_text(text, "init")
+    assert "call resident%end_epoch()" in routine[: routine.index("call q(")]
 
 
 def write_while_solver():

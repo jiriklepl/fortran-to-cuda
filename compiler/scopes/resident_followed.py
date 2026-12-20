@@ -32,6 +32,7 @@ from compiler.scopes.resident_calls import (
     is_followable,
     list_call_sites,
     list_called,
+    list_scope_nodes,
     may_be_ours,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -586,22 +587,34 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
-def _names_routine_pointer(scope: Scope | None, name: str) -> bool:
-    """Check for a pointer declaration hiding an outer array or routine."""
-    while scope is not None:
-        if name in scope.bindings or name in scope.hidden:
-            return False
+def _names_routine_pointer(facts: ExportFacts, scope: Scope, name: str) -> bool:
+    """Check each visible declaration, following USE renames and reexports."""
+    if not facts.routine_pointers:
+        return False
 
-        if any(
+    resolver = facts.analysis.resolver
+    origins = resolver.find_origins(list_scope_nodes(scope), name)
+    if origins is None:
+        return name in facts.routine_pointers
+
+    for declaration in origins.declared:
+        if declaration.name not in facts.routine_pointers:
+            continue
+
+        node = (
+            resolver.find_module(declaration.module)
+            if declaration.module is not None
+            else declaration.node
+        )
+        if node is None or any(
             declares_routine_pointers(statement)
-            and name in list_declared_names(statement)
+            and declaration.name in list_declared_names(statement)
             for statement in list_children(
-                find_part(scope.node, "Specification_Part")
+                find_part(node, "Specification_Part")
             )
         ):
             return True
 
-        scope = scope.parent
     return False
 
 
@@ -616,7 +629,16 @@ def is_opaque_call(
     # A pointer in a BLOCK can hide the routine or array of the same name.
     name = str(designator).lower()
     scope = find_source_scope(facts.analysis, site.node, routine.scope)
-    if name in facts.routine_pointers and _names_routine_pointer(scope, name):
+    if _names_routine_pointer(facts, scope, name):
+        return True
+
+    # The call graph looks up names in the routine. A BLOCK can import
+    # a different routine under that name, even at an identical call.
+    if scope is not routine.scope and any(
+        target not in site.names
+        and find_routine(facts.analysis, target) is not None
+        for target in facts.analysis._list_candidates(scope, name)
+    ):
         return True
 
     # A function reference can also parse as an array element.
