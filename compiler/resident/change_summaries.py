@@ -611,6 +611,8 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
+    may_synchronize_threads: bool = False
+
     # What they hand to **Outside code**.
     handed: Handed = Handed()
 
@@ -620,6 +622,7 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
+        self.may_synchronize_threads |= other.may_synchronize_threads
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -800,7 +803,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         self._accessing_external_state = {
             routine.qualified
             for routine in routines
-            if any(
+            if routine.own_changes.may_synchronize_threads
+            or any(
                 call.calls_outside() or call.callee in stateful_intrinsics
                 for call in routine.own_changes.calls
             )
@@ -871,7 +875,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
     def may_access_external_state(self, qualified: str) -> bool:
         """
         Tell whether a routine may stop, do I/O or access external state,
-        including clocks and IEEE flags, calls followed.
+        including synchronization, clocks and IEEE flags, calls followed.
 
         A specification function can have an unknown summary even when
         the caller's variable changes are known.
@@ -1441,6 +1445,12 @@ def _read_comment(
             "has an OpenMP directive that the summary does not recognize: "
             + written
         )
+
+    # Executable directives can synchronize threads even when they
+    # change no variables, as with a barrier.
+    changes.may_synchronize_threads = read.name not in _DECLARING | {
+        "threadprivate"
+    }
 
     named = [(item, comment) for item in read.items]
     if read.kept is not None:

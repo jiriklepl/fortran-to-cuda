@@ -410,6 +410,7 @@ def run_fortran_program(
     flags: Sequence[str] = (),
     *,
     main: str | Path | None = None,
+    timeout: int | None = None,
 ) -> str:
     """
     Build the texts, in order, as one program with GNU Fortran, run it, and
@@ -432,7 +433,12 @@ def run_fortran_program(
     )
     assert built.returncode == 0, built.stderr
     return subprocess.run(
-        ["./run"], cwd=directory, capture_output=True, text=True, check=True
+        ["./run"],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=timeout,
     ).stdout
 
 

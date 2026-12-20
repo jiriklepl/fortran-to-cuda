@@ -802,6 +802,7 @@ CALLING = "a bound of a loop around it calls a function"
     ("effect", "expanded"),
     [
         ("", True),
+        ("!$omp declare simd", True),
         ("nmod = 4", False),
         ("call missing()", False),
         ("p = 4", False),
@@ -832,6 +833,83 @@ def test_bound_function_needs_known_summary_without_changes(effect, expanded):
         text, records = expand_private_arrays(source, ["lines::smooth"])
         assert records[0].get("expanded")
         assert "allocate(line(0:n, 1:m, 1:width()))" in text
+    else:
+        assert_refused(source, CALLING)
+
+
+@pytest.mark.parametrize("bound", ["width()", "wrapped()"])
+@pytest.mark.parametrize(
+    ("before", "after", "flag"),
+    [
+        ("!$omp barrier", "", "-fopenmp"),
+        ("", "call co_sum(width)", "-fcoarray=single"),
+    ],
+    ids=["barrier", "collective"],
+)
+def test_bound_synchronizes_once_per_column(
+    tmp_path, bound, before, after, flag
+):
+    source = write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              {before}
+              width = 1
+              {after}
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+    # Add I/O only after the compiler decides whether to split the loop.
+    counted = text.replace(
+        "width = 1",
+        dedent("""\
+            print *, 'width'
+            width = 1"""),
+    )
+    printed = run_fortran_program(
+        tmp_path / "sync",
+        [counted],
+        ["-std=f2018", "-O0", "-fcheck=bounds", flag],
+        main=RESIDENT / "private_arrays/synchronization.f90",
+        timeout=5,
+    )
+    assert printed.split() == ["width", "width"]
+
+
+@pytest.mark.parametrize(
+    ("statement", "expanded"),
+    [
+        ("!$ width = width + 1", True),
+        ("!$ call synchronize()", False),
+        ("!$ call co_sum(width)", False),
+    ],
+)
+def test_bound_checks_synchronization_in_openmp_only_lines(statement, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              width = 1
+              {statement}
+            end function
+            subroutine synchronize()
+              !$omp barrier
+            end subroutine
+            """),
+    )
+    if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0]["expanded"]
     else:
         assert_refused(source, CALLING)
 
