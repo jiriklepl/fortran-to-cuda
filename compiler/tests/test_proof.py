@@ -233,7 +233,7 @@ def test_conflicts_return_evidence_and_strict_compilation_still_rejects(
         build_execution_plan(function)
     assert isinstance(error.value, CompilationError)
     assert vars(error.value) == vars(failure)
-    assert str(LOCATION) in str(error.value)
+    assert str(error.value).startswith("proof_fixture.f90:12:")
     assert failure.message in str(error.value)
 
 

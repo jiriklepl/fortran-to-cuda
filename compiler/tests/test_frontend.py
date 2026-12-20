@@ -453,8 +453,13 @@ def test_call_argument_contract(
         lower_file(path, "entry")
 
 
+class HelperErrorLines(NamedTuple):
+    helper: int
+    entry: int
+
+
 @pytest.mark.parametrize(
-    ("intent", "helper", "message"),
+    ("intent", "routines", "message", "lines"),
     [
         pytest.param(
             "inout",
@@ -464,13 +469,16 @@ def test_call_argument_contract(
                 real(knd), intent(in) :: b(:)
                 integer, intent(in) :: n
                 b(1)=1.0_knd
-                end subroutine"""),
+                end subroutine
+                {entry}"""),
             "cannot write INTENT",
+            HelperErrorLines(helper=9, entry=14),
             id="readonly_dummy_argument_cannot_be_written_through_actual",
         ),
         pytest.param(
             "out",
             dedent("""\
+                {entry}
                 ! kernel
                 subroutine helper(b,n)
                 real(knd), intent(out) :: b(:)
@@ -478,6 +486,7 @@ def test_call_argument_contract(
                 call entry(b,n)
                 end subroutine helper"""),
             "recursive kernel call",
+            HelperErrorLines(helper=14, entry=8),
             id="recursive_inline_cycle",
         ),
         pytest.param(
@@ -487,8 +496,10 @@ def test_call_argument_contract(
                 subroutine helper(a,n)
                 real(knd), intent(out) :: a(:)
                 integer, intent(inout) :: n
-                end subroutine"""),
+                end subroutine
+                {entry}"""),
             "writable scalar",
+            HelperErrorLines(helper=8, entry=13),
             id="unsupported_called_declaration_has_inlined_through_chain",
         ),
         pytest.param(
@@ -499,26 +510,38 @@ def test_call_argument_contract(
                 real(knd) :: b(:)
                 integer :: n
                 b(1)=1.0_knd
-                end subroutine"""),
+                end subroutine
+                {entry}"""),
             "cannot write INTENT",
+            HelperErrorLines(helper=9, entry=14),
             id="helper_without_intent_cannot_write_through_readonly_actual",
         ),
     ],
 )
 def test_helper_error_has_inlined_through_chain(
-    tmp_path: Path, intent: str, helper: str, message: str
+    tmp_path: Path,
+    intent: str,
+    routines: str,
+    message: str,
+    lines: HelperErrorLines,
 ) -> None:
     entry = write_entry(
         declare_array_and_size(intent),
         "call helper(a,n)",
     )
-    path = write_example(tmp_path, helper + "\n" + entry)
+    path = write_example(tmp_path, routines.format(entry=entry))
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert "helper" in str(failure.value)
-    assert "entry at" in str(failure.value)
-    assert failure.value.location is not None
-    assert failure.value.location.inlined_through_chain
+    assert (
+        f"{path}:{lines.helper} (inlined through entry at "
+        f"{path}:{lines.entry} -> helper)" in str(failure.value)
+    )
+    location = failure.value.location
+    assert location is not None
+    assert location.file_line == FileLine(str(path), lines.helper)
+    assert location.inlined_through_chain == (
+        InlinedThroughCall("entry", FileLine(str(path), lines.entry), "helper"),
+    )
 
 
 def test_unused_unsupported_routine_does_not_change_entry(
