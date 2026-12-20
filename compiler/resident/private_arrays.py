@@ -561,7 +561,7 @@ class _LoopChanges:
             if (
                 function.startswith(self.scopes.routine.qualified + "::")
                 or not summary.changes_nothing()
-                or self.summaries.may_stop_or_do_io(function)
+                or self.summaries.may_access_external_state(function)
             ):
                 return True
         return False
