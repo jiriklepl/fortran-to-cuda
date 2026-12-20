@@ -250,9 +250,10 @@ def simulated_cuda(tmp_path_factory):
 )
 def test_simulated_cuda_graph_cache(simulated_cuda, mode, capacity):
     environment = os.environ.copy()
-    environment.pop("FORT_SCOPE_GRAPH_CACHE", None)
     if capacity is not None:
         environment["FORT_SCOPE_GRAPH_CACHE"] = capacity
+    elif mode in {"default", "replacement_failure"}:
+        environment.pop("FORT_SCOPE_GRAPH_CACHE", None)
     run_client(
         simulated_cuda, mode, environment, skip_unavailable=False, timeout=10
     )
