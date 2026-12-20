@@ -1265,8 +1265,8 @@ def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
         ):
             continue
 
-        variable = scopes.find_referenced_variable(str(node).lower(), part)
-        if variable is not None:
+        variable = scopes.find_reference(str(node).lower(), part)
+        if isinstance(variable, Change):
             yield variable
 
 
@@ -2050,7 +2050,7 @@ def _read_actual(
     if calls_function(actual, at, scopes):
         return _Actual(
             None,
-            kind not in DEFINED_OPERATIONS | {"Data_Ref"}
+            kind not in DEFINED_OPERATIONS
             and any(
                 callee.routine in routines.pointer_results
                 for callee in resolve_call(actual, scopes, routines).routines
@@ -2085,9 +2085,10 @@ def _read_actual(
     if path is None:
         return _Actual(None, False)
 
-    standing = scopes.find_referenced_variable(path[0], at)
-    if standing is None:
-        return _Actual(None, False)
+    standing = scopes.find_reference(path[0], at)
+    if not isinstance(standing, Change):
+        # A selector such as get() may designate a pointer target.
+        return _read_actual(standing, standing, scopes, routines)
 
     variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(

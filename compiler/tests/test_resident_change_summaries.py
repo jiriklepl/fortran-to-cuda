@@ -351,16 +351,23 @@ def test_read_only_call_receives_array_storage_only_for_element():
           subroutine inquiry()
             call observe(size(work))
           end subroutine
+          subroutine via_associate()
+            associate (n => size(work))
+              call observe(n)
+            end associate
+          end subroutine
         end module
         """)
 
     summaries = summarize_changes([source])
     assert summaries["lines::element"].changes_nothing()
-    assert summaries["lines::inquiry"].changes_nothing()
     assert summaries["lines::element"].handed.variables == {
         Variable("expose", "size")
     }
-    assert not summaries["lines::inquiry"].handed.variables
+    for routine in ("lines::inquiry", "lines::via_associate"):
+        assert summaries[routine].changes_nothing()
+        assert not summaries[routine].handed.variables
+        assert not summaries[routine].handed.aliased
 
 
 STEP = dedent("""\
@@ -483,12 +490,58 @@ def test_actual_function_reference_with_pointer_result_stores_through_it():
           subroutine caller()
             call set_out(get())
           end subroutine
+          subroutine via_associate()
+            associate (x => get())
+              associate (y => x)
+                call set_out(y)
+              end associate
+            end associate
+          end subroutine
         end module
         """)
 
-    summary = summarize_changes([source])["m::caller"]
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::caller"].stores_aliased
+        assert reading["m::via_associate"].stores_aliased
 
-    assert summary.stores_aliased
+
+def test_type_bound_pointer_result_passes_target_to_writable_dummy():
+    source = dedent("""\
+        module m
+          implicit none
+          integer, target :: counts(2) = 0
+          type box
+          contains
+            procedure :: get
+          end type
+          type(box) :: obj
+        contains
+          function get(self, i) result(p)
+            class(box), intent(in) :: self
+            integer, intent(in) :: i
+            integer, pointer :: p
+            p => counts(i)
+          end function
+          subroutine bump(n)
+            integer, intent(inout) :: n
+            n = n + 1
+          end subroutine
+          subroutine caller()
+            call bump(obj%get(1))
+          end subroutine
+          subroutine via_associate()
+            associate (n => obj%get(1))
+              call bump(n)
+            end associate
+          end subroutine
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::caller"].stores_aliased
+        assert reading["m::via_associate"] == reading["m::caller"]
 
 
 MUTUAL = dedent("""\

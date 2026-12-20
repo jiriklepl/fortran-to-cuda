@@ -1147,15 +1147,16 @@ class Scopes:
         found = self._find_around(name, at)
         return found if found is not None else self.names.find_named(name)
 
-    def find_referenced_variable(self, name: str, at: Base) -> Change | None:
-        """Follow associate names to a variable, if the selector names one."""
+    def find_reference(self, name: str, at: Base) -> Change | Base:
+        """Follow associate names to a variable or a selector expression."""
         while isinstance(
             found := self._find_construct_naming(name, at), _Associated
         ):
             path = self.read_variable_path(found.selector, found.construct)
-            if path is None:
-                # An expression gives its value on entry to ASSOCIATE.
-                return None
+            if path is None or calls_function(
+                found.selector, found.construct, self
+            ):
+                return found.selector
             name = path[0]
             at = found.construct
 
