@@ -1372,6 +1372,70 @@ def test_split_can_repeat_type_bound_function():
     )
 
 
+@pytest.mark.parametrize(
+    "increment",
+    [
+        "call bump(obj%get(1))",
+        dedent("""\
+            associate (z => obj%get())
+              call bump(z)
+            end associate"""),
+    ],
+    ids=["direct", "associate"],
+)
+def test_split_keeps_single_write_through_type_bound_pointer_result(
+    tmp_path, increment
+):
+    source = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "calls = 0",
+                dedent("""\
+                    calls = 0
+                    target :: calls
+                    type box
+                    contains
+                      procedure :: get
+                    end type
+                    type(box) :: obj"""),
+            ),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    {increment}
+                    half = x / 2 + calls"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    function get(self, n) result(ptr)
+                      class(box), intent(in) :: self
+                      integer, optional, intent(in) :: n
+                      integer, pointer :: ptr
+                      ptr => calls
+                    end function
+                    subroutine bump(z)
+                      integer, intent(inout) :: z
+                      z = z + 1
+                    end subroutine
+                    end module solve"""),
+            ),
+        ],
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [1, 2.5]
+    assert not any("split" in record for record in records)
+
+
 def _write_polymorphic_call() -> str:
     """Pass the object to residual so a caller can supply an extension."""
     return _edit(
