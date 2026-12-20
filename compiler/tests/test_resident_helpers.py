@@ -37,36 +37,7 @@ WALLS = WALLS_SOURCE.read_text()
 
 
 def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
-    source = tmp_path / "work.f90"
-    source.write_text(
-        dedent("""\
-        module work
-        implicit none
-        contains
-        subroutine scale(x, f)
-        real(8), intent(inout) :: x
-        real(8), intent(in), optional :: f
-        if (present(f)) then
-          x = x * f
-        else
-          x = 2 * x
-        end if
-        end subroutine
-
-        subroutine run(a, b, n)
-        integer, intent(in) :: n
-        real(8), intent(inout) :: a(n), b(n)
-        integer :: i
-        do i = 1, n
-          call scale(a(i))
-        end do
-        do i = 1, n
-          call scale(b(i))
-        end do
-        end subroutine
-        end module
-        """)
-    )
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
     prepared = prepare(
         ResidentProject((source,), Selection(("work::run",))),
         tmp_path / "prepared",
@@ -86,51 +57,12 @@ def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
 
 
 def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
-    work = dedent("""\
-        module work
-        use other, only: add
-        implicit none
-        type point
-          real :: x
-        end type
-        type(point) :: points(10)
-        contains
-        subroutine move(p)
-          type(point), intent(inout) :: p
-          p%x = p%x + 1
-        end subroutine
-        subroutine scale(x, f)
-          real :: x
-          real, optional :: f
-          x = x * 2
-        end subroutine
-        subroutine run()
-          integer :: i
-          do i = 1, 10
-            call move(points(i))
-            call scale(points(i)%x)
-            call add(points(i)%x)
-          end do
-          do i = 1, 10
-            call move(points(i))
-            call add(points(i)%x)
-          end do
-        end subroutine
-        end module
-        """)
-    other = dedent("""\
-        module other
-        contains
-        subroutine add(x, delta)
-          real :: x
-          real, optional :: delta
-          x = x + 1
-        end subroutine
-        end module
-        """)
+    directory = RESIDENT / "helpers/repeated_calls"
+    work = (directory / "work.f90").read_text()
+    other = (directory / "other.f90").read_text()
 
-    # The local pruned copy moves both calls of move once. Adding a USE
-    # for the other module's pruned copy moves both again on the next pass.
+    # The local pruned copy moves both calls of move once.
+    # Adding a USE for the other module's pruned copy moves both again.
     texts, records = prepare_helpers_across(
         {"work": work, "other": other}, ["work::run"]
     )
@@ -1015,6 +947,22 @@ def test_two_references_in_one_statement_share_pruned_copy():
         "steep_fort_1",
         "steep_fort_1",
     ]
+
+
+@pytest.mark.parametrize("prefix", ["", "steep(a(i)) + "])
+def test_continued_function_reference_reports_one_refusal(prefix):
+    continued = "steep &\n &(a(i+1))"
+    source = FUNCTIONS.replace("steep(a(i))", prefix + continued)
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    calls = [item for item in records if item.get("callee") == "slopes::steep"]
+    assert continued in text
+    assert len(calls) == (2 if prefix else 1)
+    (kept,) = (item for item in calls if "reason" in item)
+    assert "continuation" in kept["reason"]
+    assert "version" not in kept
+    if prefix:
+        assert "steep_fort_1(a(i))" in text
+        assert calls[0].get("version") == "steep_fort_1"
 
 
 def test_function_that_statement_gives_fewer_arguments_gets_version_without_them():

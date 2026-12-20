@@ -1793,6 +1793,8 @@ def _make_optional_versions(
         for statement, found in references.values():
             first, last = read_line_span(statement)
             changed = lines[first - 1 : last]
+            substitutions: Counter[str] = Counter()
+            start = len(records)
             outcomes: dict[tuple[str, frozenset[str]], VersionRecord] = {}
             for item in found:
                 if not item.absent:
@@ -1840,13 +1842,24 @@ def _make_optional_versions(
                     continue
 
                 reference = compile_name_pattern(name, r"(?=\s*\()")
-                changed = [
-                    reference.sub(version, read_code(line))
-                    + read_comment(line)
-                    + "\n"
-                    for line in changed
-                ]
+                for index, line in enumerate(changed):
+                    code, count = reference.subn(version, read_code(line))
+                    changed[index] = code + read_comment(line) + "\n"
+                    substitutions[version] += count
                 record["version"] = version
+
+            # A continuation between the name and "(" leaves that reference
+            # untouched, even if another call on the same statement changed.
+            for record in records[start:]:
+                if "version" not in record:
+                    continue
+
+                version = record["version"]
+                if substitutions[version]:
+                    substitutions[version] -= 1
+                else:
+                    del record["version"]
+                    record["reason"] = "a continuation splits the reference"
 
             if changed != lines[first - 1 : last]:
                 edits.append(Edit(first, last, changed))
