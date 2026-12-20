@@ -30,7 +30,7 @@ class KindImports:
         self.analysis = analysis
 
         # A prefix such as c_ does not by itself hide a host kind.
-        self._resolver = analysis.resolver.with_lookup_rules(
+        self._resolver = analysis.resolver.copy_with_lookup_rules(
             may_bring_intrinsic=lambda module, name: (
                 name in INTRINSIC_KINDS.get(module, {})
             )

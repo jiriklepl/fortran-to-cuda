@@ -182,20 +182,6 @@ def read_do_statement(loop: Base) -> Base:
     return require_part(loop, DO_STATEMENT)
 
 
-def read_counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
-    """
-    Read the variable and the bounds of a counted DO construct.
-
-    For ``do I = 1, n`` they are ``i`` and the nodes of ``1`` and ``n``.
-    Returns ``(None, ())`` for any other loop.
-    """
-    statement = find_part(loop, DO_STATEMENT)
-    counted = find_do_counter(statement) if statement is not None else None
-    if not counted:
-        return None, ()
-    return str(counted[0]).lower(), tuple(counted[1])
-
-
 def list_subscripts_of(reference: Base) -> tuple[Base, ...]:
     """
     List the subscripts of a ``Part_Ref``.
@@ -232,7 +218,7 @@ def collect_other_names(node: Base) -> set[int]:
 def find_do_variable(statement: Base) -> str | None:
     """Read the variable of a counted DO, or None for other loops."""
     counter = find_do_counter(statement)
-    return str(counter[0]).lower() if counter else None
+    return counter.name if counter else None
 
 
 def _find_scalar(target: Base) -> str | None:
@@ -266,10 +252,7 @@ def list_assigned_names(
                 if (name := target(get_assignment_target(item))) is not None:
                     yield name
             elif kind == loops:
-                if kind == DO_CONSTRUCT:
-                    yield read_counted_loop(item)[0]
-                else:
-                    yield find_do_variable(item)
+                yield find_do_variable(item)
             elif kind == "Call_Stmt" and passed is not None:
                 yield from passed(item)
 

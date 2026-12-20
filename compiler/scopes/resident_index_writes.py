@@ -28,6 +28,7 @@ from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    find_do_counter,
     find_index_of,
     find_parent_begun_by,
     find_parent_of_kind,
@@ -75,9 +76,9 @@ from compiler.scopes.resident_syntax import (
     collect_assigned_names,
     collect_inquired_arguments,
     collect_other_names,
+    find_do_variable,
     list_assigned_names,
     list_subscripts_of,
-    read_counted_loop,
     read_do_statement,
     write_text_of,
 )
@@ -1758,7 +1759,7 @@ def _list_loop_variables(loops: Iterable[Base]) -> set[str]:
     List the variables, in lower case, of DO constructs: ``i`` for
     ``DO i = 1, n``.
     """
-    variables = (read_counted_loop(loop)[0] for loop in loops)
+    variables = (find_do_variable(loop) for loop in loops)
     return {variable for variable in variables if variable is not None}
 
 
@@ -2073,7 +2074,6 @@ def _collect_actual_array_roots(
     node: Base,
     frame: _HelperFrame,
     nest: _Nest,
-    refused: set[str],
 ) -> None:
     """Refuse caller numeric arrays referenced inside ``node``."""
     for item in walk(node, (Name, Part_Ref)):
@@ -2091,21 +2091,18 @@ def _collect_actual_array_roots(
 
         resolved = _resolve_array_target(item, frame, nest)
         if resolved is not None:
-            refused.add(resolved.root)
+            nest.checks.refused.add(resolved.root)
 
 
 def _find_helper_forwarded(
-    analysis: SourceEffects, helper: Routine
+    analysis: SourceEffects, helper: Routine, computed: set[str]
 ) -> dict[str, Base]:
     """
     Find helper-local integer scalars assigned once from unchanged values.
 
     For ``k = idx; bad = f(k)`` inside a helper, returns ``{"k": k = idx}``.
     """
-    if helper.execution is None:
-        return {}
-
-    computed = collect_assigned_names([helper.execution])
+    assert helper.execution is not None
     forwarded = _find_forwarded_scalars(
         analysis, helper, helper.execution, computed
     )
@@ -2115,20 +2112,6 @@ def _find_helper_forwarded(
         if (binding := analysis._find_binding(helper.scope, name)) is not None
         and binding.dtype == "integer"
     }
-
-
-def _collect_modified_scalars(
-    analysis: SourceEffects, helper: Routine
-) -> frozenset[str]:
-    """
-    Collect lower-case names of scalar dummies that ``helper`` may modify.
-    """
-    if helper.execution is None:
-        return frozenset()
-
-    modified = collect_assigned_names([helper.execution])
-    modified |= _list_names_set_otherwise(analysis, helper, helper.execution)
-    return frozenset(name for name in modified if name in helper.arguments)
 
 
 def _collect_helper_loop_vars(
@@ -2144,7 +2127,7 @@ def _collect_helper_loop_vars(
         if kind_of(loop) != DO_CONSTRUCT:
             continue
 
-        variable, _ = read_counted_loop(loop)
+        variable = find_do_variable(loop)
         if variable is None or variable in iterators:
             continue
 
@@ -2173,7 +2156,7 @@ def _has_unsupported_enclosure(node: Base, top: Base) -> bool:
             return True
 
         if kind == DO_CONSTRUCT:
-            variable, _ = read_counted_loop(above)
+            variable = find_do_variable(above)
             if variable is None:
                 return True
             if any(
@@ -2542,14 +2525,14 @@ def _translate_do_statement(
     if frame.parent is None:
         return write_text_of(read_do_statement(loop_node))
 
-    variable, bounds = read_counted_loop(loop_node)
-    if variable is None or not bounds or variable not in frame.iterators:
+    counter = find_do_counter(loop_node)
+    if counter is None or counter.name not in frame.iterators:
         return None
 
-    iterator = frame.iterators[variable]
+    iterator = frame.iterators[counter.name]
     facts.iterators[iterator.name] = iterator.kind
     translated_bounds: list[str] = []
-    for bound in bounds:
+    for bound in counter.limits:
         text = _translate_expr(bound, frame, nest, facts, in_condition=False)
         if text is None:
             return None
@@ -2593,7 +2576,6 @@ def _build_helper_frame(
     caller_frame: _HelperFrame,
     nest: _Nest,
     visiting: Collection[str],
-    refused: set[str],
 ) -> _HelperFrame | None:
     """
     Resolve ``call`` in ``caller_frame`` and build a child ``_HelperFrame``.
@@ -2625,18 +2607,22 @@ def _build_helper_frame(
             continue
 
         if kind_of(actual) != "Name":
-            _collect_actual_array_roots(actual, caller_frame, nest, refused)
+            _collect_actual_array_roots(actual, caller_frame, nest)
         else:
             resolved = _resolve_array_target(actual, caller_frame, nest)
             if resolved is not None and resolved.binding.rank != dummy.rank:
-                refused.add(resolved.root)
+                nest.checks.refused.add(resolved.root)
 
+    computed = collect_assigned_names([helper.execution])
+    modified = computed | _list_names_set_otherwise(
+        nest.analysis, helper, helper.execution
+    )
     return _HelperFrame(
         routine=helper,
         actuals=bound_actuals,
         iterators=_collect_helper_loop_vars(helper, nest.checks.next_iterator),
-        forwarded=_find_helper_forwarded(nest.analysis, helper),
-        modified_scalars=_collect_modified_scalars(nest.analysis, helper),
+        forwarded=_find_helper_forwarded(nest.analysis, helper, computed),
+        modified_scalars=frozenset(modified.intersection(helper.arguments)),
         parent=caller_frame,
     )
 
@@ -2644,7 +2630,6 @@ def _build_helper_frame(
 def _refuse_module_arrays(
     routine: Routine,
     nest: _Nest,
-    refused: set[str],
     seen: set[str],
 ) -> None:
     """Refuse caller numeric module arrays read anywhere in ``routine``."""
@@ -2661,7 +2646,7 @@ def _refuse_module_arrays(
             and not _is_owned_by(binding, routine)
             and binding.root in nest.accesses
         ):
-            refused.add(binding.root)
+            nest.checks.refused.add(binding.root)
 
     for node in walk(routine.execution):
         if not is_named_call(node):
@@ -2669,32 +2654,28 @@ def _refuse_module_arrays(
 
         callee = find_helper_of(nest.analysis, routine, get_designator(node))
         if callee is not None:
-            _refuse_module_arrays(callee, nest, refused, seen)
+            _refuse_module_arrays(callee, nest, seen)
 
 
 def _refuse_call_arrays(
     call: Base,
     frame: _HelperFrame,
     nest: _Nest,
-    refused: set[str],
 ) -> None:
     """Refuse caller numeric arrays reachable through ``call``."""
     for argument in list_actual_arguments(call):
-        _collect_actual_array_roots(
-            get_actual_value(argument), frame, nest, refused
-        )
+        _collect_actual_array_roots(get_actual_value(argument), frame, nest)
 
     designator = get_designator(call)
     if kind_of(designator) in FUNCTION_NAMES:
         helper = find_helper_of(nest.analysis, frame.routine, designator)
         if helper is not None:
-            _refuse_module_arrays(helper, nest, refused, set())
+            _refuse_module_arrays(helper, nest, set())
 
 
 def _record_helper_writes(
     frame: _HelperFrame,
     nest: _Nest,
-    refused: set[str],
 ) -> None:
     """Refuse any caller numeric array that ``frame.routine`` writes to."""
     execution = frame.routine.execution
@@ -2706,7 +2687,7 @@ def _record_helper_writes(
         if kind_of(target) in {"Part_Ref", "Name"}:
             resolved = _resolve_array_target(target, frame, nest)
             if resolved is not None:
-                refused.add(resolved.root)
+                nest.checks.refused.add(resolved.root)
 
     for call in walk(execution, Call_Stmt):
         callee = _find_callee(nest.analysis, frame.routine, call)
@@ -2718,7 +2699,7 @@ def _record_helper_writes(
 
             resolved = _resolve_array_target(value, frame, nest)
             if resolved is not None:
-                refused.add(resolved.root)
+                nest.checks.refused.add(resolved.root)
 
 
 def _record_helper_reference(
@@ -2791,7 +2772,7 @@ def _collect_helper_reads(nest: _Nest) -> None:
         )
 
         if frame.parent is not None:
-            _record_helper_writes(frame, nest, nest.checks.refused)
+            _record_helper_writes(frame, nest)
 
             for reference in walk(body, Part_Ref):
                 if id(reference) in selectors or _is_inside_call_designator(
@@ -2816,24 +2797,22 @@ def _collect_helper_reads(nest: _Nest) -> None:
                 continue
 
             if has_return or _has_unsupported_enclosure(node, body):
-                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
+                _refuse_call_arrays(node, frame, nest)
                 continue
 
             try:
-                child_frame = _build_helper_frame(
-                    node, frame, nest, visiting, nest.checks.refused
-                )
+                child_frame = _build_helper_frame(node, frame, nest, visiting)
             except CompilationError:
                 child_frame = None
 
             if child_frame is None:
-                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
+                _refuse_call_arrays(node, frame, nest)
                 continue
 
             assert child_frame.routine.execution is not None
             next_prefix = _translate_path(node, frame, body, prefix, nest)
             if next_prefix is None:
-                _refuse_call_arrays(node, frame, nest, nest.checks.refused)
+                _refuse_call_arrays(node, frame, nest)
                 continue
 
             scan_body(

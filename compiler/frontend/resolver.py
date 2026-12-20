@@ -827,7 +827,7 @@ class Resolver:
         self._is_local: Callable[[str, str], bool] | None = None
         self._may_bring_intrinsic = may_bring_intrinsic_name
 
-    def with_lookup_rules(
+    def copy_with_lookup_rules(
         self,
         *,
         is_local: Callable[[str, str], bool] | None = None,

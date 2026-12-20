@@ -98,6 +98,7 @@ def _write_header(
         )
 
     original = get_routine_name(header)
+
     # Element versions can keep a continuation before the opening parenthesis.
     opening = r"[\s&]*\(" if kind == "element" else r"\s*\("
     match = re.search(

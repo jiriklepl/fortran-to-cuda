@@ -19,6 +19,7 @@ from typing import Any, NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    DoCounter,
     Module_Routine_Stmt,
     Separate_Module_Subprogram,
     find_dimension,
@@ -786,7 +787,7 @@ class Loop:
         return require_part(self.node, "End_Do_Stmt")
 
     @cached_property
-    def counter(self) -> tuple[Base, list[Base]] | None:
+    def counter(self) -> DoCounter | None:
         """
         The variable the loop counts with and its bounds; None for a loop
         without control and for a DO WHILE.
@@ -796,7 +797,7 @@ class Loop:
     @property
     def variable(self) -> str | None:
         """The lower-case name of the variable the loop counts with, or None."""
-        return find_do_variable(self.statement)
+        return self.counter.name if self.counter is not None else None
 
     @property
     def limits(self) -> list[Base]:
@@ -804,13 +805,12 @@ class Loop:
         The lower and upper bound and, where the source gives one, the step;
         empty if the loop does not count.
         """
-        return list(self.counter[1]) if self.counter is not None else []
+        return list(self.counter.limits) if self.counter is not None else []
 
     @property
     def step(self) -> Base | None:
         """The explicit step of a counted loop, or None if omitted."""
-        limits = self.limits
-        return limits[2] if len(limits) == 3 else None
+        return self.counter.step if self.counter is not None else None
 
     def read_counting(self) -> Counting | None:
         """
@@ -822,11 +822,11 @@ class Loop:
         if self.counter is None:
             return None
 
-        limits = self.limits
         return Counting(
-            str(self.counter[0]).lower(),
-            *(str(limit) for limit in limits),
-            *(["1"] if len(limits) == 2 else []),
+            self.counter.name,
+            str(self.counter.lower),
+            str(self.counter.upper),
+            str(self.counter.step) if self.counter.step is not None else "1",
         )
 
     def list_body(self, comments: bool = False) -> list[Base]:
@@ -871,6 +871,13 @@ class Loop:
         return chain
 
 
+class SplitEntities(NamedTuple):
+    """Entities outside and inside a set of names, each in source order."""
+
+    others: list[Base]
+    selected: list[Base]
+
+
 class TypeDeclaration(NamedTuple):
     """
     A type declaration statement: its type, its attributes and its entities, as
@@ -894,25 +901,15 @@ class TypeDeclaration(NamedTuple):
             find_dimension(attributes),
         )
 
-    def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
-        """
-        Split the entities by whether their names are among ``names``.
-
-        Returns those whose names are not, then those whose names are, each in
-        source order.
-        """
-        return (
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) not in names
-            ],
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) in names
-            ],
-        )
+    def split(self, names: Container[str]) -> SplitEntities:
+        """Split the entities by whether their names are among ``names``."""
+        groups = SplitEntities([], [])
+        for entity in self.entities:
+            if read_entity_name(entity) in names:
+                groups.selected.append(entity)
+            else:
+                groups.others.append(entity)
+        return groups
 
     def write_statement(
         self,

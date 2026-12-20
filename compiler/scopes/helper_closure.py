@@ -411,10 +411,10 @@ def is_handed_on(
         },
     )
 
-    if not is_named_call(above) or above.items[0] is name:
+    if not is_named_call(above) or get_designator(above) is name:
         return False
 
-    called = find_helper_of(analysis, helper, above.items[0])
+    called = find_helper_of(analysis, helper, get_designator(above))
     return called is not None and any(
         called is item for item in helpers.values()
     )
@@ -450,8 +450,9 @@ def read_helper_lower(
         ):
             return name
 
-        # Inlining can fold a named constant. An index check translates
-        # names as actual arguments and requires a read-only dummy.
+        # Inlining can fold a named constant.
+        # An index check translates names as actual arguments and
+        # requires a read-only dummy.
         if for_index_check:
             raise CompilationError("cannot translate helper lower bound")
 

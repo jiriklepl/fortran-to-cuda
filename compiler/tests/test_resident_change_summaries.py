@@ -3777,18 +3777,7 @@ def test_names_only_outside_module_brings_are_handed_as_its_own():
 
 
 def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
-    source = dedent("""\
-        program check
-          integer :: i
-          i = 1
-        end program
-        subroutine run()
-          integer :: state, k
-          data state /1/
-          k = 1
-          state = state + k
-        end subroutine
-        """)
+    source = (RESIDENT / "change_summaries/saved_locals.f90").read_text()
     summaries = summarize_changes([source])
     assert summaries["$program::check"].variables == {
         Variable("$program::check", "i")

@@ -2460,7 +2460,7 @@ class _SplitBody(NamedTuple):
         result_functions: ResultFunctions,
         accumulating: Collection[str] = (),
     ) -> bool:
-        """Check that copies count alike and only accumulations carry values."""
+        """Copies must count alike and only accumulations may carry values."""
         names = result_functions.names
         return (
             _loops_count_alike(self.chain, self.statements, result_functions)
@@ -2508,9 +2508,7 @@ def _read_split_body(nest: Base) -> _SplitBody | None:
         for item in statements
         if kind_of(get_assignment_target(item)) != "Name"
     ]
-    arrays = {
-        list_names_in(get_assignment_target(item))[0] for item in elements
-    }
+    arrays = collect_assigned_names(elements, target=find_target_base)
     return _SplitBody(
         chain,
         body,
@@ -4454,6 +4452,7 @@ def _divide_accumulations(
         return None
 
     statements = split.statements
+
     # A stated scalar is accumulated where every mention of it is one of its
     # accumulations: the target, and itself once on the right.
     accumulating: dict[str, list[Base]] = {}
@@ -4548,11 +4547,9 @@ def _write_accumulations(
     assigns, as the directive of the one nest did.
     """
 
-    assigned = {
-        list_names_in(get_assignment_target(item))[0]
-        for item in division.others
-        if kind_of(item) == "Assignment_Stmt"
-    } | {loop.variable for loop in chain}
+    assigned = collect_assigned_names(
+        division.others, target=find_target_base
+    ) | {loop.variable for loop in chain}
     own = sorted(name for name in private if name in assigned)
     return _write_split_nests(
         chain,

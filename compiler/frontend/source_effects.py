@@ -425,7 +425,7 @@ class SourceEffects:
         )
 
         # Apply local call rules in each module before following its imports.
-        self._calls = self.resolver.with_lookup_rules(
+        self._calls = self.resolver.copy_with_lookup_rules(
             is_local=lambda module, name: (
                 self._find_local_candidates(self.modules[module], name)
                 is not None
