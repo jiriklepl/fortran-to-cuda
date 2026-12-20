@@ -54,7 +54,7 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple, TypedDict
 
@@ -64,7 +64,6 @@ from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
-    get_literal_kind,
     kind_of,
     list_children,
     require_part,
@@ -97,6 +96,7 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     list_procedures,
+    list_referenced_names,
     normalize,
     read_called_name,
     read_constant_bounds,
@@ -306,30 +306,12 @@ class _Callee:
 
         self.free = (
             {
-                *list_names_in(self.execution),
-                *_list_unnamed_names(self.execution),
+                *list_referenced_names(self.execution),
                 *declaration_names,
             }
             - set(self.dummies)
             - set(self.locals)
         )
-
-
-def _list_unnamed_names(node: Base) -> Iterator[str]:
-    """
-    List the lower-case names in statements that the parser holds in no
-    ``Name`` node, which a scope may give a meaning all the same.
-
-    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
-    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
-    """
-    for item in walk(node):
-        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
-            yield str(item).lower()
-
-        kind = get_literal_kind(item)
-        if kind is not None and not kind.isdigit():
-            yield kind.lower()
 
 
 def _list_selector_names(type_spec: str) -> list[str]:

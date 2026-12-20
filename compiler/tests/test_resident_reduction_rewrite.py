@@ -849,8 +849,9 @@ HALF = """\
     [("", "size(1)"), ("integer :: work(size(1))", "sum(shape(work))")],
     ids=["value", "extent"],
 )
+@pytest.mark.parametrize("direct", [True, False])
 def test_reduction_calls_helper_reading_volatile_import_once(
-    tmp_path, declaration, value
+    tmp_path, declaration, value, direct
 ):
     expose = dedent("""\
         module expose
@@ -882,14 +883,32 @@ def test_reduction_calls_helper_reading_volatile_import_once(
             ),
         ],
     )
+    if direct:
+        source = _edit(
+            source,
+            [
+                (
+                    "function half(x)",
+                    dedent("""\
+                        function half(x)
+                          use expose"""),
+                ),
+                (
+                    "call observe(y)",
+                    dedent(f"""\
+                        {declaration}
+                        y = {value}"""),
+                ),
+            ],
+        )
     text, records = lower_reductions(
         source, ["solve::residual"], sources=[expose]
     )
     counted = text.replace(
-        "call observe(y)",
+        "half = x / 2 + y",
         dedent("""\
             calls = calls + 1
-            call observe(y)"""),
+            half = x / 2 + y"""),
     )
     printed = run_fortran_program(
         tmp_path / "reduction",
@@ -1227,6 +1246,672 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     return text
+
+
+def _call_from_residual(call: str, routines: str) -> str:
+    """Replace half(t) with a call to a module function."""
+    return _edit(
+        INNER,
+        [
+            ("half(t)", call),
+            ("end module solve", routines + "end module solve"),
+        ],
+    )
+
+
+def test_split_reads_pruned_copy(tmp_path):
+    text = _call_from_residual(
+        "scale(t)",
+        dedent("""\
+            pure real(8) function scale(x, weight)
+              real(8), intent(in) :: x
+              real(8), optional, intent(in) :: weight
+              scale = x
+              if (present(weight)) scale = weight * x
+            end function
+            """),
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"solve.f90": text}, ("solve::residual",)
+    )
+    assert prepared["helpers"][0]["version"] == "scale_fort_1"
+    assert prepared["reductions"][0]["split"] == ["bnorm"]
+
+
+@pytest.mark.parametrize("depth", [4, 5])
+def test_split_follows_function_chain(depth):
+    routines = ""
+    for i in range(1, depth + 1):
+        value = f"f{i + 1}(x)" if i < depth else "x / 2"
+        routines += dedent(f"""\
+            real(8) function f{i}(x)
+              real(8), intent(in) :: x
+              f{i} = {value}
+            end function
+            """)
+    assert _is_split(_call_from_residual("f1(t)", routines))
+
+
+# A generic name whose routine for REAL(8) changes a variable of its module.
+GENERIC = dedent("""\
+    module counting
+    implicit none
+    real(8) :: total = 0
+    interface f
+      module procedure f, f_counted
+    end interface
+    contains
+    real function f(x)
+      real, intent(in) :: x
+      f = 2 * x
+    end function
+    real(8) function f_counted(x)
+      real(8), intent(in) :: x
+      total = total + x
+      f_counted = total
+    end function
+    end module
+    """)
+
+
+def test_split_requires_safe_generic_specifics():
+    text = INNER.replace("half(t)", "f(t)").replace(
+        "  implicit none",
+        dedent("""\
+            use counting
+            implicit none"""),
+    )
+    assert not _is_split(text, [GENERIC])
+    safe = _edit(GENERIC, [("  total = total + x\n", "")])
+    assert _is_split(text, [safe])
+
+
+def _write_type_bound_call() -> str:
+    """Call a binding that computes only its result."""
+    return (
+        _call_from_residual(
+            "o%scaled(t)",
+            dedent("""\
+                real(8) function scaled(self, x)
+                  class(scaler), intent(in) :: self
+                  real(8), intent(in) :: x
+                  scaled = self%f * x
+                end function
+                """),
+        )
+        .replace(
+            "  implicit none",
+            indent(
+                dedent("""\
+                    implicit none
+                    type scaler
+                      real(8) :: f = 0.5d0
+                    contains
+                      procedure :: scaled
+                    end type"""),
+                "  ",
+            ),
+        )
+        .replace(
+            "    real(8) :: t",
+            indent(
+                dedent("""\
+                    real(8) :: t
+                    type(scaler) :: o"""),
+                "    ",
+            ),
+        )
+    )
+
+
+def test_split_can_repeat_type_bound_function():
+    text = _write_type_bound_call()
+    assert _is_split(text)
+    assert not _is_split(
+        _edit(text, [("o%scaled(t)", "o%scaled(counted(1)*t)")])
+    )
+
+
+def _write_polymorphic_call() -> str:
+    """Pass the object to residual so a caller can supply an extension."""
+    return _edit(
+        _write_type_bound_call(),
+        [
+            ("    type(scaler) :: o", ""),
+            (
+                "  subroutine residual(bnorm, r)",
+                indent(
+                    dedent("""\
+                        subroutine residual(bnorm, r, o)
+                          class(scaler), intent(in) :: o"""),
+                    "  ",
+                ),
+            ),
+            ("o%scaled(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = o%scaled(abs(b(i,j,k)))"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
+    text = _write_polymorphic_call()
+    if indirect:
+        text = _edit(
+            text,
+            [
+                ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+                ("half = x / 2", "half = o%scaled(x)"),
+            ],
+        )
+
+    override = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            !$ procedure :: scaled => counting
+          end type
+        contains
+          real(8) function counting(self, x)
+            class(child), intent(in) :: self
+            real(8), intent(in) :: x
+            calls = calls + 1
+            counting = x / 2
+          end function
+        end module
+        """)
+    assert not _is_split(text, [override])
+    assert not _is_split(text, [override.replace("!$ ", "")])
+    assert not _is_split(text)
+    assert _is_split(
+        text.replace(
+            "procedure :: scaled", "procedure, non_overridable :: scaled"
+        )
+    )
+
+
+@pytest.mark.parametrize("release", ["", "deallocate(local)"])
+def test_split_requires_known_finalization_of_local(release):
+    # The caller can supply an extension whose FINAL routine counts calls.
+    text = _edit(
+        _write_polymorphic_call(),
+        [
+            ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    class(scaler), allocatable :: local
+                    allocate(local, source=o)
+                    half = local%f * x + calls
+                    {release}"""),
+            ),
+        ],
+    )
+    extension = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            procedure, nopass :: noop
+            !$ final :: counting
+          end type
+        contains
+          subroutine noop()
+          end subroutine
+          subroutine counting(self)
+            type(child) :: self
+            calls = calls + 1
+          end subroutine
+        end module
+        """)
+    assert not _is_split(text)
+    assert not _is_split(text, [extension])
+    fixed = _edit(
+        text,
+        [
+            ("class(scaler), intent(in) :: o", "type(scaler), intent(in) :: o"),
+            ("class(scaler), allocatable", "type(scaler), allocatable"),
+        ],
+    )
+    assert _is_split(fixed)
+
+
+@pytest.mark.parametrize(
+    ("binding", "value", "split"),
+    [
+        ("operator(*) => scaled", "o%scaled(x)", False),
+        ("operator(*) => scaled", "o * x", False),
+        ("operator(.scale.) => scaled", "o .scale. x", False),
+        ("assignment(=) => read_scale", "o", False),
+        ("operator(*) => scaled", "x * 0.5d0", True),
+    ],
+)
+def test_split_keeps_overridable_calls_in_helper(binding, value, split):
+    # A caller can allocate o with an extension that counts calls.
+    source = dedent(f"""\
+        module scales
+          type scaler
+          contains
+            procedure :: scaled
+            procedure, pass(self) :: read_scale
+            generic :: {binding}
+          end type
+          class(scaler), allocatable :: o
+        contains
+          real(8) function scaled(self, x)
+            class(scaler), intent(in) :: self
+            real(8), intent(in) :: x
+            scaled = x / 2
+          end function
+          subroutine read_scale(value, self)
+            real(8), intent(out) :: value
+            class(scaler), intent(in) :: self
+            value = 0.5d0
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        "    real(8) function half(x)",
+        indent(
+            dedent("""\
+                real(8) function half(x)
+                  use scales"""),
+            "    ",
+        ),
+    )
+    text = text.replace("half = x / 2", f"half = {value}")
+    assert _is_split(text, [source]) is split
+
+
+def test_split_keeps_deferred_binding_without_implementation():
+    text = _write_polymorphic_call()
+    abstract = _edit(
+        text,
+        [
+            ("type scaler", "type, abstract :: scaler"),
+            ("procedure :: scaled", "procedure(scaling), deferred :: scaled"),
+            (
+                "  end type",
+                indent(
+                    dedent("""\
+                        end type
+                        abstract interface
+                          real(8) function scaling(self, x)
+                            import scaler
+                            class(scaler), intent(in) :: self
+                            real(8), intent(in) :: x
+                          end function
+                        end interface"""),
+                    "  ",
+                ),
+            ),
+        ],
+    )
+    assert not _is_split(abstract)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "assignment"),
+    [
+        ("type(c_funptr) :: p", "p = c_funloc(cb)"),
+        ("procedure(), pointer :: p", "p => cb"),
+    ],
+)
+def test_split_can_take_address_without_calling_routine(
+    declaration, assignment
+):
+    text = (
+        INNER.replace(
+            "  implicit none",
+            indent(
+                dedent("""\
+                    use iso_c_binding
+                    implicit none"""),
+                "  ",
+            ),
+        )
+        .replace(
+            "      half = x / 2",
+            indent(
+                dedent(f"""\
+                    {declaration}
+                    {assignment}
+                    half = x / 2"""),
+                "      ",
+            ),
+        )
+        .replace(
+            "end module solve",
+            dedent("""\
+                subroutine cb() bind(c)
+                  calls = calls + 1
+                end subroutine
+                end module solve"""),
+        )
+    )
+    assert _is_split(text)
+
+
+def test_split_follows_subroutine_calls_on_locals():
+    text = INNER.replace(
+        "      half = x / 2",
+        indent(
+            dedent("""\
+                real(8) :: y
+                call twice(x, y)
+                half = y / 4"""),
+            "      ",
+        ),
+    ).replace(
+        "  end subroutine residual",
+        dedent("""\
+            subroutine twice(arg, value)
+              real(8), intent(in) :: arg
+              real(8), intent(out) :: value
+              value = 2 * arg
+            end subroutine
+          end subroutine residual"""),
+    )
+    assert _is_split(text)
+
+    # Sibling routines can see both the array written in the other nest
+    # and scalars that must be passed explicitly.
+    for captured in ("r(1,1,1)", "t", "bnorm"):
+        assert not _is_split(
+            _edit(text, [("2 * arg", f"2 * arg + {captured}")])
+        )
+
+
+def test_split_keeps_renamed_ieee_flag_read_before_later_overflow():
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use, intrinsic :: ieee_exceptions, only: read_flag => ieee_get_flag, ieee_overflow
+            implicit none"""),
+    ).replace(
+        "      half = x / 2",
+        dedent("""\
+            logical :: overflow
+            call read_flag(ieee_overflow, overflow)
+            half = merge(0d0, x / 2, overflow)"""),
+    )
+    assert not _is_split(text)
+
+
+def test_split_rejects_conditional_import_hiding_intrinsic():
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+        contains
+          real(8) function observe(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            observe = abs(x)
+          end function
+        end module
+        module settings
+          !$ use observers, only: abs => observe
+          integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use settings
+            implicit none"""),
+    )
+    assert not _is_split(text, [sources])
+    for unused in ("limit", "norm"):
+        assert _is_split(
+            text.replace("use settings", f"use settings, only: {unused}"),
+            [sources.replace("limit", unused)],
+        )
+    renamed = text.replace("use settings", "use settings, only: abs => probe")
+    assert not _is_split(renamed, [sources.replace("abs =>", "probe =>")])
+
+
+@pytest.mark.parametrize("used", ["abs", "rk"])
+def test_split_checks_intrinsic_and_literal_kind_in_conditional_import(used):
+    sources = dedent("""\
+        module settings
+          intrinsic :: abs
+          integer, parameter :: rk = 8
+          !$ integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        indent(
+            dedent(f"""\
+                use settings, only: {used}
+                implicit none"""),
+            "  ",
+        ),
+    )
+    if used == "rk":
+        text = text.replace("x / 2", "x / 2_rk")
+    assert not _is_split(text, [sources])
+
+
+# With OpenMP this routine hides the intrinsic ABS.
+CONDITIONAL_ABS = dedent("""\
+    !$ real(8) function abs(x)
+    !$   real(8), intent(in) :: x
+    !$   calls = calls + 1
+    !$   abs = x / 2
+    !$ end function
+    """)
+
+
+@pytest.mark.parametrize("following", ["  subroutine empty()", "end module"])
+def test_split_checks_conditional_routines_of_used_modules(following):
+    sources = dedent("""\
+        module observers
+          integer :: calls = 0
+        contains
+          subroutine empty()
+          end subroutine
+        end module
+        module settings
+          use observers
+        contains
+          subroutine copy(x, y)
+            real(8), intent(in) :: x
+            real(8), intent(out) :: y
+            y = x
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        HALF,
+        indent(
+            dedent("""\
+                use settings
+                real(8), intent(in) :: x
+                real(8) :: y
+                call copy(x, y)
+                half = abs(y)
+                """),
+            "      ",
+        ),
+    )
+    assert _is_split(text, [sources])
+    conditional = sources.replace(following, CONDITIONAL_ABS + following, 1)
+    assert not _is_split(text, [conditional])
+
+
+@pytest.mark.parametrize(
+    "following", ["integer function width(n)", "end subroutine residual"]
+)
+def test_split_checks_conditional_internal_routines(following):
+    text = INNER.replace(following, CONDITIONAL_ABS + following)
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize("value", ["t + sensor", "half(t + sensor)"])
+def test_split_keeps_volatile_read_in_expression(value):
+    text = INNER.replace("half(t)", value)
+    assert _is_split(text.replace("integer :: nx", "integer :: sensor, nx"))
+    assert not _is_split(
+        text.replace(
+            "integer :: nx", "integer, volatile :: sensor\n  integer :: nx"
+        )
+    )
+
+
+def test_split_keeps_generic_call_whose_automatic_array_reads_ieee_flag():
+    # The subtraction between copies of evaluate can set the overflow flag.
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = evaluate(abs(b(i,j,k)))"),
+            (
+                "contains\n  subroutine residual",
+                dedent("""\
+                    interface evaluate
+                      module procedure measure
+                    end interface
+                    contains
+                    subroutine residual"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    real(8) function measure(x)
+                      real(8), intent(in) :: x
+                      real(8) :: work(extent(1))
+                      measure = x / huge(x) + size(work)
+                    end function
+                    pure integer function extent(n)
+                      use ieee_exceptions
+                      integer, intent(in) :: n
+                      logical :: overflow
+                      call ieee_get_flag(ieee_overflow, overflow)
+                      extent = merge(n, n+1, overflow)
+                    end function
+                    end module solve"""),
+            ),
+        ],
+    )
+    assert _is_split(text.replace("work(extent(1))", "work(2)"))
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$omp declare variant(counting) match(implementation={vendor(gnu)})",
+        dedent("""\
+            !$omp declare &
+            !$omp& variant(counting) match(implementation={vendor(gnu)})"""),
+    ],
+)
+def test_split_keeps_openmp_variant_in_explicit_interface(local, directive):
+    interface = dedent("""\
+        interface
+          real(8) function stable(x)
+            ! directive
+            real(8), intent(in) :: x
+          end function
+        end interface
+        """)
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+          ! interface
+        contains
+          real(8) function counting(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            counting = x / 2 + seen
+          end function
+        end module
+        real(8) function stable(x)
+          real(8), intent(in) :: x
+          stable = x / 2
+        end function
+        """)
+    if local:
+        declaration = "use observers, only: counting\n" + interface
+    else:
+        declaration = "use observers, only: stable\n"
+        sources = sources.replace("! interface", interface)
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (HALF, declaration + HALF.replace("x / 2", "stable(x)")),
+        ],
+    )
+    assert _is_split(text, [sources])
+    assert not _is_split(
+        text.replace("! directive", directive),
+        [sources.replace("! directive", directive)],
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["image_status(1)", "size(failed_images())", "size(stopped_images())"],
+)
+def test_split_keeps_image_status_read_in_place(status):
+    assert not _is_split(INNER.replace("half(t)", f"t + {status}"))
+    assert not _is_split(INNER.replace("x / 2", f"x / 2 + {status}"))
+
+
+def test_split_distinguishes_local_bit_copy_from_environment_read():
+    text = INNER.replace(
+        "half = x / 2",
+        dedent("""\
+            integer :: n
+            n = 0
+            call mvbits(1, 0, 1, n, 0)
+            half = x / 2 + n"""),
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace(
+            "mvbits(1, 0, 1, n, 0)",
+            "get_environment_variable('MODE', length=n)",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call random_number(x)",
+        "call cpu_time(x)",
+        "call unknown(x)",
+        "call co_sum(x)",
+        "!$omp barrier",
+        "!$ calls = calls + 1",
+        "print *, 1",
+        "stop",
+    ],
+)
+@pytest.mark.parametrize("in_bound", [True, False])
+def test_split_rejects_transitive_effects(call, in_bound):
+    observe = dedent(f"""\
+        subroutine observe()
+          real :: x
+          x = 1
+          {call}
+        end subroutine
+        end module solve""")
+    text = INNER.replace("end module solve", observe)
+    if in_bound:
+        text = text.replace("do i = 1, nx", "do i = 1, width(nx)")
+    assignment = "width = n" if in_bound else "half = x / 2"
+    assert _is_split(text)
+    body = dedent(f"""\
+        call observe()
+        {assignment}""")
+    assert not _is_split(_edit(text, [(assignment, body)]))
 
 
 @pytest.mark.parametrize(
