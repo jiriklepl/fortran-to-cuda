@@ -8,7 +8,12 @@ from textwrap import dedent
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.resident_parts_support import PROCEDURES, TRACERS
+from compiler.tests.resident_parts_support import (
+    PROCEDURES,
+    TRACERS,
+    TRACERS_SOURCE,
+)
+from compiler.tests.source_paths import resolve_source
 
 
 def prepare_tracers(directory, text, procedures=PROCEDURES):
@@ -18,8 +23,7 @@ def prepare_tracers(directory, text, procedures=PROCEDURES):
     Check that no nest is rejected, and return the record of the preparation
     and the prepared source of the module.
     """
-    module = directory / "tracers.f90"
-    module.write_text(text)
+    module = resolve_source(text, directory / "tracers.f90")
     prepared = prepare(
         ResidentProject((module,), Selection(procedures)),
         directory / "prepared",
@@ -40,7 +44,7 @@ def find_routine(text, name):
 
 
 def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
-    prepared, text = prepare_tracers(tmp_path, TRACERS)
+    prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     assert prepared["selection"]["nests"] == 9
     sources = find_routine(text, "sources")
 
@@ -91,7 +95,7 @@ def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
 def test_host_goes_from_part_to_part_where_parts_are_handed_on(
     tmp_path,
 ):
-    _prepared, text = prepare_tracers(tmp_path, TRACERS)
+    _prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     record = find_routine(text, "record(weight)")
 
     # A function is handed each tracer: the loop is the host's, and nothing in

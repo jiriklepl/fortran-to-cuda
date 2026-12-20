@@ -12,6 +12,7 @@ from compiler.tests.resident_application_support import (
     make_relax_project,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.skipif(
     find_fortran_compiler() is None,
@@ -62,35 +63,7 @@ def test_external_routine_is_prepared_like_module_routine(tmp_path):
 
 
 def test_passes_find_external_routines_and_named_main_programs():
-    source = dedent("""\
-        program drive
-          implicit none
-          real(8) :: a(10), total
-          integer :: i
-          a = 1
-          total = 0
-          !$fort reduction(+: total)
-          do i = 1, 10
-            total = total + a(i)
-          end do
-          print *, total
-        contains
-          subroutine inside()
-            do i = 1, 10
-              total = max(total, a(i))
-            end do
-          end subroutine
-        end program
-        subroutine apart(a, n, top)
-          integer, intent(in) :: n
-          real(8), intent(in) :: a(n)
-          real(8), intent(inout) :: top
-          integer :: i
-          do i = 1, n
-            top = max(top, a(i))
-          end do
-        end subroutine
-        """)
+    source = (RESIDENT / "program_units/named_main.f90").read_text()
 
     def list_procedures_found(*patterns):
         return [
@@ -164,37 +137,8 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
 
 
 def test_call_in_main_program_finds_its_routine(tmp_path):
-    source = tmp_path / "drive.f90"
-    source.write_text(
-        dedent("""\
-            module helpers
-            contains
-            subroutine show(a, n)
-            integer, intent(in) :: n
-            real(8), intent(in) :: a(n)
-            print *, sum(a)
-            end subroutine
-            end module
-            program drive
-            use helpers
-            implicit none
-            integer, parameter :: n = 100
-            real(8) :: a(n), b(n)
-            integer :: i, step
-            a = 1
-            b = 0
-            do step = 1, 3
-              do i = 2, n - 1
-                b(i) = 0.5d0 * (a(i-1) + a(i+1))
-              end do
-              call show(b, n)
-              do i = 2, n - 1
-                a(i) = b(i)
-              end do
-            end do
-            end program
-            """)
-    )
+    source = RESIDENT / "program_units/drive.f90"
+
     exported = export_resident_entries(
         [source], ["$program::drive"], tmp_path / "exported"
     )

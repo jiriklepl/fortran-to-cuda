@@ -12,47 +12,40 @@ from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_temporaries import _are_paired
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.source_paths import RESIDENT
 
-SOURCE = dedent("""\
-    module smooth
-    integer :: n
-    contains
-    subroutine twice(a)
-    real(8), contiguous, intent(inout) :: a(:,:,:)
-    real(8), allocatable :: old(:,:,:){more}
-    integer :: i, j, k
-    allocate(old(0:n+1, n, n))
-    do k = 1, n
-    do j = 1, n
-    do i = 0, n+1
-    old(i,j,k) = a(i+1,j,k)
-    enddo
-    enddo
-    enddo
-    do k = 1, n
-    do j = 1, n
-    do i = 1, n
-    a(i+1,j,k) = 0.5d0 * (old(i-1,j,k) + old(i+1,j,k))
-    enddo
-    enddo
-    enddo
-    {use}
-    deallocate(old)
-    end subroutine
-    end module
-    """)
+SOURCE = RESIDENT / "temporaries/smooth.f90"
 
 
-def prepare_source(tmp_path, *, use="", more=""):
+def write_smooth(directory, use, more=""):
+    """Add a use of old or a second array to smooth in a private copy."""
+    text = SOURCE.read_text()
+    if more:
+        text = (
+            text.replace("old(:,:,:)", "old(:,:,:)" + more)
+            .replace(
+                "allocate(old(0:n+1, n, n))",
+                "allocate(old(0:n+1, n, n), line(n))",
+            )
+            .replace("deallocate(old)", "deallocate(old, line)")
+        )
+    if use:
+        before = text.index("deallocate(old)")
+        text = text[:before].rstrip() + f"\n{use}\n" + text[before:]
+    path = directory / SOURCE.name
+    path.write_text(text)
+    return path
+
+
+def prepare_source(tmp_path, *, use=""):
     """
-    Prepare `SOURCE` with `use` and `more` filled in.
+    Prepare smooth with an optional host statement before DEALLOCATE.
 
     Return what `prepare` returns, with `smooth::twice` selected, and the
     prepared text of the module.
     """
     tmp_path.mkdir(exist_ok=True)
-    source = tmp_path / "smooth.f90"
-    source.write_text(SOURCE.format(use=use, more=more))
+    source = write_smooth(tmp_path, use) if use else SOURCE
     result = prepare(
         ResidentProject((source,), Selection(("smooth::twice",))),
         tmp_path / "prepared",
@@ -122,18 +115,9 @@ def test_array_used_in_way_pointer_would_change_stays_allocation(
             ("", ", line(:)"),
         )
     ):
-        source = (
-            SOURCE
-            if more == ""
-            else SOURCE.replace(
-                "allocate(old(0:n+1, n, n))",
-                "allocate(old(0:n+1, n, n), line(n))",
-            ).replace("deallocate(old)", "deallocate(old, line)")
-        )
         directory = tmp_path / str(number)
         directory.mkdir()
-        path = directory / "smooth.f90"
-        path.write_text(source.format(use=use, more=more))
+        path = write_smooth(directory, use, more)
         result = prepare(
             ResidentProject((path,), Selection(("smooth::twice",))),
             directory / "prepared",

@@ -18,39 +18,12 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 # The flow through two faces of a box, each summed into its element of a small
 # array.
-FACES = dedent("""\
-    module faces
-    implicit none
-    integer, parameter :: we = 1, ea = 2
-    real(8), allocatable :: u(:,:,:)
-    integer, allocatable :: kinds(:,:,:)
-    contains
-    subroutine through(flows)
-    real(8), intent(out) :: flows(2)
-    real(8) :: flux(6)
-    integer :: j, k, nx
-    flux = 0
-    nx = size(u, 1) - 1
-    if (nx > 1) then
-      do k = 1, size(u, 3)
-        do j = 1, size(u, 2)
-          if (kinds(0,j,k) <= 0) flux(We) = flux(We) + u(0,j,k)
-        end do
-      end do
-    end if
-    !$fort reduction(+: flux)
-    do k = 1, size(u, 3)
-      do j = 1, size(u, 2)
-        flux(ea) = flux(ea) - u(nx,j,k)
-      end do
-    end do
-    flows = flux(1:2)
-    end subroutine
-    end module
-    """)
+FACES_SOURCE = RESIDENT / "element_accumulators/faces.f90"
+FACES = FACES_SOURCE.read_text()
 
 
 def test_element_becomes_scalar_that_nest_accumulates_in():
@@ -175,28 +148,7 @@ def test_nest_in_loop_takes_directive_and_array_of_module_stays():
     assert lower_element_accumulators(held, ["faces::through"]) == (held, [])
 
 
-MAIN = dedent("""\
-    program main
-    use faces
-    implicit none
-    real(8) :: flows(2)
-    integer :: i, j, k
-    allocate(u(0:8, 7, 5), kinds(0:8, 7, 5))
-    do k = 1, 5
-      do j = 1, 7
-        do i = 0, 8
-          u(i, j, k) = 0.25d0 * mod(3 * i + 5 * j + 7 * k, 11)
-          kinds(i, j, k) = mod(i + j * k, 3) - 1
-        end do
-      end do
-    end do
-    !$fort enter
-    call through(flows)
-    !$fort leave
-    print '(2es25.17)', flows
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "element_accumulators/main.f90"
 
 
 @pytest.mark.skipif(
@@ -204,8 +156,7 @@ MAIN = dedent("""\
     reason="GNU Fortran is required for preprocessing",
 )
 def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
-    module = tmp_path / "faces.f90"
-    module.write_text(FACES)
+    module = FACES_SOURCE
     prepared = prepare(
         ResidentProject(
             (module,), Selection(("faces::through",), reorder_sums=("*",))
@@ -222,9 +173,7 @@ def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
 
 @pytest.mark.cuda
 def test_device_sums_faces_as_host_does(tmp_path, resident_builder):
-    module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
-    module.write_text(FACES)
-    source.write_text(MAIN)
+    module, source = FACES_SOURCE, MAIN
     project = ResidentProject(
         (module, source), Selection(("faces::through",), reorder_sums=("*",))
     )
@@ -271,45 +220,8 @@ def test_device_sums_faces_as_host_does(tmp_path, resident_builder):
 
 # The mean of a field over the cells a mask marks, summed as an OpenMP reduction
 # over a small array.
-MEAN = dedent("""\
-    module grid
-    implicit none
-    integer, parameter :: knd = 8
-    integer :: nx = 6, ny = 5, nz = 4
-    real(knd), allocatable :: dz(:)
-    logical, allocatable :: active(:,:,:)
-    end module
-
-    module masked
-    use grid
-    implicit none
-    contains
-    subroutine remove_mean(a)
-    real(knd), contiguous, intent(inout) :: a(-1:,-1:,-1:)
-    integer :: i, j, k
-    real(knd) :: s(2)
-    s = 0
-    !$omp parallel do private(i,j,k) reduction(+:s)
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx
-          if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]
-        end do
-      end do
-    end do
-    !$omp end parallel do
-    !$omp parallel do private(i,j,k)
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx
-          if (active(i,j,k)) a(i,j,k) = a(i,j,k) - s(1) / s(2)
-        end do
-      end do
-    end do
-    !$omp end parallel do
-    end subroutine
-    end module
-    """)
+MEAN_SOURCE = RESIDENT / "element_accumulators/mean.f90"
+MEAN = MEAN_SOURCE.read_text()
 
 DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
 
@@ -418,8 +330,7 @@ def test_nest_that_does_more_with_small_array_stays_as_it_is(old, new):
     reason="GNU Fortran is required for preprocessing",
 )
 def test_openmp_reduction_over_small_array_becomes_entry(tmp_path):
-    source = tmp_path / "mean.f90"
-    source.write_text(MEAN)
+    source = MEAN_SOURCE
     prepared = prepare(
         ResidentProject((source,), Selection(("masked::remove_mean",))),
         tmp_path / "prepared",

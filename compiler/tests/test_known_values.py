@@ -16,6 +16,7 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import CompilationError, format_ir
+from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
 from compiler.transforms.dead import drop_dead_assignments
 
@@ -195,79 +196,9 @@ def test_valid_dead_assignment_is_dropped_before_nest_is_proved(
     assert len(plan.regions) == 1
 
 
-MODULE = dedent("""\
-    module cells
-    implicit none
-    real(8), allocatable :: a(:,:,:)
-    integer, allocatable :: mask(:,:,:)
-    contains
-    subroutine smooth()
-    integer :: i, j, k, n
-    real(8) :: t
-    do k = 2, size(a, 3) - 1
-      do j = 2, size(a, 2) - 1
-        do i = 1, size(a, 1) - 2
-          if (mask(i,j,k) > 0) then
-            t = 0
-            n = 0
-            if (mask(i-1,j,k) <= 0) then
-              t = t + a(i-1,j,k)
-              n = n + 1
-            end if
-            if (mask(i+1,j,k) <= 0) then
-              t = t + a(i+1,j,k)
-              n = n + 1
-            end if
-            if (mask(i,j-1,k) <= 0) then
-              t = t + a(i,j-1,k)
-              n = n + 1
-            end if
-            if (mask(i,j+1,k) <= 0) then
-              t = t + a(i,j+1,k)
-              n = n + 1
-            end if
-            if (mask(i,j,k-1) <= 0) then
-              t = t + a(i,j,k-1)
-              n = n + 1
-            end if
-            if (mask(i,j,k+1) <= 0) then
-              t = t + a(i,j,k+1)
-              n = n + 1
-            end if
-            if (n > 0) then
-              a(i,j,k) = t / n
-            else
-              t = a(i-1,j,k) + a(i+1,j,k)
-            end if
-          end if
-        end do
-      end do
-    end do
-    end subroutine
-    end module
-    """)
+MODULE = LANGUAGE / "known_values/cells.f90"
 
-MAIN = dedent("""\
-    program main
-    use cells
-    implicit none
-    integer :: i, j, k
-    allocate(a(0:11, 9, 8), mask(0:11, 9, 8))  ! the first axis starts at 0
-    do k = 1, 8
-      do j = 1, 9
-        do i = 0, 11
-          a(i, j, k) = sin(0.3d0 * i + 0.7d0 * j + 1.1d0 * k)
-          mask(i, j, k) = mod(i * i + 3 * j + 5 * k, 4) - 1
-        end do
-      end do
-    end do
-    !$fort enter
-    call smooth()
-    !$fort leave
-    print '(es25.17)', sum(a), sum(a * a)
-    !$fort close
-    end program
-    """)
+MAIN = LANGUAGE / "known_values/main.f90"
 
 
 @pytest.mark.cuda
@@ -280,9 +211,7 @@ def test_device_fills_masked_cells_as_source_does(
 
     from compiler.resident.project import ResidentProject, Selection, prepare
 
-    module, source = tmp_path / "cells.f90", tmp_path / "main.f90"
-    module.write_text(MODULE)
-    source.write_text(MAIN)
+    module, source = MODULE, MAIN
     project = ResidentProject(
         (module, source), Selection(("cells::smooth",), minimum_nests=1)
     )

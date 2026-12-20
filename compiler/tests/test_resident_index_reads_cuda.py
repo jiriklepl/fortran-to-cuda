@@ -14,6 +14,7 @@ import pytest
 
 from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.source_paths import RESIDENT, resolve_source
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
     CALLER_LOOP,
@@ -46,127 +47,29 @@ pytestmark = pytest.mark.cuda
 
 # Each point writes an even cell from itself and the odd cell on its right.
 # Then one point reads the cell that another writes.
-MAIN = dedent("""\
-    program filling
-    use walls
-    implicit none
-    integer :: i
-    allocate(points(8), v(20))
-    v = [(0.5d0 * i, i = 1, 20)]
-    do i = 1, 8
-      points(i) = point(2 * i, 2 * i, 2 * i + 1)
-    end do
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    points(3)%left = points(2)%xi
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "index_reads/filling/main.f90"
 
 
 # The first nest writes each cell, the second reads the next one: joined, the
 # read of one iteration would race the write of another.
-PASSING = dedent("""\
-    program passing
-    use passes
-    implicit none
-    integer :: i, n
-    n = 4000000
-    allocate(cell(n), a(n + 1), b(n), v(n))
-    do i = 1, n
-      cell(i) = i
-      v(i) = i
-    end do
-    a = 0
-    b = 0
-    !$fort enter
-    call twopass()
-    !$fort leave
-    print '(a, f24.1)', 'sum of b: ', sum(b)
-    !$fort close
-    end program
-    """)
+PASSING = RESIDENT / "index_reads/passing.f90"
 
 
 # Odd points have no neighbour on the left, 0; no left names the cell of
 # another point.
-GUARDING = dedent("""\
-    program guarding
-    use walls
-    implicit none
-    integer :: i
-    allocate(points(8), v(20))
-    v = [(0.5d0 * i, i = 1, 20)]
-    do i = 1, 8
-      if (mod(i, 2) == 1) then
-        points(i) = point(2 * i, 0)
-      else
-        points(i) = point(2 * i, 2 * i - 1)
-      end if
-    end do
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    !$fort close
-    end program
-    """)
+GUARDING = RESIDENT / "index_reads/guarding/main.f90"
 
 
 # Point i writes cell 2i + 2.
 # When the call checks, no point reads a cell that another writes; in the nest,
 # every point reads cell 4, which point 1 writes.
-SHIFTING = dedent("""\
-    program shifting
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(2 * n + 8), w(n))
-    do i = 1, n
-      points(i) = point(2 * i + 2, 1, 0)
-    end do
-    v = [(dble(i), i = 1, 2 * n + 8)]
-    w = 0
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    print '(a, f24.1)', 'sum of w: ', sum(w)
-    !$fort close
-    end program
-    """)
+SHIFTING = RESIDENT / "index_reads/shifting.f90"
 
 
 # Point i writes cell 10i + 100.
 # Each call first moves every read 3 cells on: in the first call to 10i + 87,
 # which no point writes, and in the second to 10i + 90, the cell of point i - 1.
-TWICE = dedent("""\
-    program twice
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(10 * n + 200), w(n))
-    do i = 1, n
-      points(i) = point(10 * i + 100, 10 * i + 84, 0)
-    end do
-    v = [(dble(i), i = 1, 10 * n + 200)]
-    w = 0
-    !$fort enter
-    call fill()
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    !$fort close
-    end program
-    """)
+TWICE = RESIDENT / "index_reads/twice/main.f90"
 
 
 # Point i writes cell 10i + 100, and its left starts at 10i + 84.
@@ -282,24 +185,7 @@ FLAGGING = dedent("""\
 
 # Point i writes cell 2i + 2. Half of its left, 2i + 1, is i without the
 # fraction, so it reads cell 2i, the cell of point i - 1.
-HALVING = dedent("""\
-    program halving
-    use walls
-    implicit none
-    integer :: i, n
-    n = 1000000
-    allocate(points(n), v(2 * n + 8))
-    do i = 1, n
-      points(i) = point(2 * i + 2, 2 * i + 1)
-    end do
-    v = [(dble(i), i = 1, 2 * n + 8)]
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    !$fort close
-    end program
-    """)
+HALVING = RESIDENT / "index_reads/halving/main.f90"
 
 
 # Point i writes cell 2i + 2 of v and reads cell 2i + 3, which no point
@@ -386,9 +272,8 @@ def build_and_run(
 
     Returns the runs of both.
     """
-    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
-    module.write_text(module_text)
-    program.write_text(program_text)
+    module = resolve_source(module_text, tmp_path / "module.f90")
+    program = resolve_source(program_text, tmp_path / "program.f90")
     prepared = prepare(
         ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
@@ -652,26 +537,7 @@ def test_reads_that_pointer_moves_keep_native_values(
     assert not launches, "\n".join(device.trace[-40:])
 
 
-CALLING_IN_LOOP = dedent("""\
-    program calling_in_loop
-    use walls
-    implicit none
-    integer :: i, n
-    n = 100
-    allocate(cells(n), lefts(n), cnt(n), v(4 * n + 4))
-    do i = 1, n
-      cells(i) = 4 * i - 3
-      lefts(i) = 4 * i - 1
-      cnt(i) = i
-    end do
-    v = [(dble(i), i = 1, 4 * n + 4)]
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(a, f24.1)', 'sum of v: ', sum(v)
-    !$fort close
-    end program
-    """)
+CALLING_IN_LOOP = RESIDENT / "index_reads/calling_in_loop/main.f90"
 
 
 def test_caller_loop_keeps_scalar_checked_nest_on_host(
@@ -692,35 +558,7 @@ def test_caller_loop_keeps_scalar_checked_nest_on_host(
 
 # Three calls: disjoint reads (device), own-iteration read (device), and
 # cross-iteration read (host).
-DEEPER_READING = dedent("""\
-    program deeper_reading
-    use walls
-    implicit none
-    integer :: i
-    allocate(points(8), nb(2, 8), v(20))
-    v = [(0.5d0 * i, i = 1, 20)]
-    do i = 1, 8
-      points(i) = point(2 * i)
-      nb(1, i) = 2 * i - 1
-      nb(2, i) = 2 * i + 1
-    end do
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    nb(1, 3) = points(3)%xi
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    nb(1, 3) = points(2)%xi
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    !$fort close
-    end program
-    """)
+DEEPER_READING = RESIDENT / "index_reads/deeper_reading/main.f90"
 
 
 def test_read_one_loop_deeper_than_write_runs_and_falls_back(
@@ -733,76 +571,24 @@ def test_read_one_loop_deeper_than_write_runs_and_falls_back(
     assert len(list_launches(device.trace)) == 2
 
 
-HELPER_NEAR = FILL.replace(
-    "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
-).replace(
-    "end module",
-    dedent("""\
+HELPER_NEAR = (
+    FILL.read_text()
+    .replace("(v(points(i)%left) + ", "(near(v, points(i)%left) + ")
+    .replace(
+        "end module",
+        dedent("""\
         pure real(8) function near(f, k)
           real(8), intent(in) :: f(:)
           integer, intent(in) :: k
           near = f(k)
         end function
         end module"""),
+    )
 )
 
-HELPER_NEAR_MAIN = dedent("""\
-    program helper_near
-    use walls
-    implicit none
-    integer :: i
-    allocate(points(8), v(20))
-    v = [(0.5d0 * i, i = 1, 20)]
-    do i = 1, 8
-      points(i) = point(2 * i, 2 * i - 1, 2 * i + 1)
-    end do
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    points(3)%left = points(3)%xi
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    points(3)%left = points(2)%xi
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(20f8.3)', v
-    !$fort close
-    end program
-    """)
+HELPER_NEAR_MAIN = RESIDENT / "index_reads/helper_near_main.f90"
 
-HELPER_LOOP_NON_ONE = dedent("""\
-    program helper_loop_non_one
-    use walls
-    implicit none
-    integer :: i
-    allocate(points(8), nb(2, 8), v(-2:20))
-    v = [(0.5d0 * i, i = -2, 20)]
-    do i = 1, 8
-      points(i) = point(2 * i)
-      nb(1, i) = 2 * i + 2
-      nb(2, i) = 2 * i + 4
-    end do
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(23f8.3)', v
-    nb(1, 3) = points(3)%xi - lbound(v, 1) + 1
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(23f8.3)', v
-    nb(1, 3) = points(2)%xi - lbound(v, 1) + 1
-    !$fort enter
-    call fill()
-    !$fort leave
-    print '(23f8.3)', v
-    !$fort close
-    end program
-    """)
+HELPER_LOOP_NON_ONE = RESIDENT / "index_reads/helper_loop_non_one/main.f90"
 
 
 def test_helper_read_runs_and_falls_back(tmp_path, resident_builder):

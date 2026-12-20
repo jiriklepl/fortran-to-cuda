@@ -8,7 +8,6 @@ import json
 import os
 import re
 import subprocess
-from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -18,47 +17,13 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
-WORK = dedent("""\
-    module work
-    implicit none
-    contains
-    subroutine scale(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    integer :: i
-    do i = 1, n
-      x(i) = 2 * x(i) + 1
-    end do
-    end subroutine
-    ! The stay it opens goes on in its caller.
-    subroutine step(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    !$fort enter
-    call scale(x, n)
-    end subroutine
-    end module
-    """)
+WORK_SOURCE = RESIDENT / "stays/work/work.f90"
+WORK = WORK_SOURCE.read_text()
 
-MAIN = dedent("""\
-    program main
-    use work
-    implicit none
-    real(8), allocatable :: x(:)
-    integer :: k
-    allocate(x(100))
-    x = 1
-    do k = 1, 3
-      call step(x, 100)
-      ! Host code of the caller, in the stay: the device has the newest values of x.
-      x(1:50) = x(1:50) + 1
-    end do
-    !$fort leave
-    print '(es25.17)', sum(x)
-    !$fort close
-    end program
-    """)
+MAIN_SOURCE = RESIDENT / "stays/work/main.f90"
+MAIN = MAIN_SOURCE.read_text()
 
 
 def test_directives_identify_routines_opening_stay():
@@ -95,9 +60,8 @@ def _audit_host_code(tmp_path, work, main, **options):
     The findings are keyed by the text of their statement, such as
     `x(1 : 50) = x(1 : 50) + 1`.
     """
-    module, source = tmp_path / "work.f90", tmp_path / "main.f90"
-    module.write_text(work)
-    source.write_text(main)
+    module = resolve_source(work, tmp_path / "work.f90")
+    source = resolve_source(main, tmp_path / "main.f90")
     prepared = prepare(
         ResidentProject(
             (module, source), Selection(("work::scale",)), **options
@@ -116,7 +80,7 @@ def _audit_host_code(tmp_path, work, main, **options):
 
 
 def test_host_code_of_caller_runs_in_stay_its_callee_opened(tmp_path):
-    audit = _audit_host_code(tmp_path, WORK, MAIN)
+    audit = _audit_host_code(tmp_path, WORK_SOURCE, MAIN_SOURCE)
 
     # The caller hands x to a call in which entries run: x may be on the device
     # when its statement runs.
@@ -140,7 +104,7 @@ def test_host_code_runs_in_stay_that_edit_opens(tmp_path):
     audit = _audit_host_code(
         tmp_path,
         WORK.replace("!$fort enter\n", ""),
-        MAIN,
+        MAIN_SOURCE,
         edit=insert_enter_directive,
     )
     assert audit["x(1 : 50) = x(1 : 50) + 1"] == (
@@ -165,9 +129,7 @@ def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
     tmp_path,
     resident_builder,
 ):
-    module, source = tmp_path / "work.f90", tmp_path / "main.f90"
-    module.write_text(WORK)
-    source.write_text(MAIN)
+    module, source = WORK_SOURCE, MAIN_SOURCE
     project = ResidentProject(
         (module, source), Selection(("work::scale",), minimum_nests=1)
     )
@@ -215,52 +177,11 @@ def test_host_code_in_stay_opened_by_callee_sees_and_leaves_newest_values(
     )
 
 
-REACHED = dedent("""\
-    module grid
-    implicit none
-    contains
-    subroutine smooth(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    integer :: i
-    do i = 2, n
-      x(i) = x(i) + 0.5d0 * x(i - 1)
-    end do
-    end subroutine
-    subroutine relax(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    integer :: i
-    do i = 1, n
-      x(i) = 0.25d0 * x(i)
-    end do
-    call smooth(x, n)
-    end subroutine
-    subroutine step(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    integer :: i
-    do i = 1, n
-      x(i) = x(i) + 1
-    end do
-    call relax(x, n)
-    end subroutine
-    ! Its loop holds entries only once what it calls is selected.
-    subroutine stages(x, n)
-    integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    integer :: k
-    do k = 1, 3
-      call relax(x, n)
-    end do
-    end subroutine
-    end module
-    """)
+REACHED = RESIDENT / "stays/grid.f90"
 
 
 def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
-    source = tmp_path / "grid.f90"
-    source.write_text(REACHED)
+    source = REACHED
     named = prepare(
         ResidentProject((source,), Selection(("grid::step",))),
         tmp_path / "named",
@@ -301,69 +222,12 @@ def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
     ) == ["grid::smooth", "grid::stages"]
 
 
-SUMS = dedent("""\
-    module sums
-    implicit none
-    real(8), allocatable :: a(:), b(:)
-    contains
-    ! Made for the threads of a construct elsewhere.
-    subroutine add(x, y)
-    real(8), intent(inout) :: x(:)
-    real(8), intent(in) :: y(:)
-    integer :: i
-    !$omp do
-    do i = 1, size(x)
-      x(i) = x(i) + y(i)
-    end do
-    !$omp end do
-    end subroutine
-    subroutine stage()
-    !$omp parallel
-    call add(a, b)
-    !$omp end parallel
-    end subroutine
-    subroutine advance()
-    integer :: i
-    do i = 1, size(b)
-      b(i) = 0.5d0 * b(i) + 1
-    end do
-    call stage()
-    end subroutine
-    end module
-    """)
+SUMS = RESIDENT / "stays/sums/sums.f90"
 
 # A routine the selection does not reach, whose threads call add.
-TALLY = """module tally
-use sums
-implicit none
-contains
-subroutine count()
-!$omp parallel
-call add(b, a)
-!$omp end parallel
-end subroutine
-end module
-"""
+TALLY = RESIDENT / "stays/sums/tally.f90"
 
-SUMS_MAIN = dedent("""\
-    program main
-    use sums
-    implicit none
-    integer :: k, i
-    allocate(a(64), b(64))
-    do i = 1, 64
-      a(i) = 0.1d0 * i
-      b(i) = 1
-    end do
-    !$fort enter
-    do k = 1, 4
-      call advance()
-    end do
-    !$fort leave
-    print '(2es25.17)', sum(a), sum(b)
-    !$fort close
-    end program
-    """)
+SUMS_MAIN = RESIDENT / "stays/sums/main.f90"
 
 
 def _find_routine_text(text, name):
@@ -378,8 +242,7 @@ def _find_routine_text(text, name):
 def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
     tmp_path,
 ):
-    source = tmp_path / "sums.f90"
-    source.write_text(SUMS)
+    source = SUMS
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -395,9 +258,7 @@ def test_selection_reaches_into_what_threads_of_construct_it_reaches_call(
 
 
 def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
-    source, other = tmp_path / "sums.f90", tmp_path / "tally.f90"
-    source.write_text(SUMS)
-    other.write_text(TALLY)
+    source, other = SUMS, TALLY
     reached = prepare(
         ResidentProject((source, other), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -411,45 +272,10 @@ def test_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     assert "!$omp do" in _find_routine_text(text, "add")
 
 
-NOISE = dedent("""\
-    module noise
-    !$ use omp_lib
-    implicit none
-    real(8), allocatable :: a(:), b(:)
-    contains
-    ! Each thread adds a value of its own: which team runs it changes what it computes.
-    subroutine stir(x)
-    real(8), intent(inout) :: x(:)
-    integer :: i, tid
-    tid = 0
-    !$ tid = omp_get_thread_num()
-    !$omp do
-    do i = 1, size(x)
-      x(i) = x(i) + tid
-    end do
-    !$omp end do
-    end subroutine
-    subroutine mix()
-    !$omp parallel
-    call stir(a)
-    !$omp end parallel
-    end subroutine
-    subroutine advance()
-    integer :: i
-    do i = 1, size(b)
-      b(i) = 0.5d0 * b(i) + 1
-    end do
-    call mix()
-    end subroutine
-    end module
-    """)
-
-
 def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     tmp_path,
 ):
-    source = tmp_path / "noise.f90"
-    source.write_text(NOISE)
+    source = RESIDENT / "stays/noise.f90"
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -465,72 +291,10 @@ def test_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     assert "!$omp parallel" in _find_routine_text(text, "mix")
 
 
-PLANES = dedent("""\
-    module planes
-    !$ use omp_lib
-    implicit none
-    type :: inlet
-      real(8), allocatable :: plane(:,:), noise(:,:)
-    end type
-    type(inlet) :: g
-    real(8), allocatable :: f(:,:,:)
-    interface set
-      module procedure set_2d, set_3d
-    end interface
-    contains
-    subroutine set_2d(to, from)
-    real(8), intent(out) :: to(:,:)
-    real(8), intent(in) :: from
-    integer :: j
-    !$omp parallel do
-    do j = 1, size(to, 2)
-      to(:, j) = from
-    end do
-    !$omp end parallel do
-    end subroutine
-    subroutine set_3d(to, from)
-    real(8), intent(out) :: to(:,:,:)
-    real(8), intent(in) :: from
-    integer :: k
-    !$omp parallel do
-    do k = 1, size(to, 3)
-      to(:, :, k) = from
-    end do
-    !$omp end parallel do
-    end subroutine
-    ! Made for a team: each thread adds a value of its own.
-    subroutine generate(h)
-    class(inlet), intent(inout) :: h
-    integer :: j, tid
-    tid = 0
-    !$ tid = omp_get_thread_num()
-    call set(h % plane, 0d0)
-    ! An argument whose type only the function of it tells.
-    call set(h % noise, exp(-0.5d0 * tid))
-    !$omp do
-    do j = 1, size(h % noise, 2)
-      h % noise(:, j) = h % noise(:, j) + tid
-    end do
-    !$omp end do
-    end subroutine
-    subroutine generator_step()
-    !$omp parallel
-    call generate(g)
-    !$omp end parallel
-    end subroutine
-    subroutine advance()
-    call set(f, 1d0)
-    call generator_step()
-    end subroutine
-    end module
-    """)
-
-
 def test_component_arguments_select_specific_routine_for_generic_call(
     tmp_path,
 ):
-    source = tmp_path / "planes.f90"
-    source.write_text(PLANES)
+    source = RESIDENT / "stays/planes.f90"
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -545,38 +309,10 @@ def test_component_arguments_select_specific_routine_for_generic_call(
     assert "!$omp" not in _find_routine_text(text, "set_3d")
 
 
-POINTS = dedent("""\
-    module points
-    implicit none
-    real(8), allocatable :: a(:), w(:)
-    contains
-    subroutine clear(x)
-    real(8), intent(out) :: x(:)
-    integer :: i
-    do i = 1, size(x)
-      x(i) = 0
-    end do
-    end subroutine
-    ! A loop over points: the host runs it as one piece of host code, and nothing in it asks for arrays again.
-    subroutine weigh()
-    integer :: i
-    do i = 1, size(w)
-      if (w(i) < 0) call clear(a)
-    end do
-    end subroutine
-    subroutine advance()
-    call clear(a)
-    call weigh()
-    end subroutine
-    end module
-    """)
-
-
 def test_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(
     tmp_path,
 ):
-    source = tmp_path / "points.f90"
-    source.write_text(POINTS)
+    source = RESIDENT / "stays/points.f90"
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -590,54 +326,11 @@ def test_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_c
     assert (reached["selection"]["entries"], reached["followed"]) == (1, [])
 
 
-FRAMES = dedent("""\
-    module frames
-    implicit none
-    type :: frame
-      integer :: every = 1, written = 0
-    contains
-      procedure :: save => frame_save
-    end type
-    type(frame), allocatable :: domains(:)
-    real(8), allocatable :: u(:)
-    contains
-    subroutine frame_save(this, field, step)
-    class(frame), intent(inout) :: this
-    real(8), intent(in) :: field(:)
-    integer, intent(in) :: step
-    integer :: due
-    due = this%written
-    do while ((due + 1) * this%every <= step)
-      due = due + 1
-    end do
-    if (due > this%written) then
-      this%written = due
-      print '(i4,es25.17)', step, sum(field)
-    end if
-    end subroutine
-    ! A loop over the frames that a step saves, each by its own procedure.
-    subroutine save_frames(step)
-    integer, intent(in) :: step
-    integer :: i
-    do i = 1, size(domains)
-      call domains(i)%save(u, step)
-    end do
-    end subroutine
-    subroutine advance(step)
-    integer, intent(in) :: step
-    integer :: i
-    do i = 1, size(u)
-      u(i) = 0.5d0 * u(i) + 1
-    end do
-    call save_frames(step)
-    end subroutine
-    end module
-    """)
+FRAMES = RESIDENT / "stays/frames/frames.f90"
 
 
 def test_selection_reaches_what_loop_over_objects_calls_of_each(tmp_path):
-    source = tmp_path / "frames.f90"
-    source.write_text(FRAMES)
+    source = FRAMES
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -658,34 +351,14 @@ def test_selection_reaches_what_loop_over_objects_calls_of_each(tmp_path):
     )
 
 
-FRAMES_MAIN = dedent("""\
-    program main
-    use frames
-    implicit none
-    integer :: step, i
-    allocate(domains(1), u(64))
-    domains(1)%every = 2
-    do i = 1, 64
-      u(i) = cos(0.1d0 * i)
-    end do
-    !$fort enter
-    do step = 1, 4
-      call advance(step)
-    end do
-    !$fort leave
-    print '(es25.17)', sum(u)
-    !$fort close
-    end program
-    """)
+FRAMES_MAIN = RESIDENT / "stays/frames/main.f90"
 
 
 @pytest.mark.cuda
 def test_field_comes_back_only_for_frames_that_are_due(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
-    module.write_text(FRAMES)
-    source.write_text(FRAMES_MAIN)
+    module, source = FRAMES, FRAMES_MAIN
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
@@ -738,144 +411,13 @@ def test_field_comes_back_only_for_frames_that_are_due(
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a
 # routine that C may call as well, on a thread of its own, and keeps the times
 # of what it wrote in a series that grows by a copy.
-WRITERS = dedent("""\
-    module writers
-    use iso_c_binding
-    implicit none
-    type, abstract :: writer
-      integer :: every = 1, written = 0
-      real(8), allocatable :: times(:)
-    contains
-      procedure :: save => writer_save
-      procedure(filling), deferred :: fill
-      procedure(saving), deferred :: dosave
-    end type
-    abstract interface
-      subroutine filling(this, field)
-        import :: writer
-        class(writer), intent(inout) :: this
-        real(8), intent(in) :: field(:)
-      end subroutine
-      subroutine saving(this)
-        import :: writer
-        class(writer), target, intent(inout) :: this
-      end subroutine
-    end interface
-    type, extends(writer) :: sums
-      real(4), allocatable :: buffer(:)
-    contains
-      procedure :: fill => sums_fill
-      procedure :: dosave => sums_dosave
-    end type
-    ! Writes through its parent's writer, and names no array of its own.
-    type, extends(sums) :: echoes
-    contains
-      procedure :: dosave => echoes_dosave
-    end type
-    type(sums), allocatable :: outputs(:)
-    real(8), allocatable :: u(:)
-    type(c_funptr) :: handler = c_null_funptr
-    contains
-    subroutine append(series, k, value)
-    real(8), allocatable, intent(inout) :: series(:)
-    integer, intent(in) :: k
-    real(8), intent(in) :: value
-    real(8), allocatable :: grown(:)
-    if (k > ubound(series, 1)) then
-      allocate(grown(2 * k))
-      grown(1:size(series)) = series
-      call move_alloc(grown, series)
-    end if
-    series(k) = value
-    end subroutine
-    subroutine writer_save(this, field, step)
-    class(writer), target, intent(inout) :: this
-    real(8), intent(in) :: field(:)
-    integer, intent(in) :: step
-    integer :: due
-    due = this%written
-    do while ((due + 1) * this%every <= step)
-      due = due + 1
-    end do
-    if (due > this%written) then
-      this%written = due
-      if (.not. allocated(this%times)) allocate(this%times(1))
-      call append(this%times, due, real(step, 8))
-      call this%fill(field)
-      call this%dosave()
-    end if
-    end subroutine
-    subroutine sums_fill(this, field)
-    class(sums), intent(inout) :: this
-    real(8), intent(in) :: field(:)
-    this%buffer = real(field, 4)
-    end subroutine
-    subroutine sums_dosave(this)
-    class(sums), target, intent(inout) :: this
-    select type (it => this)
-    type is (sums)
-      call write_sums(c_loc(it))
-    end select
-    end subroutine
-    subroutine echoes_dosave(this)
-    class(echoes), target, intent(inout) :: this
-    associate (it => this%sums)
-      call write_sums(c_loc(it))
-    end associate
-    end subroutine
-    recursive subroutine write_sums(pointer) bind(C)
-    type(c_ptr), value :: pointer
-    type(sums), pointer :: this
-    call c_f_pointer(pointer, this)
-    this%times(this%written) = -this%times(this%written)
-    print '(i4,2es16.8)', this%written, this%times(this%written), sum(this%buffer)
-    end subroutine
-    subroutine start_writers()
-    handler = c_funloc(write_sums)
-    end subroutine
-    subroutine save_all(step)
-    integer, intent(in) :: step
-    integer :: i
-    do i = 1, size(outputs)
-      call outputs(i)%save(u, step)
-    end do
-    end subroutine
-    subroutine advance(step)
-    integer, intent(in) :: step
-    integer :: i
-    do i = 1, size(u)
-      u(i) = 0.5d0 * u(i) + 1
-    end do
-    call save_all(step)
-    end subroutine
-    end module
-    """)
+WRITERS = RESIDENT / "stays/writers/writers.f90"
 
-WRITERS_MAIN = dedent("""\
-    program main
-    use writers
-    implicit none
-    integer :: step, i
-    allocate(outputs(1), u(64))
-    outputs(1)%every = 2
-    call start_writers()
-    do i = 1, 64
-      u(i) = cos(0.1d0 * i)
-    end do
-    !$fort enter
-    do step = 1, 4
-      call advance(step)
-    end do
-    !$fort leave
-    print '(es25.17)', sum(u)
-    !$fort close
-    end program
-    """)
+WRITERS_MAIN = RESIDENT / "stays/writers/main.f90"
 
 
 def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
-    source = tmp_path / "writers.f90"
-    source.write_text(WRITERS)
+    source = WRITERS
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -896,33 +438,8 @@ def test_writers_that_save_now_and_then_keep_stay_open(tmp_path):
     assert "resident" not in _find_routine_text(text, "write_sums")
 
 
-HANDED_TO_C = dedent("""\
-    module reports
-    use iso_c_binding
-    implicit none
-    real(8), allocatable :: a(:)
-    type(c_funptr) :: handler = c_null_funptr
-    contains
-    recursive subroutine report() bind(C)
-    print '(es25.17)', sum(a)
-    end subroutine
-    subroutine start()
-    handler = c_funloc(report)
-    end subroutine
-    subroutine advance()
-    integer :: i
-    do i = 1, size(a)
-      a(i) = 0.5d0 * a(i) + 1
-    end do
-    call report()
-    end subroutine
-    end module
-    """)
-
-
 def test_selection_leaves_to_host_what_c_may_call(tmp_path):
-    source = tmp_path / "reports.f90"
-    source.write_text(HANDED_TO_C)
+    source = RESIDENT / "stays/reports.f90"
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -943,9 +460,7 @@ def test_selection_leaves_to_host_what_c_may_call(tmp_path):
 def test_writers_bring_back_what_they_write_when_they_write_it(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "writers.f90", tmp_path / "main.f90"
-    module.write_text(WRITERS)
-    source.write_text(WRITERS_MAIN)
+    module, source = WRITERS, WRITERS_MAIN
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )
@@ -1002,9 +517,7 @@ def test_what_threads_of_reached_construct_call_runs_on_device(
     tmp_path,
     resident_builder,
 ):
-    module, source = tmp_path / "sums.f90", tmp_path / "main.f90"
-    module.write_text(SUMS)
-    source.write_text(SUMS_MAIN)
+    module, source = SUMS, SUMS_MAIN
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=2)
     )
@@ -1060,7 +573,7 @@ def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
         directory = tmp_path / place
         directory.mkdir(parents=True)
         source = directory / "grid.f90"
-        source.write_text(REACHED)
+        source.write_text(REACHED.read_text())
         prepared = prepare(
             ResidentProject(
                 (source,), Selection(("grid::step", "grid::relax"))
@@ -1084,47 +597,13 @@ def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
 
 # A writer that reaches the buffer it writes out through a C address: no access
 # can name that buffer.
-ADDRESSED = dedent("""\
-    module addressed
-    use iso_c_binding
-    implicit none
-    type frame
-      real(4), allocatable :: buffer(:)
-    end type
-    type(frame), target :: last
-    real(8), allocatable :: u(:)
-    contains
-    subroutine fill(this, field)
-    type(frame), intent(inout) :: this
-    real(8), intent(in) :: field(:)
-    integer :: i
-    do i = 1, size(field)
-      this%buffer(i) = real(field(i), 4)
-    end do
-    end subroutine
-    recursive subroutine write_frame(pointer) bind(C)
-    type(c_ptr), value :: pointer
-    type(frame), pointer :: this
-    call c_f_pointer(pointer, this)
-    print '(es16.8)', sum(this%buffer)
-    end subroutine
-    subroutine advance()
-    integer :: i
-    do i = 1, size(u)
-      u(i) = 0.5d0 * u(i) + 1
-    end do
-    call fill(last, u)
-    call write_frame(c_loc(last))
-    end subroutine
-    end module
-    """)
+ADDRESSED = RESIDENT / "stays/addressed/addressed.f90"
 
 
 def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     tmp_path,
 ):
-    source = tmp_path / "addressed.f90"
-    source.write_text(ADDRESSED)
+    source = ADDRESSED
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
@@ -1146,24 +625,7 @@ def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     ] == []
 
 
-ADDRESSED_MAIN = dedent("""\
-    program main
-    use addressed
-    implicit none
-    integer :: step, i
-    allocate(u(16), last%buffer(16))
-    do i = 1, 16
-      u(i) = sin(0.5d0 * i)
-    end do
-    !$fort enter
-    do step = 1, 3
-      call advance()
-    end do
-    !$fort leave
-    print '(es25.17)', sum(u)
-    !$fort close
-    end program
-    """)
+ADDRESSED_MAIN = RESIDENT / "stays/addressed/main.f90"
 
 
 @pytest.mark.cuda
@@ -1171,9 +633,7 @@ def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
     tmp_path,
     resident_builder,
 ):
-    module, source = tmp_path / "addressed.f90", tmp_path / "main.f90"
-    module.write_text(ADDRESSED)
-    source.write_text(ADDRESSED_MAIN)
+    module, source = ADDRESSED, ADDRESSED_MAIN
     project = ResidentProject(
         (module, source), Selection((), reach=("advance",), minimum_nests=1)
     )

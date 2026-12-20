@@ -13,6 +13,7 @@ import subprocess
 
 import pytest
 
+from compiler.tests.source_paths import SCOPED
 from compiler.tests.test_scoped_access_batch import Binding
 from compiler.tests.test_scoped_runtime import (  # noqa: F401
     RUNTIME,
@@ -291,246 +292,6 @@ def test_reservation_changes_only_storage(graphs):
     scope.close()
 
 
-FAKE_CUDA = r"""
-#pragma once
-#include <vector>
-#include <string>
-#include <cassert>
-#include <algorithm>
-using cudaError_t=int;
-constexpr int cudaSuccess=0, cudaErrorMemoryAllocation=2, cudaErrorInvalidValue=1;
-struct dim3 { unsigned x,y,z; dim3(unsigned a=1,unsigned b=1,unsigned c=1):x(a),y(b),z(c){} };
-struct cudaKernelNodeParams {
-    void *func=nullptr; dim3 gridDim,blockDim; unsigned sharedMemBytes=0;
-    void **kernelParams=nullptr, **extra=nullptr;
-};
-struct Node { void *function=nullptr; int *output=nullptr; int value=0; dim3 grid,block; unsigned shared=0; };
-struct Graph { std::vector<Node *> nodes; };
-struct Execution { std::vector<Node> nodes; std::vector<Node *> originals; };
-using cudaGraph_t=Graph *; using cudaGraphExec_t=Execution *;
-using cudaGraphNode_t=Node *; using cudaStream_t=void *;
-inline int add_identity=0,multiply_identity=0;
-inline std::string failure;
-inline int updates=0, live_graphs=0, live_execs=0;
-inline std::vector<std::vector<Node>> pending;
-inline std::vector<std::string> events;
-inline Node value(const cudaKernelNodeParams *p) {
-    return {p->func,*static_cast<int **>(p->kernelParams[0]),*static_cast<int *>(p->kernelParams[1]),
-            p->gridDim,p->blockDim,p->sharedMemBytes};
-}
-inline void drain() {
-    for(const auto &group:pending) for(const auto &node:group)
-        if(node.function==&add_identity) *node.output+=node.value;
-        else { assert(node.function==&multiply_identity); *node.output*=node.value; }
-    pending.clear();
-}
-inline cudaError_t cudaGraphCreate(cudaGraph_t *out,unsigned) {
-    events.push_back("create"); if(failure=="create") return 2;
-    *out=new Graph; ++live_graphs; return 0;
-}
-inline cudaError_t cudaGraphAddKernelNode(cudaGraphNode_t *out,cudaGraph_t graph,const cudaGraphNode_t *deps,
-                                         size_t count,const cudaKernelNodeParams *params) {
-    events.push_back("add");
-    if(failure=="node" && !graph->nodes.empty()) return 2;
-    assert(count==(graph->nodes.empty()?0u:1u));
-    if(count) assert(deps && *deps==graph->nodes.back());
-    *out=new Node(value(params)); graph->nodes.push_back(*out); return 0;
-}
-inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t *out,cudaGraph_t graph,void *,void *,size_t) {
-    events.push_back("instantiate"); if(failure=="instantiate") return 2;
-    *out=new Execution; ++live_execs;
-    for(auto node:graph->nodes) { (*out)->nodes.push_back(*node); (*out)->originals.push_back(node); }
-    return 0;
-}
-inline cudaError_t cudaGraphExecKernelNodeSetParams(cudaGraphExec_t exec,cudaGraphNode_t node,
-                                                   const cudaKernelNodeParams *params) {
-    events.push_back("update"); ++updates;
-    if(failure=="update" && updates%2==0) return 2;
-    auto found=std::find(exec->originals.begin(),exec->originals.end(),node);
-    assert(found!=exec->originals.end()); exec->nodes[found-exec->originals.begin()]=value(params); return 0;
-}
-inline cudaError_t cudaGraphLaunch(cudaGraphExec_t exec,cudaStream_t) {
-    events.push_back("launch"); if(failure=="launch") return 1;
-    pending.push_back(exec->nodes); return 0;
-}
-inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t exec) {
-    events.push_back("destroy_exec"); delete exec; --live_execs; return failure=="destroy_exec"?2:0;
-}
-inline cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
-    events.push_back("destroy_graph"); for(auto node:graph->nodes) delete node; delete graph; --live_graphs; return 0;
-}
-"""
-
-CLIENT = r"""
-#include "scoped_graphs.hpp"
-#include <cstring>
-#include <iostream>
-using fort_scoped::graphs::Cache;
-struct Arguments {
-    int *pointer; int scalar;
-    void *values[2]; fort_scope_kernel_v1 descriptor;
-    Arguments(void *function,int *out,int v):pointer(out),scalar(v),values{&pointer,&scalar},
-        descriptor{1,0,function,{1,1,1},{32,1,1},0,values,2} {}
-};
-void check(cudaError_t status) { assert(status==cudaSuccess); }
-int main(int argc,char **argv) {
-    assert(argc==2); const std::string mode=argv[1];
-    Cache cache; fort_scope_graph_stats_v1 stats{}; stats.version=1;
-    int first=0,second=1; Arguments a(&add_identity,&first,2), b(&multiply_identity,&first,3);
-    fort_scope_kernel_v1 group[2]={a.descriptor,b.descriptor}; bool attempted=false;
-    // Reach a sequence as the runtime does: a first reach runs directly, which this stand-in does not do.
-    const auto reach=[&](uint64_t key) {
-        bool warmup=false; first=0;
-        check(cache.observe(key,group,2,stats,warmup));
-        if(!warmup) check(cache.submit(key,group,2,nullptr,stats,attempted));
-        drain(); assert(first==(warmup?0:6));
-    };
-    if(mode=="parameter_cache" || mode=="parameter_cache_failure") {
-        using fort_scoped::graphs::ArgumentValues;
-        {
-            unsigned char small=17,bytes[19]; double scalar=-0.0;
-            for(size_t i=0;i<19;++i) bytes[i]=static_cast<unsigned char>(i+42);
-            void *pointers[3]={&small,&scalar,bytes}; size_t sizes[3]={1,sizeof(scalar),sizeof(bytes)};
-            auto descriptor=a.descriptor; descriptor.arguments=pointers; descriptor.argument_count=3;
-            ArgumentValues packed; assert(packed.capture(descriptor,sizes));
-            for(size_t i=0;i<3;++i) {
-                assert(reinterpret_cast<uintptr_t>(packed.argument(i))%alignof(std::max_align_t)==0);
-                assert(!std::memcmp(packed.argument(i),pointers[i],sizes[i]));
-            }
-            auto copy=packed; assert(copy==packed);
-            bytes[0]=99; assert(packed.capture(descriptor,sizes)); assert(!(copy==packed));
-            sizes[0]=std::numeric_limits<size_t>::max(); assert(!packed.capture(descriptor,sizes));
-            sizes[0]=1; sizes[1]=0; assert(!packed.capture(descriptor,sizes));
-            descriptor.argument_count=0; assert(packed.capture(descriptor,nullptr));
-        }
-        ArgumentValues owned[2]; const ArgumentValues *values[2]={&owned[0],&owned[1]};
-        auto capture=[&]() {
-            const size_t sizes[2]={sizeof(int *),sizeof(int)};
-            for(int i=0;i<2;++i) {
-                assert(owned[i].capture(group[i],sizes));
-            }
-        };
-        capture(); check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==6);
-        check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==24);
-        assert(!stats.parameter_updates && !updates);
-        a.scalar=4; b.scalar=5; capture();
-        if(mode=="parameter_cache_failure") {
-            failure="update";
-            assert(cache.submit(7,group,2,nullptr,stats,attempted,values)!=cudaSuccess && !attempted);
-            assert(pending.empty() && first==24 && stats.parameter_updates==1);
-            failure.clear();
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==140);
-            assert(stats.parameter_updates==2 && updates==3); // Retry only the uninstalled node.
-        } else {
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==140);
-            assert(stats.parameter_updates==2);
-            b.pointer=&second; capture();
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==144 && second==5);
-            assert(stats.parameter_updates==3);
-            group[0].grid[0]=2; group[1].block[0]=64; group[1].shared_bytes=128;
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==148 && second==25);
-            assert(stats.parameter_updates==5);
-            a.scalar=7; // A raw call must invalidate the earlier cached bytes.
-            check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==155 && second==125);
-            a.scalar=4; capture();
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==159 && second==625);
-            assert(stats.parameter_updates==9);
-            check(cache.submit(7,group,2,nullptr,stats,attempted,values)); drain(); assert(first==163 && second==3125);
-            assert(stats.parameter_updates==9);
-        }
-    } else if(mode=="replay") {
-        check(cache.submit(7,group,2,nullptr,stats,attempted)); assert(attempted);
-        a.pointer=b.pointer=&second; a.scalar=4; b.scalar=5;
-        group[0].grid[0]=8; group[1].block[0]=64; group[1].shared_bytes=128;
-        check(cache.submit(7,group,2,nullptr,stats,attempted));
-        a.scalar=b.scalar=999; // Values were borrowed only during submission.
-        drain(); assert(first==6 && second==25);
-        assert(stats.creations==1 && stats.instantiations==1 && stats.replays==1);
-        assert(stats.parameter_updates==2 && stats.submissions==2 && stats.logical_kernels==4);
-    } else if(mode=="topology") {
-        check(cache.submit(7,group,1,nullptr,stats,attempted));
-        check(cache.submit(7,group,2,nullptr,stats,attempted));
-        group[0]=b.descriptor;
-        check(cache.submit(7,group,1,nullptr,stats,attempted));
-        drain(); assert(first==36);
-        assert(stats.creations==3 && stats.rebuilds==2 && stats.destructions==2);
-    } else if(mode=="observe") {
-        bool warmup=false;
-        check(cache.observe(7,group,2,stats,warmup)); assert(warmup);
-        check(cache.observe(8,group,2,stats,warmup)); assert(warmup);
-        assert(events.empty() && !stats.creations && !stats.live_graphs);
-        a.pointer=b.pointer=&second; a.scalar=4; b.scalar=5;
-        check(cache.observe(7,group,2,stats,warmup)); assert(!warmup);
-        check(cache.submit(7,group,2,nullptr,stats,attempted)); drain();
-        assert(first==0 && second==25 && stats.live_graphs==1);
-        group[0]=b.descriptor;
-        check(cache.observe(7,group,1,stats,warmup)); assert(warmup);
-        assert(!stats.live_graphs && stats.destructions==1);
-        b.scalar=2;
-        check(cache.observe(7,group,1,stats,warmup)); assert(!warmup);
-        check(cache.submit(7,group,1,nullptr,stats,attempted)); drain();
-        assert(second==50 && stats.live_graphs==1 && stats.creations==2 && stats.rebuilds==1);
-    } else if(mode=="keys") {
-        check(cache.submit(7,group,2,nullptr,stats,attempted));
-        check(cache.submit(8,group,2,nullptr,stats,attempted));
-        assert(stats.creations==2 && stats.live_graphs==2);
-        drain(); assert(first==24);
-    } else if(mode=="bounded") {
-        // FORT_SCOPE_GRAPH_CACHE=32: 128 cold sequences, each reached twice, with a hot one reached between.
-        const uint64_t hot=1000;
-        reach(hot); reach(hot);
-        for(uint64_t key=1;key<=128;++key) {
-            reach(key);
-            const auto replays=stats.replays;
-            reach(hot); assert(stats.replays==replays+1);
-            reach(key);
-            assert(cache.size()<=32 && stats.live_graphs<=32 && live_execs<=32);
-            assert(stats.destructions==stats.creations-stats.live_graphs);
-        }
-        assert(cache.size()==32 && stats.live_graphs==32 && stats.creations==129);
-    } else if(mode=="default") {
-        // With the default count: 1,025 sequences, each reached twice, leave the 1,024 reached last.
-        for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
-        assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
-    } else if(mode=="eviction_failure") {
-        // FORT_SCOPE_GRAPH_CACHE=1: a failed eviction is reported, and the evicted sequence is gone.
-        // Its graph counts as live until the cache is cleared, as that of a failed replacement does.
-        reach(1); reach(1);
-        failure="destroy_exec"; bool warmup=false;
-        assert(cache.observe(2,group,2,stats,warmup)!=cudaSuccess && !warmup);
-        failure.clear();
-        assert(!cache.size() && stats.live_graphs==1 && !live_execs);
-        reach(2); reach(2);
-        assert(cache.size()==1 && stats.live_graphs==2);
-    } else if(mode=="replacement_failure") {
-        // A sequence that changes its kernels replaces its graph, whose destruction fails.
-        reach(1); reach(1);
-        failure="destroy_exec"; bool warmup=false;
-        group[1]=a.descriptor;
-        assert(cache.observe(1,group,2,stats,warmup)!=cudaSuccess && !warmup);
-        failure.clear();
-        assert(cache.size()==1 && stats.live_graphs==1 && !live_execs);
-    } else {
-        if(mode=="update" || mode=="launch") {
-            check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
-        }
-        failure=mode;
-        assert(cache.submit(7,group,2,nullptr,stats,attempted)!=cudaSuccess);
-        assert(attempted==(mode=="launch"));
-        assert(pending.empty());
-        failure.clear();
-        check(cache.submit(7,group,2,nullptr,stats,attempted)); drain();
-        assert(first==((mode=="update" || mode=="launch")?24:6));
-    }
-    check(cache.clear(stats));
-    assert(!stats.live_graphs && !live_graphs && !live_execs);
-    assert(stats.creations==stats.destructions);
-    assert(events.size()>=2 && events[events.size()-2]=="destroy_exec" && events.back()=="destroy_graph");
-    std::cout << "simulated CUDA graph cache accepted: " << mode << '\n';
-}
-"""
-
-
 @pytest.fixture(scope="module")
 def simulated_cuda(tmp_path_factory):
     compiler = shutil.which("g++")
@@ -538,9 +299,7 @@ def simulated_cuda(tmp_path_factory):
         pytest.skip("g++ unavailable")
 
     directory = tmp_path_factory.mktemp("simulated_graph_cuda")
-    (directory / "cuda_runtime.h").write_text(FAKE_CUDA)
-    source = directory / "client.cpp"
-    source.write_text(CLIENT)
+    sources = SCOPED / "simulated_graphs"
     target = directory / "run"
     result = subprocess.run(
         [
@@ -550,10 +309,10 @@ def simulated_cuda(tmp_path_factory):
             "-Wextra",
             "-Werror",
             "-I",
-            str(directory),
+            str(sources),
             "-I",
             str(RUNTIME),
-            str(source),
+            str(sources / "client.cpp"),
             "-o",
             str(target),
         ],

@@ -7,19 +7,21 @@ import pytest
 
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
+from compiler.tests.source_paths import LANGUAGE, STENCILS
 from compiler.transforms import optimize_function
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    ("case", "filename"),
-    [("CDU", "cdu.f90"), ("CDV", "cvd.f90"), ("CDW", "cdw.f90")],
+    ("case", "source"),
+    [
+        pytest.param(name, path, id=f"{name}-{path.name}")
+        for name, path in STENCILS.items()
+    ],
 )
-def test_stencil_scalar_motion_and_fusion(case: str, filename: str) -> None:
-    function = lower_file(
-        Path(__file__).parent / "fixtures" / "stencils" / filename, case
-    )
+def test_stencil_scalar_motion_and_fusion(case: str, source: Path) -> None:
+    function = lower_file(source, case)
     original, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )
@@ -249,57 +251,13 @@ def test_hoisted_definitions_retain_their_order(tmp_path: Path) -> None:
     assert any("moved 2 scalar" in report for report in plan.reports)
 
 
-def test_host_branch_fusion_stays_inside_each_branch_and_preserves_surrounding_loops(
-    tmp_path: Path,
-) -> None:
+def test_host_branch_fusion_stays_inside_each_branch_and_preserves_surrounding_loops() -> (
+    None
+):
     from compiler.ir import Assignment, ConditionalRegion, If
 
-    source = tmp_path / "branch_fusion.f90"
-    source.write_text(
-        dedent("""\
-            ! kernels
-            module branch_fusion
-            contains
-              ! kernel
-              subroutine entry(a,b,n,flag)
-                integer, intent(inout) :: a(:),b(:)
-                integer, intent(in) :: n
-                logical, intent(in) :: flag
-                integer :: i,factor
-                do i=1,n
-                  a(i)=a(i)+1
-                end do
-                if (flag) then
-                  do i=1,n
-                    a(i)=i
-                  end do
-                  factor=3
-                  do i=1,n
-                    b(i)=a(i)*factor
-                  end do
-                else if (n>2) then
-                  do i=1,n
-                    a(i)=2*i
-                  end do
-                  factor=5
-                  do i=1,n
-                    b(i)=a(i)*factor
-                  end do
-                else
-                  do i=1,n
-                    a(i)=3*i
-                  end do
-                  do i=1,n
-                    b(i)=a(i)
-                  end do
-                end if
-                do i=1,n
-                  b(i)=b(i)+1
-                end do
-              end subroutine
-            end module
-            """)
-    )
+    source = LANGUAGE / "branch_fusion.f90"
+
     function = lower_file(source, "entry")
     _, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)

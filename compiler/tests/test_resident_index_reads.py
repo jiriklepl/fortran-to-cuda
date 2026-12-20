@@ -15,31 +15,15 @@ from compiler.tests.resident_application_support import (
     read_compiler_reports,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 # Each point writes its cell from the cells of its neighbours.
-FILL = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi, left, right
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: v(:)
-    contains
-    subroutine fill()
-      integer :: i
-      do i = 1, size(points)
-        v(points(i)%xi) = 0.5d0 * (v(points(i)%left) + v(points(i)%right))
-      end do
-    end subroutine
-    end module
-    """)
+FILL = RESIDENT / "index_reads/filling/work.f90"
 
 
 def prepare_source(tmp_path, source, *routines):
     """Prepare a source with ``routines`` selected, in ``tmp_path``."""
-    path = tmp_path / "work.f90"
-    path.write_text(source)
+    path = resolve_source(source, tmp_path / "work.f90")
     return prepare(
         ResidentProject((path,), Selection(routines)),
         tmp_path / "prepared",
@@ -95,17 +79,19 @@ def test_nest_that_reads_beside_its_index_writes_checks_reads_too(
 
 def test_tuple_read_in_helper_is_checked(tmp_path):
     # The check follows the helper's read into the caller's terms.
-    with_helper = FILL.replace(
-        "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
-    ).replace(
-        "end module",
-        dedent("""\
+    with_helper = (
+        FILL.read_text()
+        .replace("(v(points(i)%left) + ", "(near(v, points(i)%left) + ")
+        .replace(
+            "end module",
+            dedent("""\
             pure real(8) function near(f, k)
               real(8), intent(in) :: f(:)
               integer, intent(in) :: k
               near = f(k)
             end function
             end module"""),
+        )
     )
     prepared = prepare_source(tmp_path, with_helper, "walls::fill")
     selection = prepared["selection"]
@@ -310,27 +296,7 @@ def test_tuple_that_only_helper_writes_through_stays_unchecked(tmp_path):
 
 
 # A point without a neighbour on the left, which has 0 there, reads no cell.
-GUARDED = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi, left
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: v(:)
-    contains
-    subroutine fill()
-      integer :: i
-      do i = 1, size(points)
-        if (points(i)%left > 0) then
-          v(points(i)%xi) = v(points(i)%left)
-        else
-          v(points(i)%xi) = 0
-        end if
-      end do
-    end subroutine
-    end module
-    """)
+GUARDED = RESIDENT / "index_reads/guarding/work.f90"
 
 
 def test_read_is_checked_in_iterations_that_reach_it(tmp_path):
@@ -488,25 +454,7 @@ def test_field_of_name_of_forwarded_scalar_stays_in_check(
 
 # Each point halves its left into a scalar, and reads the cell that twice the
 # scalar names.
-HALVED = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi, left
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: v(:)
-    real(8), parameter :: half = 0.5d0
-    contains
-    subroutine fill()
-      integer :: i, k
-      do i = 1, size(points)
-        k = points(i)%left * half
-        v(points(i)%xi) = v(2 * k) + 1.0d0
-      end do
-    end subroutine
-    end module
-    """)
+HALVED = RESIDENT / "index_reads/halving/work.f90"
 
 
 def test_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
@@ -991,26 +939,7 @@ def test_read_through_name_that_construct_declares_stays_on_host(
 
 
 # The first nest moves each read 3 cells on, and the second reads.
-CHANGED_BEFORE = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi, left, flag
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: v(:), w(:)
-    contains
-    subroutine fill()
-      integer :: i
-      do i = 1, size(points)
-        points(i)%left = points(i)%left + 3
-      end do
-      do i = 1, size(points)
-        v(points(i)%xi) = v(points(i)%left) + 1.0d0
-      end do
-    end subroutine
-    end module
-    """)
+CHANGED_BEFORE = RESIDENT / "index_reads/twice/work.f90"
 
 # The same with the first nest in a routine of its own.
 CHANGED_ELSEWHERE = dedent("""\
@@ -1472,28 +1401,7 @@ def test_nest_in_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
 
 
 # A caller's loop sets the module scalar before every call to `inner`.
-CALLER_LOOP = dedent("""\
-    module walls
-    implicit none
-    integer, allocatable :: cells(:), lefts(:), cnt(:)
-    real(8), allocatable :: v(:)
-    integer :: k
-    contains
-    subroutine inner()
-      integer :: j
-      do j = 1, 2
-        v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
-      end do
-    end subroutine
-    subroutine fill()
-      integer :: i
-      do i = 1, size(cnt)
-        k = cnt(i)
-        call inner()
-      end do
-    end subroutine
-    end module
-    """)
+CALLER_LOOP = RESIDENT / "index_reads/calling_in_loop/work.f90"
 
 # A selected outer routine calls a followed routine that calls `inner` in a
 # loop.
@@ -1651,29 +1559,7 @@ def test_nest_in_caller_loop_reading_no_scalar_is_checked(tmp_path):
 
 # Each point reads its neighbours in an inner loop, one loop deeper than its
 # write.
-DEEPER_READ = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi
-    end type
-    type(point), allocatable :: points(:)
-    integer, allocatable :: nb(:,:)
-    real(8), allocatable :: v(:)
-    contains
-    subroutine fill()
-      integer :: i, j
-      real(8) :: s
-      do i = 1, size(points)
-        s = 0
-        do j = 1, 2
-          s = s + v(nb(j, i))
-        end do
-        v(points(i)%xi) = 0.5d0 * s
-      end do
-    end subroutine
-    end module
-    """)
+DEEPER_READ = RESIDENT / "index_reads/deeper_reading/work.f90"
 
 # The deeper read stands inside an IF guard inside the writing loop.
 DEEPER_READ_GUARDED = dedent("""\
@@ -1786,33 +1672,7 @@ def test_read_two_loops_deeper_than_write_is_checked(tmp_path):
 
 
 # A helper reads `v` through an index array inside its own loop.
-HELPER_LOOP = dedent("""\
-    module walls
-    implicit none
-    type point
-      integer :: xi
-    end type
-    type(point), allocatable :: points(:)
-    integer, allocatable :: nb(:,:)
-    real(8), allocatable :: v(:)
-    contains
-    pure real(8) function interp(f, nbr, idx)
-      real(8), intent(in) :: f(:)
-      integer, intent(in) :: nbr(:,:), idx
-      integer :: j
-      interp = 0.0d0
-      do j = 1, 2
-        interp = interp + f(nbr(j, idx))
-      end do
-    end function
-    subroutine fill()
-      integer :: i
-      do i = 1, size(points)
-        v(points(i)%xi) = 0.5d0 * interp(v, nb, i)
-      end do
-    end subroutine
-    end module
-    """)
+HELPER_LOOP = RESIDENT / "index_reads/helper_loop_non_one/work.f90"
 
 # Nested helpers where the inner helper declares a non-1 lower bound.
 HELPER_NESTED_LOWER = dedent("""\

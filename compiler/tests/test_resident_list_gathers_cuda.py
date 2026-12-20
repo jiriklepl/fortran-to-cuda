@@ -5,6 +5,7 @@ values are the native program's, also after the host changes a list.
 
 import os
 import subprocess
+from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -16,19 +17,22 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
+from compiler.tests.source_paths import RESIDENT, resolve_source
 from compiler.tests.test_resident_list_gathers import (
     DUMMY_TABLE,
-    ELEMENT_DRIVER,
-    ELEMENT_WALLS,
+    ELEMENT_DRIVER_SOURCE,
+    ELEMENT_WALLS_SOURCE,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
     WALLS,
-    WALLS_HELPER,
-    WALLS_NESTED_HELPER,
-    WALLS_RANK_TWO,
+    WALLS_HELPER_SOURCE,
+    WALLS_RANK_TWO_SOURCE,
+    WALLS_SOURCE,
 )
 
 pytestmark = pytest.mark.cuda
+
+WALLS_NESTED_HELPER = RESIDENT / "list_gathers/nested_helper.f90"
 
 
 class _Run(NamedTuple):
@@ -48,11 +52,11 @@ class _Run(NamedTuple):
 def _run_interpolating(
     tmp_path,
     resident_builder,
-    walls,
-    program_text=INTERPOLATING,
+    walls: Path | str,
+    program_text: Path | str = INTERPOLATING,
     *,
     also_select=(),
-    driver=None,
+    driver: Path | None = None,
 ):
     """
     Prepare, build and run the program that interpolates with the module
@@ -61,16 +65,11 @@ def _run_interpolating(
     A ``driver``, the source of a module ``driver``, holds the selected
     ``interpolate`` in place of ``walls``.
     """
-    module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
-    module.write_text(walls)
-    program.write_text(program_text)
+    module = resolve_source(walls, tmp_path / "walls.f90")
+    program = resolve_source(program_text, tmp_path / "interpolating.f90")
     modules, selected = (module,), "walls::interpolate"
     if driver is not None:
-        (tmp_path / "driver.f90").write_text(driver)
-        modules, selected = (
-            (module, tmp_path / "driver.f90"),
-            "driver::interpolate",
-        )
+        modules, selected = (module, driver), "driver::interpolate"
     prepared = prepare(
         ResidentProject(
             (*modules, program), Selection((selected, *also_select))
@@ -125,7 +124,7 @@ def _count_launches(trace):
 def test_interpolations_from_gathered_lists_are_native_ones(
     tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -183,7 +182,10 @@ def test_rank_two_table_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(
-        tmp_path, resident_builder, WALLS_RANK_TWO, INTERPOLATING_RANK_TWO
+        tmp_path,
+        resident_builder,
+        WALLS_RANK_TWO_SOURCE,
+        INTERPOLATING_RANK_TWO,
     )
     assert not run.prepared["selection"]["rejected"]
     assert [
@@ -219,7 +221,7 @@ def test_multiline_list_reference_interpolations_are_native_ones(
 def test_helper_list_read_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER_SOURCE)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])
@@ -245,13 +247,15 @@ def test_nested_element_version_helper_lists_are_native_ones(
 def test_element_helper_of_another_source_interpolations_are_native(
     tmp_path, resident_builder
 ):
-    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    program = INTERPOLATING.read_text().replace(
+        "use walls\n", "use walls\nuse driver\n"
+    )
     run = _run_interpolating(
         tmp_path,
         resident_builder,
-        ELEMENT_WALLS,
+        ELEMENT_WALLS_SOURCE,
         program.replace("call interpolate()", "call interpolate(u)"),
-        driver=ELEMENT_DRIVER,
+        driver=ELEMENT_DRIVER_SOURCE,
     )
     assert not run.prepared["selection"]["rejected"]
     assert [
@@ -269,30 +273,8 @@ def _count_uploads(trace):
 def test_repeated_calls_without_list_change_upload_copies_once(
     tmp_path, resident_builder
 ):
-    program = dedent("""\
-        program repeated
-        use walls
-        implicit none
-        integer :: i, j, step
-        allocate(points(6), u(12), w(6))
-        u = [(0.5d0 * i, i = 1, 12)]
-        do i = 1, 6
-          points(i)%n = mod(i, 3) + 1
-          allocate(points(i)%ip(points(i)%n))
-          do j = 1, points(i)%n
-            points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
-          end do
-        end do
-        !$fort enter
-        do step = 1, 10
-          call interpolate()
-        end do
-        !$fort leave
-        print '(6f10.4)', w
-        !$fort close
-        end program
-        """)
-    run = _run_interpolating(tmp_path, resident_builder, WALLS, program)
+    program = RESIDENT / "list_gathers/repeated_calls.f90"
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE, program)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
@@ -308,27 +290,7 @@ def test_refreshing_one_gather_does_not_invalidate_another(
 ):
     loop = WALLS[WALLS.index("  do i =") : WALLS.index("end subroutine")]
     walls = WALLS.replace("end subroutine", loop + "end subroutine")
-    program = dedent("""\
-        program repeated
-        use walls
-        implicit none
-        integer :: step
-        allocate(points(1), u(1), w(1))
-        u = 2
-        points(1)%n = 1
-        allocate(points(1)%ip(2))
-        points(1)%ip = stencil_point(1, 0.25d0)
-        !$fort enter
-        call interpolate()
-        points(1)%n = 2
-        do step = 1, 5
-          call interpolate()
-        end do
-        !$fort leave
-        print '(f10.4)', w
-        !$fort close
-        end program
-        """)
+    program = RESIDENT / "list_gathers/repeated.f90"
     run = _run_interpolating(tmp_path, resident_builder, walls, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 12
@@ -341,75 +303,8 @@ def test_refreshing_one_gather_does_not_invalidate_another(
 def test_host_mutations_in_one_stay_without_bound_element_field(
     tmp_path, resident_builder
 ):
-    walls = dedent("""\
-        module walls
-        implicit none
-        type stencil_point
-          integer :: xi
-          real(8) :: coef
-        end type
-        type point
-          type(stencil_point), allocatable :: ip(:)
-        end type
-        type(point), allocatable :: points(:)
-        real(8), allocatable :: u(:), w(:)
-        integer :: count_n, n_points
-        contains
-        subroutine interpolate()
-          integer :: i, j
-          real(8) :: s
-          do i = 1, n_points
-            s = 0
-            do j = 1, count_n
-              s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-            end do
-            w(i) = s
-          end do
-        end subroutine
-        subroutine mutate_points()
-          points(3)%ip(1)%coef = 5.0d0
-        end subroutine
-        subroutine run_stay()
-          !$fort enter
-          call interpolate()
-          !$fort observe(w)
-          print '(4f10.4)', w
-          points(2)%ip(1)%coef = 4.0d0
-          call interpolate()
-          !$fort observe(w)
-          print '(4f10.4)', w
-          deallocate(points(1)%ip)
-          allocate(points(1)%ip(2))
-          points(1)%ip = [stencil_point(3, 1.5d0), stencil_point(4, 2.5d0)]
-          call interpolate()
-          !$fort observe(w)
-          print '(4f10.4)', w
-          call mutate_points()
-          call interpolate()
-          !$fort leave
-          print '(4f10.4)', w
-          !$fort close
-        end subroutine
-        end module
-        """)
-    program = dedent("""\
-        program mutate_in_stay
-        use walls
-        implicit none
-        integer :: i, j
-        count_n = 2
-        n_points = 4
-        allocate(points(4), u(8), w(4))
-        u = [(0.5d0 * i, i = 1, 8)]
-        do i = 1, 4
-          allocate(points(i)%ip(2))
-          do j = 1, 2
-            points(i)%ip(j) = stencil_point(1 + mod(i + j, 8), 0.25d0 * (i + j))
-          end do
-        end do
-        call run_stay()
-        end program
-        """)
+    walls = RESIDENT / "list_gathers/mutate_in_stay/walls.f90"
+    program = RESIDENT / "list_gathers/mutate_in_stay/main.f90"
     run = _run_interpolating(
         tmp_path,
         resident_builder,
@@ -424,31 +319,7 @@ def test_host_mutations_in_one_stay_without_bound_element_field(
 def test_dummy_table_refreshes_when_different_tables_passed(
     tmp_path, resident_builder
 ):
-    program = dedent("""\
-        program two_tables
-        use walls
-        implicit none
-        type(point), allocatable :: a(:), b(:)
-        integer :: i
-        allocate(a(3), b(3), u(6), w(3))
-        u = [(1.0d0 * i, i = 1, 6)]
-        do i = 1, 3
-          a(i)%n = 1
-          b(i)%n = 1
-          allocate(a(i)%ip(1), b(i)%ip(1))
-          a(i)%ip(1) = stencil_point(i, 1.0d0)
-          b(i)%ip(1) = stencil_point(i + 3, 2.0d0)
-        end do
-        !$fort enter
-        call interpolate(a)
-        !$fort observe(w)
-        print '(3f8.2)', w
-        call interpolate(b)
-        !$fort leave
-        print '(3f8.2)', w
-        !$fort close
-        end program
-        """)
+    program = RESIDENT / "list_gathers/two_tables.f90"
     run = _run_interpolating(tmp_path, resident_builder, DUMMY_TABLE, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 2
@@ -532,29 +403,7 @@ def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
             end subroutine
             end module"""),
     )
-    program = dedent("""\
-        program writer
-        use walls
-        implicit none
-        integer :: i, j
-        allocate(points(4), u(8), w(4))
-        u = [(0.5d0 * i, i = 1, 8)]
-        do i = 1, 4
-          points(i)%n = 2
-          allocate(points(i)%ip(2))
-          do j = 1, 2
-            points(i)%ip(j) = stencil_point(1 + mod(i + j, 8), 0.25d0 * (i + j))
-          end do
-        end do
-        !$fort enter
-        call interpolate()
-        call update_coefs()
-        call interpolate()
-        !$fort leave
-        print '(4f10.4)', w
-        !$fort close
-        end program
-        """)
+    program = RESIDENT / "list_gathers/writer.f90"
     run = _run_interpolating(
         tmp_path,
         resident_builder,

@@ -4,10 +4,9 @@ checks, the check reads no index value that the nest does not reach, and the
 values are the native program's.
 """
 
-from textwrap import dedent
-
 import pytest
 
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_index_reach import (
     FIRST_TWO,
     FIRST_TWO_READ,
@@ -31,40 +30,10 @@ CHECKED_BOUNDS = (
 )
 
 # Two index values, for the first two iterations of four.
-FIRST_TWO_MAIN = dedent("""\
-    program first_two
-    use m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:)
-    allocate(a(4), idx(2))
-    a = 0
-    idx = [1, 2]
-    !$fort enter
-    call step(a, idx)
-    !$fort leave
-    print '(4f8.3)', a
-    !$fort close
-    end program
-    """)
+FIRST_TWO_MAIN = RESIDENT / "index_reach/first_two_main.f90"
 
 # The points read the cells that no point writes.
-FIRST_TWO_READ_MAIN = """program first_two_read
-use m
-implicit none
-allocate(points(2), v(4))
-points(1)%xi = 1
-points(1)%left = 3
-points(2)%xi = 2
-points(2)%left = 4
-v = [1, 2, 3, 4]
-!$fort enter
-call fill()
-!$fort leave
-print '(4f8.3)', v
-!$fort close
-end program
-"""
+FIRST_TWO_READ_MAIN = RESIDENT / "index_reach/first_two_read_main.f90"
 
 
 @pytest.mark.parametrize(
@@ -94,28 +63,7 @@ def test_check_reads_no_index_value_that_nest_does_not_reach(
 
 # The first call skips the elements of index value 0, and the second names
 # element 1 twice in the iterations that it does not skip.
-SKIPPING_MAIN = dedent("""\
-    program skipping
-    use m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:), jdx(:)
-    allocate(a(4), idx(4), jdx(4))
-    a = 0
-    jdx = 0
-    idx = [1, 0, 2, 0]
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(4f8.3)', a
-    idx = [1, 0, 1, 0]
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(4f8.3)', a
-    !$fort close
-    end program
-    """)
+SKIPPING_MAIN = RESIDENT / "index_reach/skipping_main.f90"
 
 
 def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
@@ -136,29 +84,7 @@ def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
 
 # The first call reaches no tuple, and the second, after the host clears the
 # flag, names element 1 twice.
-FLAGGED_MAIN = dedent("""\
-    program flagged
-    use m
-    implicit none
-    real(8), allocatable :: a(:)
-    integer, allocatable :: idx(:), jdx(:)
-    allocate(a(4), idx(4), jdx(4))
-    a = 0
-    jdx = 0
-    idx = [1, 1, 2, 2]
-    enabled = .true.
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(4f8.3)', a
-    enabled = .false.
-    !$fort enter
-    call step(a, idx, jdx)
-    !$fort leave
-    print '(4f8.3)', a
-    !$fort close
-    end program
-    """)
+FLAGGED_MAIN = RESIDENT / "index_reach/flagged_main.f90"
 
 
 def test_check_runs_again_after_host_changes_logical_condition(

@@ -17,85 +17,18 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.skipif(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
-SOURCE = dedent("""\
-    module state
-    implicit none
-    private
-    public :: u, n, relax, show, deeper, tune, peek, drop
-    integer :: n
-    real(8), allocatable :: u(:), hidden(:)
-    contains
-    subroutine relax()
-    integer :: i
-    do i = 1, n
-    hidden(i) = 0.5d0 * (hidden(i) + u(i))
-    enddo
-    end subroutine
-    subroutine show(total)
-    real(8), intent(out) :: total
-    total = sum(u)
-    end subroutine
-    subroutine deeper(total)
-    real(8), intent(out) :: total
-    call show(total)
-    end subroutine
-    subroutine tune()
-    u(1) = 0
-    end subroutine
-    subroutine peek(total)
-    real(8), intent(out) :: total
-    total = hidden(1)
-    end subroutine
-    subroutine drop()
-    deallocate(u)
-    end subroutine
-    end module
-    module work
-    use state, only: w => u, n, relax, show, deeper, tune, peek, drop
-    implicit none
-    contains
-    subroutine step(a, total)
-    real(8), contiguous, intent(inout) :: a(:)
-    real(8), intent(out) :: total
-    real(8) :: u(3)
-    integer :: i
-    do i = 1, n
-    w(i) = w(i) + a(i)
-    enddo
-    call relax()
-    call show(total)
-    call deeper(total)
-    call tune()
-    call peek(total)
-    call cpu_time(total)
-    u = total
-    a(1) = u(1)
-    end subroutine
-    subroutine finish()
-    call drop()
-    end subroutine
-    subroutine maybe(wanted)
-    logical, intent(in) :: wanted
-    if (wanted) call drop()
-    end subroutine
-    subroutine unless_empty()
-    if (w(1) > 0) call drop()
-    end subroutine
-    end module
-    """)
-
 
 @pytest.fixture(scope="module")
 def prepared(tmp_path_factory):
     directory = tmp_path_factory.mktemp("module-arrays")
-    source = directory / "state.f90"
-    source.write_text(SOURCE)
+    source = RESIDENT / "module_arrays/state.f90"
 
     # The calls are judged where they stand, as those of host routines that
     # cannot be followed.
@@ -316,38 +249,10 @@ def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes
     )
 
 
-KINDS = dedent("""\
-    module flow
-    implicit none
-    integer, parameter :: we = 1, ea = 2
-    integer :: kinds(2)
-    real(8), allocatable :: u(:)
-    contains
-    subroutine step(a)
-    real(8), intent(inout) :: a(:)
-    integer :: i
-    do i = 1, size(a)
-      if (wall(i)) a(i) = a(i) + u(i)
-    end do
-    if (kinds(we) == 3) then
-      do i = 1, size(a)
-        a(i) = 2 * a(i)
-      end do
-    end if
-    end subroutine
-    pure logical function wall(i)
-    integer, intent(in) :: i
-    wall = (kinds(we) == 1 .and. i > 2) .or. kinds(ea) == 1
-    end function
-    end module
-    """)
-
-
 def test_short_module_array_that_nests_only_read_is_given_to_entry_as_its_values(
     tmp_path,
 ):
-    source = tmp_path / "flow.f90"
-    source.write_text(KINDS)
+    source = RESIDENT / "module_arrays/flow.f90"
     prepared = prepare(
         ResidentProject((source,), Selection(("flow::step",), minimum_nests=2)),
         tmp_path / "prepared",
@@ -521,55 +426,12 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
     assert "fort_device_run" not in text
 
 
-OBJECT = dedent("""\
-    module types
-    implicit none
-    type t
-      real :: total(3)
-    end type
-    type(t) :: state
-    end module
-    module other
-    use types
-    implicit none
-    contains
-    subroutine bump(k)
-      integer :: k
-      state%total(k) = 0
-    end subroutine
-    end module
-    module first
-    use types
-    implicit none
-    contains
-    subroutine init()
-      integer :: k
-      do k = 1, 3
-        state%total(k) = 1
-      end do
-    end subroutine
-    end module
-    module second
-    use other, only: bump
-    implicit none
-    contains
-    subroutine step()
-      integer :: k
-      do k = 1, 3
-        call bump(k)
-      end do
-    end subroutine
-    end module
-    """)
-
-
 def test_host_gets_module_component_changed_by_called_routine(
     tmp_path,
 ):
     # bump, of another module, changes state%total, which the entry of init
     # keeps; step does not see state.
-    source = tmp_path / "objects.f90"
-    source.write_text(OBJECT)
+    source = RESIDENT / "module_arrays/objects.f90"
     prepare(
         ResidentProject((source,), Selection(("first::init", "second::step"))),
         tmp_path / "prepared",
@@ -585,53 +447,10 @@ def test_host_gets_module_component_changed_by_called_routine(
 
 # A function of the nest reads an element field of an array of another module,
 # which the routine that holds the nest does not use.
-GASES = dedent("""\
-    module gases
-    implicit none
-    type gas
-      real(8) :: eps
-    end type
-    type(gas), allocatable :: species(:)
-    logical :: enabled = .false.
-    end module
-    module forces
-    implicit none
-    real(8), allocatable :: w(:), scalar(:)
-    contains
-    subroutine buoyancy()
-      use gases, only: enabled
-      if (enabled) then
-        call apply(1)
-        call apply(2)
-      end if
-    contains
-      subroutine apply(start)
-        integer, intent(in) :: start
-        integer :: i
-        do i = start, size(w), 2
-          w(i) = w(i) + theta(i)
-        end do
-      end subroutine
-
-      real(8) function theta(i)
-        use gases
-        integer, intent(in) :: i
-        integer :: n
-        theta = 0
-        do n = 1, size(species)
-          theta = theta + species(n)%eps * scalar(i)
-        end do
-      end function
-    end subroutine
-    end module
-    """)
-
-
 def test_host_code_names_element_field_of_another_module_through_its_array(
     tmp_path,
 ):
-    source = tmp_path / "forces.f90"
-    source.write_text(GASES)
+    source = RESIDENT / "module_arrays/forces.f90"
     prepared = prepare(
         ResidentProject(
             (source,),

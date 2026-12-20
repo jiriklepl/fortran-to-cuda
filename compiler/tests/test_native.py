@@ -17,8 +17,9 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.tests.source_paths import NATIVE, STENCILS
+
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = Path(__file__).parent / "fixtures"
 OUTPUT_FILES = (
     "shared_entry.cu",
     "shared_interface.f90",
@@ -68,54 +69,52 @@ class Case:
 
 
 CASES = [
-    Case(
-        "fill", "fill_array", FIXTURES / "fill_array.f90", "fill_array_module"
-    ),
+    Case("fill", "fill_array", NATIVE / "fill_array.f90", "fill_array_module"),
     Case(
         "scale",
         "scale_array",
-        FIXTURES / "scale_array.f90",
+        NATIVE / "scale_array.f90",
         "scale_array_module",
     ),
     Case(
         "fill_singleton",
         "fill_array",
-        FIXTURES / "fill_array.f90",
+        NATIVE / "fill_array.f90",
         "fill_array_module",
         (1, 1, 1),
     ),
     Case(
         "scale_singleton",
         "scale_array",
-        FIXTURES / "scale_array.f90",
+        NATIVE / "scale_array.f90",
         "scale_array_module",
         (1, 1, 1),
     ),
     Case(
         "fill_empty",
         "fill_array",
-        FIXTURES / "fill_array.f90",
+        NATIVE / "fill_array.f90",
         "fill_array_module",
         (0, 4, 3),
     ),
     Case(
         "scale_empty",
         "scale_array",
-        FIXTURES / "scale_array.f90",
+        NATIVE / "scale_array.f90",
         "scale_array_module",
         (5, 0, 3),
     ),
     Case(
         "halo",
         "native_halo",
-        FIXTURES / "native_halo.f90",
+        NATIVE / "native_halo.f90",
         "native_halo_module",
         halo=1,
     ),
     Case(
         "halo_zero_trip",
         "native_halo",
-        FIXTURES / "native_halo.f90",
+        NATIVE / "native_halo.f90",
         "native_halo_module",
         (0, 4, 3),
         halo=1,
@@ -123,7 +122,7 @@ CASES = [
     Case(
         "halo_empty_range",
         "native_halo",
-        FIXTURES / "native_halo.f90",
+        NATIVE / "native_halo.f90",
         "native_halo_module",
         (-1, 4, 3),
         halo=1,
@@ -131,7 +130,7 @@ CASES = [
     Case(
         "halo_singleton",
         "native_halo",
-        FIXTURES / "native_halo.f90",
+        NATIVE / "native_halo.f90",
         "native_halo_module",
         (1, 1, 1),
         halo=1,
@@ -139,68 +138,68 @@ CASES = [
     Case(
         "order",
         "native_order",
-        FIXTURES / "native_order.f90",
+        NATIVE / "native_order.f90",
         "native_order_module",
     ),
     Case(
         "literals",
         "native_literals",
-        FIXTURES / "native_literals.f90",
+        NATIVE / "native_literals.f90",
         "native_literals_module",
     ),
     Case(
         "half_bound",
         "native_half_bound",
-        FIXTURES / "native_half_bound.f90",
+        NATIVE / "native_half_bound.f90",
         "native_half_bound_module",
     ),
     Case(
         "shadow",
         "native_shadow",
-        FIXTURES / "native_shadow.f90",
+        NATIVE / "native_shadow.f90",
         "native_shadow_module",
         keyword_arguments=("arr", "value", "size", "int", "real"),
     ),
     Case(
         "long_names",
         LONG_PROCEDURE,
-        FIXTURES / "native_long_names.f90",
+        NATIVE / "native_long_names.f90",
         "native_long_names_module",
         keyword_arguments=(LONG_ARRAY, LONG_VALUE, "nx", "ny", "nz"),
     ),
     Case(
         "imperfect",
         "native_imperfect",
-        FIXTURES / "native_imperfect.f90",
+        NATIVE / "native_imperfect.f90",
         "native_imperfect_module",
     ),
     Case(
         "carried",
         "native_carried",
-        FIXTURES / "native_carried.f90",
+        NATIVE / "native_carried.f90",
         "native_carried_module",
     ),
     Case(
         "carried_short",
         "native_carried",
-        FIXTURES / "native_carried.f90",
+        NATIVE / "native_carried.f90",
         "native_carried_module",
         (5, 1, 1),
     ),
     Case(
         "host_coherence",
         "native_host_coherence",
-        FIXTURES / "native_host_coherence.f90",
+        NATIVE / "native_host_coherence.f90",
         "native_host_module",
     ),
     *[
         Case(
             name,
             "native_strides",
-            FIXTURES / "native_strides.f90",
+            NATIVE / "strides/native_strides.f90",
             "native_strides_module",
             bounds,
-            driver=FIXTURES / "native_strides_driver.f90",
+            driver=NATIVE / "strides/native_strides_driver.f90",
             expected_count=30,
         )
         for name, bounds in (
@@ -215,59 +214,53 @@ CASES = [
     Case(
         "integer_rank5",
         "native_integer_rank5",
-        FIXTURES / "native_integer_rank5.f90",
+        NATIVE / "integer_rank5/native_integer_rank5.f90",
         "native_integer_module",
-        driver=FIXTURES / "native_integer_rank5_driver.f90",
+        driver=NATIVE / "integer_rank5/native_integer_rank5_driver.f90",
         expected_count=24,
         integer_output=True,
     ),
     Case(
         "nonaffine",
         "native_nonaffine",
-        FIXTURES / "native_nonaffine.f90",
+        NATIVE / "nonaffine/native_nonaffine.f90",
         "native_nonaffine_module",
-        driver=FIXTURES / "native_nonaffine_driver.f90",
+        driver=NATIVE / "nonaffine/native_nonaffine_driver.f90",
         expected_count=27,
     ),
     Case(
         "square",
         "native_square",
-        FIXTURES / "native_square.f90",
+        NATIVE / "square/native_square.f90",
         "native_square_module",
-        driver=FIXTURES / "native_square_driver.f90",
+        driver=NATIVE / "square/native_square_driver.f90",
         expected_count=16,
     ),
     Case(
         "device_bounds",
         "native_device_bounds",
-        FIXTURES / "native_device_bounds.f90",
+        NATIVE / "device_bounds/native_device_bounds.f90",
         "native_device_bounds_module",
-        driver=FIXTURES / "native_device_bounds_driver.f90",
+        driver=NATIVE / "device_bounds/native_device_bounds_driver.f90",
         expected_count=13,
     ),
     Case(
         "single_precision",
         "native_single_precision",
-        FIXTURES / "native_single_precision.f90",
+        NATIVE / "single_precision/native_single_precision.f90",
         "native_single_module",
-        driver=FIXTURES / "native_single_precision_driver.f90",
+        driver=NATIVE / "single_precision/native_single_precision_driver.f90",
         expected_count=9,
     ),
     *[
         Case(
             name,
             name,
-            FIXTURES / "stencils" / filename,
+            source,
             "MomentumAdvection",
-            driver=FIXTURES
-            / "stencils"
-            / filename.replace(".f90", "_main.f90"),
+            driver=source.with_name(f"{source.stem}_main.f90"),
         )
-        for name, filename in (
-            ("CDU", "cdu.f90"),
-            ("CDV", "cvd.f90"),
-            ("CDW", "cdw.f90"),
-        )
+        for name, source in STENCILS.items()
     ],
 ]
 
@@ -458,7 +451,7 @@ def test_rejected_program_preserves_outputs(
         output.mkdir()
         for filename, contents in expected.items():
             (output / filename).write_text(contents)
-    source = FIXTURES / f"{entry}.f90"
+    source = NATIVE / f"{entry}.f90"
     result = subprocess.run(
         [
             sys.executable,

@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from compiler.tests.source_paths import NATIVE
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 @pytest.mark.parametrize("entry", ["fill_array", "scale_array"])
@@ -18,7 +19,7 @@ def test_generate_trivial_entry(entry: str, tmp_path: Path) -> None:
             "-m",
             "compiler",
             "--input",
-            str(FIXTURES / f"{entry}.f90"),
+            str(NATIVE / f"{entry}.f90"),
             "--kernel",
             entry,
             "--output-dir",

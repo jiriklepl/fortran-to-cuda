@@ -11,8 +11,7 @@ from compiler.tests.resident_application_support import require_fortran
 def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
     tmp_path,
 ):
-    module = tmp_path / "heat.f90"
-    module.write_text(HEAT)
+    module = HEAT
     prepared = prepare(
         ResidentProject((module,), Selection(PROCEDURES)),
         tmp_path / "prepared",

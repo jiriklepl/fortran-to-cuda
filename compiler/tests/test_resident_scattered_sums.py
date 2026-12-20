@@ -15,64 +15,12 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 # The stresses of the wall model, each point's added to the level of the profile
 # that the point stands at.
-STRESS = dedent("""\
-    module params
-    implicit none
-    integer, parameter :: knd = 8
-    end module
-
-    module grid
-    use params
-    implicit none
-    integer :: nz = 6
-    real(knd), allocatable :: dz(:)
-    end module
-
-    module profiles
-    use params
-    implicit none
-    type profile_set
-      real(knd), allocatable :: uwsgs(:), vwsgs(:)
-    end type
-    type(profile_set) :: current_profiles
-    end module
-
-    module wall
-    use params
-    implicit none
-    type wmpoint
-      integer :: xi, yj
-
-      ! The level of the point.
-      integer :: zk
-      real(knd) :: fluxp, fluxm
-    end type
-    type(wmpoint), allocatable, target :: lower(:), upper(:)
-    end module
-
-    module kernels
-    use params
-    use grid
-    use profiles, only: current_profiles
-    use wall, only: lower, upper
-    implicit none
-    contains
-    subroutine stress_profiles()
-    integer :: k, l
-    do l = 1, size(lower)
-      k = lower(l)%zk
-      current_profiles%uwsgs(k-1) = current_profiles%uwsgs(k-1) + lower(l)%fluxp * dz(k)
-    end do
-    do l = 1, size(upper)
-      k = upper(l)%zk
-      current_profiles%uwsgs(k) = current_profiles%uwsgs(k) + upper(l)%fluxm * dz(k)
-    end do
-    end subroutine
-    end module
-    """)
+STRESS_SOURCE = RESIDENT / "scattered_sums/stress.f90"
+STRESS = STRESS_SOURCE.read_text()
 
 # A histogram of cells, and a sum of weights by cell, into dummy arrays, each in
 # an order a directive leaves free.
@@ -117,32 +65,7 @@ PICK = dedent("""\
     end function
     """)
 
-MAIN = dedent("""\
-    program main
-    use params
-    use grid
-    use profiles
-    use wall
-    use kernels
-    implicit none
-    integer :: l
-    allocate(dz(0:nz + 1))
-    dz = [(0.5_knd * l, l = 0, nz + 1)]
-    allocate(current_profiles%uwsgs(0:nz))
-    current_profiles%uwsgs = 1
-    allocate(lower(1000), upper(700))
-    do l = 1, size(lower)
-      lower(l)%zk = 1 + mod(7 * l, nz)
-      lower(l)%fluxp = 0.25_knd * mod(l, 13)
-    end do
-    do l = 1, size(upper)
-      upper(l)%zk = mod(5 * l, nz)
-      upper(l)%fluxm = 0.5_knd * mod(l, 11)
-    end do
-    call stress_profiles()
-    print '(7es25.17)', current_profiles%uwsgs
-    end program
-    """)
+MAIN = RESIDENT / "scattered_sums/main.f90"
 
 
 def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot():
@@ -216,23 +139,19 @@ def test_sums_into_copies_give_what_loops_give(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
     outputs = []
-    for name, text in (
-        ("original", STRESS),
-        (
-            "copies",
-            lower_scattered_sums(
-                STRESS, ["kernels::stress_profiles"], unordered=["*"]
-            )[0],
-        ),
-    ):
-        (tmp_path / f"{name}.f90").write_text(text)
-        (tmp_path / "main.f90").write_text(MAIN)
+    copies = tmp_path / "copies.f90"
+    copies.write_text(
+        lower_scattered_sums(
+            STRESS, ["kernels::stress_profiles"], unordered=["*"]
+        )[0]
+    )
+    for name, source in (("original", STRESS_SOURCE), ("copies", copies)):
         subprocess.run(
             [
                 require_fortran(),
                 "-ffree-line-length-none",
-                f"{name}.f90",
-                "main.f90",
+                str(source),
+                str(MAIN),
                 "-o",
                 name,
             ],
@@ -465,8 +384,7 @@ def test_copies_are_omitted_when_routine_sees_different_kind():
     reason="GNU Fortran is required for preprocessing",
 )
 def test_loops_over_wall_points_become_entries(tmp_path):
-    source = tmp_path / "stress.f90"
-    source.write_text(STRESS)
+    source = STRESS_SOURCE
     prepared = prepare(
         ResidentProject(
             (source,),

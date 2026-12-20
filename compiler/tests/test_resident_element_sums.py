@@ -14,7 +14,7 @@ from compiler.tests.resident_application_support import (
     read_execution_plans,
     require_fortran,
 )
-from compiler.tests.resident_element_sums_support import SUMS
+from compiler.tests.resident_element_sums_support import SUMS, SUMS_SOURCE
 
 NEST = """do k = 1 + l, n - 1, 2
 do j = 1, n
@@ -191,8 +191,7 @@ def test_difference_and_sum_written_other_way_round_are_sums_too():
 def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     tmp_path,
 ):
-    source = tmp_path / "sums.f90"
-    source.write_text(SUMS)
+    source = SUMS_SOURCE
     prepared = prepare(
         ResidentProject((source,), Selection(("sums::exchange",))),
         tmp_path / "prepared",

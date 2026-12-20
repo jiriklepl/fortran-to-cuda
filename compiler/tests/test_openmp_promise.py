@@ -15,6 +15,7 @@ from compiler.tests.resident_application_support import (
     read_execution_plans,
     require_fortran,
 )
+from compiler.tests.source_paths import LANGUAGE
 
 # The temperature of a list of solid cells: each cell takes the mean of its free
 # neighbours (ELMM's FillSolidTemperature).
@@ -403,45 +404,7 @@ def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
 
 
 def test_routines_without_openmp_neither_contain_nor_call_openmp():
-    text = """module m
-contains
-subroutine plain(x)
-x = 1
-end subroutine
-pure real function twice(x)
-twice = 2 * x
-end function
-subroutine guarded(x)
-!$omp atomic
-x = x + 1
-end subroutine
-subroutine through(x)
-call plain(x)
-call guarded(x)
-end subroutine
-subroutine outside(x)
-call plain(x)
-call library_routine(x)
-end subroutine
-subroutine bound(o, x)
-call o%set(x)
-end subroutine
-subroutine host(x)
-call plain(x)
-call inner
-contains
-subroutine inner
-!$ x = 2
-end subroutine
-end subroutine
-subroutine chain(x)
-call plain(x); call twice_over(x)
-end subroutine
-subroutine twice_over(x)
-call plain(x)
-end subroutine
-end module
-"""
+    text = (LANGUAGE / "openmp_promise.f90").read_text()
     assert find_procedures_without_openmp([text]) == {
         "plain",
         "twice",

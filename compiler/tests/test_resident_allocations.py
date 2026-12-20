@@ -5,7 +5,6 @@ none of its values.
 
 import os
 import subprocess
-from textwrap import dedent
 
 import pytest
 
@@ -13,49 +12,17 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
-MOLDS = dedent("""\
-    module molds
-    implicit none
-    real(8), allocatable :: a(:), b(:), c(:)
-    contains
-    subroutine step()
-    integer :: i
-    do i = 1, size(a)
-      a(i) = 0.5d0 * a(i) + 1
-    end do
-    allocate(b, mold=a)
-    allocate(c, source=a)
-    do i = 1, size(b)
-      b(i) = 2 * a(i) + c(i)
-    end do
-    end subroutine
-    end module
-    """)
+MOLDS = RESIDENT / "allocations/molds.f90"
 
-MAIN = dedent("""\
-    program main
-    use molds
-    implicit none
-    integer :: i
-    allocate(a(32))
-    do i = 1, 32
-      a(i) = sin(0.2d0 * i)
-    end do
-    !$fort enter
-    call step()
-    !$fort leave
-    print '(2es25.17)', sum(b), sum(c)
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "allocations/main.f90"
 
 
 def test_allocation_after_shape_of_kept_array_reads_none_of_it(
     tmp_path,
 ):
-    source = tmp_path / "molds.f90"
-    source.write_text(MOLDS)
+    source = MOLDS
     result = prepare(
         ResidentProject((source,), Selection(("molds::step",))),
         tmp_path / "prepared",
@@ -73,9 +40,7 @@ def test_allocation_after_shape_of_kept_array_leaves_it_on_device(
     tmp_path,
     resident_builder,
 ):
-    module, source = tmp_path / "molds.f90", tmp_path / "main.f90"
-    module.write_text(MOLDS)
-    source.write_text(MAIN)
+    module, source = MOLDS, MAIN
     project = ResidentProject(
         (module, source), Selection(("molds::step",), minimum_nests=2)
     )

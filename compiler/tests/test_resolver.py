@@ -23,6 +23,7 @@ from compiler.resident.procedures import Procedure, list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.result_functions import ResultFunctions
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.source_paths import LANGUAGE
 
 # A module that gives `x` a value of its own.
 USED_MODULE = dedent("""\
@@ -546,44 +547,7 @@ def test_module_no_source_holds_brings_only_names_of_its_patterns(
 
 # A held module's variable and array, and a derived type with an array
 # component, beside USE statements of modules that no source holds.
-BESIDE_OUTSIDE = dedent("""\
-    module settings
-      implicit none
-      integer :: mode = 1
-    end module
-    module stepping
-      implicit none
-    contains
-      subroutine step(v)
-        use outside
-        use settings, only: mode
-        integer, intent(out) :: v
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-    end module
-    module grid
-      implicit none
-      type field
-        real :: a(3) = 0
-      end type
-      type(field) :: f
-      real :: w(3) = 0
-    end module
-    module user
-      implicit none
-    contains
-      subroutine total(v)
-        use mpi
-        use grid
-        real, intent(out) :: v
-        v = f%a(1) + w(1)
-      end subroutine
-    end module
-    """)
+BESIDE_OUTSIDE = (LANGUAGE / "resolver/beside_outside.f90").read_text()
 
 
 def _read_names(text: str, qualified: str, outside_patterns) -> Names:
@@ -612,43 +576,7 @@ def test_arrays_that_held_module_brings_beside_outside_module_are_arrays(
 # Namelist objects that the scope of their group does not declare: one that a
 # USE statement of the module brings, one that a USE statement of the routine
 # brings, and one that nothing brings.
-NAMELIST_OBJECTS = dedent("""\
-    module settings
-      implicit none
-      integer :: mode = 1
-    end module
-    module config
-      use settings, only: mode
-      implicit none
-      namelist /cfg/ mode
-    contains
-      subroutine bump()
-        mode = 2
-      end subroutine
-    end module
-    module reader
-      implicit none
-    contains
-      subroutine read_mode(u)
-        use settings, only: mode
-        integer, intent(in) :: u
-        namelist /own/ mode
-        read(u, nml=own)
-      end subroutine
-    end module
-    module implicit
-      namelist /grp/ k
-    contains
-      subroutine set_k()
-        k = 2
-      end subroutine
-      subroutine read_j(u)
-        integer, intent(in) :: u
-        namelist /local/ j
-        read(u, nml=local)
-      end subroutine
-    end module
-    """)
+NAMELIST_OBJECTS = (LANGUAGE / "resolver/namelist_objects.f90").read_text()
 
 
 @pytest.mark.parametrize(

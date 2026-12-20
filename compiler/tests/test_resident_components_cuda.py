@@ -12,7 +12,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_components_support import (
     MAIN,
     PROCEDURES,
-    PROFILING,
+    PROFILING_SOURCE,
 )
 
 pytestmark = pytest.mark.cuda
@@ -21,9 +21,7 @@ pytestmark = pytest.mark.cuda
 def test_profiles_kept_in_arrays_of_object_are_native_ones(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "profiling.f90", tmp_path / "profiled.f90"
-    module.write_text(PROFILING)
-    source.write_text(MAIN)
+    module, source = PROFILING_SOURCE, MAIN
     prepared = prepare(
         ResidentProject((module, source), Selection(PROCEDURES)),
         tmp_path / "prepared",

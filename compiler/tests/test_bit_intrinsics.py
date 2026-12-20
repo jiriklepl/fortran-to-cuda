@@ -25,6 +25,7 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import LANGUAGE
 
 ENTRY = dedent("""\
     module bits
@@ -149,40 +150,6 @@ def test_bits_are_runtime_helpers_and_hypot_is_math_library_s(
     )
 
 
-BITS_CPP = """#include <cstdio>
-#define CUDA_CALLABLE
-{numeric}
-int main() {{
-    using namespace generated_kernels::numeric;
-    int i, p;
-    while (std::scanf("%d %d", &i, &p) == 2) {{
-        std::printf("%d %d %d %d %d %d %d %d\\n", btest(i, p) ? 1 : 0, ibset(i, p), ibclr(i, p), ishft(i, p),
-                    iand(i, p), ior(i, p), ieor(i, p), complement(i));
-    }}
-    const float x = 3e20f;
-    const double y = 3e300;
-    std::printf("%.9e %.17e\\n", ::hypotf(x, 4 * x / 3), ::hypot(y, 4 * y / 3));
-}}
-"""
-BITS_F90 = dedent("""\
-    program bits
-    implicit none
-    integer :: i, p, status
-    real(4) :: x
-    real(8) :: y
-    do
-      read(*, *, iostat=status) i, p
-      if (status /= 0) exit
-      print '(i0,7(1x,i0))', merge(1, 0, btest(i, p)), ibset(i, p), ibclr(i, p), ishft(i, p), iand(i, p), ior(i, p), &
-        ieor(i, p), not(i)
-    end do
-    x = 3e20
-    y = 3d300
-    print '(es16.9e2,1x,es24.17e3)', hypot(x, 4 * x / 3), hypot(y, 4 * y / 3)
-    end program
-    """)
-
-
 @pytest.mark.native
 def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     tmp_path,
@@ -191,14 +158,20 @@ def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     if compiler is None or fortran is None:
         pytest.skip("Native capability unavailable: g++ and gfortran")
 
-    numeric = (
-        Path(__file__).parents[1] / "runtime" / "numeric.hpp"
-    ).read_text()
-    (tmp_path / "bits.cpp").write_text(BITS_CPP.format(numeric=numeric))
-    (tmp_path / "bits.f90").write_text(BITS_F90)
+    runtime = Path(__file__).resolve().parents[1] / "runtime"
+    sources = LANGUAGE / "bit_intrinsics"
     builds = (
-        [compiler, "-std=c++17", "-O2", "bits.cpp", "-o", "cpp"],
-        [fortran, "-O2", "bits.f90", "-o", "f90"],
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-I",
+            str(runtime),
+            str(sources / "bits.cpp"),
+            "-o",
+            "cpp",
+        ],
+        [fortran, "-O2", str(sources / "bits.f90"), "-o", "f90"],
     )
     for command in builds:
         built = subprocess.run(
@@ -237,137 +210,11 @@ def test_runtime_bits_are_gnu_fortran_s_also_beyond_allowed_positions(
     assert hypots == pytest.approx([5e20, 5e300], rel=1e-6)
 
 
-FILTERS = dedent("""\
-    module filters
-      implicit none
-      integer, parameter :: knd = kind(1.0)
-      integer :: Btype(6) = 0
-    contains
-
-      logical function OpenBoundary(b)
-        integer, intent(in) :: b
-        OpenBoundary = b == 1
-      end function
-
-      subroutine Filter3ord(U, Utype, dir, elig)
-        real(knd), dimension(-2:,-2:,-2:), intent(inout)  :: U
-        integer, dimension(-2:,-2:,-2:), intent(in)  :: Utype
-        integer, intent(in) :: dir
-        real(knd), dimension(-2:,-2:,-2:), intent(in), optional :: elig
-        real(knd), parameter :: w1 = 9._knd/32, w3 = -1._knd/32
-        integer :: i, j, k, n(3)
-        logical :: open_lo, open_hi
-        real(knd) :: tmp(-2:ubound(U,dir))
-        logical :: act(-2:ubound(U,dir)), el(-2:ubound(U,dir))
-
-        n = ubound(U) - 3
-        open_lo = OpenBoundary(Btype(2*dir-1))
-        open_hi = OpenBoundary(Btype(2*dir))
-        if (dir==1) then
-          !$omp parallel do private(i, j, k, tmp, act, el) schedule(runtime)
-          do k = 1, n(3)
-           do j = 1, n(2)
-             tmp = U(:,j,k)
-             act = Utype(:,j,k) <= 0
-             el = .true.
-             if (present(elig)) el = btest(nint(elig(:,j,k)), dir-1)
-             call FilterLine(U(:,j,k), tmp, act, el)
-           end do
-          end do
-          !$omp end parallel do
-        else
-          !$omp parallel do private(i, j, k, tmp, act, el) schedule(runtime)
-          do j = 1, n(2)
-           do i = 1, n(1)
-             tmp = U(i,j,:)
-             act = Utype(i,j,:) <= 0
-             el = .true.
-             if (present(elig)) el = btest(nint(elig(i,j,:)), dir-1)
-             call FilterLine(U(i,j,:), tmp, act, el)
-           end do
-          end do
-          !$omp end parallel do
-        end if
-
-      contains
-
-        subroutine FilterLine(line, tmp, act, el)
-          real(knd), intent(inout) :: line(-2:)
-          real(knd), intent(in) :: tmp(-2:)
-          logical, intent(inout) :: act(-2:)
-          logical, intent(in) :: el(-2:)
-          integer :: m
-          real(knd) :: d
-
-          if (.not. open_lo) act(-2:0) = .false.
-          if (.not. open_hi) act(n(dir)+1:) = .false.
-          do m = 1, n(dir)
-            if (.not. act(m) .or. .not. el(m)) cycle
-            d = 0
-            if (act(m-1)) then
-              if (el(m-1)) d = d + w1 * (tmp(m-1) - tmp(m))
-              if (act(m-2) .and. act(m-3) .and. el(m-3)) d = d + w3 * (tmp(m-3) - tmp(m))
-            end if
-            if (act(m+1)) then
-              if (el(m+1)) d = d + w1 * (tmp(m+1) - tmp(m))
-              if (act(m+2) .and. act(m+3) .and. el(m+3)) d = d + w3 * (tmp(m+3) - tmp(m))
-            end if
-            line(m) = tmp(m) + d
-          end do
-        end subroutine FilterLine
-
-      end subroutine Filter3ord
-
-      subroutine FilterEligibility(E, T)
-        real(knd), dimension(-2:,-2:,-2:), intent(out) :: E
-        integer, dimension(-2:,-2:,-2:), intent(in) :: T
-        integer :: i, j, k, d, m, c, bits, n(3), lo(3), hi(3), q(3)
-        logical :: open_lo(3), open_hi(3), full
-
-        n = ubound(E) - 3
-        do d = 1, 3
-          open_lo(d) = OpenBoundary(Btype(2*d-1))
-          open_hi(d) = OpenBoundary(Btype(2*d))
-        end do
-        lo = merge(-2, 1, open_lo)
-        hi = merge(n + 3, n, open_hi)
-
-        E = 0
-        !$omp parallel do private(i, j, k, d, m, c, bits, q, full) schedule(runtime)
-        do k = 1, n(3)
-          do j = 1, n(2)
-            do i = 1, n(1)
-              bits = 0
-              do d = 1, 3
-                full = .true.
-                q = [i, j, k]
-                c = q(d)
-                do m = c - 3, c + 3
-                  q(d) = m
-                  if (m < lo(d) .or. m > hi(d)) then
-                    full = .false.
-                  else if (T(q(1),q(2),q(3)) > 0) then
-                    full = .false.
-                  end if
-                end do
-                if (full) bits = ibset(bits, d-1)
-              end do
-              E(i,j,k) = bits
-            end do
-          end do
-        end do
-        !$omp end parallel do
-      end subroutine FilterEligibility
-    end module filters
-    """)
-
-
 def test_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     # The nests are Filter3ord's lines that only filter between points of the
     # complete stencil (BTEST of the eligibility) and FilterEligibility's points
     # (IBSET), as at ELMM's revision fb4342d.
-    source = tmp_path / "filters.f90"
-    source.write_text(FILTERS)
+    source = LANGUAGE / "bit_intrinsics/filters.f90"
     selection = Selection(
         ("filters::filter3ord", "filters::filtereligibility"),
         inline=("Filter3ord::FilterLine",),

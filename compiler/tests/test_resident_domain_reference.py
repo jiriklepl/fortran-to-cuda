@@ -16,6 +16,7 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_scoped_runtime import Status
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
@@ -60,18 +61,16 @@ def reference_domain(tmp_path_factory):
     return fortran, directory
 
 
-def compile_program(reference_domain, directory: Path, program: str) -> Path:
+def compile_program(reference_domain, directory: Path, program: Path) -> Path:
     """Compile a program with the domain; return the executable."""
     fortran, built = reference_domain
-    source = directory / "program.f90"
-    source.write_text(program)
     executable = directory / "program"
     subprocess.run(
         [
             fortran,
             "-I",
             str(built),
-            str(source),
+            str(program),
             *(
                 str(built / name)
                 for name in (
@@ -85,6 +84,7 @@ def compile_program(reference_domain, directory: Path, program: str) -> Path:
             "-o",
             str(executable),
         ],
+        cwd=directory,
         check=True,
         capture_output=True,
         timeout=300,
@@ -106,7 +106,7 @@ def run_executable(
 
 
 def run(
-    reference_domain, directory: Path, program: str, **environment: str
+    reference_domain, directory: Path, program: Path, **environment: str
 ) -> list[str]:
     """
     Compile a program with the domain, run it with these variables in its
@@ -148,47 +148,15 @@ def test_array_past_default_integer_count_is_kept_and_released(
     reference_domain, tmp_path, shape
 ):
     # Bound, asked for by host statements, and retired by its release.
-    program = LARGE.format(shape=shape)
+    program = tmp_path / "program.f90"
+    program.write_text(LARGE.format(shape=shape))
     assert run(reference_domain, tmp_path, program) == ["T", "1", "F"]
 
 
 # Three sites of lent storage: one whose bounds shift on each call, one of
 # which two calls are under way at once, as in a recursive routine, and one
 # that comes back to one shape and then takes another once.
-LENT = dedent("""\
-    program lent
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      real(c_float), pointer, contiguous :: values(:,:,:), inner(:,:,:)
-      integer :: k
-      call owner%begin_epoch(0_c_int, 268435456_c_size_t)
-      do k = 1, 64
-        call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
-        values = 1
-        call owner%work_done(values)
-      enddo
-      call owner%work(78_c_int64_t, [1, 1, 1], [8, 8, 8], values)
-      call owner%work(78_c_int64_t, [1, 1, 1], [8, 8, 8], inner)
-      call owner%work_done(inner)
-      call owner%work_done(values)
-      do k = 1, 3
-        call owner%work(79_c_int64_t, [1, 1, 1], [16, 16, 16], values)
-        call owner%work_done(values)
-      enddo
-      call owner%work(79_c_int64_t, [1, 1, 1], [4, 4, 4], values)
-      call owner%work_done(values)
-      print '(i0)', owner%lent_bytes()
-      call owner%end_epoch()
-      print '(i0)', owner%lent_bytes()
-      call owner%begin_epoch(0_c_int)
-      call owner%end_epoch()
-      print '(i0)', owner%lent_bytes()
-      call owner%close()
-    end program
-    """)
+LENT = RESIDENT / "domain_reference/lent.f90"
 
 
 def test_site_keeps_eight_idle_slots_of_lent_storage(
@@ -214,40 +182,7 @@ def test_site_keeps_eight_idle_slots_of_lent_storage(
 # each returned before the next, the first bounds shifted by one each time.
 # It prints the bytes lent storage keeps after the epoch, then for each slot
 # what the runtime says of its handle and whether the domain keeps it.
-SHIFTING = dedent("""\
-    program shifting
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      interface
-        function fort_scope_layout_get(context, buffer, layout) bind(C) result(status)
-          import c_int, c_int64_t, fort_scope_layout
-          integer(c_int64_t), value :: context, buffer
-          type(fort_scope_layout), intent(out) :: layout
-          integer(c_int) :: status
-        end function
-      end interface
-      type(resident_domain) :: owner
-      type(fort_scope_layout) :: layout
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      integer(c_int64_t) :: handles(64)
-      integer :: k
-      call owner%begin_epoch(0_c_int, 268435456_c_size_t)
-      do k = 1, 64
-        call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
-        values = 1
-        handles(k) = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
-        call owner%work_done(values)
-      enddo
-      call owner%end_epoch()
-      print '(i0)', owner%lent_bytes()
-      do k = 1, 64
-        print '(i0,1x,l1)', fort_scope_layout_get(owner%context, handles(k), layout), owner%kept([handles(k)])
-      enddo
-      call owner%close()
-    end program
-    """)
+SHIFTING = RESIDENT / "domain_reference/shifting.f90"
 
 
 def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
@@ -282,31 +217,7 @@ def test_invalid_count_of_idle_shapes_stops_with_message(
 
 # A site called with eight shapes in turn, four rounds: it prints how many
 # calls after the first round got another slot than the first round's.
-CYCLING = dedent("""\
-    program cycling
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      integer(c_int64_t) :: first(8), handle
-      integer :: round, k, others
-      others = 0
-      call owner%begin_epoch(0_c_int, 268435456_c_size_t)
-      do round = 1, 4
-        do k = 1, 8
-          call owner%work(80_c_int64_t, [1, 1, 1], [k, 4, 4], values)
-          handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
-          if (round == 1) first(k) = handle
-          if (handle /= first(k)) others = others + 1
-          call owner%work_done(values)
-        enddo
-      enddo
-      print '(i0)', others
-      call owner%close()
-    end program
-    """)
+CYCLING = RESIDENT / "domain_reference/cycling.f90"
 
 
 def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
@@ -330,51 +241,7 @@ def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
 # Each call checks that its storage kept its values and its registration.
 # The program prints whether all did, and the bytes lent storage keeps after
 # the calls and after one more shape.
-RECURSIVE = dedent("""\
-    module recursion
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      logical :: intact = .true.
-    contains
-      recursive subroutine descend(depth)
-        integer, intent(in) :: depth
-        real(c_float), pointer, contiguous :: values(:,:,:), other(:,:,:)
-        integer(c_int64_t) :: handle
-        integer :: k
-        call owner%work(81_c_int64_t, [1, 1, 1], [min(depth, 4), 8, 8], values)
-        values = depth
-        handle = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
-        if (depth < 5) then
-          call descend(depth + 1)
-        else
-          do k = 1, 4
-            call owner%work(81_c_int64_t, [1, 1, 1], [10 + k, 8, 8], other)
-            other = -1
-            call owner%work_done(other)
-          enddo
-        endif
-        if (.not. owner%kept([handle]) .or. any(values /= depth)) intact = .false.
-        call owner%work_done(values)
-      end subroutine
-    end module
-
-    program recursive
-      use recursion
-      implicit none
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      call owner%begin_epoch(0_c_int, 268435456_c_size_t)
-      call descend(1)
-      print '(l1)', intact
-      print '(i0)', owner%lent_bytes()
-      call owner%work(81_c_int64_t, [1, 1, 1], [20, 8, 8], values)
-      call owner%work_done(values)
-      print '(i0)', owner%lent_bytes()
-      call owner%close()
-    end program
-    """)
+RECURSIVE = RESIDENT / "domain_reference/recursive.f90"
 
 # The bytes of a slot of the recursive site per unit of its first extent.
 PLANE = 8 * 8 * 4
@@ -409,42 +276,7 @@ def test_new_shape_after_recursion_retires_slot_idle_longest(
 # The program prints the bytes of device copies the context counts after the
 # epoch, the bytes the reference backend holds then, and the bytes it holds
 # after close.
-DEVICE_COPIES = dedent("""\
-    program device_copies
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      interface
-        function fort_scope_test_reference_bytes() bind(C) result(bytes)
-          import c_size_t
-          integer(c_size_t) :: bytes
-        end function
-      end interface
-      type(resident_domain) :: owner
-      type(fort_scope_access) :: whole
-      type(fort_scope_stats) :: stats
-      type(c_ptr) :: device
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      integer(c_int64_t) :: handle
-      integer :: k
-      whole%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
-      call owner%begin_epoch(0_c_int, 268435456_c_size_t)
-      do k = 1, 64
-        call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
-        handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
-        call resident_require(fort_scope_device_begin(owner%context, handle, whole, device))
-        call resident_require(fort_scope_device_end(owner%context, handle))
-        call owner%work_done(values)
-      enddo
-      call owner%end_epoch()
-      call resident_require(fort_scope_stats_get(owner%context, stats))
-      print '(i0)', stats%allocated_bytes
-      print '(i0)', fort_scope_test_reference_bytes()
-      call owner%close()
-      print '(i0)', fort_scope_test_reference_bytes()
-    end program
-    """)
+DEVICE_COPIES = RESIDENT / "domain_reference/device_copies.f90"
 
 
 def test_retirement_and_close_free_device_copies_of_lent_storage(
@@ -482,31 +314,7 @@ def test_close_leaves_no_lent_storage_allocated(
 
 # An array without an element whose address is that of a kept one, and storage
 # lent without an element.
-EMPTY = dedent("""\
-    program empty
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      real(c_float), target :: a(8)
-      real(c_float), pointer :: e(:,:,:)
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      integer(c_int64_t) :: handle
-      a = 0
-      call c_f_pointer(c_loc(a), e, [2048, 0, 1024])
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      handle = owner%bind_real32(a, lbound(a), .true.)
-      print '(l1)', owner%bind_real32(e, lbound(e), .true., tolerant=.true.) == 0
-      print '(i0)', size(owner%held(e))
-      call owner%release(e)
-      print '(l1)', owner%kept([handle])
-      call owner%work(77_c_int64_t, [1, 1, 1], [2048, 0, 1024], values)
-      print '(i0)', owner%lent_bytes()
-      call owner%work_done(values)
-      call owner%close()
-    end program
-    """)
+EMPTY = RESIDENT / "domain_reference/empty.f90"
 
 
 def test_array_without_element_holds_nothing(reference_domain, tmp_path):
@@ -519,30 +327,7 @@ def test_array_without_element_holds_nothing(reference_domain, tmp_path):
 # Storage lent for 2**31 REAL32 elements, which a default INTEGER counts as
 # -2**31: 8 GiB of address space that nothing touches.
 # Without that much, the program says so and stops.
-LARGE_SLOT = dedent("""\
-    program large_slot
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      integer(c_int64_t), pointer :: reserved(:)
-      integer :: status
-      allocate(reserved(1073741824_c_int64_t), stat=status)
-      if (status /= 0) then
-        print '(a)', 'unreserved'
-        stop
-      endif
-      deallocate(reserved)
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      call owner%work(77_c_int64_t, [1, 1, 1], [2048, 1024, 1024], values)
-      print '(i0)', owner%lent_bytes()
-      call owner%work_done(values)
-      print '(l1)', associated(values)
-      call owner%close()
-    end program
-    """)
+LARGE_SLOT = RESIDENT / "domain_reference/large_slot.f90"
 
 
 def test_storage_lent_past_default_integer_count_is_returned(
@@ -557,21 +342,7 @@ def test_storage_lent_past_default_integer_count_is_returned(
 
 
 # Storage lent for 2**63 REAL32 elements, whose bytes wrap to none in 64 bits.
-OVERFLOW = dedent("""\
-    program overflow
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      real(c_float), pointer, contiguous :: values(:,:,:)
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      call owner%work(77_c_int64_t, [1, 1, 1], [2097152, 2097152, 2097152], values)
-      print '(i0)', owner%lent_bytes()
-      call owner%work_done(values)
-      call owner%close()
-    end program
-    """)
+OVERFLOW = RESIDENT / "domain_reference/overflow.f90"
 
 
 def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
@@ -589,31 +360,7 @@ def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
 # and others after them.
 # The host's values change behind the domain's back first: the copy's come back
 # over them only where the field is asked for.
-FIELD = dedent("""\
-    program field
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type :: point
-        real(c_double) :: x
-        integer(c_int) :: tag
-      end type
-      type(resident_domain) :: owner
-      type(point), target :: few(4)
-      type(point), pointer :: many(:)
-      integer(c_int64_t) :: handle
-      few%x = [1, 2, 3, 4]
-      call c_f_pointer(c_loc(few), many, [2147483648_c_int64_t])
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      handle = owner%bind_field(c_loc(few(1)%x), int(storage_size(few)/8, c_size_t), &
-        4_c_size_t, FORT_SCOPE_REAL64, .true.)
-      few%x = 0
-      call owner%observe_field(c_loc(many(1)%x), size(many, kind=c_size_t))
-      print '(4f4.1)', few%x
-      call owner%close()
-    end program
-    """)
+FIELD = RESIDENT / "domain_reference/field.f90"
 
 
 def test_field_asked_for_through_elements_past_default_integer_count_comes_back(
@@ -655,8 +402,7 @@ REGISTRATION = dedent("""\
 def test_stand_in_registration_binds_array_past_default_integer_count(
     reference_domain, tmp_path
 ):
-    module = tmp_path / "heat.f90"
-    module.write_text(HEAT)
+    module = HEAT
     prepare(
         ResidentProject((module,), Selection(PROCEDURES)),
         tmp_path / "prepared",
@@ -676,47 +422,15 @@ def test_stand_in_registration_binds_array_past_default_integer_count(
     )
     registration = "\n".join(lines[first : last + 1])
 
-    program = REGISTRATION.format(registration=registration)
+    program = tmp_path / "program.f90"
+    program.write_text(REGISTRATION.format(registration=registration))
     assert run(reference_domain, tmp_path, program) == ["T", "1", "0"]
 
 
 # Two index arrays, of which the program writes the first in turn on the
 # host and through the runtime's device access, between reads and
 # observations that write neither.
-WRITTEN = dedent("""\
-    program written
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type(resident_domain) :: owner
-      integer(c_int), target :: idx(4), jdx(4)
-      integer(c_int64_t) :: first, second, before
-      type(fort_scope_access) :: access
-      type(c_ptr) :: device
-      idx = [1, 2, 3, 4]
-      jdx = [4, 3, 2, 1]
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      first = owner%bind(idx, lbound(idx), .true.)
-      second = owner%bind(jdx, lbound(jdx), .true.)
-      before = owner%written([first, second])
-      call owner%observe([first, second])
-      access%flags = FORT_SCOPE_READ_ALL
-      call resident_require(fort_scope_device_begin(owner%context, first, access, device))
-      call resident_require(fort_scope_device_end(owner%context, first))
-      print '(l1)', owner%written([first, second]) == before
-      call owner%host_takes([first])
-      print '(l1)', owner%written([first, second]) == before
-      print '(l1)', owner%written([second]) == owner%written([first, second])
-      before = owner%written([first, second])
-      access%flags = FORT_SCOPE_WRITE_ALL
-      call resident_require(fort_scope_device_begin(owner%context, first, access, device))
-      call resident_require(fort_scope_device_end(owner%context, first))
-      print '(l1)', owner%written([first, second]) == before
-      print '(l1)', owner%written([second]) < before
-      call owner%close()
-    end program
-    """)
+WRITTEN = RESIDENT / "domain_reference/written.f90"
 
 
 def test_writes_that_runtime_accepts_move_write_version_of_arrays(
@@ -730,37 +444,7 @@ def test_writes_that_runtime_accepts_move_write_version_of_arrays(
 
 # A rank-two array of derived type bound with extents, cached on the second
 # bind, and distinguished from a bind with different extents.
-FIELD_EXTENTS = dedent("""\
-    program field_extents
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type :: point
-        real(c_double) :: x
-        integer(c_int) :: tag
-      end type
-      type(resident_domain) :: owner
-      type(point), target :: grid(2, 3)
-      integer(c_int64_t) :: first, second, reshaped
-      integer(c_size_t) :: stride
-      grid%x = reshape([1, 2, 3, 4, 5, 6], [2, 3])
-      stride = int(storage_size(grid) / 8, c_size_t)
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      first = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-        FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
-      second = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-        FORT_SCOPE_REAL64, .true., extents=[2_c_size_t, 3_c_size_t])
-      reshaped = owner%bind_field(c_loc(grid(1, 1)%x), stride, 6_c_size_t, &
-        FORT_SCOPE_REAL64, .true., extents=[3_c_size_t, 2_c_size_t])
-      print '(l1)', first == second
-      print '(l1)', first /= reshaped
-      grid%x = 0
-      call owner%observe_field(c_loc(grid(1, 1)%x), 6_c_size_t)
-      print '(6f4.1)', grid%x
-      call owner%close()
-    end program
-    """)
+FIELD_EXTENTS = RESIDENT / "domain_reference/field_extents.f90"
 
 
 def test_bind_field_with_extents_preserves_shape_and_observes_back(
@@ -780,43 +464,7 @@ def test_bind_field_with_extents_preserves_shape_and_observes_back(
 
 # host_objects(.true.) advances stamp even when no mirror exists or overlaps,
 # while host_objects(.false.) leaves stamp unchanged.
-HOST_OBJECTS_STAMP = dedent("""\
-    program host_objects_stamp
-      use iso_c_binding
-      use fort_scoped_memory
-      use fort_resident_domain
-      implicit none
-      type :: point
-        real(c_double) :: x
-      end type
-      type(resident_domain) :: owner
-      type(point), target :: first(2), second(2)
-      integer(c_int64_t) :: before, handle
-      integer(c_size_t) :: bytes
-      first%x = [1, 2]
-      second%x = [3, 4]
-      bytes = int(size(first) * (storage_size(first) / 8), c_size_t)
-      call owner%begin_epoch(0_c_int, 1048576_c_size_t)
-      before = owner%stamp
-      call owner%host_objects(.true.)
-      print '(i0)', owner%stamp - before
-      before = owner%stamp
-      call owner%host_objects(.true., c_loc(second), bytes)
-      print '(i0)', owner%stamp - before
-      handle = owner%bind_field(c_loc(first(1)%x), &
-        int(storage_size(first) / 8, c_size_t), 2_c_size_t, FORT_SCOPE_REAL64, .false.)
-      before = owner%stamp
-      call owner%host_objects(.false., c_loc(first), bytes)
-      print '(i0)', owner%stamp - before
-      before = owner%stamp
-      call owner%host_objects(.true., c_loc(second), bytes)
-      print '(i0)', owner%stamp - before
-      before = owner%stamp
-      call owner%host_objects(.true., c_loc(first), bytes)
-      print '(i0)', owner%stamp - before
-      call owner%close()
-    end program
-    """)
+HOST_OBJECTS_STAMP = RESIDENT / "domain_reference/host_objects_stamp.f90"
 
 
 def test_host_objects_write_advances_stamp_without_overlapping_mirror(

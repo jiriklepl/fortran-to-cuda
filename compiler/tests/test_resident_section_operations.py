@@ -23,39 +23,9 @@ from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
-FLOWS = dedent("""\
-    module flows
-    implicit none
-    integer, parameter :: knd = kind(1d0)
-    real(knd), allocatable :: rhs(:,:,:), dx(:), dy(:), dz(:), u(:,:,:)
-    integer, allocatable :: kinds(:,:,:)
-    contains
-    subroutine rate(a, r, nx, ny, nz)
-    real(knd), intent(in) :: a(:,:)
-    real(knd), intent(out) :: r
-    integer, intent(in) :: nx, ny, nz
-    real(knd) :: w(3), mean
-    integer :: j, k, n
-    r = 0
-    do k = 1, size(a, 2)
-      r = r + sum(a(:,k)) * dz(k)
-    end do
-    mean = 0
-    do k = 1, nz
-      mean = mean + sum(rhs(1:nx,1:ny,k) * spread(dx(1:nx),2,ny) * spread(dy(1:ny),1,nx)) * dz(k)
-    end do
-    do k = 1, nz
-      do j = 1, ny
-        if (kinds(nx,j,k) <= 0) u(nx:nx+ny,j,k) = u(nx:nx+ny,j,k) + 1
-        n = count(kinds(1:nx,j,k) > 0)
-        w(1) = sum(w(1:3))
-      end do
-    end do
-    r = r + mean + n + sum(a)
-    end subroutine
-    end module
-    """)
+FLOWS = (RESIDENT / "section_operations/flows.f90").read_text()
 
 
 def find_rate_body(text: str) -> str:
@@ -244,33 +214,8 @@ def test_loop_calling_routine_keeps_its_statements_on_host():
     ) in find_rate_body(text)
 
 
-NORMS = dedent("""\
-    module norms
-    implicit none
-    integer, parameter :: knd = kind(1d0)
-    real(knd), allocatable :: r(:,:,:), weight(:,:,:)
-    integer, allocatable :: counts(:)
-    contains
-    real(knd) function maxabs(a) result(res)
-    real(knd), intent(in) :: a(:,:,:)
-    res = maxval(abs(a))
-    end function
-    subroutine solve(n, rnorm, low, total)
-    integer, intent(in) :: n
-    real(knd), intent(out) :: rnorm, low
-    integer, intent(out) :: total
-    integer :: it, i
-    do it = 1, 10
-      do i = 1, n
-        r(i,1,1) = 2 * r(i,1,1)
-      end do
-      rnorm = max(maxval(abs(r(1:n,1:n,1:n))), minval(1 - weight, weight > 0))
-      low = sum(r)
-      if (rnorm < 1) total = sum(counts)
-    end do
-    end subroutine
-    end module
-    """)
+NORMS_SOURCE = RESIDENT / "section_operations/norms.f90"
+NORMS = NORMS_SOURCE.read_text()
 
 
 def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
@@ -461,8 +406,7 @@ def test_maximum_of_dummy_called_with_section_is_reduction_on_device(
     if fortran is None:
         pytest.skip("gfortran is required")
 
-    source = tmp_path / "norms.f90"
-    source.write_text(NORMS)
+    source = NORMS_SOURCE
     project = ResidentProject(
         sources=(source,), selection=Selection(("norms::maxabs",))
     )
@@ -487,42 +431,9 @@ def test_maximum_of_dummy_called_with_section_is_reduction_on_device(
     ]
 
 
-PLANE = dedent("""\
-    module plane
-    implicit none
-    real(8), allocatable :: a(:,:), dz(:)
-    contains
-    subroutine flow(rate)
-    real(8), intent(out) :: rate
-    integer :: k
-    rate = 0
-    do k = 1, size(a, 2)
-      rate = rate + sum(a(:,k)) * dz(k)
-    end do
-    end subroutine
-    end module
-    """)
+PLANE = RESIDENT / "section_operations/plane.f90"
 
-MAIN = dedent("""\
-    program main
-    use plane
-    implicit none
-    real(8) :: rate
-    integer :: i, k
-    allocate(a(37, 23), dz(23))
-    do k = 1, 23
-      dz(k) = 0.25d0 * mod(k, 5)
-      do i = 1, 37
-        a(i, k) = 0.5d0 * mod(3 * i + 7 * k, 9)
-      end do
-    end do
-    !$fort enter
-    call flow(rate)
-    !$fort leave
-    print '(es25.17)', rate
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "section_operations/main.f90"
 
 
 @pytest.mark.skipif(
@@ -530,8 +441,7 @@ MAIN = dedent("""\
     reason="GNU Fortran is required for preprocessing",
 )
 def test_flow_rate_through_planes_is_entry(tmp_path):
-    module = tmp_path / "plane.f90"
-    module.write_text(PLANE)
+    module = PLANE
     prepared = prepare(
         ResidentProject(
             (module,), Selection(("plane::flow",), reorder_sums=("*",))
@@ -558,9 +468,7 @@ def test_flow_rate_through_planes_is_entry(tmp_path):
 
 @pytest.mark.cuda
 def test_device_gives_flow_rate_host_gives(tmp_path, resident_builder):
-    module, source = tmp_path / "plane.f90", tmp_path / "main.f90"
-    module.write_text(PLANE)
-    source.write_text(MAIN)
+    module, source = PLANE, MAIN
     project = ResidentProject(
         (module, source), Selection(("plane::flow",), reorder_sums=("*",))
     )

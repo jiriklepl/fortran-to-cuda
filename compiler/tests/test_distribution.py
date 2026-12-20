@@ -5,7 +5,6 @@ each over all iterations.
 """
 
 from pathlib import Path
-from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -14,6 +13,7 @@ from compiler.analysis import ParallelizationError
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
 from compiler.ir import ExecutionPlan, Loop
+from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
 
 HEAD = """module distribution
@@ -292,65 +292,9 @@ def test_loop_whose_header_reads_what_its_body_writes_is_not_split(
         )
 
 
-PRODUCTS = dedent("""\
-    module products
-    implicit none
-    real(8), allocatable :: a(:, :), x(:), y(:), tmp(:), r(:), s(:), q(:)
-    contains
-    subroutine atax()
-    integer :: i, j
-    do i = 1, size(y)
-      y(i) = 0
-    end do
-    do i = 1, size(tmp)
-      tmp(i) = 0
-      do j = 1, size(y)
-        tmp(i) = tmp(i) + a(j, i) * x(j)
-      end do
-      do j = 1, size(y)
-        y(j) = y(j) + a(j, i) * tmp(i)
-      end do
-    end do
-    end subroutine
-    subroutine bicg()
-    integer :: i, j
-    do i = 1, size(s)
-      s(i) = 0
-    end do
-    do i = 1, size(q)
-      q(i) = 0
-      do j = 1, size(s)
-        s(j) = s(j) + r(i) * a(j, i)
-        q(i) = q(i) + a(j, i) * x(j)
-      end do
-    end do
-    end subroutine
-    end module
-    """)
+PRODUCTS = LANGUAGE / "distribution/products.f90"
 
-PRODUCTS_MAIN = dedent("""\
-    program main
-    use products
-    implicit none
-    integer :: i, j
-    allocate(a(37, 53), x(37), y(37), tmp(53), r(53), s(37), q(53))
-    do i = 1, 53
-      do j = 1, 37
-        a(j, i) = sin(0.1d0 * j + 0.37d0 * i)
-      end do
-      r(i) = cos(0.2d0 * i)
-    end do
-    do j = 1, 37
-      x(j) = 1d0 / j
-    end do
-    !$fort enter
-    call atax()
-    call bicg()
-    !$fort leave
-    print '(es25.17)', sum(y), sum(tmp), sum(s), sum(q)
-    !$fort close
-    end program
-    """)
+PRODUCTS_MAIN = LANGUAGE / "distribution/main.f90"
 
 
 @pytest.mark.cuda
@@ -363,9 +307,7 @@ def test_split_loops_run_on_device_as_source_runs(
 
     from compiler.resident.project import ResidentProject, Selection, prepare
 
-    module, source = tmp_path / "products.f90", tmp_path / "main.f90"
-    module.write_text(PRODUCTS)
-    source.write_text(PRODUCTS_MAIN)
+    module, source = PRODUCTS, PRODUCTS_MAIN
     project = ResidentProject(
         (module, source),
         Selection(("products::atax", "products::bicg"), minimum_nests=2),

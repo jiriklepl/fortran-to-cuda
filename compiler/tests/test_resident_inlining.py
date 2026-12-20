@@ -15,43 +15,13 @@ from compiler.tests.resident_application_support import (
     require_fortran,
     run_before_and_after,
 )
+from compiler.tests.source_paths import RESIDENT
 
-SOURCE = dedent("""\
-    module halos
-      implicit none
-      integer, parameter :: knd = kind(1.0d0)
-      integer :: unx, vnx
-    contains
-      subroutine edge(a, component)
-        real(knd), intent(inout) :: a(-1:)
-        integer, intent(in) :: component
-        integer :: i, n
-
-        if (component==1) then
-          n = unx
-        else
-          n = vnx
-        end if
-        ! what the field's own cells hold, doubled
-        do i = 1, n
-          a(i) = 2 * a(i)
-        end do
-      end subroutine edge
-
-      subroutine both(u, v, w)
-        real(knd), intent(inout) :: u(-1:), v(-1:), w(0:)
-        integer :: i
-        call edge(u, 1)
-        call edge(v, 2)   ! the other component
-        do i = 1, vnx
-          w(i) = u(i) + v(i)
-        end do
-      end subroutine both
-    end module halos
-    """)
+HALOS_PATH = RESIDENT / "inlining/halos.f90"
+HALOS_TEXT = HALOS_PATH.read_text()
 
 
-def inline_edge_calls(source=SOURCE, callers=("halos::both",)):
+def inline_edge_calls(source=HALOS_TEXT, callers=("halos::both",)):
     return inline_calls(source, callers, ["halos::edge"])
 
 
@@ -94,7 +64,10 @@ def test_each_call_becomes_statements_its_arguments_select():
 
     # The callee, like the caller, may be named by a pattern, such as one for
     # whichever module it stands in.
-    assert inline_calls(SOURCE, ("*::both",), ["*::edge"]) == (text, records)
+    assert inline_calls(HALOS_TEXT, ("*::both",), ["*::edge"]) == (
+        text,
+        records,
+    )
 
     # The callee's loop variable gets a name of its own per call, declared after
     # the caller's declarations.
@@ -109,9 +82,9 @@ def test_each_call_becomes_statements_its_arguments_select():
     # are.
     assert (
         text[: text.index("subroutine both")]
-        == SOURCE[: SOURCE.index("subroutine both")]
+        == HALOS_TEXT[: HALOS_TEXT.index("subroutine both")]
     )
-    assert inline_edge_calls(callers=("halos::edge",)) == (SOURCE, [])
+    assert inline_edge_calls(callers=("halos::edge",)) == (HALOS_TEXT, [])
 
 
 @pytest.mark.parametrize(
@@ -156,8 +129,8 @@ def test_each_call_becomes_statements_its_arguments_select():
             "it has a RETURN statement",
         ),
         (
-            SOURCE[
-                SOURCE.index("    if (component==1)") : SOURCE.index(
+            HALOS_TEXT[
+                HALOS_TEXT.index("    if (component==1)") : HALOS_TEXT.index(
                     "  end subroutine edge"
                 )
             ],
@@ -169,8 +142,8 @@ def test_each_call_becomes_statements_its_arguments_select():
 def test_call_that_text_substitution_would_not_reproduce_stays_call(
     old, new, reason
 ):
-    assert old in SOURCE
-    changed = SOURCE.replace(old, new)
+    assert old in HALOS_TEXT
+    changed = HALOS_TEXT.replace(old, new)
     text, records = inline_edge_calls(changed)
     assert "reason" in records[0]
     assert reason in records[0]["reason"]
@@ -786,10 +759,10 @@ def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
 
 
 def test_call_that_if_statement_guards_stays_call():
-    guarded = SOURCE.replace(
+    guarded = HALOS_TEXT.replace(
         "    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n"
     )
-    assert guarded != SOURCE
+    assert guarded != HALOS_TEXT
     text, records = inline_edge_calls(guarded)
     assert "reason" in records[0]
     assert records[0]["reason"] == "the call is not a statement of its own"
@@ -965,7 +938,7 @@ def test_dummy_that_takes_its_shape_from_call_is_written_as_elements_it_stands_f
 def test_argument_statements_change_is_not_substituted():
     # n is assigned in the callee; a caller variable of that name passed for a
     # scalar would change meaning.
-    changed = SOURCE.replace(
+    changed = HALOS_TEXT.replace(
         """\
     integer, intent(in) :: component
     integer :: i, n
@@ -1002,8 +975,7 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
-    source = tmp_path / "halos.f90"
-    source.write_text(SOURCE)
+    source = HALOS_PATH
 
     def prepare_and_summarize(name, **options):
         project = ResidentProject(
@@ -1031,38 +1003,7 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     assert "call edge" not in both
 
 
-ROWS = dedent("""\
-    module rows
-      implicit none
-      integer, parameter :: width = 8
-    contains
-      subroutine twice(a)
-        real, intent(inout) :: a(:)
-        integer :: i
-        do i = 1, size(a)
-          a(i) = 2 * a(i)
-        end do
-      end subroutine twice
-
-      subroutine sweep(u, m)
-        real, intent(inout) :: u(:, :)
-        integer, intent(in) :: m
-        integer :: j
-        real :: line(m), fixed(width)
-        do j = 1, size(u, 2)  !$fort private(j, line, fixed)
-          call half(u(:, j))
-        end do
-      contains
-        subroutine half(a)
-          real, intent(inout) :: a(:)
-          integer :: i
-          do i = 1, size(a)
-            a(i) = a(i) / 2
-          end do
-        end subroutine half
-      end subroutine sweep
-    end module rows
-    """)
+ROWS = (RESIDENT / "inlining/rows.f90").read_text()
 
 
 def inline_unasked_calls(source):
@@ -1184,79 +1125,13 @@ def test_call_that_keeps_its_nest_on_host_and_does_not_fit_stays_with_its_reason
     )
 
 
-FILTERS = dedent("""\
-    module filters
-      implicit none
-      integer, parameter :: knd = kind(1.0d0)
-    contains
-      subroutine filter5(u, dir)
-        real(knd), dimension(-2:,-2:,-2:), intent(inout) :: u
-        integer, intent(in) :: dir
-        integer :: i, j, k, n(3)
-        real(knd) :: tmp(-4:ubound(u,dir)+2)
-        logical :: act(-4:ubound(u,dir)+2)
-        n = ubound(u) - 3
-        !$omp parallel do private(i, j, k, tmp, act)
-        do k = 1, n(3)
-          do j = 1, n(2)
-            tmp(1:n(1)) = u(1:n(1),j,k)
-            act(1:n(1)) = u(1:n(1),j,k) > 0
-            call line(u(:,j,k), tmp, act)
-          end do
-        end do
-        !$omp end parallel do
-      contains
-        subroutine line(l, tmp, act)
-          real(knd), intent(inout) :: l(-2:)
-          real(knd), intent(inout) :: tmp(-4:)
-          logical, intent(inout) :: act(-4:)
-          integer :: m, nd
-          nd = n(dir)
-          act(-4:0) = .false.
-          act(nd+1:nd+5) = .false.
-          do m = 1, nd
-            if (.not. act(m)) cycle
-            l(m) = tmp(m) + 0.5_knd * (tmp(m-1) - tmp(m))
-          end do
-        end subroutine line
-      end subroutine filter5
-
-      subroutine gradient(u, s)
-        real(knd), intent(in) :: u(:,:,:)
-        real(knd), intent(inout) :: s(:,:,:)
-        real(knd) :: g(3)
-        integer :: i, j, k
-        !$omp parallel do private(i, j, k, g)
-        do k = 2, size(u,3) - 1
-          do j = 2, size(u,2) - 1
-            do i = 2, size(u,1) - 1
-              call differences(g, i, j, k)
-              s(i,j,k) = g(1) + g(2) + g(3)
-            end do
-          end do
-        end do
-        !$omp end parallel do
-      contains
-        pure subroutine differences(g, i, j, k)
-          real(knd), intent(out) :: g(3)
-          integer, intent(in) :: i, j, k
-          g(1) = u(i+1,j,k) - u(i-1,j,k)
-          g(2) = u(i,j+1,k) - u(i,j-1,k)
-          g(3) = u(i,j,k+1) - u(i,j,k-1)
-        end subroutine differences
-      end subroutine gradient
-    end module filters
-    """)
-
-
 def test_filter_compiles_with_runtime_sized_openmp_private_arrays(
     tmp_path,
 ):
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
-    source = tmp_path / "filters.f90"
-    source.write_text(FILTERS)
+    source = RESIDENT / "inlining/filters.f90"
     project = ResidentProject(
         sources=(source,),
         selection=Selection(("filters::filter5", "filters::gradient")),

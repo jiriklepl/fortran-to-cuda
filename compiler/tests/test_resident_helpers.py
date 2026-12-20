@@ -22,6 +22,7 @@ from compiler.tests.resident_application_support import (
     read_entry_source,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.skipif(
     find_fortran_compiler() is None,
@@ -31,88 +32,8 @@ pytestmark = pytest.mark.skipif(
 # A wall law in the style of an application's: a point loop over a list, and
 # routines that are not declared PURE, leave out optional results, return
 # early and iterate to convergence with a cap.
-WALLS = dedent("""\
-    module walls
-    implicit none
-    integer, parameter :: knd = 8
-    real(knd) :: viscosity = 1e-5_knd
-    integer :: calls = 0
-    type point
-      integer :: xi
-      real(knd) :: distx, disty, distz, ustar
-    end type
-    type(point), allocatable :: points(:)
-    real(knd), allocatable :: visc(:)
-    contains
-    subroutine viscs(u)
-    real(knd), intent(in) :: u(:)
-    integer :: i, xi
-    real(knd) :: dist(3), vel(3), wall
-    do i = 1, size(points)
-      xi = points(i)%xi
-      dist = [points(i)%distx, points(i)%disty, points(i)%distz]
-      vel = [u(xi), 0.5_knd * u(xi), 0._knd]
-      call flat_visc(wall, points(i)%ustar, dist, vel)
-      visc(i) = wall
-    end do
-    end subroutine
-
-    subroutine flat_visc(wall, ustar, distvect, uvect)
-    real(knd), intent(out) :: wall
-    real(knd), intent(inout) :: ustar
-    real(knd), intent(in) :: distvect(3), uvect(3)
-    real(knd) :: vel, dist
-    if (viscosity <= 0) then
-      ustar = 0
-      wall = 0
-      return
-    end if
-    call flat_stress(ustar, distvect, uvect, vel, dist)
-    if (vel > 0) then
-      wall = ustar**2 * dist / vel
-    else
-      wall = viscosity
-    end if
-    end subroutine
-
-    subroutine flat_stress(ustar, distvect, uvect, tan_vel, distance, tan_vect)
-    real(knd), intent(inout) :: ustar
-    real(knd), intent(in) :: distvect(3), uvect(3)
-    real(knd), optional, intent(out) :: tan_vel, distance, tan_vect(3)
-    real(knd) :: vel, dist
-    dist = norm2(distvect)
-    vel = norm2(uvect)
-    if (vel /= 0) call flat_ustar(ustar, vel, dist)
-    if (present(tan_vel)) tan_vel = vel
-    if (present(distance)) distance = dist
-    if (present(tan_vect)) tan_vect = uvect
-    end subroutine
-
-    subroutine flat_ustar(ustar, vel, dist)
-    real(knd), intent(inout) :: ustar
-    real(knd), intent(in) :: vel, dist
-    real(knd) :: previous
-    integer :: i
-    i = 0
-    do
-      i = i + 1
-      previous = ustar
-      ustar = vel / (log(dist * previous / viscosity) / 0.4_knd + 5.5_knd)
-      if (abs(ustar - previous) / abs(ustar) < 1e-4_knd) exit
-      if (i >= 50) then
-        ustar = 0
-        exit
-      end if
-    end do
-    end subroutine
-
-    subroutine counted(wall)
-    real(knd), intent(out) :: wall
-    calls = calls + 1
-    wall = 0
-    end subroutine
-    end module
-    """)
+WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
+WALLS = WALLS_SOURCE.read_text()
 
 
 def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():
@@ -234,8 +155,7 @@ def test_helpers_called_by_nest_allow_inlining():
 
 
 def test_point_loop_that_calls_them_is_entry(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(WALLS)
+    source = WALLS_SOURCE
     prepared = prepare(
         ResidentProject(
             (source,), Selection(("walls::viscs",), minimum_nests=1)
@@ -334,49 +254,7 @@ assert (
     2,
 )
 
-LEFT = dedent("""\
-    module m
-    contains
-    subroutine top(a, act)
-    real(8), intent(inout) :: a(:)
-    logical, intent(in) :: act(:)
-    integer :: i
-    do i = 1, size(a)
-      call newton(a(i))
-    end do
-    do i = 2, size(a) - 1
-      ! inactive points keep their values
-      if (.not. act(i)) cycle
-      a(i) = 2 * a(i)
-    end do
-    end subroutine
-    subroutine newton(x)
-    real(8), intent(inout) :: x
-    real(8) :: z, z_new
-    integer :: i
-    z = x
-    do i = 1, 100
-      z_new = z - (z*z - 2) / (2*z)
-      if (z_new < 0) exit
-      if (abs(z_new - z) <= 1d-12 * z) then
-        z = z_new
-        exit
-      end if
-      z = z_new
-    end do
-    x = z
-    end subroutine
-    subroutine search(x, found)
-    real(8), intent(in) :: x(:)
-    integer, intent(out) :: found
-    integer :: i
-    do i = 1, size(x)
-      if (x(i) > 0) exit
-    end do
-    found = i
-    end subroutine
-    end module
-    """)
+LEFT = (RESIDENT / "helpers/left.f90").read_text()
 
 
 def test_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
@@ -936,54 +814,8 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
     assert "=>" not in rewritten
 
 
-ROUGH = dedent("""\
-    module rough
-    implicit none
-    real(8) :: nu = 1d-5
-    type point
-      integer :: xi
-      real(8) :: ustar
-      logical :: fixed
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: visc(:)
-    contains
-    subroutine step(u)
-    real(8), intent(in) :: u(:)
-    integer :: i, xi
-    do i = 1, size(points)
-      xi = points(i)%xi
-      call rough_ustar(points(i)%ustar, u(xi))
-      if (u(xi) > 1) then
-        continue
-      else
-        visc(xi) = nu * points(i)%ustar
-      end if
-    end do
-    end subroutine
-    subroutine rough_ustar(ustar, vel)
-    real(8), intent(inout) :: ustar
-    real(8), intent(in) :: vel
-    real(8) :: previous, zl
-    integer :: i
-    if (nu > 0) then
-      ustar = sqrt(nu * vel)
-      if (ustar > 1) return
-    end if
-    i = 0
-    zl = 0
-    do
-      i = i + 1
-      previous = ustar
-      zl = zl + (vel - zl) / 2
-      ustar = ustar + (vel * 0.4d0 / log(2 + zl) - ustar) / 2
-      if (abs(ustar - previous) < 1d-6) exit
-      if (i >= 30 .or. zl > 1d4) exit
-    end do
-    if (i >= 30) ustar = 0
-    end subroutine
-    end module
-    """)
+ROUGH_SOURCE = RESIDENT / "helpers/rough.f90"
+ROUGH = ROUGH_SOURCE.read_text()
 
 
 def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
@@ -1007,8 +839,7 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
         < ustar.index("do fort_trip_1 = 2, 30")
     )
 
-    source = tmp_path / "rough.f90"
-    source.write_text(ROUGH)
+    source = ROUGH_SOURCE
     prepared = prepare(
         ResidentProject(
             (source,), Selection(("rough::step",), minimum_nests=1)
@@ -1101,40 +932,7 @@ def test_function_that_statement_gives_fewer_arguments_gets_version_without_them
     assert "d = delta" not in alone[alone.index("function limited_fort_1") :]
 
 
-ASSOCIATED = dedent("""\
-    module sources
-    implicit none
-    type volume
-    integer :: xi, zk
-    real(8) :: flux
-    end type
-    type(volume), allocatable :: volumes(:)
-    contains
-    subroutine add(temperature, k)
-    real(8), dimension(-2:,-2:), intent(inout) :: temperature
-    integer, intent(inout) :: k
-    integer :: i
-    associate (x => temperature, src => volumes)
-    do i = 1, size(src)
-    associate (xi => src(i)%xi, zk => src(i)%zk)
-    x(xi, zk) = x(xi, zk) + src(i) % flux
-    end associate
-    end do
-    end associate
-    associate (first => temperature(k, 1))
-    k = k + 1
-    first = 0
-    end associate
-    associate (part => temperature(1:2, 1))
-    part = 1
-    end associate
-    associate (n => k, cell => temperature(k, 2))
-    n = n + 1
-    cell = 0
-    end associate
-    end subroutine
-    end module
-    """)
+ASSOCIATED = (RESIDENT / "helpers/associated.f90").read_text()
 
 
 def test_associate_construct_that_only_names_variables_is_written_out():
@@ -1247,42 +1045,6 @@ def test_element_of_array_of_another_source_is_written_out():
     assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
 
 
-CHANGES_THROUGH_A_CALL = dedent("""\
-    module tally
-    real(8) :: total(4)
-    contains
-    subroutine add(t, x)
-      real(8), intent(inout) :: t
-      real(8), intent(in) :: x
-      t = t + x
-    end subroutine
-    subroutine note(x)
-      real(8), intent(in) :: x
-      call add(total(1), x)
-    end subroutine
-    subroutine own(x, y)
-      real(8), intent(in) :: x
-      real(8), intent(inout) :: y
-      real(8) :: t
-      t = 0
-      call add(t, x)
-      call add(y, t)
-    end subroutine
-    subroutine s(a, b, n)
-      integer, intent(in) :: n
-      real(8), intent(inout) :: a(:), b(:)
-      integer :: i
-      do i = 1, n
-        call note(a(i))
-      end do
-      do i = 1, n
-        call own(a(i), b(i))
-      end do
-    end subroutine
-    end module
-    """)
-
-
 def test_helper_that_hands_module_variable_to_be_changed_changes_more_than_its_own(
     tmp_path,
 ):
@@ -1291,8 +1053,7 @@ def test_helper_that_hands_module_variable_to_be_changed_changes_more_than_its_o
     # What a call may change of what it is handed, the caller changes: note
     # changes a module variable, which an entry's copy of it could not; own
     # changes only its local and its INOUT dummy.
-    source = tmp_path / "tally.f90"
-    source.write_text(CHANGES_THROUGH_A_CALL)
+    source = RESIDENT / "helpers/tally.f90"
     exported = export_resident_entries(
         [source], ["tally::s"], tmp_path / "exported"
     )
@@ -1757,71 +1518,9 @@ end type point
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
-LAW = dedent("""\
-    module law
-    implicit none
-    private
-    public :: stress, speed
-    contains
-    subroutine stress(u, s, distance, tangent)
-    real(8), intent(in) :: u(3)
-    real(8), intent(inout) :: s
-    real(8), optional, intent(out) :: distance, tangent(3)
-    integer :: i
-    s = 0
-    do i = 1, 3
-      if (u(i) < 0) cycle
-      s = s + u(i)
-    end do
-    if (s > 100) return
-    if (present(distance)) distance = 2 * s
-    if (present(tangent)) tangent = u / 2
-    s = s + 1
-    end subroutine
-    function speed(u) result(v)
-    real(8), intent(in) :: u(3)
-    real(8) :: v
-    integer :: i
-    v = 0
-    do i = 1, 3
-      if (u(i) < 0) exit
-      v = v + u(i)
-    end do
-    end function
-    end module
-    """)
-FORCES = dedent("""\
-    module forces
-    use law, only: wall_stress => stress, speed
-    implicit none
-    contains
-    subroutine force(f, u)
-    real(8), intent(inout) :: f(:)
-    real(8), intent(in) :: u(:,:)
-    real(8) :: s, t(3)
-    integer :: m
-    !$omp parallel do private(m, s, t)
-    do m = 1, size(f)
-      s = 0
-      t = 0
-      call wall_stress(u(1:3,m), s, tangent = t)
-      f(m) = s + t(1) + speed(u(1:3,m))
-    end do
-    !$omp end parallel do
-    end subroutine
-    end module
-    """)
-FORCES_MAIN = dedent("""\
-    program main
-    use forces
-    implicit none
-    real(8) :: f(4), u(3,4)
-    u = reshape([1d0, 2d0, 3d0, -1d0, 2d0, 3d0, 4d0, -5d0, 6d0, 70d0, 80d0, 9d0], [3, 4])
-    f = 0
-    call force(f, u)
-    print '(4f12.4)', f
-    end program
-    """)
+LAW = (RESIDENT / "helpers/force/law.f90").read_text()
+FORCES = (RESIDENT / "helpers/force/forces.f90").read_text()
+FORCES_MAIN = (RESIDENT / "helpers/force/main.f90").read_text()
 
 
 def test_call_into_another_source_is_followed_and_calls_version_without_its_absent_arguments(

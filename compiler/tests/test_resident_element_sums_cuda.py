@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_element_sums_support import MAIN, SUMS
+from compiler.tests.resident_element_sums_support import MAIN, SUMS_SOURCE
 
 pytestmark = pytest.mark.cuda
 
@@ -17,9 +17,7 @@ pytestmark = pytest.mark.cuda
 def test_profile_summed_through_partial_sums_is_native_one(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"
-    module.write_text(SUMS)
-    source.write_text(MAIN)
+    module, source = SUMS_SOURCE, MAIN
     prepared = prepare(
         ResidentProject((module, source), Selection(("sums::exchange",))),
         tmp_path / "prepared",

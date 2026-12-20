@@ -20,6 +20,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import list_procedures
 from compiler.tests.ir_support import narrow
+from compiler.tests.source_paths import RESIDENT
 
 
 def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
@@ -88,78 +89,9 @@ def test_name_means_what_innermost_scope_that_holds_it_says():
 # Modules that offer a function, a generic one, an array they keep to
 # themselves, one but a single name of all theirs, and one that passes a name
 # of another module on but keeps the rest.
-OFFERS = dedent("""\
-    module counters
-    implicit none
-    integer :: calls = 0
-    contains
-    real(8) function tick(i)
-    integer, intent(in) :: i
-    calls = calls + 1
-    tick = i
-    end function
-    end module
-    module generics
-    implicit none
-    interface step
-    module procedure step_once
-    end interface
-    interface
-    ! A function of no module.
-    real(8) function outside(x)
-    real(8), intent(in) :: x
-    end function
-    end interface
-    contains
-    real(8) function step_once(x)
-    real(8), intent(in) :: x
-    step_once = x
-    end function
-    end module
-    module hidden
-    implicit none
-    real(8), private :: level(10)
-    real(8) :: shown
-    end module
-    module closed
-    implicit none
-    private
-    real(8) :: scale(10)
-    real(8), public :: opened
-    end module
-    module source
-    implicit none
-    real(8) :: relayed(10), passed(10)
-    end module
-    module relay
-    use source
-    implicit none
-    private
-    public :: passed
-    end module
-    """)
+OFFERS = (RESIDENT / "names/offers.f90").read_text()
 
-USES = dedent("""\
-    module host
-    implicit none
-    real(8) :: tick(10), step(10), outside(10), cell(10)
-    real(8), target :: level(10), scale(10), relayed(10)
-    contains
-    subroutine s()
-    use counters
-    use generics
-    use hidden
-    use closed
-    use relay
-    type cell
-    real(8) :: v
-    end type
-    real(8) :: x
-    x = tick(1) + step(1) + outside(1) + level(1) + scale(1) + relayed(1)
-    x = x + shown + opened + passed(1)
-    end subroutine
-    end module
-    """)
+USES = (RESIDENT / "names/uses.f90").read_text()
 
 
 def test_name_that_scope_holds_as_no_variable_hides_hosts():

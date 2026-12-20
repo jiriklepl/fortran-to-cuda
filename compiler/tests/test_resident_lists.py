@@ -7,39 +7,13 @@ from textwrap import dedent
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_lists_support import LISTS, MAIN
+from compiler.tests.source_paths import RESIDENT
 
 # both writes a field under the name of its array beside the same field of a
 # list.
 # firsts goes from list to list in a loop that is no nest.
 # normals reads a vector field of a list.
-RULES = dedent("""\
-    module rules
-    use lists
-    implicit none
-    contains
-    subroutine both(scale)
-    real(8), intent(in) :: scale
-    integer :: k
-    do k = 1, size(lower)
-      lower(k)%ustar = scale * table(2,1)%points(k)%ustar
-    end do
-    end subroutine
-    subroutine firsts(u)
-    real(8), intent(inout) :: u(:)
-    integer :: i
-    do i = 1, 3
-      u(i) = table(i,1)%points(1)%ustar
-    end do
-    end subroutine
-    subroutine normals(u)
-    real(8), intent(inout) :: u(:)
-    integer :: k
-    do k = 1, size(u)
-      u(k) = table(1,1)%points(k)%pad(2)
-    end do
-    end subroutine
-    end module
-    """)
+RULES = RESIDENT / "lists/rules.f90"
 
 
 def _find_routine(text, name):
@@ -56,9 +30,7 @@ def _find_routine(text, name):
 def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_every_name(
     tmp_path,
 ):
-    module, source = tmp_path / "lists.f90", tmp_path / "listing.f90"
-    module.write_text(LISTS)
-    source.write_text(MAIN)
+    module, source = LISTS, MAIN
     selected = (
         "lists::step",
         "lists::relax",
@@ -185,9 +157,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
 def test_what_one_binding_of_list_does_not_cover_stays_with_host(
     tmp_path,
 ):
-    module, rules = tmp_path / "lists.f90", tmp_path / "rules.f90"
-    module.write_text(LISTS)
-    rules.write_text(RULES)
+    module, rules = LISTS, RULES
     prepared = prepare(
         ResidentProject(
             (module, rules),
@@ -259,46 +229,8 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
 
 # interpolate reads the list of the point it is handed: the call of apply's
 # loop hands it another point in every iteration.
-CHOSEN_BY_HELPER = dedent("""\
-    module interpolation
-    implicit none
-    type ipoint
-      integer :: xi = 0
-      real(8) :: coef = 0
-    end type
-    type ibpoint
-      integer :: xi = 0
-      integer :: interp = 0
-      type(ipoint), allocatable :: ip(:)
-    end type
-    type(ibpoint), allocatable, target :: points(:)
-    contains
-    pure function interpolate(p, u) result(r)
-    real(8) :: r
-    type(ibpoint), intent(in) :: p
-    real(8), intent(in) :: u(:)
-    integer :: i
-    r = 0
-    do i = 1, p%interp
-      r = r + p%ip(i)%coef * u(p%ip(i)%xi)
-    end do
-    end function
-    subroutine apply(u)
-    real(8), contiguous :: u(:)
-    integer :: i
-    !$omp parallel do
-    do i = 1, size(points)
-      u(points(i)%xi) = interpolate(points(i), u)
-    end do
-    !$omp end parallel do
-    end subroutine
-    end module
-    """)
-
-
 def test_list_helper_chooses_stays_with_host(tmp_path):
-    source = tmp_path / "interpolation.f90"
-    source.write_text(CHOSEN_BY_HELPER)
+    source = RESIDENT / "lists/interpolation.f90"
     prepared = prepare(
         ResidentProject(
             (source,),

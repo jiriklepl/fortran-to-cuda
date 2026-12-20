@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.tests.source_paths import NATIVE, SCOPED
 from compiler.tests.test_scoped_runtime import (
     SIZE,
     TOKEN,
@@ -29,172 +30,23 @@ from compiler.tests.test_scoped_runtime import (
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SOURCES = {
-    "producer": dedent("""\
-        module source_producer
-        contains
-        subroutine producer(a,b,n)
-        real(8),intent(in)::a(:)
-        real(8),intent(out)::b(:)
-        integer,intent(in)::n
-        integer::i
-        do i=-2,n-3
-          b(i+3)=2*a(i+3)+real(i,8)
-        enddo
-        end subroutine
-        end module
-        """),
-    "integer_host_setup": dedent("""\
-        module source_integer_host_setup
-        contains
-        subroutine integer_host_setup(a,b,n,limit)
-        real(8),intent(inout)::a(:),b(:)
-        integer,intent(in)::n,limit
-        integer::i,last
-        do i=1,n
-          a(i)=real(i,8)
-        enddo
-        last=limit
-        do i=2,last
-          b(i)=a(i-1)+3
-        enddo
-        end subroutine
-        end module
-        """),
-    "consumer": dedent("""\
-        module source_consumer
-        contains
-        subroutine consumer(a,b,out,n)
-        real(8),intent(in)::a(:),b(:)
-        real(8),intent(out)::out(:)
-        integer,intent(in)::n
-        integer::i
-        do i=-2,n-3
-          out(i+3)=a(i+3)+b(i+3)
-        enddo
-        end subroutine
-        end module
-        """),
-    "guarded": dedent("""\
-        module source_guarded
-        contains
-        subroutine guarded(a,n,m)
-        real(8),intent(inout)::a(:,:)
-        integer,intent(in)::n,m
-        integer::i,j
-        do j=1,n
-          do i=1,m
-            a(i,j)=a(i,j)+1
-          enddo
-        enddo
-        end subroutine
-        end module
-        """),
-    "two_stage": dedent("""\
-        module source_two_stage
-        contains
-        subroutine two_stage(a,b,out,n)
-        real(8),intent(in)::a(:)
-        real(8),intent(out)::b(:)
-        real(8),intent(inout)::out(:)
-        integer,intent(in)::n
-        integer::i
-        do i=-2,n-3
-          b(i+3)=a(i+3)+1
-        enddo
-        do i=-1,n-3
-          out(i+3)=b(i+2)+a(i+3)
-        enddo
-        end subroutine
-        end module
-        """),
-    "guarded_value": dedent("""\
-        module source_guarded_value
-        contains
-        subroutine guarded_value(a,n,flag,protected)
-        real(8),intent(inout)::a(:)
-        integer,intent(in)::n
-        logical,intent(in)::flag
-        real(8),intent(in)::protected
-        integer::i
-        do i=1,n
-          if(flag) a(i)=protected
-        enddo
-        do i=1,n
-          a(i)=a(i)+1
-        enddo
-        end subroutine
-        end module
-        """),
-    "guarded_index": dedent("""\
-        module source_guarded_index
-        contains
-        subroutine guarded_index(a,n,flag,protected)
-        real(8),intent(inout)::a(:)
-        integer,intent(in)::n,protected
-        logical,intent(in)::flag
-        integer::i
-        do i=1,n
-          if(flag) a(i+protected)=1
-        enddo
-        do i=1,n
-          a(i)=a(i)+1
-        enddo
-        end subroutine
-        end module
-        """),
-    "guarded_host": dedent("""\
-        module source_guarded_host
-        contains
-        subroutine guarded_host(a,n,flag,protected)
-        real(8),intent(inout)::a(:)
-        integer,intent(in)::n,protected
-        logical,intent(in)::flag
-        integer::i
-        if(flag) then
-          do i=1,protected
-            a(i)=1
-          enddo
-        endif
-        do i=1,n
-          a(i)=a(i)+1
-        enddo
-        end subroutine
-        end module
-        """),
-    # The nest is independent only where n keeps the copies apart.
-    "guarded_condition": dedent("""\
-        module source_guarded_condition
-        contains
-        subroutine guarded_condition(a,run,n)
-        real(8),intent(inout)::a(:)
-        integer,intent(in)::run,n
-        integer::i
-        if(run>0) then
-          do i=1,3
-            a(i+n)=a(i)
-          enddo
-        endif
-        end subroutine
-        end module
-        """),
-    # Each iteration reads t after an inner loop that always assigns it.
-    "inner_loop_scalar": dedent("""\
-        module source_inner_loop_scalar
-        contains
-        subroutine inner_loop_scalar(a)
-        integer,intent(inout)::a(:)
-        integer::i,j,t
-        do i=1,4
-          do j=1,2
-            t=i+j
-          enddo
-          a(i)=t
-        enddo
-        end subroutine
-        end module
-        """),
-}
+ENTRIES = SCOPED / "entries"
+HOST_COHERENCE = NATIVE / "native_host_coherence.f90"
+DEVICE_BOUNDS = NATIVE / "device_bounds/native_device_bounds.f90"
+SOURCES = (
+    ENTRIES / "producer.f90",
+    ENTRIES / "integer_host_setup.f90",
+    ENTRIES / "consumer.f90",
+    ENTRIES / "guarded.f90",
+    ENTRIES / "two_stage.f90",
+    ENTRIES / "guarded_value.f90",
+    ENTRIES / "guarded_index.f90",
+    ENTRIES / "guarded_host.f90",
+    ENTRIES / "guarded_condition.f90",
+    ENTRIES / "inner_loop_scalar.f90",
+    HOST_COHERENCE,
+    DEVICE_BOUNDS,
+)
 
 
 def _run(command, *, directory, env=None):
@@ -213,7 +65,7 @@ def _run(command, *, directory, env=None):
 class GeneratedEntries(NamedTuple):
     """What the `generated` fixture builds."""
 
-    # The directory that holds the sources, the outputs and the libraries.
+    # The directory that holds generated sources, outputs and libraries.
     directory: Path
 
     # One library of every generated entry, the runtime and `gpu_count`.
@@ -245,15 +97,8 @@ def generated(tmp_path_factory):
     )
     env = {**os.environ, "PYTHONPATH": str(checkout)}
     objects, reports = [], {}
-    for name in [*SOURCES, "native_host_coherence", "native_device_bounds"]:
-        source = directory / (name + ".f90")
-        source.write_text(
-            SOURCES[name]
-            if name in SOURCES
-            else (
-                ROOT / "compiler/tests/fixtures" / (name + ".f90")
-            ).read_text()
-        )
+    for source in SOURCES:
+        name = source.stem
         output = directory / name
 
         # This fixture must retain a protected native pass followed by a GPU
@@ -440,35 +285,15 @@ def generated(tmp_path_factory):
         ]
 
     # Native references are compiled from the original source, not generated IR.
-    reference = directory / "reference.f90"
-    reference.write_text(
-        dedent("""\
-            subroutine reference_host(a,value,nx,ny,nz) bind(C)
-              use iso_c_binding
-              use native_host_module
-              integer(c_int),intent(in)::nx,ny,nz
-              real(c_double),intent(inout)::a(nx,ny,nz)
-              real(c_double),intent(in)::value
-              call native_host_coherence(a,value,nx,ny,nz)
-            end subroutine
-            subroutine reference_bounds(bounds,a,n) bind(C)
-              use iso_c_binding
-              use native_device_bounds_module
-              integer(c_int),intent(in)::n
-              integer(c_int),intent(inout)::bounds(4)
-              real(c_double),intent(inout)::a(8)
-              call native_device_bounds(bounds,a,n)
-            end subroutine
-            """)
-    )
+    reference = ENTRIES / "reference.f90"
     native = directory / "reference.so"
     _run(
         [
             fortran,
             "-shared",
             "-fPIC",
-            str(directory / "native_host_coherence.f90"),
-            str(directory / "native_device_bounds.f90"),
+            str(HOST_COHERENCE),
+            str(DEVICE_BOUNDS),
             str(reference),
             "-o",
             str(native),

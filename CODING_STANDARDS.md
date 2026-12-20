@@ -160,6 +160,18 @@ A function does something, so its name starts with or contains a verb that says 
 
 Why: a verb tells the reader what calling the function does, where a noun such as `assignment` could name a value.
 
+## Compiler test sources
+
+- Put standalone programs and substantial static inputs in `compiler/tests/sources/<feature>/`.
+  Name files after their cases. When a case has several files, keep them together,
+  as in `resident/workspace/main.f90` and `resident/workspace/worker.cu`.
+- Share the same input across native and CUDA tests. Keep complete applications in `compiler/tests/apps/`.
+- Keep short examples beside their assertions and generate parameterized inputs in Python.
+  Choose the form that makes the case easiest to read.
+- Resolve paths through [source_paths.py](compiler/tests/source_paths.py). Compile checked-in files directly.
+  Use a private copy for edits or a required layout. Keep generated files, modules, objects, executables
+  and logs in the test's temporary directory.
+
 ## Fortran built in Python reads like the file
 
 Code that builds Fortran source writes it as a multi-line `dedent(f"""...""")` string whose lines are the lines of

@@ -5,50 +5,22 @@ allocation per call.
 
 import os
 import subprocess
-from textwrap import dedent
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_temporaries import SOURCE
 
 pytestmark = pytest.mark.cuda
 
-MAIN = dedent("""
-    program smoother
-      use smooth
-      implicit none
-      real(8), allocatable :: a(:,:,:)
-      integer :: calls, call_number, i, j, k
-      character(32) :: argument
-      call get_command_argument(1, argument)
-      read(argument, *) calls
-      n = 24
-      allocate(a(n+2, n, n))
-      do k = 1, n
-        do j = 1, n
-          do i = 1, n+2
-            a(i,j,k) = sin(0.3d0*i) + 0.01d0*j*k
-          end do
-        end do
-      end do
-      !$fort enter
-      do call_number = 1, calls
-        call twice(a)
-      end do
-      !$fort leave
-      print '(es24.16)', sum(a)
-      !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "temporaries/smoother.f90"
 
 
 def test_temporary_keeps_its_device_storage_from_call_to_call(
     tmp_path, resident_builder
 ):
-    module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
-    module.write_text(SOURCE.format(use="", more=""))
-    source.write_text(MAIN)
+    module, source = SOURCE, MAIN
     project = ResidentProject(
         (module, source), Selection(("smooth::twice",), minimum_nests=2)
     )
@@ -113,14 +85,13 @@ def test_host_code_may_write_lent_temporary_before_any_entry_does(
     # Host code that may read and change the array anywhere reads nothing of
     # storage no value of which was defined yet: it runs, and the results are
     # the native build's.
-    module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
+    module, source = tmp_path / "smooth.f90", MAIN
     module.write_text(
-        SOURCE.format(use="", more="").replace(
+        SOURCE.read_text().replace(
             "allocate(old(0:n+1, n, n))\n",
             "allocate(old(0:n+1, n, n))\nold(0,1,1) = 0\n",
         )
     )
-    source.write_text(MAIN)
     project = ResidentProject(
         (module, source), Selection(("smooth::twice",), minimum_nests=2)
     )
