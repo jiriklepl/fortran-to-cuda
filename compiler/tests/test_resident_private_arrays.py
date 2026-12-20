@@ -4,6 +4,7 @@ it is private to.
 """
 
 import re
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 
@@ -13,6 +14,7 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_execution_plans,
+    require_fortran,
     run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -1002,6 +1004,67 @@ def test_bound_can_repeat_when_helper_leaves_volatile_storage_unused(body):
     assert records[0].get("expanded")
 
 
+@pytest.mark.parametrize(
+    ("use", "name"),
+    [
+        ("use expose", "sensor"),
+        ("use expose, only: sensor", "sensor"),
+        ("use expose, only: probe => sensor", "probe"),
+    ],
+)
+def test_bound_distinguishes_block_import_from_volatile_read(use, name):
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              block
+                {use}
+                integer :: work(1)
+                width = size(work)
+              end block
+            end function
+            """),
+    )
+
+    assert_refused(source.replace("size(work)", f"{name}(1)"), CALLING)
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+def test_bound_checks_component_subscript_for_volatile_read():
+    expose = dedent("""\
+        module expose
+          integer, volatile :: sensor(1) = [1]
+          type box
+            integer :: sensor(1) = [1]
+          end type
+        end module
+        """)
+    source = expose + write_counted_loop(
+        "width()",
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent("""\
+            integer function width()
+              use expose
+              type(box) :: obj
+              width = obj%sensor(1)
+            end function
+            """),
+    )
+
+    assert_refused(
+        source.replace("obj%sensor(1)", "obj%sensor(sensor(1))"), CALLING
+    )
+    _, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
 def test_bound_checks_openmp_only_exposure_of_import():
     expose = dedent("""\
         module expose
@@ -1141,8 +1204,9 @@ def write_imported_bound(bound="width()", use="use expose"):
     ],
     ids=["plain", "only", "continued", "helper"],
 )
+@pytest.mark.parametrize("openmp", [False, True], ids=["serial", "openmp"])
 def test_bound_keeps_call_count_for_imported_openmp_interface(
-    tmp_path, bound, use, continued
+    tmp_path, bound, use, continued, openmp
 ):
     interface = DISPATCH.read_text()
     if continued:
@@ -1155,16 +1219,35 @@ def test_bound_keeps_call_count_for_imported_openmp_interface(
     source = interface + write_imported_bound(bound, use)
     text, records = expand_private_arrays(source, ["lines::smooth"])
 
-    for mode, flags, calls in (("serial", [], 0), ("openmp", ["-fopenmp"], 2)):
+    assert text == source
+    assert records[0].get("reason") == CALLING
+
+    flags = ["-fopenmp"] if openmp else []
+
+    def count_calls(directory, program):
         printed = run_fortran_program(
-            tmp_path / mode,
-            [text],
+            tmp_path / directory,
+            [program],
             ["-std=f2018", "-O0", "-fcheck=bounds", *flags],
             main=RESIDENT / "private_arrays/count_calls.f90",
         )
-        assert int(printed) == calls
-    assert text == source
-    assert records[0].get("reason") == CALLING
+        return int(printed)
+
+    if not openmp:
+        assert count_calls("serial", text) == 0
+        return
+
+    version = subprocess.check_output(
+        [require_fortran(), "-dumpversion"], text=True
+    )
+    major = int(version.split(".")[0])
+    if major < 12:
+        pytest.skip("GNU Fortran 11 rejects OpenMP DECLARE VARIANT")
+
+    # GNU Fortran 12–14 accept the directive but can call stable directly.
+    expected = count_calls("original", source) if major < 15 else 2
+    assert expected in (0, 2)
+    assert count_calls("transformed", text) == expected
 
 
 def test_bound_requires_known_dispatch_through_imported_interface():

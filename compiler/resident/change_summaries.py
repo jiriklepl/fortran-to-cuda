@@ -950,6 +950,7 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
         }
+
         # Host access needs the same distinction between described and
         # other Outside code after rewriting the callers.
         self.outside_calls: dict[str, set[OutsideCall]] = {}
@@ -962,6 +963,7 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
                     self.outside_calls.setdefault(call.outside_name, set()).add(
                         call.outside_call
                     )
+
         # What all the routines of the sources hand to **Outside code**.
         self.handed = Handed(variables=self.routines.bound_variables)
         for summary in self.values():
@@ -1302,6 +1304,10 @@ def may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
 
 def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
     """Yield names to resolve, including arrays parsed as intrinsics."""
+    # A USE inside a BLOCK introduces names without reading their values.
+    if kind_of(part) == "Use_Stmt":
+        return
+
     for node in walk_nodes(part):
         if kind_of(node) not in {"Name", "Intrinsic_Name"}:
             continue
