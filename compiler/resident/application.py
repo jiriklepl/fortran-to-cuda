@@ -1344,6 +1344,11 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
     reduction, and where no END DO directive ends the loop; ``where`` names
     the source in the message.
     """
+    return "".join(_serialize_lines(text, names, where))
+
+
+def _serialize_lines(text: str, names: Sequence[str], where: str) -> list[str]:
+    """Return one replacement per original line, including empty ones."""
     lines = text.splitlines(keepends=True)
     wanted = {name.lower() for name in names}
     found: set[str] = set()
@@ -1401,7 +1406,7 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
         raise ValueError(
             f"{where}: no OpenMP loop sums " + ", ".join(sorted(wanted - found))
         )
-    return "".join(lines)
+    return lines
 
 
 # A USE statement: its module and, where it has an ONLY list, what it lists.
@@ -1511,14 +1516,15 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
     return "".join(kept)
 
 
-class _Applied(NamedTuple):
-    """The changed text and where the change starts."""
+class _Replacement(NamedTuple):
+    """Text taking the place of source[start:end]."""
 
-    text: str
     start: int
+    end: int
+    text: str
 
 
-def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Applied:
+def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Replacement:
     """
     Put an edit's lines before the lines of ``text[start:end]`` or after them.
 
@@ -1538,7 +1544,7 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Applied:
                 f"{edit.file or 'The program'}: the place of an edit begins in a statement that "
                 "goes on from the line before"
             )
-        return _Applied(text[:first] + block + text[first:], first)
+        return _Replacement(first, first, block)
 
     # Where the line after the place starts.
     last = (
@@ -1547,7 +1553,7 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Applied:
         else text.find("\n", end) + 1
     )
     if not last:
-        text, last = text + "\n", len(text) + 1
+        last = len(text) + 1
 
     if (
         strip_inline_comment(
@@ -1559,7 +1565,9 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Applied:
         raise ValueError(
             f"{edit.file or 'The program'}: the place of an edit ends in a statement that goes on"
         )
-    return _Applied(text[:last] + block + text[last:], last)
+    if last > len(text):
+        return _Replacement(len(text), len(text), "\n" + block)
+    return _Replacement(last, last, block)
 
 
 def apply_edit(text: str, edit: Edit) -> str:
@@ -1568,10 +1576,56 @@ def apply_edit(text: str, edit: Edit) -> str:
 
     Raises ValueError where the place of the edit is not found exactly once.
     """
-    return _apply_edit(text, edit).text
+    return _apply_edit(text, edit, {})
 
 
-def _apply_edit(text: str, edit: Edit) -> _Applied:
+def _apply_edit(text: str, edit: Edit, stays: dict[int, Edit]) -> str:
+    """Apply one edit, moving earlier stay directives with their lines."""
+    changes = list(_find_replacements(text, edit))
+    pieces: list[str] = []
+    first = 0
+    for change in changes:
+        pieces.extend((text[first : change.start], change.text))
+        first = change.end
+
+    if stays:
+        moved = {
+            _move_stay(pos, text, changes): opening
+            for pos, opening in stays.items()
+        }
+        stays.clear()
+        stays.update(moved)
+
+    if _edits_stay(edit):
+        (insertion,) = changes
+        stays[insertion.start + insertion.text.index("!")] = edit
+    return "".join((*pieces, text[first:]))
+
+
+def _move_stay(pos: int, text: str, changes: Sequence[_Replacement]) -> int:
+    """Move a directive only by changes that precede it."""
+    shift = 0
+    for change in changes:
+        if pos < change.start:
+            break
+
+        if pos < change.end:
+            # A template can wrap the original, including a stay.
+            original = text[change.start : change.end]
+            if change.text.count(original) != 1:
+                raise ValueError(
+                    "An edit removes or duplicates a stay directive"
+                )
+
+            shift += change.text.index(original)
+            break
+
+        shift += len(change.text) - (change.end - change.start)
+    return pos + shift
+
+
+def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
+    """Yield the spans changed by an edit in source order."""
     # The routine that the place is confined to, or the whole text.
     low, high = 0, len(text)
     if edit.procedure is not None:
@@ -1582,14 +1636,18 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
         )
     region = text[low:high]
     if edit.serial:
-        return _Applied(
-            text[:low]
-            + serialize_reductions(
-                region, edit.serial, edit.file or "The program"
-            )
-            + text[high:],
-            low,
+        lines = _serialize_lines(
+            region, edit.serial, edit.file or "The program"
         )
+        start = low
+        for line, replacement in zip(
+            region.splitlines(keepends=True), lines, strict=True
+        ):
+            end = start + len(line)
+            if line != replacement:
+                yield _Replacement(start, end, replacement)
+            start = end
+        return
 
     # The place, as ``text[start:end]``.
     if edit.at is not None:
@@ -1643,13 +1701,16 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
         start, end = low, high
 
     if edit.lines:
-        return _put_beside(text, start, end, edit)
+        yield _put_beside(text, start, end, edit)
+        return
 
     if edit.action == "before":
-        return _Applied(text[:start] + edit.text + text[start:], start)
+        yield _Replacement(start, start, edit.text)
+        return
 
     if edit.action == "after":
-        return _Applied(text[:end] + edit.text + text[end:], end)
+        yield _Replacement(end, end, edit.text)
+        return
 
     replacement = edit.text.replace("{original}", text[start:end])
 
@@ -1657,7 +1718,7 @@ def _apply_edit(text: str, edit: Edit) -> _Applied:
     # of one.
     if replacement.endswith("\n") and not text[start:end].endswith("\n"):
         replacement = replacement[:-1]
-    return _Applied(text[:start] + replacement + text[end:], start)
+    yield _Replacement(start, end, replacement)
 
 
 def _apply_edits(
@@ -1687,23 +1748,12 @@ def _apply_edits(
                 "An edit names a file that is not a source: " + edit.file
             )
 
-        applied = _apply_edit(current[path], edit)
-        changed[path] = applied.text
-        if not end_stays:
-            continue
-
-        # Keep each directive at its position as later edits move it.
-        if path in stays:
-            shift = len(applied.text) - len(current[path])
-            stays[path] = {
-                (pos + shift if pos >= applied.start else pos): opening
-                for pos, opening in stays[path].items()
-            }
-        if _edits_stay(edit):
-            stays.setdefault(path, {})[applied.start] = edit
+        positions = stays.setdefault(path, {}) if end_stays else {}
+        changed[path] = _apply_edit(current[path], edit, positions)
 
     for path, positions in stays.items():
-        changed[path] = _end_stays(path, changed[path], positions)
+        if positions:
+            changed[path] = _end_stays(path, changed[path], positions)
     return changed
 
 

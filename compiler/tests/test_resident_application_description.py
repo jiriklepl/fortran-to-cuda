@@ -463,6 +463,28 @@ def test_stay_ends_once_in_routine_of_edit(tmp_path, closing):
     )
 
 
+def test_stay_ends_before_reduction_made_serial_in_another_routine(tmp_path):
+    text = prepare_stays(
+        tmp_path,
+        dedent("""\
+            [[edit]]
+            procedure = "outer"
+            call = "inner"
+            directive = "stay"
+            [[edit]]
+            call = "inner"
+            action = "after"
+            directive = "end stay"
+            [[edit]]
+            file = "m.f90"
+            serial_reductions = ["s"]
+            """),
+    )
+    assert text.count("call resident%end_stay()") == 1
+    assert text.index("call inner") < text.index("call resident%end_stay()")
+    assert "!$omp master" in text
+
+
 @pytest.mark.parametrize(
     ("closing", "message"),
     [

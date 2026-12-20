@@ -25,6 +25,14 @@ contains
       call compute
     end subroutine inner
   end subroutine outer
+  subroutine total(s)
+    integer i, s
+    !$omp do reduction(+:s)
+    do i = 1, 10
+      s = s + i
+    end do
+    !$omp end do
+  end subroutine total
 end module m
 
 subroutine compute
