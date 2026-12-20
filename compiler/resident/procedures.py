@@ -168,7 +168,7 @@ class Declaration:
             if len(parts) == 1:
                 axes.append(DeclaredAxis("1", text))
             else:
-                colon = parts[0][1]
+                _, colon = parts[0]
                 axes.append(DeclaredAxis(text[:colon], text[colon + 1 :]))
         return tuple(axes)
 

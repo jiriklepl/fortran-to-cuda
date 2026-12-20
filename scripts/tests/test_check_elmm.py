@@ -419,6 +419,18 @@ def test_incomplete_preparation_names_revision_and_report(tmp_path):
         read_preparation(base)
 
 
+def test_null_selection_is_incomplete_preparation(tmp_path):
+    base = write_preparation(tmp_path / "base", ENTRIES)
+    record = base.preparation / "resident/prepared.json"
+    record.write_text(json.dumps({"selection": None}))
+
+    with pytest.raises(SetupError) as error:
+        read_preparation(base)
+    assert f"base ({base.commit}) is incomplete" in str(error.value)
+    assert "selection" in str(error.value)
+    assert f"its report is in {base.folder}" in str(error.value)
+
+
 def test_entry_without_spans_is_incomplete_preparation(tmp_path):
     base = write_preparation(tmp_path / "base", ENTRIES)
     packages = base.preparation / "packages.json"
@@ -947,8 +959,29 @@ def test_cached_base_still_requires_clean_input(repository, tmp_path):
 
 
 @needs_fortran
+def test_head_before_shared_reader_uses_its_own_yield_comparison(
+    repository, tmp_path
+):
+    repository.run_git("rm", "compiler/resident/comparison.py")
+    repository.replace(
+        "compiler/resident/yields.py",
+        "better: list[str] = []",
+        'better: list[str] = ["comparison from pinned head"]',
+    )
+    head = repository.commit("Compare without the shared reporting module")
+    repository.run_git("revert", "--no-edit", "HEAD")
+
+    out = check_application(
+        repository, tmp_path / "report", "--head", head, base=head
+    )
+    assert "comparison from pinned head" in out
+
+
+@needs_fortran
 def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
-    with (repository.folder / "compiler/resident/yields.py").open("a") as file:
+    with (repository.folder / "compiler/resident/comparison.py").open(
+        "a"
+    ) as file:
         file.write("\ndel read_preparation\n")
     head = repository.commit_all("Omit a comparison helper")
     repository.run_git("revert", "--no-edit", "HEAD")

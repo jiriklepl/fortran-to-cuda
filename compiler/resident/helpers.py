@@ -2132,7 +2132,7 @@ class _Step:
 
     def find_loop_number(self) -> int:
         """Find the next number shared by loop flags and counters."""
-        return Numbered.after(
+        return Numbered.start_after(
             Prefix.LOOP_GOES, self.text, Prefix.ITERATION_GOES, Prefix.LOOP_TRIP
         ).next
 
@@ -2242,7 +2242,7 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
 
     # Where the statements after a RETURN cannot simply become a branch, a flag
     # says it was reached.
-    flag = Numbered.after(Prefix.RETURNED, step.text).take_name()
+    flag = Numbered.start_after(Prefix.RETURNED, step.text).take_name()
     flagged = _flag_returns(list(execution.content), step.lines, flag)
     if flagged is None:
         return _Rewrite(

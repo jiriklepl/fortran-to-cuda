@@ -44,12 +44,14 @@ def test_declaration_keeps_bounds_of_each_axis():
         subroutine run(w, v, t, n, m)
         integer :: n, m
         real :: w(min(n,m):max(2*n,m),2*n), v(:,0:), t(n,0:*)
+        real :: field(len(')..'),4)
         end subroutine
         end module
         """)
     names = _read_names(source, "work::run", [])
     w = narrow(names.find("w"), Declaration)
     assert w.rank == 2
+    assert narrow(names.find("field"), Declaration).rank == 2
     assert w.axes == (("min(n,m)", "max(2*n,m)"), ("1", "2*n"))
     assert narrow(names.find("v"), Declaration).axes == (("", ""), ("0", ""))
     assert narrow(names.find("t"), Declaration).axes == (("1", "n"), ("0", "*"))
