@@ -50,7 +50,6 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.arguments import (
-    list_explicit_dummies,
     map_actual_arguments,
 )
 from compiler.frontend.openmp import (
@@ -101,6 +100,7 @@ from compiler.resident.callees import (
     list_changed_dummies,
     list_hidden_calls,
     list_value_dummies,
+    pair_call_arguments,
     read_redefinitions,
     read_source_routines,
     resolve_call,
@@ -2037,13 +2037,15 @@ def _add_call(
     matched: list[tuple[Callee, dict[str, Base]]] = []
     for callee in callees.routines:
         dummies = routines.dummy_names[callee.routine]
-        found = _match_actuals(
-            list_explicit_dummies(dummies, callee.passed), call.actuals
-        )
-        if found is not None:
+        associated: dict[str, Base] = {}
+        for value, name in pair_call_arguments(dummies, call.actuals, callee):
+            if name is None:
+                break
+            associated[name] = value
+        else:
             if callee.passed is not None and call.receiver is not None:
-                found[callee.passed] = call.receiver
-            matched.append((callee, found))
+                associated[callee.passed] = call.receiver
+            matched.append((callee, associated))
 
     outside = [
         (code, found)

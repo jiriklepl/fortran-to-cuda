@@ -19,6 +19,11 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import (
+    Actual,
+    list_explicit_dummies,
+    pair_actuals,
+)
 from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Declared,
@@ -459,9 +464,27 @@ class Callee(NamedTuple):
     # None where the call passes no object.
     passed: str | None = None
 
-    # A caller uses the names of the interface body. Associate those with
-    # the implementation by position, even if it uses the same names reordered.
+    # A caller uses the names of the interface body.
+    # Associate those with the implementation by position.
     interface_dummies: tuple[str, ...] | None = None
+
+
+def pair_call_arguments(
+    dummies: tuple[str, ...], actuals: Iterable[Base], target: Callee | None
+) -> Iterator[Actual[str]]:
+    """Associate written arguments through PASS and interface keywords."""
+    if target is None:
+        yield from pair_actuals(dummies, actuals)
+        return
+    if target.interface_dummies is None:
+        yield from pair_actuals(
+            list_explicit_dummies(dummies, target.passed), actuals
+        )
+        return
+    mapped = dict(zip(target.interface_dummies, dummies, strict=False))
+    written = [key for key, name in mapped.items() if name != target.passed]
+    for value, name in pair_actuals(written, actuals):
+        yield Actual(value, mapped.get(name) if name else None)
 
 
 class ArgumentType(NamedTuple):
@@ -767,6 +790,15 @@ def read_source_routines(
                 if (chain := list_unit_chain(unit, units)) is not None
             ),
             *(scopes.names for scopes in routines),
+            *(
+                scopes.names.look_at(part)
+                for scopes in routines
+                for block in walk(
+                    find_part(scopes.routine.node, "Execution_Part")
+                )
+                if kind_of(block) == "Block_Construct"
+                if (part := find_part(block, "Specification_Part")) is not None
+            ),
         ],
         "class(*)" in "".join(normalize(text) for text in texts),
     )
@@ -970,14 +1002,17 @@ def _bind(
         ),
         None,
     )
+
+    def bind_object(callee: Callee) -> Callee:
+        dummies = routines.dummy_names[callee.routine]
+        written = callee.interface_dummies or dummies
+        passed = named or next(iter(written), None)
+        if passed is not None and callee.interface_dummies is not None:
+            passed = dict(zip(written, dummies, strict=False)).get(passed)
+        return callee._replace(passed=passed)
+
     return callees._replace(
-        routines=tuple(
-            Callee(
-                callee.routine,
-                named or next(iter(routines.dummy_names[callee.routine]), None),
-            )
-            for callee in callees.routines
-        )
+        routines=tuple(bind_object(callee) for callee in callees.routines)
     )
 
 
@@ -1306,6 +1341,7 @@ def list_hidden_calls(
     redefinitions = read_redefinitions(
         scopes, scopes.routine.list_blocks_at(statement), routines
     )
+
     if operations_only:
         # Export handles lifetime changes at the object being finalized.
         redefinitions = Redefinitions(specs=redefinitions.specs)
@@ -1333,14 +1369,17 @@ def list_hidden_calls(
         if not _is_intrinsic_assignment(target, value, statement, scopes):
             operations.append((statement, frozenset({"assignment(=)"})))
 
+    def resolve_operations(specs: Iterable[str]) -> Callees:
+        return join_callees(
+            routines.operators[spec]
+            for spec in sorted(specs)
+            if spec in routines.operators
+        )
+
     if operations_only:
         return [
             Call(
-                join_callees(
-                    routines.operators[spec]
-                    for spec in sorted(applicable)
-                    if spec in routines.operators
-                ),
+                resolve_operations(applicable),
                 [],
                 implicit_binding=True,
                 operation=node,
@@ -1357,11 +1396,7 @@ def list_hidden_calls(
     } & redefinitions.specs
     found = join_callees(
         [
-            *(
-                routines.operators[spec]
-                for spec in sorted(possible)
-                if spec in routines.operators
-            ),
+            resolve_operations(possible),
             resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
     )
@@ -2035,7 +2070,7 @@ def _resolve_declared(
 
     declaration = _find_routine_declaration(node, name)
     if declaration is not None:
-        return _resolve_external(name, routines) or _resolve_declared_procedure(
+        return _resolve_declared_procedure(
             name, declaration, lookup.enter(node), routines
         )
 
@@ -2048,6 +2083,13 @@ def _resolve_declared(
     resolved = _resolve_external(name, routines) or _resolve_interface(
         name, body, routines
     )
+    return _with_interface(name, body, resolved, routines)
+
+
+def _with_interface(
+    name: str, body: Base | None, resolved: Callees, routines: SourceRoutines
+) -> Callees:
+    """Preserve the visible keywords and any interface redirection."""
     if body is not None and resolved.routines:
         names = list_dummy_names(body)
         resolved = resolved._replace(
@@ -2104,33 +2146,13 @@ def _resolve_declared_procedure(
     name: str, declaration: Base, lookup: VisibleNames, routines: SourceRoutines
 ) -> Callees:
     """
-    Resolve the name of an external routine that no source defines, which the
-    PROCEDURE statement ``declaration`` of the scope of ``lookup`` declares.
+    Resolve the external routine that ``declaration`` declares in ``lookup``.
 
     Where the description names it **Outside code**, the interface that the
     statement names tells its **Dummy arguments** (see
     ``_resolve_interface``).
     No binding label of that interface is the routine's.
     """
-    binding = get_declared_binding(declaration)
-    if binding is not None:
-        label = read_binding_label(binding, name)
-        if label is not None and label in routines.labels:
-            return Callees(
-                tuple(Callee(each) for each in routines.labels[label])
-            )
-        if label is not None and len(routines.bound_to_c) == sum(
-            map(len, routines.labels.values())
-        ):
-            return Callees(
-                outside=(
-                    OutsideCode(described=_is_listed_outside(name, routines)),
-                )
-            )
-
-    if not _is_listed_outside(name, routines):
-        return Callees(reason=f"calls {name}, which no source defines")
-
     interface = get_routine_interface(declaration)
     found = None if interface is None else lookup.find_meaning(interface)
     body = (
@@ -2140,6 +2162,29 @@ def _resolve_declared_procedure(
         if isinstance(found, Declared)
         else None
     )
+    binding = get_declared_binding(declaration)
+    if binding is not None:
+        label = read_binding_label(binding, name)
+        if label is not None and label in routines.labels:
+            resolved = Callees(
+                tuple(Callee(each) for each in routines.labels[label])
+            )
+            return _with_interface(name, body, resolved, routines)
+        if label is not None and len(routines.bound_to_c) == sum(
+            map(len, routines.labels.values())
+        ):
+            return Callees(
+                outside=(
+                    OutsideCode(
+                        body, described=_is_listed_outside(name, routines)
+                    ),
+                )
+            )
+    elif resolved := _resolve_external(name, routines):
+        return _with_interface(name, body, resolved, routines)
+
+    if not _is_listed_outside(name, routines):
+        return Callees(reason=f"calls {name}, which no source defines")
     return _resolve_interface(name, body, routines)
 
 

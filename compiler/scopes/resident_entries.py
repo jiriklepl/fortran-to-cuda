@@ -335,7 +335,7 @@ def _find_called_in_loops(
             continue
 
         for site in list_call_sites(facts, routine):
-            call, names = site.node, site.names
+            call, names = site.node, site.list_source_targets()
             if not names:
                 continue
 

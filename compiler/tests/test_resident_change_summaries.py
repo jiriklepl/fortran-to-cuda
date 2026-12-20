@@ -4593,3 +4593,50 @@ def test_reasons_for_unknown_changes(sources, routine, expected, outside_code):
 def test_may_change_through_pointer(sources, routine, expected, outside_code):
     summary = summarize_changes(sources, outside_code)[routine]
     assert summary.may_change(expected, aliased=True)
+
+
+@pytest.mark.parametrize("arguments", ["a, v", "values=v, x=a"])
+@pytest.mark.parametrize("bound", [False, True])
+def test_interface_keywords_identify_written_argument(arguments, bound):
+    interface = dedent("""\
+        interface update
+          subroutine put(x, values)
+            integer, intent(out) :: x(6)
+            integer, intent(in) :: values
+          end subroutine
+        end interface""")
+    name, implementation = "update", "put(values, x)"
+    if bound:
+        interface = dedent("""\
+            abstract interface
+              subroutine api(x, values) bind(c)
+                use iso_c_binding
+                integer(c_int), intent(out) :: x(6)
+                integer(c_int), intent(in) :: values
+              end subroutine
+            end interface
+            procedure(api), bind(c, name='write_bound') :: put""")
+        name, implementation = (
+            "put",
+            "write_array(values, x) bind(c, name='write_bound')",
+        )
+    source = dedent(f"""\
+        module m
+          use iso_c_binding
+          integer(c_int) :: a(6), v
+        {indent(interface, "        ").lstrip()}
+        contains
+          subroutine step()
+            call {name}({arguments})
+          end subroutine
+        end module
+        subroutine {implementation}
+          use iso_c_binding
+          integer(c_int), intent(out) :: values(6)
+          integer(c_int), intent(in) :: x
+          values = x
+        end subroutine
+        """)
+    summary = summarize_changes([source])["m::step"]
+    assert summary.variables == {Variable("m", "a")}
+    assert not summary.reasons

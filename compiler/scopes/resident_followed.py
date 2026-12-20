@@ -230,7 +230,7 @@ def _follow_calls(
 
         entered: dict[int, bool] = {}
         for site in list_call_sites(facts, routine):
-            call, names = site.node, site.names
+            call, names = site.node, site.list_source_targets()
             if not names:
                 continue
 
@@ -375,7 +375,7 @@ def _find_team_bound(
             callee
             for site in list_call_sites(facts, routine)
             if orphaned or id(site.node) in threaded
-            for callee in site.names
+            for callee in site.list_source_targets()
         }
         if _collect_with_their_calls(facts, by_threads) & asking:
             found.add(name)
@@ -618,7 +618,8 @@ def find_epoch_exits(
             lines.update(
                 get_item_span(find_statement_of(item))[0]
                 for item in list_lifetime_and_io_sites(
-                    facts.model.scopes[name], facts.model.routines
+                    facts.get_call_model().scopes[name],
+                    facts.get_call_model().routines,
                 )
             )
 
@@ -630,7 +631,7 @@ def find_epoch_exits(
                 generated and site.call.implicit_binding
             ):
                 lines.add(get_item_span(find_statement_of(site.node))[0])
-            calls[name].update(site.names)
+            calls[name].update(site.list_source_targets())
 
         if lines:
             exits.setdefault(name, set()).update(lines)
@@ -644,7 +645,7 @@ def find_epoch_exits(
         exits.setdefault(name, set()).update(
             get_item_span(find_statement_of(site.node))[0]
             for site in list_call_sites(facts, routine)
-            if not closing.isdisjoint(site.names)
+            if not closing.isdisjoint(site.list_source_targets())
         )
     return exits
 
@@ -681,7 +682,7 @@ def find_stay_spans(
     places += [
         read_statement_span(find_statement_of(site.node))[0]
         for site in list_call_sites(facts, routine)
-        if not set(site.names).isdisjoint(opening)
+        if not set(site.list_source_targets()).isdisjoint(opening)
     ]
     if not places:
         return None

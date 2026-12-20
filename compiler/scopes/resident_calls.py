@@ -15,8 +15,6 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import (
     Actual,
-    list_explicit_dummies,
-    pair_actuals,
 )
 from compiler.frontend.call_bindings import matches_generic_arguments
 from compiler.frontend.component_bindings import find_member, find_source_scope
@@ -44,6 +42,7 @@ from compiler.resident.callees import (
     join_callees,
     list_calls,
     list_hidden_calls,
+    pair_call_arguments,
     resolve_name_at,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -119,23 +118,6 @@ def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
     )
 
 
-def pair_call_arguments(
-    dummies: tuple[str, ...], actuals: Iterable[Base], target: Callee | None
-) -> Iterator[Actual[str]]:
-    """Associate written arguments through PASS and interface keywords."""
-    if target is None:
-        yield from pair_actuals(dummies, actuals)
-        return
-    if target.interface_dummies is None:
-        yield from pair_actuals(
-            list_explicit_dummies(dummies, target.passed), actuals
-        )
-        return
-    mapped = dict(zip(target.interface_dummies, dummies, strict=False))
-    for value, name in pair_actuals(target.interface_dummies, actuals):
-        yield Actual(value, mapped.get(name) if name else None)
-
-
 def bind_actuals(
     callee: Routine | None,
     actuals: Iterable[Base],
@@ -165,7 +147,7 @@ def list_writable_actuals(
 
 def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
     """Resolve this node in its own lexical scope, including implicit calls."""
-    model = facts.model
+    model = facts.get_call_model()
     scopes = model.scopes[name]
     kind = kind_of(node)
     calls: list[Call] = []
@@ -188,7 +170,7 @@ def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     """Read each routine's statements once, before following any callbacks."""
     if name not in facts.direct_sites:
         execution = find_part(
-            facts.model.scopes[name].routine.node, "Execution_Part"
+            facts.get_call_model().scopes[name].routine.node, "Execution_Part"
         )
         facts.direct_sites[name] = (
             [
@@ -205,7 +187,7 @@ def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
 def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     """A caller can supply targets without proving completeness."""
     supplied: dict[DummyRoutine, list[Callees]] = {}
-    model = facts.model
+    model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         for site in _list_direct_sites(facts, name):
             for target in site.call.callees.routines:
@@ -225,17 +207,22 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     return {key: join_callees(values) for key, values in supplied.items()}
 
 
+def _get_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
+    """Collect all known callbacks once per export."""
+    if facts.given is None:
+        facts.given = _collect_given(facts)
+    return facts.given
+
+
 def list_given_routines(
     facts: ExportFacts, routine: Routine, name: str
 ) -> list[str]:
     """Collect known callback targets without assuming all callers are known."""
-    if facts.given is None:
-        facts.given = _collect_given(facts)
     return [
         target.routine
-        for target in facts.given.get(
-            DummyRoutine(routine.qualified, name), Callees()
-        ).routines
+        for target in _get_given(facts)
+        .get(DummyRoutine(routine.qualified, name), Callees())
+        .routines
     ]
 
 
@@ -258,7 +245,7 @@ def _resolve_site_arguments(
             schema = facts.analysis.derived_types.resolve(
                 declared.scope, declared.name
             )
-            routines = facts.model.routines
+            routines = facts.get_call_model().routines
             if (
                 schema
                 and schema.parent is None
@@ -269,16 +256,11 @@ def _resolve_site_arguments(
                 if binding is not None:
                     found = found._replace(outside=binding.outside)
     if found.dummies:
-        if facts.given is None:
-            facts.given = _collect_given(facts)
+        given = _get_given(facts)
         found = join_callees(
             [
                 found,
-                *(
-                    facts.given[dummy]
-                    for dummy in found.dummies
-                    if dummy in facts.given
-                ),
+                *(given[dummy] for dummy in found.dummies if dummy in given),
             ]
         )
     elif (
@@ -300,7 +282,10 @@ def _resolve_site_arguments(
             found = found._replace(routines=matches)
     # Some source bodies (e.g. external functions) have no array analysis.
     # Preserve the edge, but never assume such a body has no effects.
-    if any(find_routine(facts.analysis, name) is None for name in site.names):
+    if any(
+        find_routine(facts.analysis, name) is None
+        for name in site.list_source_targets()
+    ):
         found = found._replace(
             reason=found.reason or "source body unavailable to export"
         )
@@ -330,7 +315,7 @@ def list_callees(
 ) -> Iterator[str]:
     """Yield the known source targets of the calls in a statement or loop."""
     for site in list_call_sites(facts, routine, part):
-        yield from site.names
+        yield from site.list_source_targets()
 
 
 def list_called(facts: ExportFacts, name: str) -> list[str]:
@@ -346,7 +331,7 @@ def list_called(facts: ExportFacts, name: str) -> list[str]:
     return [
         callee
         for site in list_call_sites(facts, routine)
-        for callee in site.names
+        for callee in site.list_source_targets()
     ]
 
 

@@ -760,6 +760,9 @@ def write_ambiguous_binding(intent, statement):
 
 
 def test_defined_operator_cannot_keep_temporary_after_call(tmp_path):
+    operation = dedent("""\
+        real(8) :: n
+        n = .measure. y""")
     work = (
         WORK.replace(
             "pointer :: shared(:, :) => null()", "allocatable :: shared(:, :)"
@@ -772,7 +775,7 @@ interface operator(.measure.)
 end interface
 contains""",
         )
-        .replace("call scale(y)", "real(8) :: n\n    n = .measure. y")
+        .replace("call scale(y)", indent(operation, "    ").lstrip())
     )
     measure = dedent("""\
         real(8) function measure(x)

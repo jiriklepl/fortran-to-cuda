@@ -325,7 +325,7 @@ class _ArrayUses:
         self.passed: set[int] = set()
 
         # Of those, the names of arrays handed as sections (see
-        # ``note_whole_arguments``).
+        # ``note_arguments``).
         self.sectioned: set[int] = set()
 
         # The resources of the arrays handed as sections.
@@ -478,33 +478,13 @@ class _ArrayUses:
             else set()
         )
 
-    def note_written_arguments(
+    def note_arguments(
         self,
         arguments: Sequence[Base],
         target: Callee | None = None,
     ) -> None:
         """
-        Note the arrays among the actual arguments that the callee may change.
-
-        The receiver occupies the dummy named by ``target.passed``.
-        """
-        for value in list_writable_actuals(
-            find_routine(self.analysis, target.routine) if target else None,
-            arguments,
-            target,
-        ):
-            self.written.update(
-                self.collect_named_arrays(value)
-                | self.find_component_array(value)
-            )
-
-    def note_whole_arguments(
-        self,
-        arguments: Sequence[Base],
-        target: Callee | None = None,
-    ) -> None:
-        """
-        Note the actual arguments that are handed over as they stand in memory.
+        Note the arrays a call may change and those handed over in place.
 
         Those are whole arrays, parts that stand in memory as arrays, and
         sections that a dummy of assumed shape takes where they stand: with no
@@ -519,6 +499,8 @@ class _ArrayUses:
             arguments,
             target,
         ):
+            if dummy is None or dummy.intent != "in":
+                self._note_written_argument(value)
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
                 # stands for all of it.
@@ -566,6 +548,12 @@ class _ArrayUses:
             ):
                 self.passed.add(id(named))
                 self.sectioned.add(id(named))
+
+    def _note_written_argument(self, value: Base) -> None:
+        """Note the arrays a callee may change through one actual argument."""
+        self.written.update(
+            self.collect_named_arrays(value) | self.find_component_array(value)
+        )
 
     def _find_held_array(self, reference: Base) -> Binding | None:
         """
@@ -686,7 +674,7 @@ class _ArrayUses:
         ):
             return
         self.calls.update(self.facts.callbacks.get(id(site.node), ()))
-        self.calls.update(site.names)
+        self.calls.update(site.list_source_targets())
         if found.reason:
             self.calls.add(OPAQUE)
             if call.receiver is not None:
@@ -694,17 +682,16 @@ class _ArrayUses:
                 self.calls.add(REENTRANT)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)
-            self.note_whole_arguments(call.actuals)
-            self.note_written_arguments(call.actuals)
+            self.note_arguments(call.actuals)
             if call.receiver is not None:
                 self.written.update(self.note_handed_object(call.receiver))
 
         for target in found.routines:
             if target.routine.startswith(INTRINSIC):
-                self.note_written_arguments(call.actuals)
+                for value in list_writable_actuals(None, call.actuals):
+                    self._note_written_argument(value)
                 continue
-            self.note_whole_arguments(call.actuals, target)
-            self.note_written_arguments(call.actuals, target)
+            self.note_arguments(call.actuals, target)
             if target.passed and call.receiver is not None:
                 held = self.note_handed_object(call.receiver)
                 callee = find_routine(self.analysis, target.routine)

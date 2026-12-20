@@ -26,6 +26,7 @@ from compiler.frontend.syntax import (
     list_declared_names,
     parse_fortran,
 )
+from compiler.frontend.uses import read_use_statement
 from compiler.resident.callees import (
     INTRINSIC,
     Call,
@@ -45,8 +46,7 @@ class CallSite(NamedTuple):
     node: Base
     call: Call
 
-    @property
-    def names(self) -> list[str]:
+    def list_source_targets(self) -> list[str]:
         """List source targets, even where other targets are unknown."""
         return [
             target.routine
@@ -114,16 +114,22 @@ class ExportFacts:
     # is (``resident_loops``).
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
-    @cached_property
-    def model(self) -> CallModel:
+    _model: CallModel | None = field(default=None, init=False)
+
+    def get_call_model(self) -> CallModel:
         """Read the scopes and call targets of the prepared sources once."""
         from compiler.resident.change_summaries import read_call_model
 
+        if self._model is not None:
+            return self._model
         texts, trees = self.analysis.texts, self.analysis.trees
         # Direct device clients import the runtime's types and C interfaces.
         # An erroneous publication here would invalidate live device handles.
         if "fort_scoped_memory" not in self.analysis.modules and any(
-            "fort_scoped_memory" in text.lower() for text in texts
+            read_use_statement(node).module == "fort_scoped_memory"
+            for tree in trees
+            for node in walk(tree)
+            if kind_of(node) == "Use_Stmt"
         ):
             interface = (
                 files("compiler.runtime")
@@ -132,7 +138,8 @@ class ExportFacts:
             )
             texts = (*texts, interface)
             trees = [*trees, parse_fortran(interface)]
-        return read_call_model(texts, trees, self.outside_code)
+        self._model = read_call_model(texts, trees, self.outside_code)
+        return self._model
 
     @cached_property
     def may_assign_integer(self) -> bool:

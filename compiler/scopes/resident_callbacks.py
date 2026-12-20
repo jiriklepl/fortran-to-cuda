@@ -262,7 +262,9 @@ def collect_callbacks(
                 continue
             sites[id(site.node)] = all(code.described for code in possible)
             for outside in possible:
-                code = read_outside_call(outside, facts.model.modules)
+                code = read_outside_call(
+                    outside, facts.get_call_model().modules
+                )
                 pool = described if code.described else other
                 for value, dummy in pair_actuals(
                     code.dummies, site.call.actuals

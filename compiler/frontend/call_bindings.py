@@ -27,6 +27,7 @@ from compiler.frontend.component_bindings import (
     find_source_scope,
 )
 from compiler.frontend.kinds import PLAIN_TYPES, is_double_literal
+from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_scopes import (
     Binding,
     ComponentSchema,
@@ -35,6 +36,8 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    find_part,
+    get_array_specs,
     get_header_binding,
     get_intrinsic_type_spec,
     get_keyword,
@@ -690,6 +693,16 @@ class _OriginalTypes:
                 )
 
 
+def has_separate_shape(scope: Scope, name: str) -> bool:
+    """Tell whether a separate statement supplies array bounds."""
+    spec = find_part(scope.node, "Specification_Part")
+    return any(
+        kind_of(statement) in SHAPING
+        and get_array_specs(statement).get(name) is not None
+        for statement in list_children(spec)
+    )
+
+
 def matches_generic_arguments(
     analysis: SourceEffects,
     scope: Scope,
@@ -722,7 +735,16 @@ def matches_generic_arguments(
             continue
         if (
             dummy.dtype != typed.dtype
-            or (not elemental and dummy.rank != typed.rank)
+            or (
+                not elemental
+                and dummy.rank != typed.rank
+                and not has_separate_shape(callee.scope, name)
+                and typed.binding is not None
+                and typed.binding.declaring_scope is not None
+                and not has_separate_shape(
+                    typed.binding.declaring_scope, typed.binding.name
+                )
+            )
             or (
                 None not in (dummy.kind, typed.kind)
                 and dummy.kind != typed.kind

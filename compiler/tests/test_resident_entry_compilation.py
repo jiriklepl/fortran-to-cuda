@@ -11,6 +11,7 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.frontend.source_effects import SourceEffects
 from compiler.ir import CompilationError
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -18,6 +19,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     make_compiling_pool,
 )
+from compiler.scopes.resident_facts import ExportFacts
 from compiler.tests.cli_support import ROOT, run_compiler
 from compiler.tests.resident_application_support import (
     prepare_sources,
@@ -724,3 +726,90 @@ def test_selection_and_export_follow_defined_operator(tmp_path):
         (item["text"], item.get("opaque", False))
         for item in result["host_statements"]
     ] == [("CALL missing", True), ("DO i = 1, SIZE(a) a(i) = x END DO", False)]
+
+
+def test_selection_and_export_follow_block_local_binding(tmp_path):
+    source = tmp_path / "work.f90"
+    source.write_text(
+        dedent("""\
+        module work
+          integer :: a(6)
+        contains
+          subroutine touch()
+            integer :: i
+            do i = 1, size(a)
+              a(i) = a(i) + 1
+            end do
+          end subroutine
+          subroutine step()
+            block
+              type box
+              contains
+                procedure, nopass :: foo => touch
+              end type
+              type(box) :: obj
+              call obj%foo()
+            end block
+          end subroutine
+        end module
+        """)
+    )
+    result, _ = prepare_sources(tmp_path, (source,), (), reach=("work::step",))
+    assert result["selection"]["entries"] == 1
+    export = export_resident_entries(
+        [source], ["work::step"], tmp_path / "export"
+    )
+    assert export["callees"]["work::step"] == ["work::touch"]
+
+
+def test_separate_dimension_keeps_array_specific_reachable(tmp_path):
+    source = tmp_path / "work.f90"
+    source.write_text(
+        dedent("""\
+        module work
+          integer :: a(10)
+          interface run
+            module procedure scalar, vector
+          end interface
+        contains
+          subroutine scalar(x, y)
+            integer :: x, y
+          end subroutine
+          subroutine vector(x)
+            integer :: x(:), i
+            do i = 1, size(a)
+              a(i) = x(i)
+            end do
+          end subroutine
+          subroutine step()
+            integer :: x
+            dimension x(10)
+            call run(x)
+          end subroutine
+        end module
+        """)
+    )
+    result, _ = prepare_sources(tmp_path, (source,), (), reach=("work::step",))
+    assert result["selection"]["entries"] == 1
+    export = export_resident_entries(
+        [source], ["work::step"], tmp_path / "export"
+    )
+    assert "work::vector" in export["callees"]["work::step"]
+
+
+def test_runtime_module_mention_in_comment_does_not_import(tmp_path):
+    source = tmp_path / "work.f90"
+    source.write_text(
+        dedent("""\
+        module work
+          ! No USE fort_scoped_memory here.
+        end module
+        """)
+    )
+    facts = ExportFacts(SourceEffects([source]))
+    assert (
+        facts.get_call_model().modules.resolver.find_module(
+            "fort_scoped_memory"
+        )
+        is None
+    )

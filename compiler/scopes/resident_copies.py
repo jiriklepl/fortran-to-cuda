@@ -42,8 +42,8 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.call_bindings import has_separate_shape
 from compiler.frontend.component_bindings import find_member, find_source_scope
-from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -54,7 +54,6 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_actual_value,
-    get_array_specs,
     get_assignment_target,
     get_designator,
     get_item_span,
@@ -77,6 +76,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.callees import (
     OPERATIONS,
+    pair_call_arguments,
 )
 from compiler.scopes.associate_names import (
     find_associated_array,
@@ -88,7 +88,6 @@ from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_routine,
     list_call_sites,
-    pair_call_arguments,
 )
 from compiler.scopes.resident_export import make_host_statement_id
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -631,7 +630,7 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
         for site in _list_handing_sites(facts, routine):
             if site.call.callees.reason:
                 return (OPAQUE,)
-            targets.update(site.names)
+            targets.update(site.list_source_targets())
         return targets
 
     return sorted(compute_closure(callees or [OPAQUE], visit))
@@ -649,12 +648,7 @@ def _may_take_integer_array(
 
     # DIMENSION can give the shape separately, even for an implicitly
     # typed Dummy argument with no binding.
-    spec = find_part(routine.scope.node, "Specification_Part")
-    return any(
-        kind_of(statement) in SHAPING
-        and get_array_specs(statement).get(name) is not None
-        for statement in list_children(spec)
-    )
+    return has_separate_shape(routine.scope, name)
 
 
 def _find_handing_calls(
@@ -779,7 +773,8 @@ def _find_handing_calls(
                 if untracked:
                     record["untracked"] = sorted(set(untracked))
                     record["untracked_reaches"] = _list_untracked_reach(
-                        facts, [] if found.reason else site.names
+                        facts,
+                        [] if found.reason else site.list_source_targets(),
                     )
                 yield record
 
@@ -877,8 +872,8 @@ def find_copied_calls(
     # Any can fall between allocation and deallocation of Lent storage.
     for (caller, call), record in calls.items():
         if record["arguments"]:
-            # Replay finds calls by text after splicing. Identical calls can
-            # bind different targets or arrays in different BLOCK scopes.
+            # Replay finds calls by text after splicing.
+            # Identical calls can bind different targets in different BLOCKs.
             routine = facts.analysis.routines[caller]
             scopes = {
                 id(find_source_scope(facts.analysis, site.node, routine.scope))
@@ -915,7 +910,7 @@ def _build_call_record(
     callees: list[str],
     handed: Mapping[int, _Handed],
     *,
-    safe: bool = True,
+    safe: bool,
 ) -> CopiedCall:
     """
     Build the record of a call that hands copies.
