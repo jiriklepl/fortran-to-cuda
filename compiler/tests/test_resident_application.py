@@ -1971,7 +1971,7 @@ GIVEN = dedent("""\
     {more}end subroutine
     subroutine smooth(a, boundary)
     real(8), contiguous, intent(inout) :: a(:)
-    procedure(ends) :: boundary
+    {boundary}
     call relax(a)
     call boundary(a)
     end subroutine
@@ -2002,13 +2002,28 @@ GIVEN = dedent("""\
     """)
 
 
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "procedure(ends) :: boundary",
+        dedent("""\
+            interface
+            subroutine boundary(a)
+            real(8), contiguous, intent(inout) :: a(:)
+            end subroutine
+            end interface"""),
+    ],
+    ids=["procedure", "interface body"],
+)
 def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
-    tmp_path,
+    tmp_path, boundary
 ):
     def list_findings(name, more):
         directory = tmp_path / name
         directory.mkdir()
-        (directory / "sweeps.f90").write_text(GIVEN.format(more=more))
+        (directory / "sweeps.f90").write_text(
+            GIVEN.format(more=more, boundary=boundary)
+        )
         project = ResidentProject(
             (directory / "sweeps.f90",),
             Selection(
