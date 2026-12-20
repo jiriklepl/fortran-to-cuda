@@ -501,7 +501,8 @@ def make_repository(folder: Path) -> Repository:
         )
     shutil.copytree(TINY_DATA, folder / Path(TINY).parent)
     (folder / CHECK_SCRIPT).parent.mkdir()
-    shutil.copy(ROOT / CHECK_SCRIPT, folder / CHECK_SCRIPT)
+    for path in (CHECK_SCRIPT, Path("scripts/git_tools.py")):
+        shutil.copy(ROOT / path, folder / path)
     repository.commit("base")
     return repository
 

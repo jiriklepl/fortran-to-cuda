@@ -38,19 +38,24 @@ and with 2 when the comparison could not run, saying why.
 
 import argparse
 import ast
-import io
 import json
-import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 from collections import Counter
 from importlib import metadata
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from git_tools import (
+    SetupError,
+    export_commit,
+    find_root,
+    resolve_commit,
+    run_git,
+)
 
 # The folder of the modules the check compares, and the files of its settings.
 MODULES_FOLDER = "compiler"
@@ -61,10 +66,6 @@ TYPING_GROUP = "typing"
 
 # The exit status when the comparison could not run.
 SETUP_FAILURE = 2
-
-
-class SetupError(Exception):
-    """The comparison cannot run, for the reason the message gives."""
 
 
 class Base(NamedTuple):
@@ -131,35 +132,6 @@ class Comparison(NamedTuple):
     fixed: int
 
 
-def run_git(root: Path, *arguments: str, index: Path | None = None) -> str:
-    """Run git in `root`, on the index at `index` if given; return output."""
-    environment = dict(os.environ)
-    if index is not None:
-        environment["GIT_INDEX_FILE"] = str(index)
-
-    result = subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=environment,
-    )
-
-    if result.returncode != 0:
-        raise SetupError(
-            f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}"
-        )
-    return result.stdout
-
-
-def find_root() -> Path:
-    """Find the top folder of the repository that holds the working folder."""
-    try:
-        return Path(run_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except SetupError:
-        raise SetupError("run it from inside the repository") from None
-
-
 def list_requirements(groups: dict[str, Any], group: str) -> list[str]:
     """
     List the requirements of a dependency group, with those of its includes.
@@ -219,18 +191,12 @@ def resolve_base(root: Path, base: str, *, exact: bool) -> Base:
 
     It is the merge base of `base` and `HEAD`, or with `exact`, `base` itself.
     """
-    try:
-        commit = run_git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
-    except SetupError:
-        raise SetupError(
-            f"this repository has no commit `{base}`; "
-            "fetch it first, such as with `git fetch origin main`"
-        ) from None
+    commit = resolve_commit(root, base)
     if exact:
-        return Base(commit.strip(), base)
+        return Base(commit, base)
 
     try:
-        run_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+        resolve_commit(root, "HEAD")
     except SetupError:
         raise SetupError(
             "HEAD has no commit yet, so it has no merge base with "
@@ -239,7 +205,7 @@ def resolve_base(root: Path, base: str, *, exact: bool) -> Base:
 
     # Of several merge bases, which a criss-cross merge makes, it takes any.
     try:
-        merge_base = run_git(root, "merge-base", base, "HEAD").strip()
+        merge_base = run_git(root, "merge-base", commit, "HEAD").strip()
     except SetupError:
         raise SetupError(
             f"`{base}` and HEAD have no common ancestor; in a shallow clone, "
@@ -315,25 +281,6 @@ def list_changes(root: Path, base: str, index: Path) -> list[Change]:
         for change in changes
     ]
     return [change for change in modules if change != Change(None, None)]
-
-
-def export_base(root: Path, base: str, folder: Path) -> None:
-    """Write the base's modules to `folder`."""
-    archive = subprocess.run(
-        ["git", "-C", str(root), "archive", "--format=tar", base]
-        + [MODULES_FOLDER],
-        capture_output=True,
-        check=False,
-    )
-
-    if archive.returncode != 0:
-        raise SetupError(
-            f"could not export {base}: {archive.stderr.decode().strip()}"
-        )
-
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-        members = [member for member in tar if is_module(member.name)]
-        tar.extractall(folder, members=members, filter="data")
 
 
 def export_working_folder(root: Path, index: Path, folder: Path) -> None:
@@ -537,7 +484,13 @@ def check(base: str, *, exact: bool = False) -> int:
 
         base_folder = Path(temporary) / "base"
         working_folder = Path(temporary) / "working"
-        export_base(root, resolved.commit, base_folder)
+        export_commit(
+            root,
+            resolved.commit,
+            base_folder,
+            keep=is_module,
+            path=MODULES_FOLDER,
+        )
         export_working_folder(root, index, working_folder)
         for folder in (base_folder, working_folder):
             copy_settings(root, folder)

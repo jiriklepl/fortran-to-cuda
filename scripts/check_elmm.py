@@ -47,19 +47,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
+
+from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
@@ -76,10 +76,6 @@ CANNOT_COMPARE = 3
 
 # The lines of a failed preparation's log that the message repeats.
 LOG_TAIL = 20
-
-
-class SetupError(Exception):
-    """The comparison cannot run, for the reason the message gives."""
 
 
 class Side(NamedTuple):
@@ -131,64 +127,6 @@ class Preparation(NamedTuple):
     # Gather host statements by owning routine (see
     # `collect_gather_statements`).
     gather_statements: dict[str, list[str]]
-
-
-def run_git(root: Path, *arguments: str) -> str:
-    """Run git in `root` and return what it printed."""
-    result = subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    if result.returncode != 0:
-        raise SetupError(
-            f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}"
-        )
-    return result.stdout
-
-
-def find_root() -> Path:
-    """Find the top folder of the repository that holds the working folder."""
-    try:
-        return Path(run_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except SetupError:
-        raise SetupError("run it from inside the repository") from None
-
-
-def resolve_revision(root: Path, revision: str) -> str:
-    """Return the id of the commit that `revision` names."""
-    try:
-        commit = run_git(
-            root, "rev-parse", "--verify", f"{revision}^{{commit}}"
-        )
-    except SetupError:
-        raise SetupError(
-            f"this repository has no commit `{revision}`; "
-            "fetch it from the remote that has it first"
-        ) from None
-    return commit.strip()
-
-
-def export_revision(root: Path, side: Side) -> None:
-    """Write the files of the side's commit to its `export` folder."""
-    archive = subprocess.run(
-        ["git", "-C", str(root), "archive", "--format=tar", side.commit],
-        capture_output=True,
-        check=False,
-    )
-
-    try:
-        if archive.returncode != 0:
-            raise ValueError(archive.stderr.decode().strip())
-
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(side.export, filter="data")
-    except (OSError, ValueError, tarfile.TarError) as error:
-        raise SetupError(
-            f"could not export {side.describe()} to {side.export}: {error}"
-        ) from None
 
 
 def make_report_folder(report: Path | None) -> Path:
@@ -411,7 +349,7 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             hash_file(Path(executable)),
         )
         sources = [
-            (name, str(path), resolve_revision(path, "HEAD"), hash_tree(path))
+            (name, str(path), resolve_commit(path, "HEAD"), hash_tree(path))
             for name, path in sorted(options.inputs.items())
         ]
     except (OSError, SetupError):
@@ -624,8 +562,8 @@ def check(arguments: argparse.Namespace) -> int:
                 f"the description {description} lies outside the repository"
             ) from None
 
-    base_commit = resolve_revision(root, arguments.base)
-    head_commit = resolve_revision(root, arguments.head)
+    base_commit = resolve_commit(root, arguments.base)
+    head_commit = resolve_commit(root, arguments.head)
     label = "HEAD" if arguments.head == "HEAD" else f"Head {arguments.head}"
     print(f"Base {arguments.base}: {base_commit}")
     print(f"{label}: {head_commit}")
@@ -634,12 +572,12 @@ def check(arguments: argparse.Namespace) -> int:
     print(f"Report: {report}", flush=True)
     base = Side(f"base {arguments.base}", base_commit, report / "base")
     head = Side(label, head_commit, report / "head")
-    export_revision(root, head)
+    export_commit(root, head.commit, head.export)
     use_compiler_of(head)
 
     try:
         inputs = check_description(head, description, arguments.variant, given)
-        export_revision(root, base)
+        export_commit(root, base.commit, base.export)
 
         options = PreparationOptions(
             description,

@@ -42,25 +42,22 @@ and with 2 when the check cannot run, saying why.
 """
 
 import argparse
-import io
 import os
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections import Counter
 from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
+import git_tools
+from git_tools import SetupError, export_commit, find_root, run_git
+
 # The exit status when the check cannot run.
 SETUP_FAILURE = 2
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-
-
-class SetupError(Exception):
-    """The check cannot run, for the reason the message gives."""
 
 
 class Commit(NamedTuple):
@@ -104,42 +101,9 @@ class CommitFailure(NamedTuple):
     failures: tuple[CheckFailure, ...]
 
 
-def run_git(
-    root: Path, *arguments: str, check: bool = True, errors: str = "strict"
-) -> str:
-    """Run git in `root` and return stdout."""
-    result = subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors=errors,
-        check=False,
-    )
-    if check and result.returncode != 0:
-        raise SetupError(
-            f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}"
-        )
-    return result.stdout
-
-
-def find_root() -> Path:
-    """Find the top folder of the repository that holds the working folder."""
-    try:
-        return Path(run_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except SetupError:
-        raise SetupError("run it from inside a repository") from None
-
-
 def resolve_commit(root: Path, revision: str) -> Commit:
     """Resolve `revision` to a commit SHA, short SHA, and subject."""
-    try:
-        sha = run_git(
-            root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"
-        ).strip()
-    except SetupError:
-        raise SetupError(f"unknown revision `{revision}`") from None
-
+    sha = git_tools.resolve_commit(root, revision)
     short = run_git(root, "rev-parse", "--short", sha).strip()
     subject = run_git(root, "show", "-s", "--format=%s", sha).strip()
     return Commit(sha, short, subject)
@@ -463,22 +427,6 @@ def print_merge_report(merge_hunks: list[MergeHunk]) -> None:
                 f"({item.target.subject}), from merge {item.merge.short}"
             )
         print()
-
-
-def export_commit(root: Path, sha: str, folder: Path) -> None:
-    """Export commit `sha` into `folder` using `git archive`."""
-    archive = subprocess.run(
-        ["git", "-C", str(root), "archive", "--format=tar", sha],
-        capture_output=True,
-        check=False,
-    )
-    if archive.returncode != 0:
-        raise SetupError(
-            f"could not export {sha}: {archive.stderr.decode().strip()}"
-        )
-    folder.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-        tar.extractall(folder, filter="data")
 
 
 def list_changed_tests(
