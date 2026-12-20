@@ -1863,6 +1863,42 @@ class Names(VisibleNames):
                 return Located(owner, derived.components[name])
         return None
 
+    def has_trivial_finalization(self, declared: Declaration) -> bool:
+        """
+        Prove that a local of derived type runs no FINAL routine.
+
+        Require a fixed type with only intrinsic components. A parent or a
+        component can have FINAL bindings of its own, and an extension of a
+        CLASS object need not appear in the sources.
+        """
+        if normalize(declared.dtype).startswith("class("):
+            return False
+        name = _read_type_name(Located(None, declared))
+        if name is None:
+            return False
+
+        found = self._find_derived_type(None, name)
+        if found is None:
+            # The interoperable pointer types have no FINAL bindings.
+            origins = self.find_origins(name)
+            return (
+                origins is not None
+                and not (origins.declared or origins.outside or origins.cyclic)
+                and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
+            )
+
+        return (
+            found.value.parent is None
+            and all(
+                _INTRINSIC_TYPE.match(normalize(component.dtype))
+                for component in found.value.components.values()
+            )
+            and not any(
+                kind_of(node) in {"Final_Binding", "Include_Stmt"}
+                for node in walk(found.value.definition)
+            )
+        )
+
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:
         """
         Tell whether the declared type fixes which binding a call runs.

@@ -1326,6 +1326,52 @@ def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
     )
 
 
+@pytest.mark.parametrize("release", ["", "deallocate(local)"])
+def test_split_requires_known_finalization_of_local(release):
+    # The caller can supply an extension whose FINAL routine counts calls.
+    text = _edit(
+        _write_polymorphic_call(),
+        [
+            ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    class(scaler), allocatable :: local
+                    allocate(local, source=o)
+                    half = local%f * x + calls
+                    {release}"""),
+            ),
+        ],
+    )
+    extension = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            procedure, nopass :: noop
+            !$ final :: counting
+          end type
+        contains
+          subroutine noop()
+          end subroutine
+          subroutine counting(self)
+            type(child) :: self
+            calls = calls + 1
+          end subroutine
+        end module
+        """)
+    assert not _is_split(text)
+    assert not _is_split(text, [extension])
+    fixed = _edit(
+        text,
+        [
+            ("class(scaler), intent(in) :: o", "type(scaler), intent(in) :: o"),
+            ("class(scaler), allocatable", "type(scaler), allocatable"),
+        ],
+    )
+    assert _is_split(fixed)
+
+
 @pytest.mark.parametrize(
     ("binding", "value", "split"),
     [
@@ -1622,6 +1668,71 @@ def test_split_preserves_calls_in_openmp_only_lines():
             half = x / 2"""),
     )
     assert not _is_split(text)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "co_broadcast(y, 1)",
+        "co_max(y)",
+        "co_min(y)",
+        "co_reduce(y, add)",
+        "co_sum(y)",
+    ],
+)
+def test_split_keeps_collective_on_local_in_copied_assignment(call):
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    real(8) :: y
+                    y = x
+                    call {call}
+                    half = y / 2"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    pure real(8) function add(a, b)
+                      real(8), intent(in) :: a, b
+                      add = a + b
+                    end function
+                    end module solve"""),
+            ),
+        ],
+    )
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["image_status(1)", "size(failed_images())", "size(stopped_images())"],
+)
+def test_split_keeps_image_status_read_in_place(status):
+    assert not _is_split(INNER.replace("half(t)", f"t + {status}"))
+    assert not _is_split(INNER.replace("x / 2", f"x / 2 + {status}"))
+
+
+def test_split_distinguishes_local_bit_copy_from_environment_read():
+    text = INNER.replace(
+        "half = x / 2",
+        dedent("""\
+            integer :: n
+            n = 0
+            call mvbits(1, 0, 1, n, 0)
+            half = x / 2 + n"""),
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace(
+            "mvbits(1, 0, 1, n, 0)",
+            "get_environment_variable('MODE', length=n)",
+        )
+    )
 
 
 @pytest.mark.parametrize(

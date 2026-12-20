@@ -609,8 +609,9 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
-    # Repeating a call needs to exclude overrides outside the sources.
-    may_dispatch_outside: bool = False
+    # Repeating a call needs to exclude stateful intrinsics and bindings
+    # outside the sources, even when no known variable changes.
+    may_access_external_state: bool = False
 
     # What they hand to **Outside code**.
     handed: Handed = Handed()
@@ -621,7 +622,7 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
-        self.may_dispatch_outside |= other.may_dispatch_outside
+        self.may_access_external_state |= other.may_access_external_state
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -685,13 +686,6 @@ class _Routine(NamedTuple):
     own_changes: _Changes
 
 
-_STATEFUL_INTRINSICS = {
-    INTRINSIC + name
-    for name, intrinsic in INTRINSIC_ROUTINES.items()
-    if intrinsic.external_state
-}
-
-
 class FunctionSummaries:
     """
     Summarize calls in expressions using all the sources for resolution.
@@ -750,9 +744,8 @@ class FunctionSummaries:
         self._called[qualified] = frozenset(
             call.callee for call in calls if call.callee in self._scopes
         )
-        if routine.own_changes.may_dispatch_outside or any(
-            call.calls_outside() or call.callee in _STATEFUL_INTRINSICS
-            for call in calls
+        if routine.own_changes.may_access_external_state or any(
+            call.calls_outside() for call in calls
         ):
             self._accessing_external_state.add(qualified)
         return routine
@@ -815,12 +808,13 @@ class FunctionSummaries:
         """
         List the non-intrinsic functions an expression may call.
 
-        Return None if a call may run a routine the sources do not show.
+        Return None if a call may run an unknown routine or access
+        external state.
         """
         found = _Changes()
         _add_calls(expression, [expression], scopes, self.routines, found)
         if (
-            found.may_dispatch_outside
+            found.may_access_external_state
             or found.reasons
             or any(call.calls_outside() for call in found.calls)
         ):
@@ -1202,7 +1196,7 @@ def _collect_own_changes(
     # The end of the routine, or of a BLOCK construct, may finalize its
     # objects.
     _add_call(
-        Call(resolve_end(scopes, routines), []),
+        resolve_end(scopes, routines),
         routine.node,
         scopes,
         routines,
@@ -1848,13 +1842,15 @@ def _add_call(
     """
     qualified = scopes.routine.qualified
     callees = call.callees
-    changes.may_dispatch_outside |= call.implicit_binding
+    changes.may_access_external_state |= (
+        call.implicit_binding or callees.external_state
+    )
     if call.binding is not None and (
         call.receiver is None
         or not callees.routines
         or not scopes.has_fixed_binding(call.receiver, call.binding, at)
     ):
-        changes.may_dispatch_outside = True
+        changes.may_access_external_state = True
 
     if callees.reason is not None:
         changes.reasons.add(
