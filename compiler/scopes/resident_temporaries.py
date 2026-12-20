@@ -5,7 +5,7 @@ pairs, in every call.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from itertools import takewhile
 
 from fparser.two.Fortran2003 import (
@@ -87,16 +87,17 @@ def _leaves(nodes: Iterable[Base]) -> bool:
 
 
 def _are_paired(
-    allocations: Sequence[Base], deallocations: Sequence[Base]
+    allocations: Sequence[Base],
+    deallocations: Sequence[Base],
+    exits: Collection[int] = (),
 ) -> bool:
     """
     Tell whether each ALLOCATE has its DEALLOCATE.
 
     The DEALLOCATE comes later among the same statements, and is reached
     whenever the ALLOCATE is. The two stand in one list of statements, in one
-    branch where the list has branches, and nothing between them leaves it. A
-    pair is through
-    before the next one begins.
+    branch where the list has branches. Nothing between them leaves the list
+    or ends the epoch. A pair is through before the next one begins.
     """
     if not allocations or len(allocations) != len(deallocations):
         return False
@@ -114,6 +115,11 @@ def _are_paired(
         ):
             return False
 
+        start = read_statement_span(first)[1]
+        end = read_statement_span(second)[0]
+        if any(start < line < end for line in exits):
+            return False
+
         siblings = list_children(parent)
         between = siblings[
             find_index_of(siblings, first) + 1 : find_index_of(siblings, second)
@@ -126,7 +132,10 @@ def _are_paired(
 
 
 def _list_temporaries(
-    analysis: SourceEffects, routine: Routine, procedure: str
+    analysis: SourceEffects,
+    routine: Routine,
+    procedure: str,
+    exits: Collection[int] = (),
 ) -> list[Temporary]:
     """
     List the temporary arrays of a routine.
@@ -262,7 +271,9 @@ def _list_temporaries(
     for name, binding in sorted(candidates.items()):
         allocations = statements["Allocate_Stmt"].get(name, [])
         deallocations = statements["Deallocate_Stmt"].get(name, [])
-        if name in refused or not _are_paired(allocations, deallocations):
+        if name in refused or not _are_paired(
+            allocations, deallocations, exits
+        ):
             continue
 
         found.append(

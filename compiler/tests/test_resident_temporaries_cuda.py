@@ -7,12 +7,17 @@ import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_events,
     count_launches,
     run_program,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_temporaries import SOURCE
+from compiler.tests.test_resident_temporaries import (
+    EXITS,
+    SOURCE,
+    write_epoch_exit,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -82,3 +87,26 @@ def test_host_code_may_write_lent_temporary_before_any_entry_does(
     device = run_program(binaries["smoother"], 3, cwd=tmp_path)
     native = run_program(binaries["smoother-native"], 3, cwd=tmp_path)
     assert device.output == native.output
+
+
+@pytest.mark.parametrize("exit_kind", EXITS)
+def test_nonempty_temporary_survives_epoch_end(
+    tmp_path, resident_builder, exit_kind
+):
+    main = MAIN
+    if exit_kind == "end stay":
+        # The stay in twice must start its own epoch.
+        main = (
+            MAIN.read_text()
+            .replace("!$fort enter", "")
+            .replace("!$fort leave", "")
+        )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {SOURCE.name: write_epoch_exit(exit_kind)},
+        {"smoother": main},
+        ("smooth::twice",),
+        minimum_nests=2,
+    )
+    check_queue_modes(binaries, "smoother", tmp_path, 1, launches=2)

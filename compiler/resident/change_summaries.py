@@ -62,6 +62,7 @@ from compiler.frontend.syntax import (
     get_actual_value,
     get_parent,
     get_pointer_target,
+    get_reference_name,
     kind_of,
     list_children,
     parse_fortran,
@@ -82,6 +83,7 @@ from compiler.resident.callees import (
     Call,
     Callee,
     IntrinsicRoutine,
+    OutsideCall,
     OutsideCode,
     SourceRoutines,
     is_block_local,
@@ -89,6 +91,7 @@ from compiler.resident.callees import (
     list_changed_dummies,
     list_hidden_calls,
     list_value_dummies,
+    read_outside_call,
     read_redefinitions,
     read_source_routines,
     resolve_call,
@@ -590,6 +593,10 @@ class _Call(NamedTuple):
     # Each **Actual argument**, by the **Dummy argument** it is for.
     actuals: Mapping[str, _Actual]
 
+    # The local designator of an explicit call of Outside code.
+    outside_name: str | None = None
+    outside_call: OutsideCall | None = None
+
     def calls_outside(self) -> bool:
         """Tell whether this call runs **Outside code**."""
         return self.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
@@ -777,6 +784,20 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
         }
+
+        # Host access needs the same distinction between described and
+        # other Outside code after rewriting the callers.
+        self.outside_calls: dict[str, set[OutsideCall]] = {}
+        for routine in routines:
+            for call in routine.own_changes.calls:
+                if (
+                    call.outside_name is not None
+                    and call.outside_call is not None
+                ):
+                    self.outside_calls.setdefault(call.outside_name, set()).add(
+                        call.outside_call
+                    )
+
         self._called = {
             routine.qualified: frozenset(
                 call.callee
@@ -1876,7 +1897,20 @@ def _add_outside_call(
     It may run each routine of the sources that it was handed.
     """
     changes.calls.append(
-        _Call(DESCRIBED_OUTSIDE if code.described else OUTSIDE, {})
+        _Call(
+            DESCRIBED_OUTSIDE if code.described else OUTSIDE,
+            {},
+            get_reference_name(at)
+            if kind_of(at)
+            in {
+                "Call_Stmt",
+                "Function_Reference",
+                "Part_Ref",
+                "Structure_Constructor",
+            }
+            else None,
+            read_outside_call(code, scopes.names.modules),
+        )
     )
     interface = code.interface
     if interface is not None:

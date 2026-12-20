@@ -123,6 +123,9 @@ PLAIN = frozenset(
 # A call that may reach a routine of the sources that is not known.
 OPAQUE = "$opaque"
 
+# A call that may run an Entry and then touch its data on the host.
+REENTRANT = "$reentrant"
+
 # A call that names no known routine.
 UNRESOLVED = "$unresolved"
 

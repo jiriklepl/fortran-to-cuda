@@ -75,6 +75,7 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     EXISTS,
     OPAQUE,
+    REENTRANT,
     make_module_alias,
     make_short_id,
     read_do_statement,
@@ -425,20 +426,14 @@ class _ProcedureScan:
         self.scan(tuple(list_loop_body(loop, comments=True)), outer)
 
     def _collect_reached_arrays(
-        self, calls: Iterable[str]
+        self, records: Iterable[HostRecord]
     ) -> dict[str, Binding]:
         """
-        Collect the arrays that the host routines behind ``calls`` reach.
+        Collect the arrays that the called host routines reach.
 
         That is every array that such a routine, or one it calls, touches
         without being handed it, by its resource.
         """
-        records = [
-            record
-            for name in compute_closure(sorted(calls), self._list_host_calls)
-            if (record := self.setting.host_procedure(name)) is not None
-        ]
-
         # A variable of another routine is that routine's business.
         return {
             root: item["binding"]
@@ -447,17 +442,6 @@ class _ProcedureScan:
             if item["host"] is None
             or (self.procedure + "::").startswith(item["host"] + "::")
         }
-
-    def _reaches_unknown(self, calls: Iterable[str]) -> bool:
-        """
-        Tell whether a host routine behind ``calls``, or one it calls, may
-        reach what is not known (``HostRecord.opaque``).
-        """
-        return any(
-            record["opaque"]
-            for name in compute_closure(sorted(calls), self._list_host_calls)
-            if (record := self.setting.host_procedure(name)) is not None
-        )
 
     def _list_host_calls(self, name: str) -> list[str]:
         """List what a host routine calls; nothing for any other."""
@@ -547,10 +531,18 @@ class _ProcedureScan:
         are known.
         """
         uses = self._collect_array_uses(nodes)
+        records = [
+            record
+            for name in compute_closure(
+                sorted(uses.calls), self._list_host_calls
+            )
+            if (record := self.setting.host_procedure(name)) is not None
+        ]
+
         reached = [
             self._build_reached_item(root, binding, uses.arrays)
             for root, binding in sorted(
-                self._collect_reached_arrays(uses.calls).items()
+                self._collect_reached_arrays(records).items()
             )
         ]
         through = find_table_uses(self.analysis, self.routine, nodes)
@@ -559,7 +551,7 @@ class _ProcedureScan:
         )
         found: HostUses = {
             "arrays": list_touched_arrays(uses),
-            "calls": sorted(uses.calls - {OPAQUE}),
+            "calls": sorted(uses.calls - {OPAQUE, REENTRANT}),
         }
         if reached:
             found["reached"] = reached
@@ -567,10 +559,14 @@ class _ProcedureScan:
             found["through"] = through.fields
         if inside:
             found["inside"] = inside
+        if REENTRANT in uses.calls or any(
+            record["reentrant"] for record in records
+        ):
+            found["reentrant"] = True
         if (
             OPAQUE in uses.calls
             or through.assigned
-            or self._reaches_unknown(uses.calls)
+            or any(record["opaque"] for record in records)
         ):
             found["opaque"] = True
         return found
@@ -609,6 +605,7 @@ class _ProcedureScan:
             used["arrays"]
             or used.get("reached")
             or used.get("opaque")
+            or used.get("reentrant")
             or used.get("through")
             or used.get("inside")
         ):

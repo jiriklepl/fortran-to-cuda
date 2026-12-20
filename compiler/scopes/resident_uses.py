@@ -35,6 +35,7 @@ from compiler.frontend.component_bindings import (
     Member,
     find_declaring_type,
     find_member,
+    find_source_scope,
     list_array_components,
 )
 from compiler.frontend.source_effects import (
@@ -58,19 +59,25 @@ from compiler.frontend.syntax import (
     list_reference_parts,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import (
+    INTRINSIC_ROUTINES,
+    names_declared_intrinsic,
+)
 from compiler.scopes.associate_names import (
     find_leading_name,
     find_stand_in,
 )
+from compiler.scopes.helper_closure import is_intrinsic_shadowed
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
     bind_actuals,
     find_bound_targets,
     find_first_dummy,
     find_object_type,
-    find_procedure,
+    find_routine,
     list_assigning_routines,
-    list_given_procedures,
+    list_given_routines,
+    list_scope_nodes,
     list_writable_actuals,
     may_be_ours,
 )
@@ -89,6 +96,7 @@ from compiler.scopes.resident_syntax import (
     FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
+    REENTRANT,
     UNRESOLVED,
     collect_allocation_shapes,
     collect_assigned_names,
@@ -497,7 +505,7 @@ class _ArrayUses:
         them.
         """
         for value in list_writable_actuals(
-            find_procedure(self.analysis, procedure),
+            find_routine(self.analysis, procedure),
             list_children(arguments),
             first,
         ):
@@ -521,7 +529,7 @@ class _ArrayUses:
         """
         analysis = self.analysis
         for value, dummy in bind_actuals(
-            find_procedure(analysis, procedure), list_children(arguments)
+            find_routine(analysis, procedure), list_children(arguments)
         ):
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
@@ -588,32 +596,45 @@ class _ArrayUses:
         return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
-        """
-        Tell whether a CALL is the intrinsic ``MOVE_ALLOC`` of two whole arrays.
-
-        Such a call, ``call move_alloc(from, to)``, is noted here (see
-        ``collect_array_uses``). Either array may be an array component of an
-        object, named whole.
-        """
-        if get_reference_name(call) != "move_alloc":
+        """Note what MOVE_ALLOC may finalize and which allocation moves."""
+        if kind_of(get_designator(call)) == "Procedure_Designator":
             return False
-        if self.analysis._list_candidates(
-            self.routine.scope, get_designator(call)
+
+        name = get_reference_name(call)
+        scope = find_source_scope(self.analysis, call, self.routine.scope)
+        declared = names_declared_intrinsic(
+            self.analysis.resolver, list_scope_nodes(scope), name, "move_alloc"
+        )
+        if not declared and (
+            name != "move_alloc"
+            or is_intrinsic_shadowed(self.analysis, self.routine, name)
         ):
             return False
 
         given = {
             name: value
             for value, name in pair_actuals(
-                ("from", "to"), list_actual_arguments(call)[:2]
+                INTRINSIC_ROUTINES["move_alloc"].dummies,
+                list_actual_arguments(call),
             )
             if name is not None
         }
+        if "to" in given and self._may_finalize(given["to"]):
+            # A FINAL binding may launch an Entry and then read its result.
+            self.calls.add(REENTRANT)
+
         if not (
             self._is_whole_array(given.get("from"))
             and self._is_whole_array(given.get("to"))
         ):
             return False
+
+        for name in ("stat", "errmsg"):
+            if name in given:
+                self.written.update(
+                    self.collect_named_arrays(given[name])
+                    | self.find_component_array(given[name])
+                )
 
         self.moved.add(id(given["from"]))
         self.released.update(
@@ -621,6 +642,43 @@ class _ArrayUses:
             | self.find_component_array(given["to"])
         )
         return True
+
+    def _may_finalize(self, destination: Base) -> bool:
+        """Only an object of derived type can run a FINAL binding."""
+        scope = find_source_scope(
+            self.analysis, destination, self.routine.scope
+        )
+        if kind_of(destination) == "Name":
+            binding = self.analysis._find_binding(scope, destination)
+        else:
+            access = find_known_access(self.analysis, scope, destination)
+            binding = access.binding if access is not None else None
+
+        if binding is None or binding.dtype.startswith("class"):
+            return True
+        if not binding.dtype.startswith("type"):
+            return False
+
+        declared = DERIVED_TYPE.fullmatch(binding.dtype)
+        if declared is None:
+            return True
+
+        # A parent or a component may itself have a FINAL binding.
+        schema = self.analysis.derived_types.resolve(
+            binding.declaring_scope or scope, declared[1]
+        )
+        return (
+            schema is None
+            or schema.reason is not None
+            or schema.parent is not None
+            or any(
+                kind_of(item) == "Final_Binding" for item in walk(schema.node)
+            )
+            or any(
+                kind_of(member.dtype) != "Intrinsic_Type_Spec"
+                for member in schema.members.values()
+            )
+        )
 
     def _is_whole_array(self, node: Base | None) -> bool:
         """
@@ -661,7 +719,7 @@ class _ArrayUses:
         if procedure is None:
             candidates = analysis._list_candidates(routine.scope, designator)
             name = str(designator).lower()
-            given = list_given_procedures(self.facts, routine, name)
+            given = list_given_routines(self.facts, routine, name)
             if given:
                 # Through a dummy procedure: each routine that a call of this
                 # one gives it.
@@ -737,6 +795,7 @@ class _ArrayUses:
         """
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
+            self.calls.update(self.facts.callbacks.get(id(call), ()))
             self._note_call(call)
 
         for reference in walk(node, Function_Reference):
@@ -749,6 +808,7 @@ class _ArrayUses:
         for reference in walk(
             node, (Part_Ref, Function_Reference, Structure_Constructor)
         ):
+            self.calls.update(self.facts.callbacks.get(id(reference), ()))
             if kind_of(reference.items[0]) not in FUNCTION_NAMES:
                 continue
 
@@ -1144,9 +1204,9 @@ def collect_array_uses(
     target, input, and an argument of a routine that does not take it
     INTENT(IN).
 
-    ``MOVE_ALLOC(from, to)`` touches no value. The allocation of ``from`` goes
-    on under the other name, with whatever is kept of it, so ``from`` is no use
-    at all; what ``to`` held before is deallocated.
+    ``MOVE_ALLOC(from, to)`` transfers the allocation of ``from`` without
+    reading its values. What ``to`` held before is deallocated and can run
+    a FINAL binding.
     """
     uses = _ArrayUses(facts, routine)
     for node in nodes:
