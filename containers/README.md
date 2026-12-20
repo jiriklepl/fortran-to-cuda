@@ -116,16 +116,16 @@ PY
 
 Check `sinfo` and the [cluster guide](https://gitlab.mff.cuni.cz/mff/hpc/clusters) before submitting.
 
-| Node | Default partition |
-| --- | --- |
-| `hopper01` | `gpu-ffa-gpulab` |
-| `bw01` | `ffa-gpulab` |
-| Other | Specify `--partition` and, if needed, `--account` |
+| Node | Default partition | Default account |
+| --- | --- | --- |
+| `hopper01` | `gpu-ffa-gpulab` | Site default |
+| `bw01` | `gpu-short` | `kdss` |
+| Other | Specify `--partition` | Site default |
 
 ```bash
 ./run_on_node.sh hopper01 --dry-run
 ./run_on_node.sh hopper01 --steps 2 --repeats 1 --warmups 0
-./run_on_node.sh -p gpu-short -A kdss --case channel bw01
+./run_on_node.sh --case channel bw01
 ./run_on_node.sh hopper01 --jobs 16 --cpus 16 --mem 64G
 ```
 
@@ -135,7 +135,7 @@ Put resource and path options before `--` and extra resident arguments after it.
 | Setting | Default or override |
 | --- | --- |
 | Submission | Wait and propagate failure. `--no-wait` returns after submission. `--interactive` uses `srun`. |
-| Resources | 8 CPUs, 32G, one GPU, 90 minutes (two hours for natural `channel`). Check site `SBATCH_*` overrides. |
+| Resources | 8 CPUs, 32G, one GPU, 90 minutes (two hours on `bw01` or for natural `channel`). Check site `SBATCH_*` overrides. |
 | `--cpus all --threads all` | Use all requested cores. Build jobs default to the CPU request, capped at the allocation unless explicitly set. |
 | `--output-dir` | `results/runs/` |
 | `--work-dir` | `OUTPUT_DIR/work`. On Chimera, `$TMPDIR` counts against memory. Use `/scratch/tmp` for large builds and clean it up afterward. |

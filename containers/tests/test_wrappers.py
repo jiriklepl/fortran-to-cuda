@@ -636,10 +636,6 @@ def test_original_top_level_command_preserves_site_defaults_and_prints_paths(san
     stub("sbatch")
     result = invoke(
         "../run_on_node.sh",
-        "-p",
-        "gpu-short",
-        "-A",
-        "kdss",
         "bw01",
         overrides={
             "STUB_STDOUT": "12345;cluster",
@@ -649,6 +645,7 @@ def test_original_top_level_command_preserves_site_defaults_and_prints_paths(san
     )
     assert result.returncode == 0, result.stderr
     request = batch_request(sandbox, "bw01")
+    assert request["time"] == "02:00:00"
     assert {key: request[key] for key in ("partition", "account", "nodelist")} == {
         "partition": "gpu-short",
         "account": "kdss",
@@ -787,12 +784,13 @@ def test_original_interactive_launch_preserves_account_and_resources(sandbox):
     _, _, capture, stub, invoke = sandbox
     fake_workspace(sandbox)
     stub("srun")
-    result = invoke("run_node.sh", "-p", "gpu-short", "-A", "kdss", "bw01", "--interactive")
+    result = invoke("run_node.sh", "-p", "other", "-A", "project", "-t", "00:20:00", "bw01", "--interactive")
     assert result.returncode == 0, result.stderr
     record = json.loads(capture.read_text())
     assert Path(record["executable"]).name == "srun"
-    assert "--partition=gpu-short" in record["argv"]
-    assert "--account=kdss" in record["argv"]
+    assert "--partition=other" in record["argv"]
+    assert "--account=project" in record["argv"]
+    assert "--time=00:20:00" in record["argv"]
     assert "--cpus-per-task=8" in record["argv"]
     assert record["argv"][-2] == "bash"
 
