@@ -6,330 +6,124 @@ transactions.
 from __future__ import annotations
 
 import ctypes as c
-import json
 import shutil
 import subprocess
 
 import pytest
 
-from compiler.tests.source_paths import SCOPED
-from compiler.tests.test_scoped_runtime import (
+from compiler.tests.scoped_runtime_support import (
     RUNTIME,
-    SIZE,
     TOKEN,
-    Access,
-    Layout,
     Scope,
     Stats,
+    Status,
+    execute,
     make_access,
+    make_binding,
+    read_evidence,
 )
+from compiler.tests.source_paths import SCOPED
 
 pytestmark = pytest.mark.native
 
 
-class Binding(c.Structure):
-    _fields_ = [
-        ("buffer", TOKEN),
-        ("type", c.c_uint32),
-        ("rank", c.c_uint32),
-        ("element_bytes", SIZE),
-        ("access", Access),
-    ]
-
-
-class View(c.Structure):
-    _fields_ = [
-        ("buffer", TOKEN),
-        ("generation", TOKEN),
-        ("type", c.c_uint32),
-        ("rank", c.c_uint32),
-        ("element_bytes", SIZE),
-        ("bytes", SIZE),
-        ("extents", c.POINTER(SIZE)),
-        ("strides", c.POINTER(SIZE)),
-        ("lower_bounds", c.POINTER(c.c_int64)),
-        ("device", c.c_void_p),
-    ]
-
-
-class Call(c.Structure):
-    _fields_ = [
-        ("version", c.c_uint32),
-        ("reserved", c.c_uint32),
-        ("bindings", c.POINTER(Binding)),
-        ("binding_count", SIZE),
-        ("workspace_lease", TOKEN),
-        ("workspace_bytes", SIZE),
-    ]
-
-
-class Report(c.Structure):
-    _fields_ = [
-        ("version", c.c_uint32),
-        ("status", c.c_int32),
-        ("started", c.c_uint32),
-        ("committed", c.c_uint32),
-    ]
-
-
-Worker = c.CFUNCTYPE(
-    c.c_int, c.c_void_p, c.POINTER(View), SIZE, c.c_void_p, c.POINTER(c.c_int)
-)
-
-
-@pytest.fixture(scope="module")
-def domain_runtime(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("domain_runtime")
-    compiler = shutil.which("g++-14") or shutil.which("g++")
-    if not compiler:
-        pytest.skip("g++ unavailable")
-
-    target = directory / "runtime.so"
-    command = [
-        compiler,
-        "-std=c++17",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-fPIC",
-        "-shared",
-        "-pthread",
-        "-fopenmp",
-        "-DFORT_SCOPE_CPU_TEST",
-        "-x",
-        "c++",
-        str(RUNTIME / "scoped_runtime.cu"),
-        "-o",
-        str(target),
-    ]
-    built = subprocess.run(command, capture_output=True, text=True, timeout=90)
-    assert built.returncode == 0, built.stderr
-    lib = c.CDLL(str(target))
-    lib.fort_scope_error.restype = c.c_char_p
-    signatures = {
-        "create": [c.c_int, c.POINTER(TOKEN)],
-        "domain_device_get_v1": [TOKEN, c.POINTER(c.c_int)],
-        "domain_workspace_reserve_v1": [TOKEN, SIZE, c.POINTER(TOKEN)],
-        "domain_workspace_resize_v1": [TOKEN, TOKEN, SIZE],
-        "domain_workspace_release_v1": [TOKEN, TOKEN],
-        "register": [
-            TOKEN,
-            TOKEN,
-            TOKEN,
-            c.POINTER(Layout),
-            c.c_int,
-            c.POINTER(TOKEN),
-        ],
-        "layout_get": [TOKEN, TOKEN, c.POINTER(Layout)],
-        "set_device_budget": [TOKEN, SIZE],
-        "device_begin": [
-            TOKEN,
-            TOKEN,
-            c.POINTER(Access),
-            c.POINTER(c.c_void_p),
-        ],
-        "host_begin": [TOKEN, TOKEN, c.POINTER(Access)],
-        "device_end": [TOKEN, TOKEN],
-        "host_end": [TOKEN, TOKEN],
-        "cancel_access": [TOKEN, TOKEN],
-        "retire_v1": [TOKEN, TOKEN],
-        "close": [TOKEN],
-        "wait": [TOKEN],
-        "stats_get": [TOKEN, c.POINTER(Stats)],
-        "external_execute_v1": [
-            TOKEN,
-            c.POINTER(Call),
-            Worker,
-            c.c_void_p,
-            c.POINTER(Report),
-        ],
-    }
-    for name, signature in signatures.items():
-        function = getattr(lib, "fort_scope_" + name)
-        function.argtypes, function.restype = signature, c.c_int
-    lib.fort_scope_trace_set_v1.argtypes = [
-        TOKEN,
-        c.c_uint32,
-        c.c_char_p,
-        c.c_char_p,
-        c.c_void_p,
-    ]
-    lib.fort_scope_trace_set_v1.restype = None
-    return lib
-
-
-def execute(scope, bindings, worker, *, lease=0, workspace=0):
-    """
-    Run `worker` as an external call on the arrays of `bindings`.
-
-    The call uses `workspace` bytes of the workspace claim `lease`.
-    Return the status of `fort_scope_external_execute_v1` and its report.
-    """
-    packed = (Binding * len(bindings))(*bindings)
-    descriptor = Call(1, 0, packed, len(bindings), lease, workspace)
-    callback, report = Worker(worker), Report()
-    status = scope.lib.fort_scope_external_execute_v1(
-        scope.handle, c.byref(descriptor), callback, None, c.byref(report)
-    )
-    return status, report
-
-
-def make_binding(handle, effects):
-    """
-    Make the binding of `handle`, a one-dimensional REAL64 array, to an
-    external call that accesses it as `effects` say.
-    """
-    return Binding(handle, 2, 1, 8, effects)
-
-
-def test_ordinal_query_is_metadata_only_and_stale_after_close(domain_runtime):
+def test_ordinal_query_is_metadata_only_and_stale_after_close(runtime):
     scope = Scope.__new__(Scope)
-    scope.lib, scope.handle, scope.references = domain_runtime, TOKEN(), []
-    scope.check(domain_runtime.fort_scope_create(3, c.byref(scope.handle)))
+    scope.lib, scope.handle, scope.references = runtime, TOKEN(), []
+    scope.check(runtime.fort_scope_create(3, c.byref(scope.handle)))
     ordinal = c.c_int(-1)
     scope.check(
-        domain_runtime.fort_scope_domain_device_get_v1(
-            scope.handle, c.byref(ordinal)
-        )
+        runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
     )
     assert ordinal.value == 3
     assert bytes(scope.stats()) == bytes(Stats())
     scope.close()
     assert (
-        domain_runtime.fort_scope_domain_device_get_v1(
-            scope.handle, c.byref(ordinal)
-        )
+        runtime.fort_scope_domain_device_get_v1(scope.handle, c.byref(ordinal))
         == 2
     )
 
 
 def test_storage_retirement_and_aba_never_reuse_handles_or_definitions(
-    domain_runtime,
+    runtime,
 ):
     host = (c.c_double * 4)(1, 2, 3, 4)
-    scope = Scope(domain_runtime)
-    status, old = scope.register(host, [4])
-    scope.check(status)
-    scope.check(domain_runtime.fort_scope_retire_v1(scope.handle, old))
-    status, new = scope.register(host, [4], generation=2, initialized=False)
-    scope.check(status)
+    scope = Scope(runtime)
+    old = scope.register(host, [4])
+    scope.check(runtime.fort_scope_retire_v1(scope.handle, old))
+    new = scope.register(host, [4], generation=2, initialized=False)
     assert new.value != old.value
-    pointer = c.c_void_p()
+    assert scope.device_status(old, make_access(flags=1)) == Status.STALE
     assert (
-        domain_runtime.fort_scope_device_begin(
-            scope.handle, old, c.byref(make_access(flags=1)), c.byref(pointer)
-        )
-        == 2
+        scope.device_status(new, make_access(flags=1)) == Status.UNINITIALIZED
     )
-    assert (
-        domain_runtime.fort_scope_device_begin(
-            scope.handle, new, c.byref(make_access(flags=1)), c.byref(pointer)
-        )
-        == 7
-    )
-    assert scope.register(host, [4], generation=1)[0] == 2
+    assert scope.try_register(host, [4], generation=1)[0] == Status.STALE
     scope.close()
 
 
 def test_workspace_claims_share_exact_payload_budget_and_hold_close(
-    domain_runtime,
+    runtime,
 ):
-    scope = Scope(domain_runtime)
-    scope.check(domain_runtime.fort_scope_set_device_budget(scope.handle, 96))
+    scope = Scope(runtime)
+    scope.check(runtime.fort_scope_set_device_budget(scope.handle, 96))
     lease = TOKEN()
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_reserve_v1(
+        runtime.fort_scope_domain_workspace_reserve_v1(
             scope.handle, 64, c.byref(lease)
         )
     )
     host = (c.c_double * 8)(*range(8))
-    status, handle = scope.register(host, [8])
-    scope.check(status)
-    pointer = c.c_void_p()
-    assert (
-        domain_runtime.fort_scope_device_begin(
-            scope.handle,
-            handle,
-            c.byref(make_access(flags=1)),
-            c.byref(pointer),
-        )
-        == 4
-    )
+    handle = scope.register(host, [8])
+    assert scope.device_status(handle, make_access(flags=1)) == Status.RESOURCE
     assert scope.stats().allocations == 0
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_resize_v1(
-            scope.handle, lease, 32
-        )
+        runtime.fort_scope_domain_workspace_resize_v1(scope.handle, lease, 32)
     )
     scope.gpu_begin(handle, make_access(flags=1))
     scope.gpu_end(handle)
     assert (
-        domain_runtime.fort_scope_domain_workspace_resize_v1(
-            scope.handle, lease, 33
-        )
+        runtime.fort_scope_domain_workspace_resize_v1(scope.handle, lease, 33)
         == 4
     )
-    assert domain_runtime.fort_scope_close(scope.handle) == 8
-    other = Scope(domain_runtime)
+    assert runtime.fort_scope_close(scope.handle) == 8
+    other = Scope(runtime)
     assert (
-        domain_runtime.fort_scope_domain_workspace_release_v1(
-            other.handle, lease
-        )
-        == 2
+        runtime.fort_scope_domain_workspace_release_v1(other.handle, lease) == 2
     )
     other.close()
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_release_v1(
-            scope.handle, lease
-        )
+        runtime.fort_scope_domain_workspace_release_v1(scope.handle, lease)
     )
     assert (
-        domain_runtime.fort_scope_domain_workspace_release_v1(
-            scope.handle, lease
-        )
-        == 2
+        runtime.fort_scope_domain_workspace_release_v1(scope.handle, lease) == 2
     )
     scope.close()
 
 
-def test_contexts_never_adopt_foreign_buffer_handles(domain_runtime):
-    owner, foreign = Scope(domain_runtime), Scope(domain_runtime)
+def test_contexts_never_adopt_foreign_buffer_handles(runtime):
+    owner, foreign = Scope(runtime), Scope(runtime)
     host = (c.c_double * 2)(7, 9)
-    status, owned = owner.register(host, [2])
-    owner.check(status)
+    owned = owner.register(host, [2])
 
     # Equal host address/identity/generation does not grant access across
     # contexts.
     # There is deliberately no global pointer-to-replica cache.
-    status, handle = foreign.register(host, [2])
-    foreign.check(status)
+    handle = foreign.register(host, [2])
     assert handle.value != owned.value
-    assert (
-        domain_runtime.fort_scope_host_begin(
-            foreign.handle, owned, c.byref(make_access(flags=1))
-        )
-        == 2
-    )
-    assert (
-        domain_runtime.fort_scope_host_begin(
-            owner.handle, handle, c.byref(make_access(flags=1))
-        )
-        == 2
-    )
+    assert foreign.host_status(owned, make_access(flags=1)) == Status.STALE
+    assert owner.host_status(handle, make_access(flags=1)) == Status.STALE
 
     owner.close()
     foreign.close()
 
 
 def test_external_typed_partial_effects_and_workspace_are_checked(
-    domain_runtime,
+    runtime,
 ):
-    scope = Scope(domain_runtime)
+    scope = Scope(runtime)
     source, output = (c.c_double * 6)(*range(6)), (c.c_double * 6)(*([-99] * 6))
-    status, a = scope.register(source, [6], lower=[-3], generation=11)
-    scope.check(status)
-    status, b = scope.register(output, [6], identity=2, initialized=False)
-    scope.check(status)
+    a = scope.register(source, [6], lower=[-3], generation=11)
+    b = scope.register(output, [6], identity=2, initialized=False)
     box = [([1], [5])]
     bindings = [
         make_binding(a, make_access(read=box)),
@@ -359,7 +153,7 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
 
     lease = TOKEN()
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_reserve_v1(
+        runtime.fort_scope_domain_workspace_reserve_v1(
             scope.handle, 24, c.byref(lease)
         )
     )
@@ -391,23 +185,18 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
         "opaque provider kernel counts must not be fabricated"
     )
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_release_v1(
-            scope.handle, lease
-        )
+        runtime.fort_scope_domain_workspace_release_v1(scope.handle, lease)
     )
     scope.close()
 
 
 @pytest.mark.parametrize("invalid", ["type", "rank", "duplicate", "undefined"])
 def test_external_preflight_rejects_before_callback_and_preserves_prepared_access(
-    domain_runtime, invalid
+    runtime, invalid
 ):
-    scope = Scope(domain_runtime)
+    scope = Scope(runtime)
     host = (c.c_double * 4)(1, 2, 3, 4)
-    status, handle = scope.register(
-        host, [4], initialized=invalid != "undefined"
-    )
-    scope.check(status)
+    handle = scope.register(host, [4], initialized=invalid != "undefined")
     effects = make_access(flags=1)
     item = make_binding(handle, effects)
     bindings, calls = [item], []
@@ -438,18 +227,17 @@ def test_external_preflight_rejects_before_callback_and_preserves_prepared_acces
             scope, [make_binding(handle, effects)], record_call
         )
         assert status == 8
-        assert domain_runtime.fort_scope_close(scope.handle) == 8
+        assert runtime.fort_scope_close(scope.handle) == 8
         scope.gpu_end(handle)
     scope.close()
 
 
 def test_external_checked_rejection_grants_no_output_definitions_and_allows_host_recovery(
-    domain_runtime,
+    runtime,
 ):
-    scope = Scope(domain_runtime)
+    scope = Scope(runtime)
     host = (c.c_double * 4)(*([-8] * 4))
-    status, handle = scope.register(host, [4], initialized=False)
-    scope.check(status)
+    handle = scope.register(host, [4], initialized=False)
 
     def reject(_user, _views, _count, _stream, started):
         started[0] = 0
@@ -461,10 +249,7 @@ def test_external_checked_rejection_grants_no_output_definitions_and_allows_host
     assert status == report.status == 4
     assert (report.started, report.committed) == (0, 0)
     assert (
-        domain_runtime.fort_scope_host_begin(
-            scope.handle, handle, c.byref(make_access(flags=1))
-        )
-        == 7
+        scope.host_status(handle, make_access(flags=1)) == Status.UNINITIALIZED
     )
     scope.cpu_begin(handle, make_access(flags=6))
     for i in range(4):
@@ -485,12 +270,11 @@ def test_external_checked_rejection_grants_no_output_definitions_and_allows_host
     ],
 )
 def test_external_uncertain_or_started_failure_poison_context_without_publication_or_replay(
-    domain_runtime, monkeypatch, mode
+    runtime, monkeypatch, mode
 ):
-    scope = Scope(domain_runtime)
+    scope = Scope(runtime)
     host = (c.c_double * 4)(1, 2, 3, 4)
-    status, handle = scope.register(host, [4])
-    scope.check(status)
+    handle = scope.register(host, [4])
     calls = []
 
     def fail(_user, views, _count, _stream, started):
@@ -512,8 +296,8 @@ def test_external_uncertain_or_started_failure_poison_context_without_publicatio
     assert status == report.status == 6
     assert report.committed == 0
     assert len(calls) == 1
-    assert domain_runtime.fort_scope_wait(scope.handle) == 6
-    assert domain_runtime.fort_scope_close(scope.handle) == 6
+    assert runtime.fort_scope_wait(scope.handle) == 6
+    assert runtime.fort_scope_close(scope.handle) == 6
     status, _report = execute(
         scope, [make_binding(handle, make_access(flags=3))], fail
     )
@@ -522,17 +306,16 @@ def test_external_uncertain_or_started_failure_poison_context_without_publicatio
     assert list(host) == [1, 2, 3, 4]
 
 
-def test_failed_context_still_takes_back_provider_workspace(domain_runtime):
-    scope = Scope(domain_runtime)
+def test_failed_context_still_takes_back_provider_workspace(runtime):
+    scope = Scope(runtime)
     lease = TOKEN()
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_reserve_v1(
+        runtime.fort_scope_domain_workspace_reserve_v1(
             scope.handle, 16, c.byref(lease)
         )
     )
     host = (c.c_double * 2)(1, 2)
-    status, handle = scope.register(host, [2])
-    scope.check(status)
+    handle = scope.register(host, [2])
 
     def fail(_user, _views, _count, _stream, started):
         started[0] = 1
@@ -548,7 +331,7 @@ def test_failed_context_still_takes_back_provider_workspace(domain_runtime):
     assert status == 6
     other = TOKEN()
     assert (
-        domain_runtime.fort_scope_domain_workspace_reserve_v1(
+        runtime.fort_scope_domain_workspace_reserve_v1(
             scope.handle, 16, c.byref(other)
         )
         == 6
@@ -558,16 +341,14 @@ def test_failed_context_still_takes_back_provider_workspace(domain_runtime):
     # own destruction.
     # Runtime cleanup cannot pretend it owns provider bytes.
     scope.check(
-        domain_runtime.fort_scope_domain_workspace_release_v1(
-            scope.handle, lease
-        )
+        runtime.fort_scope_domain_workspace_release_v1(scope.handle, lease)
     )
-    assert domain_runtime.fort_scope_close(scope.handle) == 6
+    assert runtime.fort_scope_close(scope.handle) == 6
     assert list(host) == [1, 2]
 
 
-def test_empty_external_request_never_touches_storage(domain_runtime):
-    scope = Scope(domain_runtime)
+def test_empty_external_request_never_touches_storage(runtime):
+    scope = Scope(runtime)
     calls = []
 
     def record_call(_user, _views, _count, _stream, _started):
@@ -583,29 +364,23 @@ def test_empty_external_request_never_touches_storage(domain_runtime):
 
 
 def test_close_publishes_and_keeps_explicit_source_attribution(
-    domain_runtime, monkeypatch, capfd
+    runtime, monkeypatch, capfd
 ):
     monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
-    scope = Scope(domain_runtime)
+    scope = Scope(runtime)
     identity = b"a" * 64
-    domain_runtime.fort_scope_trace_set_v1(
-        scope.handle, 3, identity, identity, None
-    )
+    runtime.fort_scope_trace_set_v1(scope.handle, 3, identity, identity, None)
     host = (c.c_double * 2)(1, 2)
-    status, handle = scope.register(host, [2])
-    scope.check(status)
+    handle = scope.register(host, [2])
     device = scope.gpu_begin(handle, make_access(flags=3))
     device[1] += 10
     scope.gpu_end(handle)
     assert list(host) == [1, 2]
     scope.close()
     assert list(host) == [1, 12]
-    lines = capfd.readouterr().err.splitlines()
-    evidence = [
-        json.loads(line.removeprefix("FORT_SCOPED evidence "))
-        for line in lines
-        if line.startswith("FORT_SCOPED evidence ")
-    ]
+    stderr = capfd.readouterr().err
+    lines = stderr.splitlines()
+    evidence = read_evidence(stderr)
     completion = [
         row for row in evidence if row["event"] == "completion_statistics"
     ]
@@ -618,7 +393,7 @@ def test_close_publishes_and_keeps_explicit_source_attribution(
 
 
 def test_cpp_callback_exception_is_contained_and_cannot_publish_or_replay(
-    domain_runtime, tmp_path
+    runtime, tmp_path
 ):
     source = SCOPED / "throws.cpp"
     target = tmp_path / "throws"
@@ -632,7 +407,7 @@ def test_cpp_callback_exception_is_contained_and_cannot_publish_or_replay(
         "-I",
         str(RUNTIME),
         str(source),
-        domain_runtime._name,
+        runtime._name,
         "-o",
         str(target),
     ]

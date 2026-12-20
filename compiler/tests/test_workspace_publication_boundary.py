@@ -9,21 +9,23 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_domains import domain_runtime as _domain_runtime
-from compiler.tests.test_scoped_domains import execute, make_binding
-from compiler.tests.test_scoped_runtime import TOKEN, Scope, make_access
+from compiler.tests.scoped_runtime_support import (
+    TOKEN,
+    Scope,
+    Status,
+    execute,
+    make_access,
+    make_binding,
+)
 
-domain_runtime = _domain_runtime
 pytestmark = pytest.mark.native
 
 
 @pytest.mark.parametrize("replace_storage", [False, True])
 def test_publication_retires_every_field_but_retains_explicit_workspace(
-    domain_runtime, replace_storage
+    runtime, replace_storage
 ):
-    lib = domain_runtime
-    lib.fort_scope_unregister.argtypes = [TOKEN, TOKEN]
-    lib.fort_scope_unregister.restype = c.c_int
+    lib = runtime
     scope = Scope(lib)
     scope.check(lib.fort_scope_set_device_budget(scope.handle, 128))
     lease = TOKEN()
@@ -50,22 +52,15 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
         return 0
 
     for generation in (1, 2):
-        pointer = c.c_void_p()
         for handle in retired:
             assert (
-                lib.fort_scope_device_begin(
-                    scope.handle,
-                    handle,
-                    c.byref(make_access(flags=1)),
-                    c.byref(pointer),
-                )
-                == 2
+                scope.device_status(handle, make_access(flags=1))
+                == Status.STALE
             )
-        status, source = scope.register(
+        source = scope.register(
             values, [4], identity=1, generation=generation, lower=[-2]
         )
-        scope.check(status)
-        status, target = scope.register(
+        target = scope.register(
             output,
             [4],
             identity=2,
@@ -73,7 +68,6 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
             initialized=False,
             lower=[-2],
         )
-        scope.check(status)
         before = list(output)
         status, report = execute(
             scope,

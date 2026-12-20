@@ -1,0 +1,43 @@
+#pragma once
+
+#include "scoped_runtime.h"
+#include <cuda_runtime.h>
+#include <cstdio>
+#include <cstdlib>
+
+inline void check(int status) {
+    if (status) {
+        std::fprintf(stderr, "status=%d: %s\n", status, fort_scope_error());
+        std::abort();
+    }
+}
+
+inline void check_cuda(cudaError_t status) {
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(status));
+        std::abort();
+    }
+}
+
+inline bool has_device() {
+    int count = 0;
+    return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+}
+
+inline fort_scope_stats read_stats(fort_scope_t context) {
+    fort_scope_stats result{};
+    check(fort_scope_stats_get(context, &result));
+    return result;
+}
+
+inline fort_scope_access read_all() {
+    fort_scope_access access{};
+    access.flags = FORT_SCOPE_READ_ALL;
+    return access;
+}
+
+inline fort_scope_access overwrite_all() {
+    fort_scope_access access{};
+    access.flags = FORT_SCOPE_WRITE_ALL | FORT_SCOPE_OVERWRITE_ALL;
+    return access;
+}

@@ -1,15 +1,9 @@
 
-#include "scoped_runtime.h"
-#include <cuda_runtime.h>
+#include "client.cuh"
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 extern "C" int producer(fort_scope_t,fort_buffer_t,fort_buffer_t);
 extern "C" int consumer(fort_scope_t,fort_buffer_t,fort_buffer_t,fort_buffer_t);
-void check(int status) {
-    if (status) { std::fprintf(stderr,"status=%d: %s\n",status,fort_scope_error()); std::abort(); }
-}
 __global__ void interior(double *array) {
     int n=blockIdx.x*blockDim.x+threadIdx.x;
     if (n>=256) return;
@@ -40,7 +34,7 @@ void chain() {
     fort_scope_stats stats{};
     check(fort_scope_stats_get(context,&stats));
     assert(stats.allocations==3 && stats.uploads==1 && stats.downloads==0 && stats.launches==2);
-    fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+    auto read = read_all();
     check(fort_scope_host_begin(context,hb,&read));
     for (int i=0;i<8;++i) assert(b[i]==2*a[i]);
     check(fort_scope_host_end(context,hb));
@@ -105,7 +99,7 @@ void close_publication(bool host_boundary) {
     if (host_boundary) {
         fort_scope_completion_stats_v1 before{},after{};
         check(fort_scope_completion_stats_get_v1(context,&before));
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+        auto read = read_all();
         check(fort_scope_host_begin(context,hb,&read));
         for (int i=0;i<8;++i) assert(b[i]==2*a[i]);
         check(fort_scope_host_end(context,hb));
@@ -146,7 +140,7 @@ void sections() {
     check(fort_scope_note_launch(context));
     check(fort_scope_device_end(context,buffer));
     check(fort_scope_gpu_leave(context,previous));
-    fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+    auto read = read_all();
     check(fort_scope_host_begin(context,buffer,&read));
     check(fort_scope_host_end(context,buffer));
     for (int n=0;n<256;++n) {
@@ -201,7 +195,7 @@ void coalesced_stencil() {
     check(fort_scope_note_launch(context));
     check(fort_scope_device_end(context,buffer));
     check(fort_scope_gpu_leave(context,previous));
-    fort_scope_access whole{}; whole.flags=FORT_SCOPE_READ_ALL;
+    auto whole = read_all();
     assert(fort_scope_host_begin(context,buffer,&whole)==FORT_SCOPE_UNINITIALIZED);
     check(fort_scope_stats_get(context,&stats));
     assert(stats.downloads==0 && stats.download_bytes==0);
@@ -221,7 +215,7 @@ int main(int argc,char **argv) {
         double a[8]={}; size_t shape[1]={8}; int64_t bounds[1]={0};
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,a,shape,bounds,1}; fort_buffer_t buffer=0;
         check(fort_scope_register(context,1,1,&layout,1,&buffer));
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
+        auto read = read_all();
         check(fort_scope_host_begin(context,buffer,&read)); check(fort_scope_host_end(context,buffer));
         size_t empty_shape[2]={static_cast<size_t>(-1),0}; int64_t empty_bounds[2]={-2,-2};
         fort_scope_layout empty_layout{2,FORT_SCOPE_REAL64,8,nullptr,empty_shape,empty_bounds,1};
@@ -233,8 +227,7 @@ int main(int argc,char **argv) {
         assert(stats.allocations==0 && stats.uploads==0 && stats.downloads==0 && stats.waits==0);
         check(fort_scope_close(context)); std::puts("native-only scope: no CUDA initialization"); return 0;
     }
-    int count=0;
-    if (cudaGetDeviceCount(&count)!=cudaSuccess || count<1) {
+    if (!has_device()) {
         std::fprintf(stderr,"CUDA device unavailable\n"); return 77;
     }
     if (argc>1 && !std::strcmp(argv[1],"probe")) return 0;

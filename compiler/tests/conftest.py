@@ -8,6 +8,7 @@ import pytest
 
 from compiler.resident import application
 from compiler.resident.build import Toolchain, build
+from compiler.tests import scoped_runtime_support as scoped
 from compiler.tests.resident_application_support import (
     count_build_jobs,
     require_cuda_toolchain,
@@ -90,3 +91,23 @@ def mpi_patterns(request: pytest.FixtureRequest) -> tuple[str, ...]:
     those of the MPI routines. A test that takes them runs with each.
     """
     return request.param
+
+
+@pytest.fixture(scope="session")
+def reference_runtime(build_cache: Path) -> Path:
+    """Return the directory containing the reference object and library."""
+    return scoped.build_reference_runtime(build_cache)
+
+
+@pytest.fixture(scope="session")
+def runtime(reference_runtime: Path):
+    """Load one reference library for this worker."""
+    return scoped.load_scoped_library(
+        reference_runtime / "runtime.so", reference=True
+    )
+
+
+@pytest.fixture(scope="session")
+def scoped_cuda(build_cache: Path) -> scoped.ScopedCudaRuntime:
+    """Share the scoped CUDA object among workers and their clients."""
+    return scoped.build_cuda_runtime(build_cache)
