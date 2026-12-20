@@ -261,7 +261,7 @@ class IntrinsicRoutine(NamedTuple):
     # ``c_loc(x)`` hands it ``x``.
     handed: frozenset[str] = frozenset()
 
-    # Whether it changes state outside its arguments or reads a clock.
+    # Whether it reads or changes state outside its arguments.
     external_state: bool = False
 
 
@@ -372,14 +372,22 @@ _ISO_C_BINDING_ROUTINES = {
 
 # The subroutines of ``ieee_arithmetic`` and ``ieee_exceptions``.
 _IEEE_SUBROUTINES = {
-    "ieee_get_flag": _declare_intrinsic("flag flag_value", "flag_value"),
-    "ieee_get_halting_mode": _declare_intrinsic("flag halting", "halting"),
-    "ieee_get_modes": _declare_intrinsic("modes", "modes"),
-    "ieee_get_rounding_mode": _declare_intrinsic(
-        "round_value radix", "round_value"
+    "ieee_get_flag": _declare_intrinsic(
+        "flag flag_value", "flag_value", external_state=True
     ),
-    "ieee_get_status": _declare_intrinsic("status_value", "status_value"),
-    "ieee_get_underflow_mode": _declare_intrinsic("gradual", "gradual"),
+    "ieee_get_halting_mode": _declare_intrinsic(
+        "flag halting", "halting", external_state=True
+    ),
+    "ieee_get_modes": _declare_intrinsic("modes", "modes", external_state=True),
+    "ieee_get_rounding_mode": _declare_intrinsic(
+        "round_value radix", "round_value", external_state=True
+    ),
+    "ieee_get_status": _declare_intrinsic(
+        "status_value", "status_value", external_state=True
+    ),
+    "ieee_get_underflow_mode": _declare_intrinsic(
+        "gradual", "gradual", external_state=True
+    ),
     "ieee_set_flag": _declare_intrinsic(
         "flag flag_value", "", external_state=True
     ),

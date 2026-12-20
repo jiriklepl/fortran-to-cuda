@@ -56,10 +56,12 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import SHAPING, Declared, Resolver
 from compiler.frontend.syntax import (
     find_part,
     get_actual_value,
+    get_array_specs,
+    get_header_prefix,
     get_parent,
     get_pointer_target,
     kind_of,
@@ -786,6 +788,10 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             for routine in routines
         }
 
+        # Specification functions can read IEEE flags even though their
+        # calls cannot change variables visible to the caller.
+        self._specification_calls: dict[str, _Changes] = {}
+
         stateful_intrinsics = {
             INTRINSIC + name
             for name, intrinsic in INTRINSIC_ROUTINES.items()
@@ -824,9 +830,23 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def list_called_routines(self, qualified: str) -> frozenset[str]:
         """
-        List the routines of the sources that a routine's body calls by name.
+        List the routines called, including specification functions.
         """
-        return self._called[qualified]
+        return self._called[qualified].union(
+            call.callee
+            for call in self._read_specification_calls(qualified).calls
+            if call.callee in self
+        )
+
+    def _read_specification_calls(self, qualified: str) -> _Changes:
+        """Read calls on entry separately from changes for Specialization."""
+        if qualified not in self._specification_calls:
+            scopes = self._scopes[qualified]
+            calls = _Changes()
+            for part in _list_specifications(scopes.routine.node):
+                _add_calls(part, [part], scopes, self.routines, calls)
+            self._specification_calls[qualified] = calls
+        return self._specification_calls[qualified]
 
     def find_common_block(self, variable: Variable) -> str | None:
         """Find the COMMON block of a variable, empty for blank COMMON."""
@@ -850,12 +870,22 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
     def may_access_external_state(self, qualified: str) -> bool:
         """
-        Tell whether a routine may stop, do I/O, change external state or
-        read a clock, calls followed.
+        Tell whether a routine may stop, do I/O or access external state,
+        including clocks and IEEE flags, calls followed.
 
-        For a known summary, only **Outside code** has no body to inspect.
+        A specification function can have an unknown summary even when
+        the caller's variable changes are known.
         """
         for routine in walk_closure([qualified], self.list_called_routines):
+            if not self[routine].is_known():
+                return True
+
+            specification = self._read_specification_calls(routine)
+            if specification.reasons or any(
+                call.calls_outside() for call in specification.calls
+            ):
+                return True
+
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
@@ -1151,6 +1181,25 @@ def _collect_own_changes(
                 )
             )
     return direct
+
+
+def _list_specifications(node: Base) -> Iterator[Base]:
+    """Yield parts that can evaluate bounds or lengths on routine entry."""
+    header = find_part(node, "Function_Stmt")
+    if header is not None:
+        prefix = get_header_prefix(header)
+        if prefix is not None:
+            yield prefix
+
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Type_Declaration_Stmt":
+            yield statement
+        elif kind in SHAPING:
+            # fparser's walk skips the list of DIMENSION bounds.
+            for shape in get_array_specs(statement).values():
+                if shape is not None:
+                    yield shape
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:

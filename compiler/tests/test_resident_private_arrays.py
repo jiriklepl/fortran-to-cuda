@@ -13,6 +13,7 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_execution_plans,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -855,6 +856,84 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
     assert_refused(source, CALLING)
 
 
+@pytest.mark.parametrize(
+    "routine",
+    [
+        dedent("""\
+            integer function width()
+              logical :: flag
+              call ieee_get_flag(ieee_overflow, flag)
+              width = merge(2, 1, flag)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            pure integer function calc(m)
+              integer, intent(in) :: m
+              logical :: flag
+              call ieee_get_flag(ieee_overflow, flag)
+              calc = merge(m + 1, m, flag)
+            end function
+            """),
+    ],
+    ids=["direct", "specification"],
+)
+@pytest.mark.parametrize("renamed", [False, True])
+def test_bound_observes_overflow_between_columns(tmp_path, routine, renamed):
+    use = "use, intrinsic :: ieee_exceptions"
+    if renamed:
+        use += ", read_flag => ieee_get_flag"
+        routine = routine.replace("ieee_get_flag", "read_flag")
+
+    source = write_counted_loop(
+        "width()", "u(i,j) = line(i) * line(i)", routine=routine
+    ).replace("module lines", f"module lines\n{use}")
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    printed = run_fortran_program(
+        tmp_path / "overflow",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "private_arrays/overflow.f90",
+    )
+    assert list(map(float, printed.split())) == [3, 9]
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+
+@pytest.mark.parametrize(
+    ("expression", "expanded"), [("m+1", True), ("read_width(m)", False)]
+)
+def test_bound_requires_known_specification_function(expression, expanded):
+    source = write_counted_loop(
+        "width()",
+        "",
+        routine=dedent(f"""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            pure integer function calc(m)
+              integer, intent(in) :: m
+              interface
+                pure integer function read_width(n)
+                  integer, intent(in) :: n
+                end function
+              end interface
+              calc = {expression}
+            end function
+            """),
+    )
+
+    if expanded:
+        _, records = expand_private_arrays(source, ["lines::smooth"])
+        assert records[0]["expanded"]
+    else:
+        assert_refused(source, CALLING)
+
+
 @pytest.mark.parametrize("bound", ["width()", "wrapped()"])
 @pytest.mark.parametrize(
     "effect",
@@ -866,6 +945,12 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
         "call cpu_time(r)",
         "call system_clock(count)",
         "call date_and_time(values=values)",
+        "call ieee_get_flag(ieee_overflow, flag)",
+        "call ieee_get_halting_mode(ieee_invalid, flag)",
+        "call ieee_get_modes(modes)",
+        "call ieee_get_rounding_mode(rounding)",
+        "call ieee_get_status(state)",
+        "call ieee_get_underflow_mode(flag)",
         "call ieee_set_flag(ieee_invalid, .false.)",
         "call ieee_set_halting_mode(ieee_invalid, .false.)",
         dedent("""\
@@ -885,6 +970,8 @@ def test_bound_cannot_repeat_intrinsic_with_external_state(bound, effect):
         routine=dedent(f"""\
             integer function width()
               use, intrinsic :: ieee_arithmetic
+              logical :: flag
+              type(ieee_round_type) :: rounding
               type(ieee_modes_type) :: modes
               type(ieee_status_type) :: state
               real :: r

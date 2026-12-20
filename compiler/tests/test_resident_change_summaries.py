@@ -70,6 +70,62 @@ def test_external_state_search_follows_recursive_calls_once(
     assert summaries.may_access_external_state("m::outer") is expected
 
 
+@pytest.mark.parametrize(
+    "routine",
+    [
+        dedent("""\
+            integer function width()
+              integer :: work(calc(1))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              integer :: work
+              dimension work(calc(1))
+              width = size(work)
+            end function
+            """),
+        dedent("""\
+            integer function width()
+              block
+                integer :: work(calc(1))
+                width = size(work)
+              end block
+            end function
+            """),
+        dedent("""\
+            character(calc(1)) function width()
+              width = 'x'
+            end function
+            """),
+    ],
+    ids=["array", "dimension", "block", "character"],
+)
+def test_specification_function_reads_ieee_state_without_changing_variables(
+    routine,
+):
+    source = dedent("""\
+        module m
+        use, intrinsic :: ieee_exceptions, read_flag => ieee_get_flag
+        contains
+          pure integer function calc(n)
+            integer, intent(in) :: n
+            logical :: flag
+            call read_flag(ieee_overflow, flag)
+            calc = merge(n + 1, n, flag)
+          end function
+          {routine}
+        end module
+        """).format(routine=routine)
+
+    summaries = summarize_changes([source])
+    assert summaries.list_called_routines("m::width") == {"m::calc"}
+    for name in ("m::calc", "m::width"):
+        assert summaries[name].changes_nothing()
+        assert summaries.may_access_external_state(name)
+
+
 STEP = dedent("""\
     module config
       implicit none
