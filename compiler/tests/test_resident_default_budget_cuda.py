@@ -7,47 +7,12 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from textwrap import dedent
 
 import pytest
 
+from compiler.tests.source_paths import RESIDENT
+
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
-
-CUDA = r"""
-#include <cuda_runtime.h>
-extern "C" int available() {
-    int n=0; return cudaGetDeviceCount(&n)==cudaSuccess && n>0;
-}
-extern "C" long long free_now() {
-    size_t free_bytes=0,total=0;
-    return cudaMemGetInfo(&free_bytes,&total)==cudaSuccess ? static_cast<long long>(free_bytes) : -1;
-}
-"""
-
-FORTRAN = dedent("""
-    program test
-      use iso_c_binding
-      use fort_resident_domain
-      implicit none
-      interface
-        integer(c_int) function available() bind(C)
-          import c_int
-        end function
-        integer(c_long_long) function free_now() bind(C)
-          import c_long_long
-        end function
-      end interface
-      type(resident_domain) :: derived, stated
-      if (available()==0) stop 77
-      call derived%begin_epoch(0_c_int)
-      print '(a,i0)', 'derived ', derived%unclaimed()
-      print '(a,i0)', 'free ', free_now()
-      call derived%close()
-      call stated%begin_epoch(0_c_int, 1048576_c_size_t)
-      print '(a,i0)', 'stated ', stated%unclaimed()
-      call stated%close()
-    end program
-    """)
 
 
 @pytest.mark.cuda
@@ -58,9 +23,8 @@ def test_budget_follows_device_unless_it_is_stated(tmp_path):
     if not Path(nvcc).exists() or not all((host, fc)):
         pytest.skip("CUDA/Fortran toolchain unavailable")
 
-    cuda, source = tmp_path / "available.cu", tmp_path / "main.f90"
-    cuda.write_text(CUDA)
-    source.write_text(FORTRAN)
+    cuda = RESIDENT / "default_budget/available.cu"
+    source = RESIDENT / "default_budget/main.f90"
 
     def run(command):
         result = subprocess.run(
