@@ -98,6 +98,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_written_in,
     walk_ancestors,
+    walk_nodes,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -157,7 +158,6 @@ from .names import (
     Unchanged,
     Variable,
     list_subscripts,
-    read_path,
 )
 
 # The intrinsic functions that ask an array for its bounds or its size and read
@@ -541,9 +541,8 @@ class _LoopChanges:
         if self.stores_aliased or self.unknown:
             aliasing = self.names.read_aliasing(
                 path
-                for item in walk(bound)
-                if kind_of(item) in {"Name", "Data_Ref"}
-                and (path := read_path(item))
+                for item in walk_nodes(bound)
+                if (path := self.scopes.read_variable_path(item, bound))
             )
             if aliasing.pointer or aliasing.target:
                 return True

@@ -238,6 +238,77 @@ def test_volatile_alias_exposes_same_variable_from_second_module(
         assert reading["m::width"].changes_nothing()
 
 
+@pytest.mark.parametrize(
+    ("local", "exposed"),
+    [
+        ("", True),
+        ("use expose, only: x => size", True),
+        ("integer :: x", False),
+    ],
+)
+def test_volatile_statement_applies_to_host_variable_under_other_name(
+    local, exposed
+):
+    source = dedent(f"""\
+        module expose
+          integer :: size(1) = [1]
+        end module
+        module m
+          use expose, only: x => size, size
+        contains
+          integer function width()
+            {local}
+            !$ volatile :: x
+            width = size(1)
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert (
+        summaries.with_openmp.may_access_external_state("m::width") is exposed
+    )
+    for reading in (summaries, summaries.with_openmp):
+        assert reading["m::width"].changes_nothing()
+
+
+@pytest.mark.parametrize(
+    ("host", "block", "local", "exposed"),
+    [
+        ("relay", "expose", "", True),
+        ("expose", "relay", "", True),
+        ("relay", "expose", "integer :: x", False),
+    ],
+)
+def test_block_sees_volatile_alias_until_hidden(host, block, local, exposed):
+    source = dedent(f"""\
+        module expose
+          integer :: sensor(1) = [1]
+        end module
+        module relay
+          use expose, only: x => sensor
+          !$ volatile :: x
+        end module
+        module m
+          use {host}
+        contains
+          integer function width()
+            block
+              use {block}
+              {local}
+              integer :: work(sensor(1))
+              width = sum(shape(work))
+            end block
+          end function
+        end module
+        """)
+    summaries = summarize_changes([source])
+    assert not summaries.may_access_external_state("m::width")
+    assert (
+        summaries.with_openmp.may_access_external_state("m::width") is exposed
+    )
+
+
 def test_only_public_aliases_expose_original_declaration():
     source = (RESIDENT / "change_summaries/volatile_aliases.f90").read_text()
     summaries = summarize_changes([source])

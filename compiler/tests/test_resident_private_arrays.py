@@ -972,6 +972,27 @@ def test_bound_reads_volatile_actual_argument_once_per_column(
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])
+def test_pointer_store_may_change_imported_array_bound(name):
+    expose = dedent(f"""\
+        module expose
+          integer, target :: {name}(1) = [1]
+          integer, pointer :: p
+        end module
+        """)
+    source = expose + write_counted_loop(f"{name}(1)", "p = 2").replace(
+        "implicit none",
+        dedent("""\
+            use expose
+            implicit none"""),
+    )
+    assert_refused(source, CHANGING)
+
+    stable = source.replace("p = 2", "u(i,j) = line(i)")
+    _, records = expand_private_arrays(stable, ["lines::smooth"])
+    assert records[0].get("expanded")
+
+
+@pytest.mark.parametrize("name", ["size", "sensor"])
 def test_bound_needs_stable_array_element(name):
     expose = dedent(f"""\
         module expose
