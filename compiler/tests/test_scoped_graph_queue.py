@@ -441,10 +441,13 @@ def test_context_captures_queue_policies_once(runtime, monkeypatch, capfd):
     monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "0")
     monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "0")
+
     scope = Scope(runtime)
+
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "1")
     monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "1")
     scope.close()
+
     (row,) = read_evidence(capfd.readouterr().err)
     assert row["queue_enabled"] == row["graphs_enabled"] == 0
 

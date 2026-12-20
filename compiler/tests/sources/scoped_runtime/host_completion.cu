@@ -83,14 +83,16 @@ int main(int argc,char **argv) {
         check(begin_access(f.context,f.a,&read));
         assert(f.host_a[0]==1);
         check(fort_scope_host_end(f.context,f.a));
-        assert(f.stats().stream_waits==2 && !f.stats().event_records);
+        const auto stats=f.stats();
+        assert(stats.stream_waits==2 && !stats.event_records);
     } else if(!std::strcmp(mode,"independent")) {
         f.start_delay(); f.mark(); const auto before=f.stats().waits;
         auto access=read_all(); access.flags|=FORT_SCOPE_WRITE_ALL;
         check(begin_access(f.context,f.x,&access));
         f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
-        assert(f.stats().waits==before); f.pending();
-        assert(f.stats().independent_host_tasks==1);
+        const auto after=f.stats();
+        assert(after.waits==before); f.pending();
+        assert(after.independent_host_tasks==1);
     } else if(!std::strcmp(mode,"overlap")) {
         f.start_delay();
         auto read=read_all(),write=overwrite_all();
@@ -139,12 +141,13 @@ int main(int argc,char **argv) {
         auto read=read_all(); bindings[0].access=bindings[1].access=read;
         check(fort_scope_access_begin_v1(f.context,bindings,2,0,nullptr));
         assert(f.host_a[0]==11 && f.host_x[0]==22);
-        assert(f.stats().event_records==before.event_records+1);
+        const auto after=f.stats();
+        assert(after.event_records==before.event_records+1);
         // A pageable download may already have completed before the runtime
         // queries its event. Both outcomes share the one recorded fence.
-        assert(f.stats().event_waits>=before.event_waits);
-        assert(f.stats().event_waits<=before.event_waits+1);
-        assert(f.stats().stream_waits==before.stream_waits);
+        assert(after.event_waits>=before.event_waits);
+        assert(after.event_waits<=before.event_waits+1);
+        assert(after.stream_waits==before.stream_waits);
         check(fort_scope_host_end(f.context,f.a)); check(fort_scope_host_end(f.context,f.x));
     } else if(!std::strcmp(mode,"failed_download")) {
         // The download of x queues behind the delay and the marker, and the copy of a after it fails.
@@ -185,8 +188,9 @@ int main(int argc,char **argv) {
         check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x));
         check(f.observe_all());
-        assert(f.stats().uploads==before.uploads && f.stats().downloads==observed.downloads);
-        assert(f.stats().allocations==before.allocations);
+        const auto after=f.stats();
+        assert(after.uploads==before.uploads && after.downloads==observed.downloads);
+        assert(after.allocations==before.allocations);
     } else if(!std::strcmp(mode,"reuse")) {
         auto read=read_all(),write=overwrite_all();
         for(int round=0;round<3;++round) {
