@@ -871,11 +871,35 @@ class Modules:
         """
         return self.read_scope(self.resolver.find_declaring_node(found))
 
-    def find_import_exposure(self, node: Base, found: Declared) -> str | None:
-        """Find attributes added to any local name of this import."""
-        for variable in self._exposed_imports.read(node).values():
-            if variable.origin == found:
-                return variable.exposure
+    def find_import_exposure(
+        self, scopes: Sequence[Base], imported_at: int, found: Declared
+    ) -> str | None:
+        """Find attributes added to any visible name of this import."""
+        for index, node in enumerate(scopes):
+            # A host alias must be visible where this name is imported.
+            # From there the name carries the attribute itself.
+            inner = scopes[imported_at:index]
+            imports = self._exposed_imports.read(node)
+            for alias, variable in imports.items():
+                if (
+                    variable.origin == found
+                    and self.resolver.find_meaning(inner, alias) is None
+                ):
+                    return variable.exposure
+
+            # VOLATILE can name a host variable without a local USE.
+            names = self.resolver.find_scope_names(node)
+            for alias in names.undecided:
+                if self.resolver.find_brought(names.imports, alias) is not None:
+                    continue
+
+                hosts = scopes[index + 1 :]
+                origin = self.resolver.find_visible_declaration(hosts, alias)
+                if (
+                    origin == found
+                    and self.resolver.find_meaning(inner, alias) is None
+                ):
+                    return self.read_scope(node).exposures[alias]
         return None
 
     def _read_exposed_imports(self, node: Base) -> dict[str, _ExposedImport]:
@@ -1268,11 +1292,12 @@ class VisibleNames:
     def _find_exposure_in(
         self, scopes: Sequence[Base], name: str, seen: set[tuple[str, str]]
     ) -> str | None:
-        """Find exposure in the first scope giving this name a meaning."""
+        """Find what exposes the variable this name denotes here."""
         resolver = self.modules.resolver
-        for node in scopes:
+        for index, node in enumerate(scopes):
             found = resolver.find_in_scope(node, name)
             if found is not None:
+                imported_at = index
                 break
         else:
             return None
@@ -1287,9 +1312,9 @@ class VisibleNames:
             if found.module is None:
                 return None
 
-            return self.modules.find_import_exposure(node, found) or (
-                self.modules.read_declaring(found).exposures.get(found.name)
-            )
+            return self.modules.find_import_exposure(
+                scopes, imported_at, found
+            ) or self.modules.read_declaring(found).exposures.get(found.name)
 
         # A separate VOLATILE statement may leave resolution undecided.
         # Follow accessible imports of this name even without a declaration.
