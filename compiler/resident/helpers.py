@@ -158,6 +158,7 @@ from compiler.resident.procedures import (
     read_header,
     read_line_span,
 )
+from compiler.scopes.reach import compute_closure
 
 from .associations import write_out_association
 from .calls import (
@@ -1332,30 +1333,21 @@ def _find_reached(
     """
     tree = parse_fortran(text)
     scopes = {scope.qualified: scope for scope in list_procedures(tree)}
-    reached: set[str] = set()
-    pending = [
-        scope
-        for name, scope in scopes.items()
-        if name in selected or name in also
-    ]
-    while pending:
-        scope = pending.pop()
-        if scope.qualified in reached:
-            continue
 
-        reached.add(scope.qualified)
+    def list_called(qualified: str) -> Iterable[str]:
+        scope = scopes[qualified]
         execution = find_part(scope.node, "Execution_Part")
         for call in walk(execution) if execution is not None else ():
             # Calls, and references to functions of the source.
             name = read_called_name(call)
-            callee = (
-                find_called(scope, call, name.lower(), scopes, resolver)
-                if name is not None
-                else None
-            )
+            if name is None:
+                continue
+            callee = find_called(scope, call, name.lower(), scopes, resolver)
             if callee is not None:
-                pending.append(callee)
-    return scopes, reached
+                yield callee.qualified
+
+    seeds = (name for name in scopes if name in selected or name in also)
+    return scopes, set(compute_closure(seeds, list_called))
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
@@ -2506,17 +2498,6 @@ class _Elsewhere[Source: Hashable]:
             self._resolved = _Resolved(texts, Resolver.read(texts))
         return self._resolved.resolver
 
-    def find_definition(
-        self, scope: Routine, call: Base, name: str
-    ) -> ModuleDefinition[Source] | None:
-        """
-        Find the module routine that ``name`` means at ``call`` in the texts
-        as they are (see ``ModuleRoutines.find_definition``).
-        """
-        return self.routines.find_definition(
-            scope, call, name, self.read_resolver()
-        )
-
 
 class _VersionElsewhere[Source: Hashable](NamedTuple):
     """
@@ -2577,7 +2558,9 @@ def _make_element_versions_elsewhere[Source: Hashable](
     defined: dict[str, ModuleDefinition[Source]] = {}
 
     def find(call: Base, name: str) -> Routine | None:
-        definition = elsewhere.find_definition(scope, call, name)
+        definition = elsewhere.routines.find_definition(
+            scope, call, name, elsewhere.read_resolver()
+        )
         if definition is None:
             return None
 
@@ -2782,22 +2765,21 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     name = written.lower()
+                    resolver = elsewhere.read_resolver()
                     if (
-                        find_called(
-                            scope, call, name, scopes, elsewhere.read_resolver()
-                        )
+                        find_called(scope, call, name, scopes, resolver)
                         is not None
                     ):
                         continue
 
-                    definition = elsewhere.find_definition(scope, call, name)
-                    if definition is None:
+                    resolved = elsewhere.routines.resolve_call(
+                        scope, call, name, resolver
+                    )
+                    if resolved is None:
                         continue
 
+                    definition, reason = resolved
                     other, callee, module = definition
-                    reason = find_reason_in_caller(
-                        scope, call, name, callee, elsewhere.read_resolver()
-                    )
                     if (
                         reason is None
                         and callee.qualified not in also[other]

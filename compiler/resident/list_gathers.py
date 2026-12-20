@@ -146,11 +146,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
-from compiler.resident.calls import (
-    ModuleRoutines,
-    find_called,
-    find_reason_in_caller,
-)
+from compiler.resident.calls import ModuleRoutines, find_called
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -205,6 +201,7 @@ from compiler.resident.versions import (
     find_reason_against_version,
     write_version,
 )
+from compiler.scopes.reach import walk_closure
 from compiler.scopes.resident_syntax import DO_STATEMENT, collect_assigned_names
 
 
@@ -587,16 +584,10 @@ class _Reachable[Source: Hashable]:
         if called is not None:
             return called
 
-        definition = self.routines.find_definition(caller, call, name, resolver)
-        if (
-            definition is None
-            or find_reason_in_caller(
-                caller, call, name, definition.routine, resolver
-            )
-            is not None
-        ):
+        resolved = self.routines.resolve_call(caller, call, name, resolver)
+        if resolved is None or resolved.reason is not None:
             return None
-        return definition.routine
+        return resolved.definition.routine
 
 
 class _SourceGathers[Source: Hashable](NamedTuple):
@@ -1181,29 +1172,32 @@ def _may_read_lists(
     it calls a routine that the source does not hold, or one through an
     operator.
     """
-    pending, seen = [function], set[str]()
-    while pending:
-        routine = pending.pop()
-        if routine.qualified in seen:
-            continue
+    routines = {function.qualified: function}
 
-        seen.add(routine.qualified)
+    # None ends the search at a possible read, before any more calls.
+    def list_called(qualified: str | None) -> Iterator[str | None]:
+        assert qualified is not None
+        routine = routines[qualified]
         names = Names(routine, modules)
         for item in walk(routine.node):
             kind = kind_of(item)
             if kind in DEFINED_OPERATIONS or (
                 kind == "Data_Ref" and _may_name_list(item, names)
             ):
-                return True
+                yield None
+                return
 
             if kind == "Call_Stmt" or _is_call(item, routine, names):
                 called = reachable.find_called(
                     routine, item, get_reference_name(item), modules.resolver
                 )
                 if called is None:
-                    return True
-                pending.append(called)
-    return False
+                    yield None
+                    return
+                routines[called.qualified] = called
+                yield called.qualified
+
+    return None in walk_closure([function.qualified], list_called)
 
 
 def _may_name_list(reference: Base, names: Names) -> bool:

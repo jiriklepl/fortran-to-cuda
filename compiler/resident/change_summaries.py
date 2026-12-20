@@ -119,6 +119,7 @@ from compiler.resident.procedures import (
     map_units,
     normalize,
 )
+from compiler.scopes.reach import walk_closure
 
 # The statements that the summary recognizes: those whose changes
 # ``associations.list_changes`` lists, and those that change nothing.
@@ -854,14 +855,7 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
 
         For a known summary, only **Outside code** has no body to inspect.
         """
-        seen: set[str] = set()
-        pending = [qualified]
-        while pending:
-            routine = pending.pop()
-            if routine in seen:
-                continue
-
-            seen.add(routine)
+        for routine in walk_closure([qualified], self.list_called_routines):
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
@@ -870,7 +864,6 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
                 )
             ):
                 return True
-            pending.extend(self.list_called_routines(routine))
         return False
 
     def list_functions(
