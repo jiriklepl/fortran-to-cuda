@@ -10,75 +10,28 @@ A name that may mean more than one thing gets no value.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.kinds import IntrinsicKind, read_intrinsic_kind_imports
-from compiler.frontend.resolver import list_listed_names, list_whole_uses
-from compiler.frontend.source_scopes import (
-    Binding,
-    Scope,
-    is_exported,
-    list_use_sources,
-)
-from compiler.frontend.syntax import find_part, kind_of, list_children
+from compiler.frontend.kinds import INTRINSIC_KINDS
+from compiler.frontend.source_scopes import Binding, Scope
+from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
 
-# The most sets of names that modules export which one transaction keeps.
-# Paths through cyclic or diamond-shaped imports can have many.
-# This bounds the memory, never the analysis.
-_KEPT_EXPORTS = 4096
-
-# What a name of a scope stands for: a binding (by identity), or an intrinsic
-# module's kind.
-_Identity = int | IntrinsicKind
-
-# A lookup that is being made: the scope, by identity, and the name.
-_Key = tuple[int, str]
-
-
-class _Found(NamedTuple):
-    """
-    What a lookup of a name finds: what it stands for, and whether something
-    else has the name.
-    """
-
-    identities: set[_Identity]
-    blocked: bool
-
-
-class _Kind(NamedTuple):
-    """
-    What a name of a scope is as a kind: the kind of an intrinsic module's
-    constant if it is one, and whether the name may mean more than one thing.
-    """
-
-    intrinsic: int | None
-    conflict: bool
-
 
 class KindImports:
-    """
-    One transaction of imports, with the lookups it has made.
-
-    Only declarations and imports decide the lookups, never the values that
-    the transaction gives; they are kept for the transaction alone, whose
-    scopes all outlive it. No scope is marked as done: an import that leads
-    back to a scope it is importing into stops there, so what a scope gets
-    depends on where the import started.
-    """
+    """The named constants and kind selectors of one analysis."""
 
     def __init__(self, analysis: SourceEffects):
         self.analysis = analysis
-        self._direct: dict[int, dict[str, set[IntrinsicKind]]] = {}
-        self._exports: dict[tuple[str, frozenset[str]], set[str]] = {}
-        self._kinds: dict[_Key, _Kind] = {}
-        self._bindings: dict[_Key, Binding | None] = {}
+        self._exports: dict[str, frozenset[str]] = {}
+        self._kinds: dict[tuple[int, str], Binding | int | None] = {}
         self._selectors: dict[int, frozenset[str]] = {}
+        self._direct: dict[int, frozenset[str]] = {}
 
         # The kind selectors of each scope, by the identity of the scope.
         # None until the first scope asks for its own.
@@ -109,170 +62,78 @@ class KindImports:
             )
         return self._selectors[key]
 
-    def find_binding(self, target: Scope, name: str) -> Binding | None:
-        """Find the variable or constant that a name means in a scope."""
-        key = id(target), name
-        if key not in self._bindings:
-            self._bindings[key] = self.analysis._find_binding(target, name)
-        return self._bindings[key]
-
-    def collect_direct_kinds(
-        self, target: Scope
-    ) -> dict[str, set[IntrinsicKind]]:
+    def resolve_kind(self, scope: Scope, name: str) -> Binding | int | None:
         """
-        Collect the kind constants that the USE statements of a scope itself
-        take from the intrinsic modules.
-
-        They come by the name the scope has for each:
-        ``use iso_fortran_env, only: wp => real64`` gives
-        ``{"wp": {IntrinsicKind("iso_fortran_env", "real64", 8)}}``.
+        Find a binding or an intrinsic kind, stopping at the first scope
+        that names it. A name with no binding still hides a host constant.
         """
-        key = id(target)
-        if key not in self._direct:
-            result: dict[str, set[IntrinsicKind]] = {}
-            for node in list_children(
-                find_part(target.node, "Specification_Part")
+        key = id(scope), name
+        if key not in self._kinds:
+            self._kinds[key] = self._find_kind(scope, name)
+        return self._kinds[key]
+
+    def _find_kind(self, scope: Scope, name: str) -> Binding | int | None:
+        resolver = self.analysis.resolver
+        while True:
+            if name in scope.bindings:
+                return scope.bindings[name]
+            if name in scope.ambiguous_imports:
+                return None
+
+            origins = resolver.find_origins((scope.node,), name)
+            if (
+                origins is None
+                or origins.outside_names
+                or origins.cyclic
+                or origins.conflicting_lists
             ):
-                for name, identity in read_intrinsic_kind_imports(node).items():
-                    result.setdefault(name, set()).add(identity)
-            self._direct[key] = result
+                return None
+            if origins.declared:
+                if len(origins.declared) != 1 or origins.intrinsic_names:
+                    return None
+
+                declared = origins.declared[0]
+                if declared.module is None:
+                    return None
+                return self.analysis.modules[declared.module].bindings.get(
+                    declared.name
+                )
+
+            if origins.intrinsic_names:
+                # A whole USE and an ONLY list may bring the same constant.
+                sources = {
+                    (item.module, item.original_name)
+                    for item in origins.intrinsic_names
+                }
+                if len(sources) != 1:
+                    return None
+                ((module, remote),) = sources
+                return INTRINSIC_KINDS.get(module, {}).get(remote)
+
+            if scope.parent is None:
+                return None
+            scope = scope.parent
+
+    def _direct_names(self, scope: Scope) -> frozenset[str]:
+        """
+        Keep the bindings and direct intrinsic kinds before the import
+        adds any more names to the scope.
+        """
+        key = id(scope)
+        if key not in self._direct:
+            self._direct[key] = frozenset(scope.kinds.values)
         return self._direct[key]
 
-    def _lookup(
-        self,
-        owner: Scope,
-        name: str,
-        active: set[_Key],
-        done: dict[_Key, _Found],
-    ) -> _Found:
-        """
-        Look up what a name stands for in a scope, within one ``resolve_kind``.
-
-        ``active`` holds the lookups that this one is part of: meeting one of
-        them again finds the name blocked. ``done`` holds the answers of the
-        lookups already made, which are given again.
-        """
-        key = id(owner), name
-        if key in active:
-            return _Found(set(), True)
-
-        if key not in done:
-            active.add(key)
-            done[key] = self._find_identities(owner, name, active, done)
-            active.remove(key)
-        return done[key]
-
-    def _find_identities(
-        self,
-        owner: Scope,
-        name: str,
-        active: set[_Key],
-        done: dict[_Key, _Found],
-    ) -> _Found:
-        """
-        Find what a name stands for in a scope: in its declarations, in its
-        imports, and else in its host.
-
-        Intrinsic kinds have no ordinary storage Binding. Follow their
-        exact original module exports without inventing a PARAMETER or
-        selecting one of several distinct/unknown declarations.
-        Which scope gives the name its meaning is the resolver's rule (see
-        ``resolver.Resolver.find_in_scope``): a name that the scope names
-        without a binding, a module that no source holds, and an INCLUDE line
-        block the name.
-        """
-        binding = owner.bindings.get(name)
-        if binding is not None:
-            return _Found({id(binding)}, False)
-
-        names = self.analysis.resolver.find_scope_names(owner.node)
-        if name in owner.ambiguous_imports or names.mentions(name):
-            return _Found(set(), True)
-
-        identities: set[_Identity] = set(
-            self.collect_direct_kinds(owner).get(name, ())
-        )
-        sources = list_use_sources(owner, name)
-        if sources is None:
-            return _Found(set(), True)
-
-        blocked = False
-        for brought in sources:
-            target = self.analysis.modules.get(brought.module)
-            if target is None:
-                blocked |= self.analysis.resolver.may_bring_any_name(brought)
-            elif self.analysis.resolver.find_scope_names(target.node).includes:
-                # An included file may make the name private, or declare it.
-                blocked = True
-            elif is_exported(target, brought.original_name):
-                child = self._lookup(
-                    target, brought.original_name, active, done
-                )
-                identities.update(child.identities)
-                blocked |= child.blocked
-            elif brought.listed:
-                blocked = True
-
-        # An included file may declare the name.
-        blocked |= not identities and names.includes
-
-        # A USE-associated entity shadows a host-associated entity.
-        # Consult the host only after proving no local entity exists.
-        if not identities and not blocked and owner.parent is not None:
-            return self._lookup(owner.parent, name, active, done)
-        return _Found(identities, blocked)
-
-    def resolve_kind(self, start: Scope, name: str) -> _Kind:
-        """Resolve what a name of a scope is as a kind."""
-        key = id(start), name
-        if key in self._kinds:
-            return self._kinds[key]
-
-        identities, blocked = self._lookup(start, name, set(), {})
-        if blocked or len(identities) > 1:
-            result = _Kind(None, True)
-        else:
-            identity = next(iter(identities), None)
-            result = _Kind(
-                identity.kind if isinstance(identity, IntrinsicKind) else None,
-                False,
+    def collect_exports(self, module: str) -> frozenset[str]:
+        """Collect names a module offers for use as kind constants."""
+        if module not in self._exports:
+            self._exports[module] = self.analysis.resolver.list_offered(
+                module,
+                local=lambda name: self._direct_names(
+                    self.analysis.modules[name]
+                ),
             )
-
-        # Only the answer for the scope and name asked for is kept.
-        # What the lookups under it found can depend on the lookups they were
-        # made in; sharing them would change which cycles are refused.
-        self._kinds[key] = result
-        return result
-
-    def collect_exports(
-        self, module: str, visited: frozenset[str] = frozenset()
-    ) -> set[str]:
-        """
-        Collect the names that a module makes accessible.
-
-        They are its own and those of the modules it uses whole. ``visited``
-        holds the modules whose uses led to this one. A module among them, or
-        one that is not among the sources, gives no names.
-        """
-        lookup_key = module, visited
-        if lookup_key in self._exports:
-            return self._exports[lookup_key]
-
-        target = self.analysis.modules.get(module)
-        if target is None or module in visited:
-            return set()
-
-        names = (
-            set(target.bindings)
-            | set(list_listed_names(target.imports))
-            | set(self.collect_direct_kinds(target))
-        )
-        for used in list_whole_uses(target.imports):
-            names.update(self.collect_exports(used, visited | {module}))
-        result = {name for name in names if is_exported(target, name)}
-        if len(self._exports) < _KEPT_EXPORTS:
-            self._exports[lookup_key] = result
-        return result
+        return self._exports[module]
 
     def import_into(
         self, scope: Scope, active: frozenset[int] = frozenset()
@@ -289,39 +150,28 @@ class KindImports:
 
         active = active | {id(scope)}
         modules = self.analysis.modules
-        imported: list[str] = []
-        for item in scope.imports:
-            target = modules.get(item.module)
-            if target is None:
+        resolver = self.analysis.resolver
+        names = set(self.collect_selector_names(scope)) | self._direct_names(
+            scope
+        )
+        for item in resolver.find_scope_names(scope.node).imports:
+            if item.module not in modules or resolver.means_intrinsic_module(
+                item
+            ):
                 continue
 
-            imported += [
+            names.update(
                 local
                 for local, remote in item.names.items()
-                if is_exported(target, remote)
-            ]
+                if resolver.is_exported(item.module, remote)
+            )
             if not item.only:
-                imported += sorted(self.collect_exports(item.module))
-        for local in [
-            *sorted(
-                set(self.collect_direct_kinds(scope))
-                | self.collect_selector_names(scope)
-            ),
-            *imported,
-        ]:
-            # Resolve the complete local import set.
-            # Choosing one declaration here would silently price/lower an
-            # ambiguous imported kind.
-            intrinsic, conflict = self.resolve_kind(scope, local)
-            if conflict:
-                if local not in scope.bindings:
-                    scope.kinds.values[local] = None
-                continue
+                names.update(self.collect_exports(item.module))
 
-            binding = self.find_binding(scope, local)
-            if binding is None:
-                if intrinsic is not None:
-                    scope.kinds.values[local] = intrinsic
+        for local in sorted(names - scope.bindings.keys()):
+            binding = self.resolve_kind(scope, local)
+            if not isinstance(binding, Binding):
+                scope.kinds.values[local] = binding
                 continue
 
             if (
@@ -345,5 +195,4 @@ class KindImports:
             except CompilationError:
                 continue
 
-            if local not in scope.bindings:
-                scope.kinds.values[local] = value
+            scope.kinds.values[local] = value

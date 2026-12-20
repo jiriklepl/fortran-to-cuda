@@ -26,8 +26,8 @@ from compiler.frontend.syntax import (
     get_designator,
     kind_of,
     list_actual_arguments,
-    list_children,
     list_prefix_specs,
+    require_header,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
@@ -453,9 +453,5 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     ):
         return False
 
-    header = next(
-        item
-        for item in list_children(routine.scope.node)
-        if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
+    header = require_header(routine.scope.node)
     return not list_prefix_specs(header) & {"pure", "elemental"}

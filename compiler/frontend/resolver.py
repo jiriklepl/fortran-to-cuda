@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from enum import Enum
 from fnmatch import fnmatchcase
 from typing import NamedTuple, Protocol
@@ -37,6 +37,7 @@ from typing import NamedTuple, Protocol
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    find_header,
     find_part,
     get_access_spec,
     get_array_specs,
@@ -381,27 +382,17 @@ def _list_named_by(statement: Base) -> Iterator[str]:
         yield from map(_read_first_name, list_equivalence_objects(statement))
 
 
-def _find_header(node: Base) -> Base | None:
-    """
-    Find the **Header** of a routine or of an interface body; None for any
-    other node.
-    """
-    return find_part(node, "Subroutine_Stmt") or find_part(
-        node, "Function_Stmt"
-    )
-
-
 def _list_interface_names(block: Base) -> Iterator[str]:
     """
     List the lower-case names that an interface block gives: its generic
     name and the names of its interface bodies.
     """
-    generic = get_generic_name(block)
+    generic = get_generic_name(block, operations=True)
     if generic is not None:
         yield generic
 
     for body in block.content:
-        header = _find_header(body)
+        header = find_header(body)
         if header is not None:
             yield get_routine_name(header)
 
@@ -430,7 +421,7 @@ def _list_header_names(node: Base) -> Iterator[str]:
     List the lower-case names that a routine's **Header** gives: its **Dummy
     arguments** and, for a function, its result.
     """
-    header = _find_header(node)
+    header = find_header(node)
     if header is None:
         return
 
@@ -580,7 +571,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
     for routine in list_written_in(node):
         # The body of a separate module procedure names nothing: its name is
         # that of the interface body that a module or submodule declares.
-        header = _find_header(routine)
+        header = find_header(routine)
         if header is not None and not is_separate_module_procedure(header):
             not_variables.add(get_routine_name(header))
         for entry in _list_entries(routine):
@@ -659,24 +650,42 @@ class Origins(NamedTuple):
     # What the scopes and the modules of the sources may mean by it.
     declared: tuple[Declared, ...] = ()
 
-    # The names that its intrinsic modules (see ``uses.INTRINSIC_MODULES``)
-    # may give it there: ``c_loc`` for ``use iso_c_binding, only: at => c_loc``.
-    intrinsic: frozenset[str] = frozenset()
+    # What the intrinsic modules and the modules outside the sources may
+    # bring, with the original name before any renames or re-exports.
+    intrinsic_names: frozenset[Brought] = frozenset()
+    outside_names: frozenset[Brought] = frozenset()
 
-    # The other modules that no source holds and that may bring it, by their
-    # names.
-    outside: frozenset[str] = frozenset()
-
-    # Whether one of those modules may bring it in a scope inside the one
-    # where ``declared`` names it, where its name hides that declared one.
+    # Whether an outside module may hide a declaration in an outer scope.
     hidden: bool = False
+
+    # A cycle brings nothing, but a lookup cut short by one is incomplete.
+    cyclic: bool = False
+
+    # Two USE lists give the same local name to different module names.
+    # Call lookup cannot choose between them by argument types.
+    conflicting_lists: bool = False
+
+    @property
+    def intrinsic(self) -> frozenset[str]:
+        """List the original names in intrinsic modules."""
+        return frozenset(item.original_name for item in self.intrinsic_names)
+
+    @property
+    def outside(self) -> frozenset[str]:
+        """List the modules outside the sources that may bring the name."""
+        return frozenset(item.module for item in self.outside_names)
 
     def is_empty(self) -> bool:
         """Tell whether the name may have no meaning here."""
-        return not (self.declared or self.intrinsic or self.outside)
+        return not (self.declared or self.intrinsic_names or self.outside_names)
 
     def join(self, other: Origins) -> Origins:
         """Join the meanings of here and of ``other``."""
+        if self is _EMPTY:
+            return other
+        if other is _EMPTY:
+            return self
+
         # A node of the parser is no key: keep each meaning once by the
         # identity of its scope.
         declared = {
@@ -685,15 +694,29 @@ class Origins(NamedTuple):
         }
         return Origins(
             tuple(declared.values()),
-            self.intrinsic | other.intrinsic,
-            self.outside | other.outside,
+            self.intrinsic_names | other.intrinsic_names,
+            self.outside_names | other.outside_names,
             self.hidden or other.hidden,
+            self.cyclic or other.cyclic,
+            self.conflicting_lists or other.conflicting_lists,
         )
 
+
+_EMPTY = Origins()
+_CYCLE = Origins(cyclic=True)
 
 # What a name means: where it is declared, a meaning that the sources do not
 # show, or None where no scope names it.
 Resolution = Declared | Unknown | None
+
+
+def _resolve(origins: Origins | None) -> Resolution:
+    """Find a single meaning, UNKNOWN if uncertain, None for no match."""
+    if origins is None or origins.outside_names or origins.intrinsic_names:
+        return UNKNOWN
+    if not origins.declared:
+        return None
+    return origins.declared[0] if len(origins.declared) == 1 else UNKNOWN
 
 
 class UsedModule(Protocol):
@@ -798,7 +821,7 @@ class Resolver:
 
         # What a USE statement of each module brings as each name, and whether
         # it may bring names that the sources do not show, once asked.
-        self._offered: dict[tuple[str, str, bool], Resolution] = {}
+        self._offered: dict[tuple[str, str, bool], Origins | None] = {}
         self._unknown: dict[str, bool] = {}
 
     @classmethod
@@ -901,7 +924,7 @@ class Resolver:
                 return None
 
             self._modules[module] = _Module(
-                _read_scope_names(node), read_access(node)
+                self.find_scope_names(node), read_access(node)
             )
         return self._modules[module]
 
@@ -958,37 +981,12 @@ class Resolver:
         which may give a derived type of another scope its constructor
         (Fortran 2018, 15.4.3.4.1).
         """
-        return self._find_named_or_brought(
-            self.find_scope_names(node),
-            name,
-            Declared(module=None, name=name, node=node),
-            type_name=type_name,
+        own = Declared(module=None, name=name, node=node)
+        return _resolve(
+            self._find_origins_in(
+                self.find_scope_names(node), own, type_name=type_name
+            )
         )
-
-    def _find_named_or_brought(
-        self,
-        names: ScopeNames,
-        name: str,
-        own: Declared,
-        *,
-        type_name: bool,
-    ) -> Resolution:
-        """
-        Find what a scope of ``names`` makes ``name``, as ``find_in_scope``
-        does; ``own`` is the name declared in that scope.
-        """
-        constructor = (
-            type_name and name in names.generics and name not in names.types
-        )
-        if name in names.named and not constructor:
-            return own
-        if name in names.undecided:
-            return UNKNOWN
-
-        found = self.find_brought(names.imports, name, type_name=type_name)
-        if found is None and names.includes:
-            return UNKNOWN
-        return found
 
     def find_origins(self, chain: Iterable[Base], name: str) -> Origins | None:
         """
@@ -1005,19 +1003,19 @@ class Resolver:
         line, a VOLATILE statement, or a name that a USE statement lists
         where its module offers none.
         """
-        origins = Origins()
+        origins = _EMPTY
         listing: Declared | None = None
         for node in chain:
             names = self.find_scope_names(node)
             own = Declared(module=None, name=name, node=node)
-            found = self._find_origins_in(names, name, own, ())
+            found = self._find_origins_in(names, own, type_name=False)
             if found is None:
                 return None
 
             if found.declared:
-                return origins.join(found)._replace(
-                    hidden=origins.hidden or bool(origins.outside)
-                )
+                if origins.outside_names:
+                    found = found._replace(hidden=True)
+                return origins.join(found)
             origins = origins.join(found)
             if listing is None and name in names.listed:
                 listing = own
@@ -1040,68 +1038,61 @@ class Resolver:
 
         return origins.declared[0]
 
-    def find_brought_origins(
-        self, imports: Iterable[Import], name: str
-    ) -> Origins | None:
-        """
-        Find each meaning that USE statements may bring as ``name`` (see
-        ``find_origins``).
-        """
-        return self._find_brought_origins(imports, name, ())
-
     def _find_origins_in(
-        self,
-        names: ScopeNames,
-        name: str,
-        own: Declared,
-        seen: Sequence[str],
+        self, names: ScopeNames, own: Declared, *, type_name: bool
     ) -> Origins | None:
-        """
-        Find each meaning that a scope of ``names`` may give ``name`` (see
-        ``find_origins``); ``own`` is the name declared in that scope.
-        """
-        if name in names.named:
+        """Find the meanings in one scope, where a local name means ``own``."""
+        name = own.name
+        constructor = (
+            type_name and name in names.generics and name not in names.types
+        )
+        if name in names.named and not constructor:
             return Origins((own,))
         if name in names.undecided:
             return None
 
-        found = self._find_brought_origins(names.imports, name, seen)
-        if found is not None and found.is_empty() and names.includes:
+        found = self.find_brought_origins(
+            names.imports, name, type_name=type_name
+        )
+        if names.includes and found is not None and found.is_empty():
             return None
         return found
 
-    def _find_brought_origins(
-        self, imports: Iterable[Import], name: str, seen: Sequence[str]
+    def find_brought_origins(
+        self, imports: Iterable[Import], name: str, *, type_name: bool = False
     ) -> Origins | None:
-        """
-        Find each meaning that USE statements may bring as ``name``, past the
-        modules of ``seen`` (see ``find_origins``).
-        """
-        origins = Origins()
+        """Find each meaning that USE statements may bring as ``name``."""
+        if not imports:
+            return _EMPTY
+
+        origins = _EMPTY
+        listed: tuple[str, str] | None = None
         for brought in list_brought_from(imports, name):
             module, original = brought.module, brought.original_name
             if self._uses_held(brought):
-                found = (
-                    Origins()
-                    if module in seen
-                    else self._find_offered_origins(
-                        module, original, (*seen, module)
-                    )
+                found = self._find_offered_origins(
+                    module, original, type_name=type_name
                 )
-            elif not self.means_intrinsic_module(brought):
+            elif self.means_intrinsic_module(brought):
                 found = (
-                    Origins(outside=frozenset({module}))
-                    if brought.listed or self._may_bring_outside(original)
-                    else Origins()
+                    Origins(intrinsic_names=frozenset({brought}))
+                    if may_bring_intrinsic_name(module, original)
+                    else _EMPTY
                 )
-            elif may_bring_intrinsic_name(module, original):
-                found = Origins(intrinsic=frozenset({original}))
             else:
-                found = Origins()
+                found = (
+                    Origins(outside_names=frozenset({brought}))
+                    if brought.listed or self._may_bring_outside(original)
+                    else _EMPTY
+                )
 
-            if found is None or (found.is_empty() and brought.listed):
+            if found is None or (brought.listed and found.is_empty()):
                 return None
             origins = origins.join(found)
+            if brought.listed and not self.means_intrinsic_module(brought):
+                if listed is not None and listed != (module, original):
+                    origins = origins._replace(conflicting_lists=True)
+                listed = module, original
         return origins
 
     def _may_bring_outside(self, name: str) -> bool:
@@ -1114,28 +1105,44 @@ class Resolver:
         )
 
     def _find_offered_origins(
-        self, module: str, name: str, seen: Sequence[str]
+        self, module: str, name: str, *, type_name: bool
     ) -> Origins | None:
-        """
-        Find each meaning that a USE statement of ``module``, one that the
-        sources hold, may bring as ``name`` (see ``find_origins``).
-        """
+        """Find the meanings a held module makes accessible."""
+        key = module, name, type_name
+        if key in self._offered:
+            return self._offered[key]
+
         read = self._read_module(module)
         if read is None:
-            return Origins()
+            return _EMPTY
         if read.names.includes:
-            return None
-        if not read.access.shows(name):
-            return Origins()
+            found = None
+        elif not read.access.shows(name):
+            found = _EMPTY
+        else:
+            self._offered[key] = _CYCLE
+            found = self._find_within(
+                read, Declared(module, name), type_name=type_name
+            )
+            if found is not None and found.cyclic:
+                # The answer depends on where the lookup started.
+                del self._offered[key]
+                return found
 
-        own = Declared(module=module, name=name)
-        found = self._find_origins_in(read.names, name, own, seen)
+        self._offered[key] = found
+        return found
+
+    def _find_within(
+        self, read: _Module, own: Declared, *, type_name: bool
+    ) -> Origins | None:
+        """Find the meanings within a module, including implicit variables."""
+        found = self._find_origins_in(read.names, own, type_name=type_name)
         if (
             found is not None
             and found.is_empty()
-            and _names_without_declaring(read, name)
+            and _names_without_declaring(read, own.name)
         ):
-            return Origins((own,))
+            return Origins((own,), cyclic=found.cyclic)
         return found
 
     def is_generic(self, found: Declared) -> bool:
@@ -1232,70 +1239,9 @@ class Resolver:
         outer scope.
         Returns None where the statements bring no such name.
         """
-        found: dict[tuple[str | None, str], Declared] = {}
-        for brought in list_brought_from(imports, name):
-            meaning = self._find_brought_by(brought, type_name=type_name)
-            if meaning is UNKNOWN or (meaning is None and brought.listed):
-                return UNKNOWN
-            if meaning is not None:
-                found[meaning.module, meaning.name] = meaning
-
-        # Two entities of one name may stand side by side while the scope does
-        # not name them.
-        if len(found) > 1:
-            return UNKNOWN
-        return next(iter(found.values()), None)
-
-    def _find_brought_by(
-        self, brought: Brought, *, type_name: bool
-    ) -> Resolution:
-        """
-        Find what one USE statement brings as a name, as ``find_brought``
-        does.
-        """
-        module, name = brought.module, brought.original_name
-        if self._uses_held(brought):
-            return self._find_offered(module, name, type_name=type_name)
-        if not self.means_intrinsic_module(brought):
-            return (
-                UNKNOWN
-                if brought.listed or self._may_bring_outside(name)
-                else None
-            )
-        return UNKNOWN if may_bring_intrinsic_name(module, name) else None
-
-    def _find_offered(
-        self, module: str, name: str, *, type_name: bool
-    ) -> Resolution:
-        """
-        Find what a USE statement of ``module``, one that the sources hold,
-        brings as ``name``: what the module means by the name, where it lets
-        the scopes that use it see the name.
-
-        A module that includes a file may bring any name.
-        """
-        key = module, name, type_name
-        if key not in self._offered:
-            # A cycle of USE statements, which no valid source has, brings
-            # nothing.
-            self._offered[key] = None
-            self._offered[key] = self._read_offered(
-                module, name, type_name=type_name
-            )
-        return self._offered[key]
-
-    def _read_offered(
-        self, module: str, name: str, *, type_name: bool
-    ) -> Resolution:
-        """Read what ``_find_offered`` finds, the first time it is asked."""
-        read = self._read_module(module)
-        if read is None:
-            return None
-        if read.names.includes:
-            return UNKNOWN
-        if not read.access.shows(name):
-            return None
-        return self.find_within(module, name, type_name=type_name)
+        return _resolve(
+            self.find_brought_origins(imports, name, type_name=type_name)
+        )
 
     def find_within(
         self, module: str, name: str, *, type_name: bool = False
@@ -1314,39 +1260,54 @@ class Resolver:
         if read is None:
             return None
 
-        own = Declared(module=module, name=name)
-        found = self._find_named_or_brought(
-            read.names, name, own, type_name=type_name
+        return _resolve(
+            self._find_within(read, Declared(module, name), type_name=type_name)
         )
-        if found is None and _names_without_declaring(read, name):
-            return own
-        return found
 
-    def list_offered(self, module: str) -> frozenset[str]:
+    def is_exported(self, module: str, name: str) -> bool:
+        """Tell whether a held module makes a name accessible."""
+        read = self._read_module(module)
+        return read is not None and read.access.shows(name.lower())
+
+    def list_offered(
+        self,
+        module: str,
+        *,
+        local: Callable[[str], Iterable[str]] | None = None,
+    ) -> frozenset[str]:
         """
         List the names that a USE statement of ``module`` without ONLY may
         bring: those that the module names or that its USE statements bring,
         where it lets the scopes that use it see them.
 
+        ``local`` can supply the names of interest in each module, such as
+        its bindings and the intrinsic kind constants it uses.
         A name of the list may still mean nothing that the sources show (see
         ``find_within``).
         """
-        return self._list_offered(module, ())
+        offered: dict[str, frozenset[str]] = {}
 
-    def _list_offered(self, module: str, seen: Sequence[str]) -> frozenset[str]:
-        read = self._read_module(module)
-        if read is None or module in seen:
-            return frozenset()
+        def collect(used: str) -> frozenset[str]:
+            if used in offered:
+                return offered[used]
 
-        offered = {
-            *read.names.named,
-            *read.names.listed,
-            *read.access.named,
-            *list_listed_names(read.names.imports),
-            *(
-                name
-                for used in list_whole_uses(read.names.imports)
-                for name in self._list_offered(used, (*seen, module))
-            ),
-        }
-        return frozenset(name for name in offered if read.access.shows(name))
+            # Stop cycles and enumerate each module of a diamond only once.
+            offered[used] = frozenset()
+            read = self._read_module(used)
+            if read is None:
+                return offered[used]
+
+            own = (
+                local(used)
+                if local is not None
+                else (*read.names.named, *read.names.listed, *read.access.named)
+            )
+            names = {*own, *list_listed_names(read.names.imports)}
+            for source in list_whole_uses(read.names.imports):
+                names.update(collect(source))
+            offered[used] = frozenset(
+                name for name in names if read.access.shows(name)
+            )
+            return offered[used]
+
+        return collect(module)

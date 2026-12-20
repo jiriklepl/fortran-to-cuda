@@ -30,6 +30,7 @@ from compiler.frontend.kinds import (
     is_double_literal,
 )
 from compiler.frontend.syntax import (
+    find_entity_shape,
     find_part,
     get_first_line,
     get_header_binding,
@@ -41,7 +42,9 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_dummy_argument_names,
+    list_written_in,
     open_file_reader,
+    require_header,
     run_parser,
     walk_ancestors,
 )
@@ -136,9 +139,6 @@ _COMPARISONS = {
 
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
-
-# The subprograms a module or a routine contains.
-_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
 
 
 @dataclass(frozen=True)
@@ -253,15 +253,6 @@ class _Routine:
 
     # True for a routine declared PURE or ELEMENTAL.
     pure: bool = False
-
-
-def _read_header(node: Base) -> Base:
-    """Read the SUBROUTINE or FUNCTION statement of a subprogram."""
-    return next(
-        child
-        for child in node.content
-        if kind_of(child) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
 
 
 def _walk_nodes(nodes: object) -> Iterator[object]:
@@ -551,9 +542,7 @@ class _DeclarationAttributes:
     # None when the statement has no INTENT.
     intent: str | None
 
-    # The shape of the DIMENSION attribute, such as `(:)` or `(3)`.
-    # None when the statement has no DIMENSION.
-    dimensions: Base | None
+    dimension: Base | None
 
     # True when the statement has CONTIGUOUS, which only an array may have.
     contiguous: bool
@@ -896,12 +885,7 @@ class _Lowerer:
             self.module_kinds[module_name.lower()] = KindScope(
                 find_part(module, "Specification_Part")
             )
-            for subprogram in list_children(
-                find_part(module, "Module_Subprogram_Part")
-            ):
-                if kind_of(subprogram) not in _SUBPROGRAMS:
-                    continue
-
+            for subprogram in list_written_in(module):
                 annotated = any(
                     kind_of(child) == "Comment"
                     and str(child).strip().lower() == "! kernel"
@@ -916,7 +900,7 @@ class _Lowerer:
         parent: tuple[str, str] | None,
         annotated: bool = False,
     ) -> None:
-        statement = _read_header(node)
+        statement = require_header(node)
         name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
@@ -927,9 +911,8 @@ class _Lowerer:
         if annotated:
             self.annotated.add(key)
 
-        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
-            if kind_of(child) in _SUBPROGRAMS:
-                self.register_routine(child, module, key)
+        for child in list_written_in(node):
+            self.register_routine(child, module, key)
 
     def get_routine(
         self,
@@ -972,7 +955,7 @@ class _Lowerer:
         a pure Routine with the dummy argument `x`, the result `twice`, the
         declarations of `x` and `twice`, and one statement.
         """
-        statement = _read_header(node)
+        statement = require_header(node)
         name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
@@ -1286,7 +1269,7 @@ class _Lowerer:
         `intent(in), dimension(:)` in `real(8), intent(in), dimension(:) :: a`.
         """
         intent: str | None = None
-        dimensions = None
+        dimension = None
         contiguous = False
         constant = False
         by_value = False
@@ -1300,7 +1283,7 @@ class _Lowerer:
 
                     intent = str(attribute.items[1]).lower()
                 case "Dimension_Attr_Spec", _:
-                    dimensions = attribute.items[1]
+                    dimension = attribute
                 case "Attr_Spec", "CONTIGUOUS":
                     contiguous = True
                 case "Attr_Spec", "TARGET":
@@ -1320,7 +1303,7 @@ class _Lowerer:
         return _DeclarationAttributes(
             dtype=dtype,
             intent=intent,
-            dimensions=dimensions,
+            dimension=dimension,
             contiguous=contiguous,
             constant=constant,
             by_value=by_value,
@@ -1353,16 +1336,12 @@ class _Lowerer:
                 node,
             )
 
-        if attributes.dimensions is not None and entity_dimensions is not None:
+        if attributes.dimension is not None and entity_dimensions is not None:
             raise self.make_error(
                 f"duplicate array dimensions for {name}", node
             )
 
-        shape = (
-            entity_dimensions
-            if entity_dimensions is not None
-            else attributes.dimensions
-        )
+        shape = find_entity_shape(entity, attributes.dimension)
         rank = 0
         bounds: tuple[tuple[int, int], ...] = ()
         if shape is not None:
@@ -4861,7 +4840,7 @@ def discover_file(path: str | Path) -> tuple[EntryCandidate, ...]:
         ):
             continue
 
-        statement = _read_header(node)
+        statement = require_header(node)
 
         # Each subroutine is lowered as an entry, by a lowerer of its own.
         reason = None

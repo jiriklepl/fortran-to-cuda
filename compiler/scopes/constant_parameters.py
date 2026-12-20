@@ -28,6 +28,8 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_shape,
     find_part,
     get_intrinsic_type_spec,
     kind_of,
@@ -205,19 +207,7 @@ def _read_parameter_declaration(
                 str(entity.items[0]).lower() == binding.name
                 and entity.items[3] is not None
             ):
-                dimension = next(
-                    (
-                        item.items[1]
-                        for item in list_children(attributes)
-                        if kind_of(item) == "Dimension_Attr_Spec"
-                    ),
-                    None,
-                )
-                shape = (
-                    entity.items[1]
-                    if entity.items[1] is not None
-                    else dimension
-                )
+                shape = find_entity_shape(entity, find_dimension(attributes))
                 axes = tuple(list_children(shape))
                 if (
                     len(axes) != binding.rank
