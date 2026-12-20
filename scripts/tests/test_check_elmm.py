@@ -133,6 +133,24 @@ def test_same_entries_and_yield_exit_0(tmp_path, capsys):
     )
 
 
+def test_comparison_keeps_entries_read_before_reusing_directory(
+    tmp_path, capsys
+):
+    side = write_preparation(tmp_path, ENTRIES)
+    before = read_preparation(side)
+    write_preparation(tmp_path, ENTRIES[:1], rejected=["m::walls"])
+
+    assert (
+        compare_preparations("base", before, "head", read_preparation(side))
+        == WORSE
+    )
+    out = capsys.readouterr().out
+    assert "base: 2 entries covering 3 nests" in out
+    assert "head: 1 entries covering 1 nests" in out
+    assert "Entries removed (1):" in out
+    assert "m::walls, lines 5-8, 9-12" in out
+
+
 def test_same_counts_in_other_entries_exit_2(tmp_path, capsys):
     base = write_preparation(tmp_path / "base", ENTRIES)
     head = write_preparation(
@@ -392,8 +410,8 @@ def test_incomplete_preparation_names_revision_and_report(tmp_path):
         read_preparation(base)
     assert str(error.value) == (
         f"the preparation of base ({'0' * 40}) is incomplete: {record} does "
-        "not say what the preparation yields, as the record of an older "
-        f"compiler does not; its report is in {base.folder}"
+        "not say what its preparation yields: prepare it again; "
+        f"its report is in {base.folder}"
     )
 
     record.unlink()
@@ -501,7 +519,11 @@ def make_repository(folder: Path) -> Repository:
         )
     shutil.copytree(TINY_DATA, folder / Path(TINY).parent)
     (folder / CHECK_SCRIPT).parent.mkdir()
-    for path in (CHECK_SCRIPT, Path("scripts/git_tools.py")):
+    for path in (
+        Path(".gitignore"),
+        CHECK_SCRIPT,
+        Path("scripts/git_tools.py"),
+    ):
         shutil.copy(ROOT / path, folder / path)
     repository.commit("base")
     return repository
@@ -633,6 +655,41 @@ def test_failed_preparation_exits_3_naming_revision(repository, tmp_path):
         f"exit status 5; its report is in {report / 'base'}"
     )
     assert not (report / "head" / "preparation").exists()
+
+
+@needs_fortran
+def test_missing_packages_exits_3_naming_revision_and_report(
+    repository, tmp_path
+):
+    repository.replace(
+        "compiler/resident/application.py",
+        "shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)",
+        "",
+    )
+    base = repository.commit("Prepare yields without packages.json")
+    repository.run_git("revert", "--no-edit", "HEAD")
+
+    report = tmp_path / "report"
+    result = repository.run_check(
+        "--base",
+        base,
+        "--description",
+        TINY,
+        "--variant",
+        "default",
+        "--report",
+        str(report),
+        "--jobs",
+        "1",
+    )
+
+    assert result.returncode == CANNOT_COMPARE, result.stderr
+    assert (
+        f"the preparation of base {base} ({base}) is incomplete"
+        in result.stderr
+    )
+    assert "packages.json is missing" in result.stderr
+    assert f"its report is in {report / 'base'}" in result.stderr
 
 
 def make_empty_folder(folder: Path) -> Path:
@@ -944,7 +1001,7 @@ def test_cached_base_still_requires_clean_input(repository, tmp_path):
 @needs_fortran
 def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
     with (repository.folder / "compiler/resident/yields.py").open("a") as file:
-        file.write("\ndel collect_gather_statements\n")
+        file.write("\ndel read_preparation\n")
     head = repository.commit("Omit a comparison helper")
     repository.run_git("revert", "--no-edit", "HEAD")
     result = repository.run_check(
@@ -963,4 +1020,4 @@ def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
     )
     assert result.returncode == CANNOT_COMPARE
     assert head in result.stderr
-    assert "collect_gather_statements" in result.stderr
+    assert "read_preparation" in result.stderr

@@ -54,16 +54,15 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
-    from compiler.resident.yields import EntryKey, Yield
+    from compiler.resident.yields import Preparation
 
 DESCRIPTION = Path("benchmarks/elmm/master.toml")
 VARIANT = "dp"
@@ -105,28 +104,6 @@ class Side(NamedTuple):
     def describe(self) -> str:
         """Write the side as `base main (53413054...)`."""
         return f"{self.label} ({self.commit})"
-
-
-class Preparation(NamedTuple):
-    """What a revision prepared, as the comparison reads it."""
-
-    yields: Yield
-
-    # The **Entries** of its `packages.json`, by key.
-    entries: Counter[EntryKey]
-
-    # Sequential loop counts per **Entry** (see `collect_entry_sequential`).
-    entry_sequential: dict[EntryKey, list[int]]
-
-    # Why **Nests** stay on the host, by routine name (see `collect_reasons`).
-    reasons: dict[str, list[str]]
-
-    # The **Host accesses**, by routine name (see `collect_statements`).
-    statements: dict[str, list[str]]
-
-    # Gather host statements by owning routine (see
-    # `collect_gather_statements`).
-    gather_statements: dict[str, list[str]]
 
 
 def make_report_folder(report: Path | None) -> Path:
@@ -247,60 +224,17 @@ def prepare(side: Side, options: PreparationOptions) -> None:
         )
 
 
-def read_json(path: Path) -> Any:
-    """Read a record, or raise SetupError naming the record that is missing."""
-    if not path.is_file():
-        raise SetupError(f"{path} is missing")
-
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError) as error:
-        raise SetupError(f"{path} does not read: {error}") from None
-
-
 def read_preparation(side: Side) -> Preparation:
-    """Read what the side prepared, from the records in its folder."""
-    from compiler.resident.application import HOST_ACCESSES, RESIDENT
-    from compiler.resident.project import PACKAGES, PREPARED
-    from compiler.resident.yields import (
-        collect_entry_sequential,
-        collect_gather_statements,
-        collect_reasons,
-        collect_statements,
-        count_entry_keys,
-    )
+    """Name the revision and report if a preparation is incomplete."""
+    from compiler.resident.yields import read_preparation as read_folder
 
-    folder = side.preparation
     try:
-        record = read_json(folder / PREPARED)
-        if "yields" not in record:
-            raise SetupError(
-                f"{folder / PREPARED} does not say what the preparation "
-                "yields, as the record of an older compiler does not"
-            )
-
-        packages = read_json(folder / PACKAGES)
-        selection = read_json(folder / RESIDENT / PREPARED)["selection"]
-        audit = read_json(folder / HOST_ACCESSES)
-        return Preparation(
-            record["yields"],
-            count_entry_keys(packages),
-            collect_entry_sequential(packages),
-            collect_reasons(selection),
-            collect_statements(audit),
-            collect_gather_statements(audit),
-        )
-    except SetupError as error:
-        problem = str(error)
-    except KeyError as error:
-        problem = f"a record lacks {error}"
-    except (TypeError, ValueError) as error:
-        problem = f"a record is malformed: {error}"
-
-    raise SetupError(
-        f"the preparation of {side.describe()} is incomplete: {problem}; "
-        f"its report is in {side.folder}"
-    )
+        return read_folder(side.preparation)
+    except ValueError as error:
+        raise SetupError(
+            f"the preparation of {side.describe()} is incomplete: {error}; "
+            f"its report is in {side.folder}"
+        ) from None
 
 
 def hash_file(path: Path) -> str:
@@ -482,20 +416,6 @@ def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
     return result
 
 
-def print_totals(label: str, entries: Counter[EntryKey]) -> None:
-    """Print the total **Entries** and **Nests** covered."""
-    nests = sum(len(key.spans) * count for key, count in entries.items())
-    print(f"{label}: {entries.total()} entries covering {nests} nests")
-
-
-def print_lines(title: str, lines: Sequence[str]) -> None:
-    """Print a title and its lines, indented, or nothing without lines."""
-    if lines:
-        print(f"{title}:")
-        for line in lines:
-            print(f"  {line}")
-
-
 def compare_preparations(
     base: str, before: Preparation, head: str, found: Preparation
 ) -> int:
@@ -503,45 +423,14 @@ def compare_preparations(
     Print how the preparation `found` of `head` differs from `before`, that of
     `base`; return the exit status.
     """
-    from compiler.resident.yields import (
-        compare,
-        compare_entries,
-        list_added_entries,
-    )
+    from compiler.resident.yields import print_comparison
 
-    print_totals(base, before.entries)
-    print_totals(head, found.entries)
-
-    comparison = compare(
-        before.yields,
-        found.yields,
-        found.reasons,
-        found.statements,
-        gather_statements=found.gather_statements,
-        before_entries=before.entry_sequential,
-        found_entries=found.entry_sequential,
-    )
-    added_entries = list_added_entries(
-        before.entry_sequential, found.entry_sequential
-    )
-    _added, removed = compare_entries(before.entries, found.entries)
-
-    print_lines(f"Better than {base}", comparison.better)
-    print_lines(f"Worse than {base}", comparison.worse)
-    print_lines("Gather cost", comparison.gather_costs)
-    print_lines(
-        f"Entries added ({len(added_entries)})",
-        [entry.format() for entry in added_entries],
-    )
-    print_lines(
-        f"Entries removed ({len(removed)})", [key.format() for key in removed]
-    )
-
+    comparison = print_comparison(base, before, head, found)
     if comparison.worse:
         print(f"{head} yields less than {base}.")
         return WORSE
 
-    if added_entries or removed:
+    if before.entries != found.entries:
         print(f"{head} yields no less than {base}, with other entries.")
         return OTHER_ENTRIES
 

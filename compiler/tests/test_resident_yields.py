@@ -686,7 +686,7 @@ def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_req
         earlier=tmp_path / "less",
     )
     assert (
-        f"Better than in {tmp_path / 'less'}: set: entries run 0 loops one iteration after another, 1 before"
+        f"Better than the one in {tmp_path / 'less'}:\n  set: entries run 0 loops one iteration after another, 1 before"
         in capsys.readouterr().out
     )
 
@@ -774,8 +774,10 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
         earlier=tmp_path / "base",
     )
     out = capsys.readouterr().out
-    assert "Added entry: momentumadvection::set," in out
-    assert "(1 sequential loop)" in out
+    # The new nest also moves the three entries that follow it.
+    assert "Entries added (4):" in out
+    assert "  momentumadvection::set, lines 30-36 (1 sequential loop)" in out
+    assert "Entries removed (3):" in out
 
     # Without packages.json in the earlier preparation, comparison falls back
     # to routine-level sequential totals and catches the increase.

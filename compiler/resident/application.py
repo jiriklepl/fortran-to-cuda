@@ -335,14 +335,13 @@ from compiler.resident.project import (
 )
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import (
-    EntryKey,
+    HOST_ACCESSES,
+    RESIDENT,
     Yield,
-    collect_entry_sequential,
-    collect_gather_statements,
-    collect_reasons,
-    collect_statements,
-    compare,
+    collect_preparation,
     compute_yield,
+    print_comparison,
+    read_preparation,
 )
 from compiler.scopes.segments import parse_license, write_license_line
 
@@ -362,12 +361,8 @@ PHASE_CLOCK = "phase_clock.f90"
 
 # What a build's directory holds: the copies of the inputs, the preparation, the
 # description's own files, and the records of each step.
-APPLICATION, RESIDENT, OWN = "application", "resident", "own"
-SOURCE_INPUTS, HOST_ACCESSES, BUILT = (
-    "source-inputs.json",
-    "host-accesses.json",
-    "built.json",
-)
+APPLICATION, OWN = "application", "own"
+SOURCE_INPUTS, BUILT = "source-inputs.json", "built.json"
 
 # The interface target of what both object libraries of a build link.
 NATIVE_LIBRARIES = "native_libraries"
@@ -2107,93 +2102,6 @@ class _SourceNames:
         return found[0]
 
 
-class _EarlierPreparation(NamedTuple):
-    """Yield and optional per-entry sequential counts of an earlier run."""
-
-    yields: Yield
-
-    # Sequential loop counts per **Entry** key.
-    # None when the earlier preparation has no ``packages.json``.
-    entry_sequential: dict[EntryKey, list[int]] | None
-
-
-def _read_earlier_preparation(earlier: Path) -> _EarlierPreparation:
-    """
-    Read what the preparation in a directory yields, and its entries when
-    ``packages.json`` is present.
-    """
-    record = earlier / PREPARED
-    if not record.is_file():
-        raise ValueError(f"No preparation to compare with: {record} is missing")
-
-    before = json.loads(record.read_text()).get("yields")
-    if before is None:
-        raise ValueError(
-            f"{record} does not say what its preparation yields: prepare it again"
-        )
-
-    packages = earlier / PACKAGES
-    entry_sequential = (
-        collect_entry_sequential(json.loads(packages.read_text()))
-        if packages.is_file()
-        else None
-    )
-    return _EarlierPreparation(before, entry_sequential)
-
-
-def _compare_yield(
-    found: Yield,
-    earlier: Path,
-    before: _EarlierPreparation,
-    reasons: Mapping[str, list[str]],
-    statements: Mapping[str, list[str]],
-    *,
-    gather_statements: Mapping[str, list[str]],
-    found_entries: Mapping[EntryKey, Sequence[int]],
-) -> None:
-    """
-    Print what a preparation yields better than an earlier one, gather-cost
-    notes, and sequential-loop notes for newly added **Entries**.
-
-    Raises ValueError with what it yields worse. ``found`` is what the
-    preparation yields and ``before`` holds the yield and optional per-entry
-    sequential counts of the preparation in ``earlier``.
-    """
-    comparison = compare(
-        before.yields,
-        found,
-        reasons,
-        statements,
-        gather_statements=gather_statements,
-        before_entries=before.entry_sequential,
-        found_entries=found_entries,
-    )
-    for line in comparison.better:
-        print(f"Better than in {earlier}:", line, flush=True)
-    for line in comparison.gather_costs:
-        print("Gather cost:", line, flush=True)
-    for line in comparison.added_sequential:
-        print("Added entry:", line, flush=True)
-
-    if comparison.worse:
-        raise ValueError(
-            f"The preparation yields less than the one in {earlier}:\n"
-            + "".join(f"  {line}\n" for line in comparison.worse).rstrip("\n")
-        )
-
-    if (
-        not comparison.better
-        and not comparison.gather_costs
-        and not comparison.added_sequential
-    ):
-        print(
-            "The preparation yields what the one in",
-            earlier,
-            "does",
-            flush=True,
-        )
-
-
 def prepare(
     application: Application,
     given: Mapping[str, Path],
@@ -2222,7 +2130,14 @@ def prepare(
         )
 
     # Before the work, not after it.
-    before = _read_earlier_preparation(earlier) if earlier is not None else None
+    before = None
+    if earlier is not None:
+        try:
+            before = read_preparation(earlier, earlier=True)
+        except ValueError as error:
+            raise ValueError(
+                f"No preparation to compare with: {error}"
+            ) from None
 
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -2309,15 +2224,28 @@ def prepare(
     )
 
     if earlier is not None and before is not None:
-        _compare_yield(
-            result["yields"],
-            earlier,
-            before,
-            collect_reasons(prepared["selection"]),
-            collect_statements(prepared["audit"]),
-            gather_statements=collect_gather_statements(prepared["audit"]),
-            found_entries=collect_entry_sequential(packages),
+        found = collect_preparation(
+            result["yields"], packages, prepared["selection"], prepared["audit"]
         )
+        comparison = print_comparison(
+            f"the one in {earlier}",
+            before,
+            "The preparation",
+            found,
+            raise_on_worse=True,
+        )
+        if (
+            not comparison.better
+            and not comparison.gather_costs
+            and (
+                before.entry_sequential is None
+                or before.entries == found.entries
+            )
+        ):
+            print(
+                f"The preparation yields what the one in {earlier} does",
+                flush=True,
+            )
     return result
 
 
