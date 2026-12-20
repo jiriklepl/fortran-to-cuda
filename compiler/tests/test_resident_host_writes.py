@@ -603,3 +603,70 @@ def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
         "call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps)"
         in before
     )
+
+
+CALLBACK = RESIDENT / "host_writes/callback.f90"
+CALLBACK_DECLARATIONS = {
+    "interface body": dedent("""\
+        interface
+          subroutine f()
+          end subroutine
+        end interface"""),
+    "external": "external :: f",
+    "procedure": dedent("""\
+        abstract interface
+          subroutine iface()
+          end subroutine
+        end interface
+        procedure(iface) :: f"""),
+}
+
+
+def prepare_callback(tmp_path, declaration, fortran):
+    """Prepare two calls of step, each given touch to change its index array."""
+    module = tmp_path / "work.f90"
+    module.write_text(
+        dedent("""\
+        module work
+        implicit none
+        integer, allocatable :: xis(:)
+        real(8), allocatable :: va(:)
+        contains
+        subroutine touch()
+          xis(5) = xis(4)
+        end subroutine
+        subroutine step(f)
+        {declaration}
+          integer :: i
+          do i = 1, size(xis)
+            va(xis(i)) = va(xis(i)) + 1.0d0
+          end do
+          call f()
+        end subroutine
+        end module
+        """).format(declaration=declaration)
+    )
+    return prepare(
+        ResidentProject((module, CALLBACK), Selection(("work::step",))),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    CALLBACK_DECLARATIONS.values(),
+    ids=list(CALLBACK_DECLARATIONS),
+)
+def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
+    result = prepare_callback(tmp_path, declaration, require_fortran())
+    assert "work::touch" in result["followed"]
+    assert [
+        (finding["procedure"], finding["text"], finding["arrays"])
+        for finding in result["audit"]
+    ] == [("work::touch", "xis(5) = xis(4)", ["xis"])]
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
+    before = text[
+        text.index("subroutine touch") : text.index("xis(5) = xis(4)")
+    ]
+    assert write_taken("xis") in before
