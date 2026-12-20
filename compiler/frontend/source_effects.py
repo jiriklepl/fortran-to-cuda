@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
@@ -27,7 +27,6 @@ from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Resolver,
     list_brought_from,
-    read_access,
 )
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.source_scopes import (
@@ -39,11 +38,12 @@ from compiler.frontend.source_scopes import (
     Routine,
     Scope,
     evaluate_kinds,
-    is_exported,
-    list_use_sources,
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_shape,
+    find_header,
     find_kind_selector,
     find_part,
     get_header_prefix,
@@ -54,6 +54,8 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_dummy_argument_names,
+    list_written_in,
+    require_header,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -180,9 +182,6 @@ _UNRESOLVED = "$unresolved_procedure"
 # What stands for the module in the resource of a dummy argument.
 _ARGUMENT = "argument"
 
-# The subprograms a module or a routine contains.
-_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
 # The intrinsic modules whose USE brings routines and no variables.
 _IEEE_USED = IEEE_MODULES | {"ieee_features"}
 
@@ -224,17 +223,6 @@ _DEPTH = 8
 # How many type inspections one call's actual arguments may take, unless a
 # consumer says.
 _OPERATIONS = 4096
-
-
-class _Visited(NamedTuple):
-    """A name that a lookup of routines has already looked up in a scope."""
-
-    module: str
-
-    # The ``id`` of the scope, which tells apart the scopes of one module.
-    scope_id: int
-
-    name: str
 
 
 def _find_ieee_procedure(identity: str) -> str | None:
@@ -304,16 +292,10 @@ def _list_interface_names(node: Base) -> list[str]:
     """
     List the names of the routines whose interfaces an interface block gives.
     """
-    headers = (
-        find_part(item, "Subroutine_Stmt")
-        if kind_of(item) == "Subroutine_Body"
-        else find_part(item, "Function_Stmt")
-        if kind_of(item) == "Function_Body"
-        else None
-        for item in list_children(node)
-    )
     return [
-        get_routine_name(header) for header in headers if header is not None
+        get_routine_name(header)
+        for item in list_children(node)
+        if (header := find_header(item)) is not None
     ]
 
 
@@ -484,11 +466,8 @@ class SourceEffects:
                 )
 
         for scope in self.modules.values():
-            for node in list_children(
-                find_part(scope.node, "Module_Subprogram_Part")
-            ):
-                if kind_of(node) in _SUBPROGRAMS:
-                    self._register_procedure(scope, node)
+            for node in list_written_in(scope.node):
+                self._register_procedure(scope, node)
 
         for filename, node in external_nodes:
             self._register_procedure(
@@ -585,9 +564,7 @@ class SourceEffects:
         """
         _attach_execution_directives(node)
         function = kind_of(node) == "Function_Subprogram"
-        stmt = require_part(
-            node, "Function_Stmt" if function else "Subroutine_Stmt"
-        )
+        stmt = require_header(node)
         name = get_routine_name(stmt)
         qualified = getattr(parent, "qualified", parent.module) + "::" + name
         if qualified in self.routines or qualified in self.functions:
@@ -712,9 +689,8 @@ class SourceEffects:
         self._register_internal(scope, node)
 
     def _register_internal(self, parent: Scope, node: Base) -> None:
-        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
-            if kind_of(child) in _SUBPROGRAMS:
-                self._register_procedure(parent, child, source_kind="internal")
+        for child in list_written_in(node):
+            self._register_procedure(parent, child, source_kind="internal")
 
     @cached_property
     def exception_observers(self) -> tuple[str, ...]:
@@ -764,12 +740,6 @@ class SourceEffects:
             spec, scope.parent.kinds if scope.parent else None
         )
         issues: list[str] = []
-        scope.imports = [
-            item
-            for item in self.resolver.find_scope_names(scope.node).imports
-            if not self.resolver.means_intrinsic_module(item)
-        ]
-        scope.access = read_access(scope.node)
         for node in list_children(spec):
             name = kind_of(node)
             if name == "Use_Stmt":
@@ -809,7 +779,7 @@ class SourceEffects:
         into a scope.
 
         What the USE statement of any other module brings, the resolver
-        answers (see ``Scope.imports``).
+        answers (see ``ScopeNames.imports``).
         """
         if use.module not in _IEEE_USED:
             return
@@ -859,10 +829,7 @@ class SourceEffects:
         )
         attrs = tuple(list_children(attrs))
         flags = frozenset(str(a).split("(")[0].lower() for a in attrs)
-        dimension = next(
-            (a.items[1] for a in attrs if kind_of(a) == "Dimension_Attr_Spec"),
-            None,
-        )
+        dimension = find_dimension(attrs)
         intent = next(
             (
                 str(a.items[1]).lower()
@@ -872,9 +839,9 @@ class SourceEffects:
             None,
         )
         for entity in entities.items:
-            variable, shape, _, initializer = entity.items
+            variable, _, _, initializer = entity.items
             variable = str(variable).lower()
-            shape = shape if shape is not None else dimension
+            shape = find_entity_shape(entity, dimension)
             dimensions = (
                 tuple(list_children(shape.items[0])) + (shape,)
                 if shape is not None and kind_of(shape) == "Assumed_Size_Spec"
@@ -916,9 +883,9 @@ class SourceEffects:
             if intrinsic and (kind := find_kind_selector(dtype)) is not None:
                 self.kind_expressions.append(KindSelector(binding, scope, kind))
 
-    # Whether a module makes one of its names accessible, under the name
-    # consumers call it by.
-    _exported = staticmethod(is_exported)
+    def _exported(self, scope: Scope, name: str) -> bool:
+        """Tell whether a module makes a name accessible."""
+        return self.resolver.is_exported(scope.module, name)
 
     def _find_binding(self, scope: Scope, name: Base | str) -> Binding | None:
         """
@@ -930,28 +897,8 @@ class SourceEffects:
             return resolve_binding(self, scope, name)
         return self.variables.resolve(scope, str(name).lower())
 
-    def _list_candidates(
-        self,
-        scope: Scope,
-        name: Base | str,
-        visited: frozenset[_Visited] = frozenset(),
-    ) -> list[str]:
-        """
-        List the identities of the routines that a name may mean in a scope.
-
-        For a module subroutine ``take`` of the module ``m`` it is
-        ``["m::take"]``, and for a generic name there is one identity per
-        specific procedure. The list is empty where the name means a variable
-        or nothing that is known.
-
-        ``visited`` holds the lookups that led to this one, so that a lookup
-        through modules that use each other ends.
-        """
-        name = str(name).lower()
-        key = _Visited(scope.module, id(scope), name)
-        if key in visited:
-            return []
-
+    def _local_candidates(self, scope: Scope, name: str) -> list[str] | None:
+        """Find the routines a scope itself names, None to consult imports."""
         if name in scope.bindings or name in scope.hidden:
             return []
 
@@ -978,16 +925,17 @@ class SourceEffects:
 
         # A USE statement that renames the name brings it under the new one
         # alone (Fortran 2018, 14.2.2).
-        wildcards = [
-            brought.module
-            for brought in list_brought_from(
-                self.resolver.find_scope_names(scope.node).imports, name
-            )
-            if not brought.listed
-            and brought.module in scope.intrinsic_wildcards
-        ]
-        if name in IEEE_NAMES and wildcards:
-            return ["::".join((_INTRINSIC, sorted(wildcards)[0], name))]
+        if name in IEEE_NAMES and scope.intrinsic_wildcards:
+            wildcards = [
+                brought.module
+                for brought in list_brought_from(
+                    self.resolver.find_scope_names(scope.node).imports, name
+                )
+                if not brought.listed
+                and brought.module in scope.intrinsic_wildcards
+            ]
+            if wildcards:
+                return ["::".join((_INTRINSIC, min(wildcards), name))]
 
         external = f"{_EXTERNAL}::{name}"
         if name in scope.externals:
@@ -1000,55 +948,63 @@ class SourceEffects:
         if name in scope.generics:
             return [m + "::" + p for m, p in scope.generics[name]]
 
-        # A name that the scope names as nothing above, such as an array that
-        # only a DIMENSION statement declares, means no routine that is known.
-        names = self.resolver.find_scope_names(scope.node)
-        if names.mentions(name):
-            return []
+        return None
 
-        sources = list_use_sources(scope, name)
-        if sources is None:
-            return []
+    def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
+        """
+        List the routines a name may mean, including each specific of a
+        generic interface. Return an empty list for an unresolved name.
+        """
+        name = str(name).lower()
+        while True:
+            local = self._local_candidates(scope, name)
+            if local is not None:
+                return local
 
-        found: list[str] = []
-        for brought in sources:
-            module, remote = brought.module, brought.original_name
-            if module not in self.modules:
-                if not brought.listed and self.resolver.may_bring_any_name(
-                    brought
-                ):
-                    return []
-
-                found.append(module + "::" + remote)
-                continue
-
-            # An included file may make the name private, or declare it.
-            if self.resolver.find_scope_names(
-                self.modules[module].node
-            ).includes:
+            names = self.resolver.find_scope_names(scope.node)
+            if names.mentions(name) or name in scope.ambiguous_imports:
                 return []
 
-            if not is_exported(self.modules[module], remote):
-                if brought.listed:
+            origins = self.resolver.find_brought_origins(names.imports, name)
+            if origins is None or origins.conflicting_lists:
+                return []
+
+            found: list[str] = []
+            for item in origins.outside_names:
+                if not item.listed:
                     return []
-                continue
+                found.append(item.module + "::" + item.original_name)
 
-            found += self._list_candidates(
-                self.modules[module], remote, visited | {key}
-            )
+            for item in origins.intrinsic_names:
+                if (
+                    item.module in _IEEE_USED
+                    and item.original_name in IEEE_NAMES
+                ):
+                    found.append(
+                        "::".join((_INTRINSIC, item.module, item.original_name))
+                    )
 
-        if found:
-            return sorted(set(found))
-        if names.includes:
-            return []
+            for declared in origins.declared:
+                if declared.module is not None:
+                    found.extend(
+                        self._local_candidates(
+                            self.modules[declared.module], declared.name
+                        )
+                        or ()
+                    )
 
-        if scope.parent is not None:
-            return self._list_candidates(scope.parent, name, visited | {key})
-        return (
-            [external]
-            if external in self.routines or external in self.functions
-            else []
-        )
+            if found:
+                return sorted(set(found))
+            if names.includes or origins.declared:
+                return []
+            if scope.parent is None:
+                external = f"{_EXTERNAL}::{name}"
+                return (
+                    [external]
+                    if external in self.routines or external in self.functions
+                    else []
+                )
+            scope = scope.parent
 
     def find_resource_identity_boundary(self, binding: Binding) -> str | None:
         """
@@ -1076,7 +1032,7 @@ class SourceEffects:
         while scope is not None:
             names = self.resolver.find_scope_names(scope.node)
             if names.includes or self.resolver.may_bring_unknown_names(
-                scope.imports
+                names.imports
             ):
                 return True
             scope = scope.parent

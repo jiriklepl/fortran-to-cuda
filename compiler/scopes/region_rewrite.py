@@ -26,6 +26,8 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_shape,
     find_parent_of_kind,
     find_part,
     get_argument_list,
@@ -636,18 +638,7 @@ class Rewriter:
         DIMENSION attribute gives its shape to each entity, which then says it
         itself.
         """
-        shared = (
-            next(
-                (
-                    item
-                    for item in list_children(attributes)
-                    if kind_of(item) == "Dimension_Attr_Spec"
-                ),
-                None,
-            )
-            if attributes is not None
-            else None
-        )
+        shared = find_dimension(attributes)
         rebased: list[Base] = []
         for entity, binding in zip(entities, own, strict=True):
             if id(binding) in self.interface.helper_lowers:
@@ -661,7 +652,7 @@ class Rewriter:
                 entity = copy.copy(entity)
                 entity.items = (
                     entity.items[0],
-                    shared.items[1],
+                    find_entity_shape(entity, shared),
                     *entity.items[2:],
                 )
             elif entity.items[1] is None and binding.rank:

@@ -29,6 +29,7 @@ from compiler.frontend.resolver import (
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
     declares_procedure_pointers,
+    find_header,
     find_part,
     get_actual_value,
     get_argument_list,
@@ -46,6 +47,7 @@ from compiler.frontend.syntax import (
     get_procedure_interface,
     get_result_name,
     get_routine_name,
+    is_header,
     is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
@@ -112,9 +114,6 @@ INTRINSIC = "$intrinsic::"
 
 # The routines that a scope writes.
 _ROUTINES = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
-# The **Headers** of routines and of interface bodies.
-_HEADERS = frozenset({"Subroutine_Stmt", "Function_Stmt"})
 
 # The INTENT that an attribute or an INTENT statement gives, in normalized
 # text: ``intent(inout)``.
@@ -854,9 +853,7 @@ def _list_bound_variables(unit: Base) -> Iterator[Variable]:
 
 def _binds_to_c(header: Base) -> bool:
     """Tell whether a **Header** has a BIND clause; a main program's none."""
-    return (
-        kind_of(header) in _HEADERS and get_header_binding(header) is not None
-    )
+    return is_header(header) and get_header_binding(header) is not None
 
 
 def _has_pointer_result(names: Names) -> bool:
@@ -891,7 +888,7 @@ def read_label(header: Base) -> str | None:
     Returns None without a BIND clause, and for a label that no literal
     gives.
     """
-    if kind_of(header) not in _HEADERS:
+    if not is_header(header):
         return None
 
     binding = get_header_binding(header)
@@ -933,14 +930,6 @@ def _bind(
     )
 
 
-def _find_header(node: Base) -> Base | None:
-    """Find the **Header** of a routine or of an interface body."""
-    return next(
-        (part for part in list_children(node) if kind_of(part) in _HEADERS),
-        None,
-    )
-
-
 def _list_specific_names(block: Base) -> Iterator[str]:
     """
     List the names of the routines of an interface block: those that its
@@ -949,7 +938,7 @@ def _list_specific_names(block: Base) -> Iterator[str]:
     for item in list_children(block):
         if kind_of(item) == "Procedure_Stmt":
             yield from list_procedure_names(item)
-        elif (header := _find_header(item)) is not None:
+        elif (header := find_header(item)) is not None:
             yield get_routine_name(header)
 
 
@@ -2085,7 +2074,7 @@ def _resolve_interface(
     An interface with BIND(C) is that of a routine of the sources with its
     binding label, or of **Outside code**.
     """
-    header = None if body is None else _find_header(body)
+    header = None if body is None else find_header(body)
     if _is_listed_outside(name, routines):
         return Callees(
             outside=(OutsideCode(body if header else None, described=True),)

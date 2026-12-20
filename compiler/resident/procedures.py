@@ -21,6 +21,9 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     Module_Routine_Stmt,
     Separate_Module_Subprogram,
+    find_dimension,
+    find_entity_shape,
+    find_header,
     find_part,
     get_designator,
     get_module_name,
@@ -37,11 +40,13 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
+from compiler.frontend.syntax import (
+    find_entity_bounds as find_entity_bounds,
+)
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
-    find_closing_parenthesis,
     find_top_level_parts,
     make_margin,
     wrap_statement,
@@ -329,11 +334,7 @@ def read_header(node: Base) -> Base:
 
     Raises ``ValueError`` for a node that has none.
     """
-    header = (
-        find_part(node, "Subroutine_Stmt")
-        or find_part(node, "Function_Stmt")
-        or find_part(node, "Program_Stmt")
-    )
+    header = find_header(node) or find_part(node, "Program_Stmt")
     if header is None:
         raise ValueError(
             f"A {kind_of(node)} has no SUBROUTINE, FUNCTION or PROGRAM statement"
@@ -704,9 +705,7 @@ def list_interface_bodies(
             continue
 
         for body in list_children(block):
-            header = find_part(body, "Subroutine_Stmt") or find_part(
-                body, "Function_Stmt"
-            )
+            header = find_header(body)
             if header is not None:
                 yield body, header
 
@@ -877,43 +876,11 @@ def find_do_variable(statement: Base) -> str | None:
     )
 
 
-def _extract_dimension(attrs: str) -> tuple[str | None, str]:
-    """
-    Split the DIMENSION attribute off the text of attributes ``attrs``.
-
-    Returns the text of its bounds, None where there is none, and the
-    attributes without it: ``allocatable, dimension(n, 0:m)`` gives ``n, 0:m``
-    and ``allocatable, ``. The bounds may hold parentheses of their own, as
-    in ``dimension(size(a))``.
-    """
-    match = re.search(r"dimension\s*\(", attrs)
-    closing = (
-        find_closing_parenthesis(attrs, match.end() - 1)
-        if match is not None
-        else None
-    )
-    if match is None or closing is None:
-        return None, attrs
-    return attrs[match.end() : closing], attrs[: match.start()] + attrs[
-        closing + 1 :
-    ]
-
-
 def read_entity_name(entity: Base) -> str:
     """
     Read the lower-case name that an entity of a type declaration declares.
     """
     return str(entity.items[0]).lower()
-
-
-def find_entity_bounds(entity: Base) -> Base | None:
-    """
-    Find the array bounds that an entity of a type declaration has of its own.
-
-    For ``w`` of ``real, dimension(2) :: v, w(3)`` they are ``3``. Returns None
-    for an entity without bounds of its own, such as ``v``.
-    """
-    return entity.items[1]
 
 
 def find_entity_initializer(entity: Base) -> Base | None:
@@ -1040,12 +1007,14 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
         *list_type_declarations(node),
         *_list_component_definitions(node),
     ):
-        shared, stripped = _extract_dimension(
-            ", ".join(declaration.attributes).lower()
-        )
+        _, attributes, _ = declaration.statement.items
+        dimension = find_dimension(attributes)
+        stripped = ", ".join(declaration.attributes).lower()
+        if dimension is not None:
+            stripped = stripped.replace(str(dimension).lower(), "", 1)
+
         for entity in declaration.entities:
-            own = find_entity_bounds(entity)
-            bounds = own if own is not None else shared
+            bounds = find_entity_shape(entity, dimension)
             found[read_entity_name(entity)] = Declaration(
                 declaration.dtype,
                 stripped,

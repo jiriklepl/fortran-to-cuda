@@ -1041,6 +1041,37 @@ def list_constant_names(statement: Base) -> list[str]:
     ]
 
 
+def find_dimension(attributes: NodeOrSequence | None) -> Base | None:
+    """Find a DIMENSION attribute of a declaration or component definition."""
+    return next(
+        (
+            item
+            for item in list_children(attributes)
+            if kind_of(item)
+            in {"Dimension_Attr_Spec", "Dimension_Component_Attr_Spec"}
+        ),
+        None,
+    )
+
+
+def find_entity_bounds(entity: Base) -> Base | None:
+    """
+    Find the array bounds that an entity of a type declaration has of its own.
+
+    For ``w`` of ``real, dimension(2) :: v, w(3)`` they are ``3``. Returns None
+    for an entity without bounds of its own, such as ``v``.
+    """
+    return entity.items[1]
+
+
+def find_entity_shape(entity: Base, dimension: Base | None) -> Base | None:
+    """Read an entity's own shape, else that of its DIMENSION attribute."""
+    own = find_entity_bounds(entity)
+    if own is not None or dimension is None:
+        return own
+    return dimension.items[1]
+
+
 def list_entity_names(statement: Base) -> list[str]:
     """
     List the lower-case names that the list of an attribute statement holds
@@ -1191,16 +1222,22 @@ def list_written_in(node: Base) -> Iterator[Base]:
                 yield item
 
 
-def get_generic_name(block: Base) -> str | None:
+def get_generic_name(block: Base, *, operations: bool = False) -> str | None:
     """
     Read the lower-case generic name of an interface block.
 
     ``step`` for ``interface step``; None for an abstract or nameless block,
-    and for one that defines an operator or assignment, such as
-    ``interface operator(+)``.
+    and for one that defines an operator or assignment unless ``operations``
+    asks for those too, such as ``assignment(=)``.
     """
     generic = require_part(block, "Interface_Stmt").items[0]
-    return str(generic).lower() if kind_of(generic) == "Name" else None
+    if (
+        kind_of(generic) == "Name"
+        or operations
+        and kind_of(generic) == "Generic_Spec"
+    ):
+        return str(generic).lower()
+    return None
 
 
 def list_procedure_names(statement: Base) -> list[str]:
@@ -1412,6 +1449,29 @@ def join_module_routine(opening: Base, header: Base) -> Base:
         specification.parent = routine
 
     return routine
+
+
+def is_header(node: Base) -> bool:
+    """Tell whether a statement opens a routine."""
+    return kind_of(node) in _ROUTINE_HEADERS
+
+
+def find_header(node: Base) -> Base | None:
+    """Find the **Header** of a routine or interface body, if present."""
+    return next(
+        (item for item in list_children(node) if is_header(item)),
+        None,
+    )
+
+
+def require_header(node: Base) -> Base:
+    """Read the **Header** where the grammar requires one."""
+    header = find_header(node)
+    if header is None:
+        raise ValueError(
+            f"A {kind_of(node)} without its SUBROUTINE or FUNCTION statement"
+        )
+    return header
 
 
 def get_routine_name(statement: Base, *, lower: bool = True) -> str:
@@ -1746,9 +1806,7 @@ def is_declared_pure(routine: Base) -> bool:
     ``elemental function f(x)`` does, ``impure elemental function f(x)`` does
     not, and a main program does not either.
     """
-    header = find_part(routine, "Subroutine_Stmt") or find_part(
-        routine, "Function_Stmt"
-    )
+    header = find_header(routine)
     if header is None:
         return False
 

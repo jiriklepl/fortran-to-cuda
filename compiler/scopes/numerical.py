@@ -28,7 +28,6 @@ from compiler.frontend.source_effects import (
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 from compiler.ir.integers import fits_integer, write_integer
-from compiler.scopes.reach import compute_closure
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and
 # default INTEGER.
@@ -113,37 +112,15 @@ def resolve_resource_binding(
     neither a component nor a dummy argument: those a routine sees under their
     own names. Raises where the routine sees the resource under no name.
     """
-    scopes: list[Scope] = []
+    candidates = {resource.rsplit("::", 1)[-1]}
     current: Scope | None = routine.scope
     while current:
-        scopes.append(current)
+        imports = analysis.resolver.find_scope_names(current.node).imports
+        candidates.update(current.bindings)
+        candidates.update(list_listed_names(imports))
+        for module in list_whole_uses(imports):
+            candidates.update(analysis.resolver.list_offered(module))
         current = current.parent
-
-    # The modules that the scopes use whole, and those that these use whole in
-    # turn.
-    modules = compute_closure(
-        [
-            module
-            for scope in scopes
-            for module in list_whole_uses(scope.imports)
-        ],
-        lambda module: (
-            list_whole_uses(analysis.modules[module].imports)
-            if module in analysis.modules
-            else ()
-        ),
-    )
-    candidates = {resource.rsplit("::", 1)[-1]}
-    for scope in (
-        *scopes,
-        *(
-            analysis.modules[module]
-            for module in modules
-            if module in analysis.modules
-        ),
-    ):
-        candidates.update(scope.bindings)
-        candidates.update(list_listed_names(scope.imports))
 
     for name in sorted(candidates):
         binding = analysis._find_binding(routine.scope, name)
