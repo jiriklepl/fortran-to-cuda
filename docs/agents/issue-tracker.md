@@ -2,6 +2,21 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+## Writing issues, agent briefs and PR descriptions
+
+When a comparison helps, lead with a concrete example. Reuse the issue's example in its agent brief and PR when applicable.
+Give the input or setup once, then show the results side by side in a table.
+
+- For bugs, compare **Current** and **Expected** results, e.g. `0` and `-2` if `maxval([-5, -2, -8])` fails.
+- For enhancements, compare **Current** and **Proposed** workflows, e.g. finding a Nest's rejection reason in JSON or directly in the CLI.
+- For PRs, compare **Before** (base) and **After** (PR) on the same input, e.g. `0` and `-2` for that MAXVAL fix.
+
+For refactors, explain what became simpler and how you checked that behavior stayed the same.
+Summarize relevant checks, results and any gaps. Refresh the PR description when the diff or results change.
+
+Check claims against the current code and latest decisions. Correct stale claims and cut repetition and irrelevant history.
+Keep only what helps reproduce the behavior, understand scope, implement or review the change, or verify acceptance criteria.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
