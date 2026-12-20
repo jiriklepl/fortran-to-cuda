@@ -934,6 +934,78 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
     assert_refused(source, CALLING)
 
 
+DISPATCH = RESIDENT / "private_arrays/dispatch.f90"
+
+
+def write_imported_bound(bound="width()", use="use expose"):
+    """Write a loop whose bound reaches the imported interface of stable."""
+    return write_counted_loop(
+        bound,
+        "u(i,j) = line(i) * line(i)",
+        routine=dedent(f"""\
+            integer function width()
+              {use}
+              width = stable(1)
+            end function
+            integer function wrapped()
+              wrapped = width()
+            end function
+            """),
+    )
+
+
+@pytest.mark.parametrize(
+    ("bound", "use", "continued"),
+    [
+        ("width()", "use expose", False),
+        ("width()", "use expose, only: stable", False),
+        ("width()", "use expose", True),
+        ("wrapped()", "use expose", False),
+    ],
+    ids=["plain", "only", "continued", "helper"],
+)
+def test_bound_keeps_call_count_for_imported_openmp_interface(
+    tmp_path, bound, use, continued
+):
+    interface = DISPATCH.read_text()
+    if continued:
+        interface = interface.replace(
+            "declare variant",
+            dedent("""\
+                declare &
+                !$omp& variant"""),
+        )
+    source = interface + write_imported_bound(bound, use)
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+
+    for mode, flags, calls in (("serial", [], 0), ("openmp", ["-fopenmp"], 2)):
+        printed = run_fortran_program(
+            tmp_path / mode,
+            [text],
+            ["-std=f2018", "-O0", "-fcheck=bounds", *flags],
+            main=RESIDENT / "private_arrays/count_calls.f90",
+        )
+        assert int(printed) == calls
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+
+def test_bound_requires_known_dispatch_through_imported_interface():
+    interface = DISPATCH.read_text().replace(
+        "variant(counting)", "variant(missing)"
+    )
+    source = write_imported_bound()
+    text, records = expand_private_arrays(
+        source, ["lines::smooth"], [interface]
+    )
+    assert text == source
+    assert records[0]["reason"] == CALLING
+
+    stable = re.sub(r"!\$omp declare variant.*", "", interface)
+    _, records = expand_private_arrays(source, ["lines::smooth"], [stable])
+    assert records[0]["expanded"]
+
+
 @pytest.mark.parametrize(
     "routine",
     [
