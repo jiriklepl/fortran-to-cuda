@@ -1113,20 +1113,16 @@ class Resolver:
                     else _EMPTY
                 )
 
-            # An INCLUDE in the imported module may change its exports.
-            # An unresolved call inside it supplies no candidates, leaving
-            # those from other modules visible.
             if found is None:
-                if not self._can_reexport:
-                    return None
-                read = self._read_module(module)
-                if read is None or read.names.includes:
-                    return None
-                found = _EMPTY
-            elif brought.listed and found.is_empty():
                 return None
-            elif held and self._can_reexport and not self._can_reexport(found):
-                found = _CYCLE if found.cyclic else _EMPTY
+
+            # An ONLY list can name a public entity even when the module
+            # supplies no call candidates for it.
+            if brought.listed and found.is_empty():
+                if self._can_reexport is None or not held:
+                    return None
+                if not self.is_exported(module, original):
+                    return None
 
             origins = origins.join(found)
             if brought.listed and not self.means_intrinsic_module(brought):
@@ -1166,6 +1162,15 @@ class Resolver:
             found = self._find_within(
                 read, Declared(module, name), type_name=type_name
             )
+
+            # An unresolved call within a module contributes no candidates.
+            # An INCLUDE in the module itself leaves its exports unknown.
+            if self._can_reexport:
+                if found is None:
+                    found = _EMPTY
+                elif not self._can_reexport(found):
+                    found = _CYCLE if found.cyclic else _EMPTY
+
             if found is not None and found.cyclic:
                 # The answer depends on where the lookup started.
                 del self._offered[key]
