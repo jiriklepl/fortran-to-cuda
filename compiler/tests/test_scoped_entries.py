@@ -816,6 +816,7 @@ def test_entry_built_for_runtime_1_refuses_runtime_2(
             "#define FORT_SCOPE_ABI_VERSION 1",
         )
     )
+
     library = tmp_path / "legacy.so"
     _run(
         [
@@ -829,10 +830,12 @@ def test_entry_built_for_runtime_1_refuses_runtime_2(
         ],
         directory=tmp_path,
     )
+
     legacy = load_scoped_library(library)
     name = generated.reports["producer"]["scoped"]["entry"]
     produce = getattr(legacy, name)
     produce.argtypes = getattr(generated.library, name).argtypes
+
     assert produce(0, 0, 0, 0, None) == Status.ARGUMENT
     assert b"incompatible shared runtime ABI" in legacy.fort_scope_error()
 
@@ -851,6 +854,7 @@ def test_failed_context_preserves_statistics_and_allows_cleanup(
     if backend == "generated":
         client = client.library
         require_gpu(client)
+
     monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
     scope = Scope(client)
     handle = scope.handle
@@ -861,19 +865,23 @@ def test_failed_context_preserves_statistics_and_allows_cleanup(
     scope.check(
         client.fort_scope_gpu_enter(handle, c.byref(previous), c.byref(stream))
     )
+
     host = (c.c_double * 2)(1, 2)
     buffer = scope.register(host, [2])
     scope.gpu_begin(buffer, make_access(flags=1))
     scope.gpu_end(buffer)
+
     before = scope.read_stats()
     assert before.upload_bytes == 16
     assert before.event_records > 0
+
     assert (
         client.fort_scope_execution_error(handle, b"failed") == Status.EXECUTION
     )
     assert bytes(scope.read_stats()) == bytes(before)
     assert client.fort_scope_wait(handle) == Status.EXECUTION
     assert client.fort_scope_close(handle) == Status.EXECUTION
+
     device, budget, free = c.c_int(-1), SIZE(), SIZE()
     scope.check(client.fort_scope_domain_device_get_v1(handle, c.byref(device)))
     assert device.value == 0
@@ -883,13 +891,15 @@ def test_failed_context_preserves_statistics_and_allows_cleanup(
         )
     )
     assert budget.value - free.value == 24
+
     scope.check(client.fort_scope_domain_workspace_release_v1(handle, lease))
     scope.check(client.fort_scope_gpu_leave(handle, previous))
     scope.check(client.fort_scope_dispose_v1(handle))
+
     (row,) = read_evidence(capfd.readouterr().err)
     assert row["stats_version"] == 2
     assert row["event"] == "statistics"
     assert row["allocated_bytes"] == 0
-    for name, _ in before._fields_:
+    for name, *_ in before._fields_:
         if name not in ("version", "reserved", "allocated_bytes"):
             assert row[name] == getattr(before, name)

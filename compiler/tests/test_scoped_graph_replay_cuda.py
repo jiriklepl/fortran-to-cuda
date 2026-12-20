@@ -54,10 +54,9 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode, capacity):
     result = run_client(cuda_graph_executable, mode, environment)
     (stats,) = read_evidence(result.stderr)
     assert stats["event"] == "statistics"
-    if mode != "invalid":
-        assert stats["complete"]
-        assert stats["live_graphs"] == 0
-        assert stats["creations"] == stats["destructions"]
+    assert stats["complete"]
+    assert stats["live_graphs"] == 0
+    assert stats["creations"] == stats["destructions"]
     if mode == "launch_failure":
         # Disposal destroys the graph whose launch failed.
         assert stats["creations"] == 1

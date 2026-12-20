@@ -97,7 +97,7 @@ def test_independent_members_queue_as_one_launch_with_united_effects(runtime):
     )
     result = scope.read_stats()
     assert result.accepted_tasks == result.pending_tasks == 1
-    assert scope.read_stats().launches == 0
+    assert result.launches == 0
 
     # The one queued launch reads both halves: a host write to either half
     # must run it first, which the reference backend cannot do.
@@ -133,8 +133,8 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
     scope.check(
         enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1])))
     )
-    assert scope.read_stats().pending_tasks == 1
-    before = bytes(scope.read_stats())
+    before = scope.read_stats()
+    assert before.pending_tasks == 1
 
     # Overlapping writes, and a read of what another member writes, are refused
     # whole.
@@ -152,7 +152,7 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(runtime):
         )
         == 5
     )
-    assert bytes(scope.read_stats()) == before
+    assert bytes(scope.read_stats()) == bytes(before)
 
     # A refused launch leaves no trace in the definitions later work sees.
     scope.check(
@@ -208,11 +208,8 @@ def test_member_launch_validates_like_single_task(runtime):
         )
         == 7
     )
-    assert (
-        scope.read_stats().pending_tasks
-        == scope.read_stats().accepted_tasks
-        == 0
-    )
+    stats = scope.read_stats()
+    assert stats.pending_tasks == stats.accepted_tasks == 0
 
     scope.close()
 
@@ -242,17 +239,9 @@ def test_virtual_definitions_span_entries_and_native_independent_work(runtime):
             pack((b, make_access(flags=1)), (out, make_access(flags=6))),
         )
     )
-    assert (
-        scope.read_stats().launches
-        == scope.read_stats().uploads
-        == scope.read_stats().downloads
-        == 0
-    )
-    assert (
-        scope.read_stats().accepted_tasks
-        == scope.read_stats().pending_tasks
-        == 2
-    )
+    stats = scope.read_stats()
+    assert stats.launches == stats.uploads == stats.downloads == 0
+    assert stats.accepted_tasks == stats.pending_tasks == 2
 
     # The reference backend cannot execute CUDA.
     # Failed drain must retain all accepted work and leave physical/semantic
@@ -441,7 +430,7 @@ def test_deferred_chain_exceeds_old_source_windows_without_executing(runtime):
         == 100
     )
     assert result.copied_argument_bytes == 100 * c.sizeof(c.c_int)
-    assert scope.read_stats().launches == 0
+    assert result.launches == 0
     scope.check(runtime.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
     assert list(host) == list(range(8))

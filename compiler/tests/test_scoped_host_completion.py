@@ -164,13 +164,16 @@ def test_event_exhaustion_waits_for_upload_and_download(runtime, monkeypatch):
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_EVENT", "1")
     scope = Scope(runtime)
     host, handle = register(scope, 1, [1.0])
+
     device = scope.gpu_begin(handle, make_access(flags=3))
     assert scope.read_stats().stream_waits == 1
     device[0] += 1
     scope.gpu_end(handle)
+
     scope.cpu_begin(handle, make_access(flags=1))
     scope.cpu_end(handle)
     assert host[0] == 2
+
     stats = scope.read_stats()
     assert stats.stream_waits == 2
     assert stats.event_records == 0

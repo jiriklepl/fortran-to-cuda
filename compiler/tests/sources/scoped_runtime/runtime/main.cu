@@ -104,14 +104,14 @@ void close_publication(bool host_boundary) {
         for (int i=0;i<8;++i) assert(b[i]==2*a[i]);
         check(fort_scope_host_end(context,hb));
         check(fort_scope_stats_get_v2(context,&after));
-        fort_scope_stats_v2 stats{}; check(fort_scope_stats_get_v2(context,&stats));
+
         // A ready event completes the host boundary without a blocking wait.
         assert(after.event_records==before.event_records+1);
         assert(after.event_queries==before.event_queries+1);
         assert(after.stream_waits==before.stream_waits);
         assert(after.event_waits==before.event_waits || after.event_waits==before.event_waits+1);
-        assert(stats.waits==after.event_waits && stats.waits<=1 && stats.downloads==1);
-        boundary_waits=stats.waits;
+        assert(after.waits==after.event_waits && after.waits<=1 && after.downloads==1);
+        boundary_waits=after.waits;
     }
     check(fort_scope_close(context));
     for (int i=0;i<8;++i) assert(b[i]==2*a[i] && out[i]==3*a[i]);
