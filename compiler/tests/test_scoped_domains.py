@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ctypes as c
 import shutil
-import subprocess
 
 import pytest
 
@@ -21,6 +20,8 @@ from compiler.tests.scoped_runtime_support import (
     make_access,
     make_binding,
     read_evidence,
+    run_build,
+    run_client,
 )
 from compiler.tests.source_paths import SCOPED
 
@@ -401,11 +402,9 @@ def test_close_publishes_and_keeps_explicit_source_attribution(
     assert "procedure=" + identity.decode() in closes[0]
 
 
-def test_cpp_callback_exception_is_contained_and_cannot_publish_or_replay(
-    runtime, tmp_path
-):
-    source = SCOPED / "throws.cpp"
-    target = tmp_path / "throws"
+def run_cpp_client(runtime, tmp_path, name):
+    source = SCOPED / f"{name}.cpp"
+    target = tmp_path / name
     compiler = shutil.which("g++-14") or shutil.which("g++")
 
     # The already-built runtime is passed as an absolute DT_NEEDED path, so
@@ -420,10 +419,22 @@ def test_cpp_callback_exception_is_contained_and_cannot_publish_or_replay(
         "-o",
         str(target),
     ]
-    built = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    assert built.returncode == 0, built.stderr
+    run_build(command, directory=tmp_path)
+    return run_client(target, skip_unavailable=False)
 
-    run = subprocess.run(
-        [str(target)], capture_output=True, text=True, timeout=10
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
+
+def test_cpp_callback_exception_is_contained_and_cannot_publish_or_replay(
+    runtime, tmp_path
+):
+    run_cpp_client(runtime, tmp_path, "throws")
+
+
+def test_statistics_ignore_and_preserve_client_formatting(
+    runtime, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
+    run = run_cpp_client(runtime, tmp_path, "statistics")
+
+    (row,) = read_evidence(run.stderr)
+    assert row["device_budget"] == 12349
+    assert run.stderr.splitlines()[-1] == "ff"

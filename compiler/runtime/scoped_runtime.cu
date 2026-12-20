@@ -14,10 +14,12 @@
 #include <deque>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -723,13 +725,15 @@ void wait(Context &c) {
 void statistics_trace(const Context &c) noexcept {
     if (!trace_enabled()) return;
     try {
-        std::lock_guard<std::mutex> lock(trace_mutex);
+        std::ostringstream record;
+        record.imbue(std::locale::classic());
+        record.exceptions(std::ios::badbit | std::ios::failbit);
         const auto &s=c.stats;
-        std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle
-                  << ",\"event\":\"statistics\",\"stats_version\":" << s.version << ",\"complete\":true"
-                  << ",\"queue_enabled\":" << int(c.queue_enabled) << ",\"graphs_enabled\":" << int(c.graphs_enabled)
-                  << ",\"device_budget\":" << c.device_budget;
-#define COUNTER(name) std::cerr << ",\"" #name "\":" << s.name
+        record << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle
+               << ",\"event\":\"statistics\",\"stats_version\":" << s.version << ",\"complete\":true"
+               << ",\"queue_enabled\":" << int(c.queue_enabled) << ",\"graphs_enabled\":" << int(c.graphs_enabled)
+               << ",\"device_budget\":" << c.device_budget;
+#define COUNTER(name) record << ",\"" #name "\":" << s.name
         COUNTER(uploads); COUNTER(downloads); COUNTER(upload_bytes); COUNTER(download_bytes);
         COUNTER(allocations); COUNTER(allocated_bytes); COUNTER(peak_device_bytes);
         COUNTER(launches); COUNTER(waits); COUNTER(reconciliations);
@@ -743,7 +747,10 @@ void statistics_trace(const Context &c) noexcept {
         COUNTER(pending_tasks); COUNTER(peak_pending_tasks); COUNTER(copied_argument_bytes);
         COUNTER(direct_submissions); COUNTER(direct_kernels); COUNTER(graph_resource_fallbacks);
 #undef COUNTER
-        std::cerr << "}\n";
+        record << "}\n";
+        const auto line = record.str();
+        std::lock_guard<std::mutex> lock(trace_mutex);
+        std::cerr.write(line.data(), line.size());
     } catch (...) {}
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
