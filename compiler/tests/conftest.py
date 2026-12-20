@@ -1,13 +1,24 @@
 """Fixtures that the compiler's tests share."""
 
 import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
 from compiler.resident import application
-from compiler.resident.build import Toolchain, build
+from compiler.resident.build import (
+    FORTRAN_OPTIONS,
+    NATIVE,
+    RESIDENT,
+    Executable,
+    Library,
+    Toolchain,
+    build_project,
+    list_resident_sources,
+)
+from compiler.resident.project import PreparedProject
 from compiler.tests.resident_application_support import (
     count_build_jobs,
     require_cuda_toolchain,
@@ -45,15 +56,62 @@ class ResidentBuilder:
         toolchain = replace(self.toolchain, fortran=Path(compiler).absolute())
         return replace(self, toolchain=toolchain)
 
-    def __call__(self, prepared, directory, **options) -> dict[str, Path]:
-        return build(
-            prepared,
+    def __call__(
+        self,
+        prepared: PreparedProject,
+        directory: Path,
+        *,
+        name: str,
+        programs: Mapping[str, Path],
+        native: bool = True,
+        fortran_options: Sequence[str] = FORTRAN_OPTIONS,
+        strict_fp: bool = True,
+    ) -> dict[str, Path]:
+        """Build each program and, by default, its ``-native`` control."""
+        known = {
+            Path(item["original"]).resolve(): Path(item["resident"])
+            for item in prepared["sources"]
+            if item["original"] is not None
+        }
+        mains = {
+            target: source.resolve() for target, source in programs.items()
+        }
+        missing = [str(path) for path in mains.values() if path not in known]
+        if missing:
+            raise ValueError(
+                "Program sources are not project sources: " + ", ".join(missing)
+            )
+
+        resident = list_resident_sources(prepared, programs=mains.values())
+        libraries = [Library(RESIDENT, tuple(resident), link=("CUDA::cudart",))]
+        executables = [
+            Executable(target, known[source], RESIDENT)
+            for target, source in mains.items()
+        ]
+        if native:
+            sources = tuple(
+                path for path in known if path not in mains.values()
+            )
+            libraries.append(Library(NATIVE, sources))
+            executables += [
+                Executable(target + "-native", source, NATIVE)
+                for target, source in mains.items()
+            ]
+
+        output = build_project(
             directory,
+            name,
+            libraries,
+            executables,
             toolchain=self.toolchain,
             jobs=self.jobs,
             cache=self.cache,
-            **options,
+            include_directories=sorted({path.parent for path in known}),
+            definitions=prepared["defines"],
+            fortran_options=fortran_options,
+            strict_fp=strict_fp,
         )
+        return {exe.name: output / exe.name for exe in executables}
 
     def build_application(self, description, prepared, given, directory):
         """Build an application prepared from a TOML description."""
