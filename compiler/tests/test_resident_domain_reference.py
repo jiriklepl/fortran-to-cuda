@@ -463,3 +463,20 @@ def test_host_objects_write_advances_stamp_without_overlapping_mirror(
         "1",
         "1",
     ]
+
+
+def test_odd_length_fields_keep_last_value_and_adjacent_field(
+    reference_domain, tmp_path
+):
+    program = RESIDENT / "domain_reference/odd_fields.f90"
+    assert run(reference_domain, tmp_path, program) == [
+        "3",
+        "5",
+        "7",
+        "0.25",
+        "0.50",
+        "0.75",
+        "1.00",
+        "1.00",
+        "1.00",
+    ]
