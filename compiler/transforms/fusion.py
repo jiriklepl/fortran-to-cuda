@@ -10,7 +10,7 @@ both source-pass order preservation and its proposed parallel schedule.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, replace
 from typing import NamedTuple, overload
 
 from compiler.analysis import (
@@ -43,6 +43,7 @@ from compiler.ir import (
     block_writes,
     list_referenced_symbols,
     statement_reads,
+    substitute_reads,
     walk_expr,
 )
 from compiler.ir.integers import INTEGER_MAX, evaluate_integer
@@ -59,13 +60,11 @@ def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object:
     Translate the reads of the bound symbols into their expressions; the symbols
     themselves, as declarations and loop variables name them, stay.
     """
-    if isinstance(value, Reference):
-        return bindings.get(value.symbol, value)
-    if isinstance(value, Symbol):
-        return value
+    if isinstance(value, Expr):
+        return substitute_reads(value, bindings)
     if isinstance(value, tuple):
         return tuple(_substitute(item, bindings) for item in value)
-    if is_dataclass(value) and not isinstance(value, type):
+    if isinstance(value, (Block, Assignment, If, Loop)):
         return replace(
             value,
             **{

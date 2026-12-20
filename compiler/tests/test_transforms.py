@@ -95,6 +95,34 @@ def test_same_point_dependencies_preserve_order(
     assert len(plan.regions) == 1
 
 
+def test_fusion_swaps_iterators_once_in_conditions_and_subscripts() -> None:
+    from compiler.ir import Assignment, If
+    from compiler.ir.nodes import format_expr
+
+    function = lower_file(LANGUAGE / "fusion_swap.f90", "entry")
+    fused, plan = optimize_function(function)
+    (region,) = plan.regions
+    outer, inner = region.loops
+    symbols = {symbol.name: symbol for symbol in function.symbols}
+    assert outer.iterator is symbols["i"]
+    assert inner.iterator is symbols["j"]
+    for original, current in zip(function.symbols, fused.symbols, strict=True):
+        assert original is current
+
+    _, branch = region.body.statements
+    assert isinstance(branch, If)
+    (write,) = branch.then_body.statements
+    assert isinstance(write, Assignment)
+    assert (
+        format_expr(branch.condition, lambda symbol: symbol.name) == "(j <= i)"
+    )
+    assert format_expr(write.target, lambda symbol: symbol.name) == "b(i, j)"
+    assert (
+        format_expr(write.value, lambda symbol: symbol.name)
+        == "(abs((-a(i, j))) + size(a, 1))"
+    )
+
+
 def test_explicit_scoped_pipeline_honors_requested_optimization(tmp_path):
     from compiler.driver.pipeline import prepare_function
 
