@@ -183,12 +183,25 @@ def read_imports(node: Base) -> list[Import]:
         use = read_use_statement(statement)
 
         # Operators and assignments are no names of variables.
-        names = {
-            item.local: item.remote
-            for item in use.items
-            if re.fullmatch(r"\w+", item.local)
-            and re.fullmatch(r"\w+", item.remote)
-        }
+        names: dict[str, str] = {}
+        for item in use.items:
+            if not (
+                re.fullmatch(r"\w+", item.local)
+                and re.fullmatch(r"\w+", item.remote)
+            ):
+                continue
+
+            # Keep each meaning of an ambiguous local name as a listed
+            # import, just as if it came from a separate ONLY list.
+            if item.local in names and names[item.local] != item.remote:
+                found.append(
+                    Import(
+                        use.module, True, {item.local: item.remote}, use.nature
+                    )
+                )
+            else:
+                names[item.local] = item.remote
+
         found.append(Import(use.module, use.only, names, use.nature))
     return found
 
