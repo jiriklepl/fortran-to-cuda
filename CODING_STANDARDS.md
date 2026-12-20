@@ -2,6 +2,7 @@
 
 Apply these rules to Python under `compiler/` and `scripts/`, including tests.
 The [test name rule](#leave-out-words-that-carry-nothing) also applies to `containers/tests/`.
+See [Markdown](#markdown) for repository docs.
 [READMEs](#readmes) and [Comments](#comments) also apply to repository READMEs and workflows under `.github/`.
 
 Write for a Python reader new to FTC. Use [glossary terms](GLOSSARY.md) in place of repeated explanations.
@@ -235,7 +236,13 @@ A loop setting `f`'s result cannot become an entry.
 """
 ```
 
-## READMEs
+## Markdown
+
+When describing several items, prefer a list or table over a paragraph.
+Aim to lead each item or row with what readers will look for, such as a command or option,
+then describe it briefly.
+
+### READMEs
 
 A README explains what the tool does and how to run it. Put implementation details in code comments.
 
