@@ -57,8 +57,6 @@ from compiler.frontend.syntax import (
     list_entity_names,
     list_equivalence_objects,
     list_equivalence_sets,
-    read_generic_binding,
-    read_specific_binding,
     require_part,
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
@@ -334,8 +332,6 @@ class DerivedType(NamedTuple):
     # A PRIVATE statement inside this type hides its components by default.
     private_components: bool
 
-    definition: Base
-
 
 class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
     """
@@ -593,7 +589,6 @@ def read_derived_types(node: Base) -> dict[str, DerivedType]:
                 kind_of(item) == "Private_Components_Stmt"
                 for item in list_children(definition)
             ),
-            definition,
         )
     return found
 
@@ -1155,41 +1150,6 @@ class VisibleNames:
         """Find each meaning this name may have here."""
         return self.modules.resolver.find_origins(self.list_scopes(), name)
 
-    def _find_declared(self, name: str) -> Declared | None:
-        """
-        Find where the scope's ``name`` is declared (see
-        ``resolver.Resolver.find_declared``).
-        """
-        return self.modules.resolver.find_declared(self.list_scopes(), name)
-
-    def find_exposure(self, name: str) -> str | None:
-        """
-        Find what lets code reach the variable that the lower-case ``name``
-        stands for without naming it, as its declaring scope tells it (see
-        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
-
-        Returns None where nothing does, and where the sources do not show
-        where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).exposures.get(found.name)
-
-    def find_include(self, name: str) -> str | None:
-        """
-        Find the INCLUDE line of the scope that declares a variable.
-
-        ``name`` is the variable's lower-case name in the routine.
-        The included file may give the variable any attribute.
-        Returns None where the scope has no INCLUDE line, and where the
-        sources do not show where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).include
-
     def find_visible_module_variable(self, name: str) -> Entity | None:
         """Find a visible module variable, including names brought by BLOCKs."""
         found = self.modules.resolver.find_visible_declaration(
@@ -1599,6 +1559,13 @@ class Names(VisibleNames):
         """
         return self._read_named(self.find_meaning(name))
 
+    def _find_declared(self, name: str) -> Declared | None:
+        """
+        Find where the routine's ``name`` is declared (see
+        ``resolver.Resolver.find_declared``).
+        """
+        return self.resolver.find_declared(self.chain, name)
+
     def find_named_in(self, block: Base, name: str) -> Named | None:
         """
         Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
@@ -1642,6 +1609,34 @@ class Names(VisibleNames):
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
+
+    def find_exposure(self, name: str) -> str | None:
+        """
+        Find what lets code reach the variable that the lower-case ``name``
+        stands for without naming it, as its declaring scope tells it (see
+        ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
+
+        Returns None where nothing does, and where the sources do not show
+        where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).exposures.get(found.name)
+
+    def find_include(self, name: str) -> str | None:
+        """
+        Find the INCLUDE line of the scope that declares a variable.
+
+        ``name`` is the variable's lower-case name in the routine.
+        The included file may give the variable any attribute.
+        Returns None where the scope has no INCLUDE line, and where the
+        sources do not show where the variable is declared.
+        """
+        found = self._find_declared(name)
+        if found is None:
+            return None
+        return self.modules.read_declaring(found).include
 
     def find_entity(self, name: str) -> Entity | None:
         """
@@ -1858,83 +1853,19 @@ class Names(VisibleNames):
         A component that the type does not define is looked for in the type it
         extends.
         """
-        for owner, derived in self._list_type_chain(module, type_name):
-            if name in derived.components:
-                return Located(owner, derived.components[name])
-        return None
-
-    def has_trivial_finalization(self, declared: Declaration) -> bool:
-        """
-        Prove that a local of derived type runs no FINAL routine.
-
-        Require a fixed type with only intrinsic components. A parent or a
-        component can have FINAL bindings of its own, and an extension of a
-        CLASS object need not appear in the sources.
-        """
-        if normalize(declared.dtype).startswith("class("):
-            return False
-        name = _read_type_name(Located(None, declared))
-        if name is None:
-            return False
-
-        found = self._find_derived_type(None, name)
-        if found is None:
-            # The interoperable pointer types have no FINAL bindings.
-            origins = self.find_origins(name)
-            return (
-                origins is not None
-                and not (origins.declared or origins.outside or origins.cyclic)
-                and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
-            )
-
-        return (
-            found.value.parent is None
-            and all(
-                _INTRINSIC_TYPE.match(normalize(component.dtype))
-                for component in found.value.components.values()
-            )
-            and not any(
-                kind_of(node) in {"Final_Binding", "Include_Stmt"}
-                for node in walk(found.value.definition)
-            )
-        )
-
-    def has_fixed_binding(self, receiver: Located, name: str) -> bool:
-        """
-        Tell whether the declared type fixes which binding a call runs.
-
-        An extension supplied by the caller may override a CLASS object's
-        binding, even when every implementation in the sources is safe.
-        """
-        polymorphic = normalize(receiver.declaration.dtype).startswith("class(")
-        for _, derived in self._list_type_chain(
-            receiver.module, _read_type_name(receiver)
-        ):
-            for binding in walk(derived.definition):
-                if kind_of(binding) == "Specific_Binding":
-                    specific = read_specific_binding(binding)
-                    if specific.name == name:
-                        return "deferred" not in specific.attributes and (
-                            not polymorphic
-                            or "non_overridable" in specific.attributes
-                        )
-                elif kind_of(binding) == "Generic_Binding":
-                    if read_generic_binding(binding).spec.lower() == name:
-                        return not polymorphic
-        return False
-
-    def _list_type_chain(
-        self, module: str | None, type_name: str | None
-    ) -> Iterator[Meaning[DerivedType]]:
-        """Yield the declared type followed by each parent the sources show."""
         seen: set[tuple[str | None, str]] = set()
         while type_name is not None and (module, type_name) not in seen:
             seen.add((module, type_name))
             defined = self._find_derived_type(module, type_name)
             if defined is None:
-                return
-            yield defined
-            module, type_name = defined.module, defined.value.parent
+                return None
+
+            module, derived = defined.module, defined.value
+            if name in derived.components:
+                return Located(module, derived.components[name])
+
+            type_name = derived.parent
+        return None
 
     def _find_derived_type(
         self, module: str | None, name: str

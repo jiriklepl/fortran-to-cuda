@@ -56,21 +56,16 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import SHAPING, UNKNOWN, Declared, Resolver
+from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
-    find_header,
     find_part,
     get_actual_value,
-    get_array_specs,
-    get_header_prefix,
     get_parent,
     get_pointer_target,
-    get_reference_name,
     kind_of,
     list_children,
     parse_fortran,
 )
-from compiler.frontend.uses import read_use_statement
 from compiler.resident.associations import (
     Change,
     Scopes,
@@ -104,13 +99,11 @@ from compiler.resident.callees import (
 from compiler.resident.directives import read_active_variable
 from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.names import (
-    CALL_REFERENCES,
     DEFINED_OPERATIONS,
     Modules,
     Names,
     Redefinitions,
     Variable,
-    compute_once,
     read_generic_specs,
 )
 from compiler.resident.openmp_directives import read_directive
@@ -123,7 +116,6 @@ from compiler.resident.procedures import (
     list_dummy_names,
     list_names_in,
     list_procedures,
-    list_referenced_names,
     map_units,
     normalize,
 )
@@ -617,10 +609,6 @@ class _Changes:
     reasons: set[Reason] = field(default_factory=set)
     calls: list[_Call] = field(default_factory=list)
 
-    # Repeating a call needs to exclude stateful intrinsics and bindings
-    # outside the sources, even when no known variable changes.
-    may_access_external_state: bool = False
-
     # What they hand to **Outside code**.
     handed: Handed = Handed()
 
@@ -630,7 +618,6 @@ class _Changes:
         self.stores_aliased |= other.stores_aliased
         self.reasons |= other.reasons
         self.calls += other.calls
-        self.may_access_external_state |= other.may_access_external_state
         self.handed = self.handed.join(other.handed)
 
     def change(self, actual: _Actual) -> None:
@@ -694,82 +681,49 @@ class _Routine(NamedTuple):
     own_changes: _Changes
 
 
-def _list_declaration_parts(scope: Base) -> Iterator[Base]:
-    """Include lines that could define a routine after CONTAINS."""
-    yield from list_children(find_part(scope, "Specification_Part"))
-
-    # fparser puts comments between routines either in the surrounding
-    # part or before the next routine's header.
-    # Statements inside a routine matter only when a call reaches it.
-    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
-        for item in list_children(find_part(scope, part)):
-            if kind_of(item) == "Comment":
-                yield item
-            else:
-                for leading in list_children(item):
-                    if kind_of(leading) != "Comment":
-                        break
-                    yield leading
-
-
-def _may_change_dispatch(comment: Base) -> bool:
+class ChangeSummaries(Mapping[str, ChangeSummary]):
     """
-    Even an imported interface can redirect a call with DECLARE VARIANT.
-    Refuse directives whose effect on the target is unknown.
-    """
-    if OPENMP_ONLY_LINE.match(str(comment)):
-        return True
-    directive = read_directive(comment)
-    return directive is None or (
-        bool(directive) and _split_directive_name(directive) is None
-    )
+    The summary of each routine of the sources, by its qualified name as
+    ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
 
-
-def may_access_exposed_storage(node: Base, scopes: Scopes) -> bool:
-    """
-    Code outside the routine can change exposed storage between reads.
-
-    Check the declaration behind a USE rename or an associate name.
-    An INCLUDE line can add VOLATILE even to an ordinary declaration.
-    """
-    names = Counter(list_names_in(node))
-
-    # Call resolution checks the routine itself, including intrinsic
-    # module routines such as c_funloc that have no source declaration.
-    for call in list_explicit_calls(node, scopes):
-        if kind_of(call) in CALL_REFERENCES | {"Part_Ref", "Call_Stmt"}:
-            names[get_reference_name(call)] -= 1
-
-    for name, count in names.items():
-        if count <= 0:
-            continue
-        variable = scopes.find_standing_for(name, node)
-        lookup = scopes.names.look_at(variable.at)
-        if (
-            lookup.find_meaning(variable.name) is UNKNOWN
-            or lookup.find_exposure(variable.name) is not None
-            or lookup.find_include(variable.name) is not None
-        ):
-            return True
-    return False
-
-
-class FunctionSummaries:
-    """
-    Summarize calls in expressions using all the sources for resolution.
-
-    Splits ask about few functions. Read bodies only as calls reach them.
-    ``ChangeSummaries`` reads all bodies up front for queries that can
-    cross into **Outside code** and back through callbacks.
+    With ``compiles_openmp``, the summaries read each source as
+    ``write_openmp_source`` writes it.
     """
 
     def __init__(
         self,
-        texts: Sequence[str],
-        outside_code: Sequence[str] = (),
+        texts: Iterable[str],
+        outside_code: Iterable[str] = (),
         compiles_openmp: bool = False,
     ):
+        texts = list(texts)
+        outside_code = tuple(outside_code)
+
+        # Whether a line that only OpenMP compiles is the statement it holds,
+        # or a comment.
         self.compiles_openmp = compiles_openmp
+
+        # The first line that only OpenMP compiles of each source that does
+        # not parse with these lines as statements.
+        # Its lines stay comments, which give reasons, but what its modules
+        # bring with them is not seen.
+        self.unreadable_lines: list[str] = []
+
+        openmp_texts = [write_openmp_source(text) for text in texts]
+        if compiles_openmp:
+            for text, source in zip(texts, openmp_texts, strict=True):
+                if source is None:
+                    self.unreadable_lines.append(
+                        next(
+                            line.strip()
+                            for line in text.splitlines()
+                            if OPENMP_ONLY_LINE.match(line)
+                        )
+                    )
+            texts = [
+                text if source is None else source
+                for text, source in zip(texts, openmp_texts, strict=True)
+            ]
 
         # What the modules of the sources declare: what ``Names`` of their
         # routines read (see ``summarize_changes`` for ``outside_code``).
@@ -798,327 +752,14 @@ class FunctionSummaries:
             texts, units, named, self.modules, outside_code
         )
 
+        routines = [
+            _read_routine(scopes, self.routines, compiles_openmp)
+            for scopes in named
+        ]
+
+        # The scopes of each routine of the sources, whose statements
+        # ``trace_statement_changes`` reads.
         self._scopes = {scopes.routine.qualified: scopes for scopes in named}
-        self._conditional_modules: dict[int, frozenset[str] | None] = {}
-        self._called: dict[str, frozenset[str]] = {}
-        self._accessing_external_state: set[str] = set()
-        self._summaries: dict[str, ChangeSummary] = {}
-
-    def has_conditional_lines(self, scopes: Scopes) -> bool:
-        """
-        Check the routine, its hosts and imports for OpenMP changes to calls.
-
-        A line compiled only with OpenMP may add an effect or change a name.
-        A directive in an interface may change which routine a call runs.
-        """
-        routine = scopes.routine
-        parts = [
-            part
-            for scope in routine.chain
-            for part in _list_declaration_parts(scope)
-        ]
-        parts.extend(list_own_statements(routine))
-        parts.extend(
-            header
-            for scope in routine.chain
-            if (header := find_header(scope)) is not None
-        )
-        return self._collect_conditional_names(parts) is None
-
-    def _collect_conditional_names(
-        self, parts: Sequence[Base]
-    ) -> frozenset[str] | None:
-        """
-        Return names that may change with OpenMP, or None for an unsafe scope.
-
-        An ONLY list of ordinary names limits what a conditional module
-        can add. Refuse renames, operators, assignments and any use of
-        those names, including in declarations. Carry unused names on to
-        scopes that might see them through another USE.
-        """
-        names: set[str] = set()
-        for part in parts:
-            if kind_of(part) != "Use_Stmt":
-                if any(
-                    _may_change_dispatch(comment)
-                    for comment in walk(part, Fortran2003.Comment)
-                ):
-                    return None
-                continue
-
-            used = read_use_statement(part)
-            module = self.modules.resolver.find_used(used)
-            if module is None:
-                continue
-            imported = self._read_conditional_names(module)
-            if imported == frozenset():
-                continue
-            if any(
-                item.renamed or not item.local.isidentifier()
-                for item in used.items
-            ):
-                return None
-            if used.only:
-                names.update(item.local for item in used.items)
-            elif imported is None:
-                return None
-            else:
-                names.update(imported)
-
-        if names:
-            for part in parts:
-                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
-                    list_referenced_names(part)
-                ):
-                    return None
-        return frozenset(names)
-
-    def _read_conditional_names(self, module: Base) -> frozenset[str] | None:
-        return compute_once(
-            self._conditional_modules,
-            id(module),
-            provisional=None,
-            compute=lambda: self._collect_conditional_names(
-                list(_list_declaration_parts(module))
-            ),
-        )
-
-    def _read_body(self, qualified: str) -> _Routine:
-        """Read one routine and record which routines it can call."""
-        routine = _read_routine(
-            self._scopes[qualified], self.routines, self.compiles_openmp
-        )
-        calls = routine.own_changes.calls
-        self._called[qualified] = frozenset(
-            call.callee for call in calls if call.callee in self._scopes
-        )
-        if routine.own_changes.may_access_external_state or any(
-            call.calls_outside() for call in calls
-        ):
-            self._accessing_external_state.add(qualified)
-        return routine
-
-    def list_called_routines(self, qualified: str) -> frozenset[str]:
-        """
-        List the routines of the sources that a routine's body calls by name.
-        """
-        if qualified not in self._called:
-            self._read_body(qualified)
-        return self._called[qualified]
-
-    def _summarize_functions(self, functions: frozenset[str]) -> bool:
-        """Follow just the calls of these functions, refusing outside calls."""
-        if functions.issubset(self._summaries):
-            return True
-
-        # Stop on any call to outside code.
-        # Then no callback from elsewhere can affect these summaries.
-        bodies: list[_Routine] = []
-        for name in walk_closure(functions, self.list_called_routines):
-            if name not in self._scopes:
-                return False
-            body = self._read_body(name)
-            if (
-                body.own_changes.reasons
-                or name in self._accessing_external_state
-            ):
-                return False
-            bodies.append(body)
-
-        followed = _follow_calls(frozenset(), bodies, None)
-        for body in bodies:
-            self._summaries[body.qualified] = followed[body.qualified]
-        return True
-
-    def _can_repeat_specification(self, scopes: Scopes) -> bool:
-        """
-        Entering a routine or a BLOCK evaluates specification expressions,
-        even for an automatic array that no statement names.
-
-        The call graph follows executable statements. Accept a declaration
-        only where no call needs following and its reads are safe.
-        """
-
-        def can_repeat(part: Base) -> bool:
-            functions = self.list_functions(part, scopes)
-            return functions == frozenset() and not may_access_exposed_storage(
-                part, scopes
-            )
-
-        # Include BLOCKs and interface bodies.
-        # Check internal routines when a call reaches them.
-        parts = [
-            part
-            for part in list_children(scopes.routine.node)
-            if kind_of(part) not in _ROUTINE_PARTS
-        ]
-        for part in walk(
-            parts, (Fortran2003.Function_Stmt, Fortran2003.Specification_Part)
-        ):
-            if kind_of(part) == "Function_Stmt":
-                prefix = get_header_prefix(part)
-                if prefix is not None and not can_repeat(prefix):
-                    return False
-                continue
-
-            for statement in list_children(part):
-                kind = kind_of(statement)
-                if kind in {
-                    "Comment",
-                    "Use_Stmt",
-                    "Import_Stmt",
-                    "Interface_Block",
-                }:
-                    continue
-                if kind in SHAPING:
-                    # fparser's walk skips the list of DIMENSION bounds.
-                    if any(
-                        not can_repeat(shape)
-                        for shape in get_array_specs(statement).values()
-                        if shape is not None
-                    ):
-                        return False
-                elif kind not in {
-                    "Type_Declaration_Stmt",
-                    "Procedure_Declaration_Stmt",
-                    "Implicit_Part",
-                    "Intent_Stmt",
-                    "Value_Stmt",
-                    "Optional_Stmt",
-                    "Intrinsic_Stmt",
-                    "External_Stmt",
-                    "Save_Stmt",
-                    "Parameter_Stmt",
-                } or not can_repeat(statement):
-                    return False
-        return True
-
-    def may_access_external_state(self, qualified: str) -> bool:
-        """
-        Follow calls to check for stops, I/O and access to external state.
-
-        This includes exposed storage, clocks, IEEE flags and OpenMP barriers.
-
-        For a known summary, only **Outside code** has no body to inspect.
-        """
-        for routine in walk_closure([qualified], self.list_called_routines):
-            if routine not in self._called:
-                self._read_body(routine)
-            scopes = self._scopes[routine]
-
-            if not self._can_repeat_specification(scopes):
-                return True
-            if routine in self._accessing_external_state or any(
-                kind_of(statement)
-                in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
-                or may_access_exposed_storage(statement, scopes)
-                for statement in list_own_statements(scopes.routine)
-            ):
-                return True
-        return False
-
-    def list_functions(
-        self, expression: Base, scopes: Scopes
-    ) -> frozenset[str] | None:
-        """
-        List the non-intrinsic functions an expression may call.
-
-        Return None if a call may run an unknown routine or access
-        external state.
-        """
-        found = _Changes()
-        _add_calls(expression, [expression], scopes, self.routines, found)
-        if (
-            found.may_access_external_state
-            or found.reasons
-            or any(call.calls_outside() for call in found.calls)
-        ):
-            return None
-        return frozenset(
-            call.callee
-            for call in found.calls
-            if not call.callee.startswith(INTRINSIC)
-        )
-
-    def list_repeatable_functions(
-        self, expression: Base, scopes: Scopes
-    ) -> frozenset[str] | None:
-        """
-        List the functions that may run again or at another time.
-
-        Return None if any target is unknown, may change something, stop,
-        do I/O or access external state. Callers must also protect what the
-        functions read.
-        """
-        functions = self.list_functions(expression, scopes)
-        if functions and (
-            may_access_exposed_storage(expression, scopes)
-            or self.has_conditional_lines(scopes)
-        ):
-            return None
-        if functions is None or not self._summarize_functions(functions):
-            return None
-        if any(
-            not self._summaries[function].changes_nothing()
-            or self.may_access_external_state(function)
-            for function in functions
-        ):
-            return None
-        if any(
-            self.has_conditional_lines(called)
-            for called in self.walk_called_scopes(functions)
-        ):
-            return None
-        return functions
-
-    def walk_called_scopes(self, functions: Iterable[str]) -> Iterator[Scopes]:
-        """Yield the scopes of these functions and each routine they reach."""
-        for called in walk_closure(functions, self.list_called_routines):
-            yield self._scopes[called]
-
-
-class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
-    """
-    The summary of each routine of the sources, by its qualified name as
-    ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
-
-    With ``compiles_openmp``, the summaries read each source as
-    ``write_openmp_source`` writes it.
-    """
-
-    def __init__(
-        self,
-        texts: Iterable[str],
-        outside_code: Iterable[str] = (),
-        compiles_openmp: bool = False,
-    ):
-        texts = list(texts)
-        outside_code = tuple(outside_code)
-
-        # The first line that only OpenMP compiles of each source that does
-        # not parse with these lines as statements.
-        # Its lines stay comments, which give reasons, but what its modules
-        # bring with them is not seen.
-        self.unreadable_lines: list[str] = []
-
-        openmp_texts = [write_openmp_source(text) for text in texts]
-        if compiles_openmp:
-            for text, source in zip(texts, openmp_texts, strict=True):
-                if source is None:
-                    self.unreadable_lines.append(
-                        next(
-                            line.strip()
-                            for line in text.splitlines()
-                            if OPENMP_ONLY_LINE.match(line)
-                        )
-                    )
-            texts = [
-                text if source is None else source
-                for text, source in zip(texts, openmp_texts, strict=True)
-            ]
-
-        super().__init__(texts, outside_code, compiles_openmp)
-        routines = [self._read_body(name) for name in self._scopes]
 
         # The summaries of the routines of the sources, of intrinsic routines
         # and of **Outside code**, which calls may run.
@@ -1135,6 +776,28 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         self._summaries = {
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
+        }
+        self._called = {
+            routine.qualified: frozenset(
+                call.callee
+                for call in routine.own_changes.calls
+                if call.callee in self._summaries
+            )
+            for routine in routines
+        }
+
+        stateful_intrinsics = {
+            INTRINSIC + name
+            for name, intrinsic in INTRINSIC_ROUTINES.items()
+            if intrinsic.external_state
+        }
+        self._accessing_external_state = {
+            routine.qualified
+            for routine in routines
+            if any(
+                call.calls_outside() or call.callee in stateful_intrinsics
+                for call in routine.own_changes.calls
+            )
         }
 
         # What all the routines of the sources hand to **Outside code**.
@@ -1159,6 +822,12 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
     def __len__(self) -> int:
         return len(self._summaries)
 
+    def list_called_routines(self, qualified: str) -> frozenset[str]:
+        """
+        List the routines of the sources that a routine's body calls by name.
+        """
+        return self._called[qualified]
+
     def find_common_block(self, variable: Variable) -> str | None:
         """Find the COMMON block of a variable, empty for blank COMMON."""
         scopes = self._scopes.get(variable.scope)
@@ -1177,6 +846,42 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         return (
             variable.scope not in self._scopes
             or self.find_common_block(variable) is not None
+        )
+
+    def may_access_external_state(self, qualified: str) -> bool:
+        """
+        Tell whether a routine may stop, do I/O, change external state or
+        read a clock, calls followed.
+
+        For a known summary, only **Outside code** has no body to inspect.
+        """
+        for routine in walk_closure([qualified], self.list_called_routines):
+            if routine in self._accessing_external_state or any(
+                kind_of(statement)
+                in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
+                for statement in list_own_statements(
+                    self._scopes[routine].routine
+                )
+            ):
+                return True
+        return False
+
+    def list_functions(
+        self, expression: Base, scopes: Scopes
+    ) -> frozenset[str] | None:
+        """
+        List the non-intrinsic functions an expression may call.
+
+        Return None if a call may run a routine the sources do not show.
+        """
+        found = _Changes()
+        _add_calls(expression, [expression], scopes, self.routines, found)
+        if found.reasons or any(call.calls_outside() for call in found.calls):
+            return None
+        return frozenset(
+            call.callee
+            for call in found.calls
+            if not call.callee.startswith(INTRINSIC)
         )
 
     def list_statement_changes(
@@ -1421,7 +1126,7 @@ def _collect_own_changes(
     # The end of the routine, or of a BLOCK construct, may finalize its
     # objects.
     _add_call(
-        resolve_end(scopes, routines),
+        Call(resolve_end(scopes, routines), []),
         routine.node,
         scopes,
         routines,
@@ -1687,10 +1392,6 @@ def _read_comment(
             "has an OpenMP directive that the summary does not recognize: "
             + written
         )
-
-    # Even a directive that changes no variables can synchronize threads.
-    # Repeating a barrier can leave a thread waiting forever.
-    changes.may_access_external_state = read.name not in _DECLARING
 
     named = [(item, comment) for item in read.items]
     if read.kept is not None:
@@ -2071,16 +1772,6 @@ def _add_call(
     """
     qualified = scopes.routine.qualified
     callees = call.callees
-    changes.may_access_external_state |= (
-        call.implicit_binding or callees.external_state
-    )
-    if call.binding is not None and (
-        call.receiver is None
-        or not callees.routines
-        or not scopes.has_fixed_binding(call.receiver, call.binding, at)
-    ):
-        changes.may_access_external_state = True
-
     if callees.reason is not None:
         changes.reasons.add(
             Reason(qualified, ReasonKind.UNRESOLVED_CALL, callees.reason)
@@ -2520,7 +2211,7 @@ def _model_outside_routine(qualified: str, routines: Iterable[str]) -> _Routine:
 def _follow_calls(
     bound_variables: frozenset[Variable],
     routines: Iterable[_Routine],
-    called_from_outside: frozenset[str] | None,
+    called_from_outside: frozenset[str],
 ) -> dict[str, ChangeSummary]:
     """
     Summarize each routine, following its calls, and the intrinsic routines
@@ -2531,9 +2222,6 @@ def _follow_calls(
     by their names; that which the description names runs only the routines
     handed to it.
     A routine that the sources do not show, handed to it, gives each a reason.
-    With None, no call can reach outside code. Taking the address of a
-    routine, as in ``c_funloc(cb)``, does not require its body.
-
     Routines that call each other are summarized together: each summary
     grows from what the routine changes by itself until no summary grows.
     """
@@ -2549,25 +2237,21 @@ def _follow_calls(
     growing = True
     while growing:
         growing = False
-        outside = []
-        if called_from_outside is not None:
-            handed = Handed(routines=called_from_outside)
-            for routine in routines:
-                handed = handed.join(summaries[routine.qualified].handed)
-            outside = [
-                _model_outside_routine(
-                    OUTSIDE, handed.routines | handed.described_routines
-                ),
-                _model_outside_routine(
-                    DESCRIBED_OUTSIDE, handed.described_routines
-                ),
-            ]
-            outside[0].own_changes.variables.update(bound_variables)
-            for model in outside:
-                model.own_changes.reasons.update(handed.reasons)
-                summaries.setdefault(
-                    model.qualified, _summarize(_Changes(), model)
-                )
+        handed = Handed(routines=called_from_outside)
+        for routine in routines:
+            handed = handed.join(summaries[routine.qualified].handed)
+        outside = [
+            _model_outside_routine(
+                OUTSIDE, handed.routines | handed.described_routines
+            ),
+            _model_outside_routine(
+                DESCRIBED_OUTSIDE, handed.described_routines
+            ),
+        ]
+        outside[0].own_changes.variables.update(bound_variables)
+        for model in outside:
+            model.own_changes.reasons.update(handed.reasons)
+            summaries.setdefault(model.qualified, _summarize(_Changes(), model))
         for routine in [*routines, *intrinsic, *outside]:
             summary = _summarize(
                 _apply_calls(routine.own_changes, summaries), routine

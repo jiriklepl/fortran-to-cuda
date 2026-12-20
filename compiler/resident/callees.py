@@ -38,7 +38,6 @@ from compiler.frontend.syntax import (
     get_extended_type,
     get_generic_name,
     get_header_binding,
-    get_header_prefix,
     get_initial_target,
     get_literal_kind,
     get_operator,
@@ -262,9 +261,8 @@ class IntrinsicRoutine(NamedTuple):
     # ``c_loc(x)`` hands it ``x``.
     handed: frozenset[str] = frozenset()
 
-    # Set False only when all effects are confined to the arguments.
-    # A collective, for example, synchronizes even with a local result.
-    external_state: bool = True
+    # Whether it changes state outside its arguments or reads a clock.
+    external_state: bool = False
 
 
 def _declare_intrinsic(
@@ -272,7 +270,7 @@ def _declare_intrinsic(
     changed: str,
     handed: str = "",
     *,
-    external_state: bool = True,
+    external_state: bool = False,
 ) -> IntrinsicRoutine:
     """
     Declare an intrinsic routine by its dummy arguments, each list in one
@@ -315,14 +313,15 @@ _STANDARD_SUBROUTINES = {
         "a operation result_image stat errmsg", "a stat errmsg"
     ),
     "co_sum": _COLLECTIVE,
-    "cpu_time": _declare_intrinsic("time", "time"),
+    "cpu_time": _declare_intrinsic("time", "time", external_state=True),
     "date_and_time": _declare_intrinsic(
-        "date time zone values", "date time zone values"
+        "date time zone values", "date time zone values", external_state=True
     ),
     "event_query": _declare_intrinsic("event count stat", "count stat"),
     "execute_command_line": _declare_intrinsic(
         "command wait exitstat cmdstat cmdmsg",
         "exitstat cmdstat cmdmsg",
+        external_state=True,
     ),
     "fail_image": _declare_intrinsic("", ""),
     "get_command": _declare_intrinsic(
@@ -338,24 +337,26 @@ _STANDARD_SUBROUTINES = {
     "move_alloc": _declare_intrinsic(
         "from to stat errmsg", "from to stat errmsg"
     ),
-    "mvbits": _declare_intrinsic(
-        "from frompos len to topos", "to", external_state=False
+    "mvbits": _declare_intrinsic("from frompos len to topos", "to"),
+    "random_init": _declare_intrinsic(
+        "repeatable image_distinct", "", external_state=True
     ),
-    "random_init": _declare_intrinsic("repeatable image_distinct", ""),
-    "random_number": _declare_intrinsic("harvest", "harvest"),
-    "random_seed": _declare_intrinsic("size put get", "size get"),
-    "split": _declare_intrinsic(
-        "string set pos back", "pos", external_state=False
+    "random_number": _declare_intrinsic(
+        "harvest", "harvest", external_state=True
     ),
+    "random_seed": _declare_intrinsic(
+        "size put get", "size get", external_state=True
+    ),
+    "split": _declare_intrinsic("string set pos back", "pos"),
     "system_clock": _declare_intrinsic(
         "count count_rate count_max",
         "count count_rate count_max",
+        external_state=True,
     ),
     # Both forms: ``tokens`` and ``separator``, or ``first`` and ``last``.
     "tokenize": _declare_intrinsic(
         "string set tokens separator first last",
         "tokens separator first last",
-        external_state=False,
     ),
 }
 
@@ -365,7 +366,7 @@ _ISO_C_BINDING_ROUTINES = {
     "c_f_pointer": _declare_intrinsic("cptr fptr shape lower", "fptr"),
     "c_f_procpointer": _declare_intrinsic("cptr fptr", "fptr"),
     "c_f_strpointer": _declare_intrinsic("cstrarray fstrptr nchars", "fstrptr"),
-    "c_funloc": _declare_intrinsic("x", "", "x", external_state=False),
+    "c_funloc": _declare_intrinsic("x", "", "x"),
     "c_loc": _declare_intrinsic("x", "", "x"),
 }
 
@@ -379,12 +380,22 @@ _IEEE_SUBROUTINES = {
     ),
     "ieee_get_status": _declare_intrinsic("status_value", "status_value"),
     "ieee_get_underflow_mode": _declare_intrinsic("gradual", "gradual"),
-    "ieee_set_flag": _declare_intrinsic("flag flag_value", ""),
-    "ieee_set_halting_mode": _declare_intrinsic("flag halting", ""),
-    "ieee_set_modes": _declare_intrinsic("modes", ""),
-    "ieee_set_rounding_mode": _declare_intrinsic("round_value radix", ""),
-    "ieee_set_status": _declare_intrinsic("status_value", ""),
-    "ieee_set_underflow_mode": _declare_intrinsic("gradual", ""),
+    "ieee_set_flag": _declare_intrinsic(
+        "flag flag_value", "", external_state=True
+    ),
+    "ieee_set_halting_mode": _declare_intrinsic(
+        "flag halting", "", external_state=True
+    ),
+    "ieee_set_modes": _declare_intrinsic("modes", "", external_state=True),
+    "ieee_set_rounding_mode": _declare_intrinsic(
+        "round_value radix", "", external_state=True
+    ),
+    "ieee_set_status": _declare_intrinsic(
+        "status_value", "", external_state=True
+    ),
+    "ieee_set_underflow_mode": _declare_intrinsic(
+        "gradual", "", external_state=True
+    ),
 }
 
 # The intrinsic routines that change their arguments or hand them to
@@ -504,10 +515,6 @@ class Callees(NamedTuple):
     # None where these are all.
     reason: str | None = None
 
-    # An intrinsic can depend on external state even when its arguments
-    # never change, as IMAGE_STATUS does.
-    external_state: bool = False
-
 
 def join_callees(found: Iterable[Callees]) -> Callees:
     """Join the routines that one call may run by each of several meanings."""
@@ -529,7 +536,6 @@ def join_callees(found: Iterable[Callees]) -> Callees:
             }.values()
         ),
         "; ".join(dict.fromkeys(reasons)) if reasons else None,
-        external_state=any(callees.external_state for callees in found),
     )
 
 
@@ -941,11 +947,6 @@ class Call(NamedTuple):
 
     # The object that a type-bound call passes (see ``Callee.passed``).
     receiver: Base | None = None
-    binding: str | None = None
-
-    # An operation, assignment or finalization may run a binding
-    # without identifying its receiver.
-    implicit_binding: bool = False
 
 
 def list_calls(
@@ -973,7 +974,7 @@ def list_calls(
             reason=f"runs the operator {operator.lower()}, which no source"
             " defines"
         )
-        return [Call(found, [], implicit_binding=True)]
+        return [Call(found, [])]
     if kind == "Data_Ref":
         return _list_part_calls(node, scopes, routines)
 
@@ -981,11 +982,10 @@ def list_calls(
     designator = get_designator(node)
     if kind_of(designator) == "Procedure_Designator":
         receiver = get_call_receiver(designator)
-        binding = get_bound_name(designator)
         return [
             Call(
                 _resolve_binding(
-                    binding,
+                    get_bound_name(designator),
                     receiver,
                     node,
                     scopes,
@@ -993,7 +993,6 @@ def list_calls(
                 ),
                 actuals,
                 receiver,
-                binding,
             )
         ]
     if kind_of(designator) not in {"Name", "Type_Name", "Intrinsic_Name"}:
@@ -1052,7 +1051,6 @@ def _list_part_calls(
                 ),
                 list_actual_arguments(part),
                 receiver,
-                path[place],
             )
         )
     return calls
@@ -1117,7 +1115,7 @@ def read_redefinitions(
     )
 
 
-def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
+def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Callees:
     """
     Resolve what the ends of the routine of ``scopes`` and of its BLOCK
     constructs may run: the FINAL bindings of the objects that they finalize
@@ -1145,38 +1143,23 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     finalizing = [
         block
         for block in blocks
-        if implicit or any(_list_finalized(block, scopes.names))
+        if implicit or _declares_finalized(block, scopes.names)
     ]
-    objects = list(_list_finalized(routine.node, scopes.names))
-    known = (
-        resolve_redefinitions(read_redefinitions(scopes, finalizing, routines))
-        if implicit or finalizing or objects
-        else Callees()
-    )
-
-    # Repeating the call also requires ruling out unseen FINAL bindings.
-    # A BLOCK can give a type name a different meaning.
-    # A function result declared in the header may be finalized by the caller.
-    header = find_part(routine.node, "Function_Stmt")
-    derived_result = header is not None and any(
-        kind_of(spec) == "Declaration_Type_Spec"
-        for spec in list_children(get_header_prefix(header))
-    )
-    uncertain = (
+    if not (
         implicit
-        or bool(finalizing)
-        or derived_result
-        or any(
-            not scopes.names.has_trivial_finalization(item) for item in objects
-        )
+        or finalizing
+        or _declares_finalized(routine.node, scopes.names)
+    ):
+        return Callees()
+    return resolve_redefinitions(
+        read_redefinitions(scopes, finalizing, routines)
     )
-    return Call(known, [], implicit_binding=uncertain)
 
 
-def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
+def _declares_finalized(scope: Base, names: Names) -> bool:
     """
-    List the objects that the end of a routine or BLOCK construct may
-    finalize (see ``resolve_end``).
+    Tell whether a routine or a BLOCK construct declares an object that its
+    end may finalize (see ``resolve_end``).
 
     A variable that a statement besides its type declaration gives
     attributes, such as ``intent(out) :: h``, may be one.
@@ -1192,15 +1175,15 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
         ):
             continue
         if name in attributed:
-            yield declared
-            continue
+            return True
 
         intent = _INTENT.search(attributes)
         if name in dummies:
             if intent is not None and intent[1] == "out":
-                yield declared
+                return True
         elif not declaration_keeps_value(declared, query="finalization"):
-            yield declared
+            return True
+    return False
 
 
 def list_hidden_calls(
@@ -1250,27 +1233,25 @@ def list_hidden_calls(
             specs.add("assignment(=)")
             operands += [target, value]
 
-    possible = specs & redefinitions.specs
     found = join_callees(
         [
             *(
                 routines.operators[spec]
-                for spec in sorted(possible)
+                for spec in sorted(specs & redefinitions.specs)
                 if spec in routines.operators
             ),
             resolve_redefinitions(redefinitions)._replace(outside=()),
         ]
     )
-    call = Call(found, [], implicit_binding=bool(possible))
     if not redefinitions.outside or not _may_redefine_or_finalize(
         statement, parts, operands, scopes
     ):
-        return [call]
+        return [Call(found, [])]
 
     # **Outside code** that the operations may run may keep their operands,
     # through pointers.
     outside = Callees(outside=(OutsideCode(defines_operation=True),))
-    return [call, Call(outside, operands)]
+    return [Call(found, []), Call(outside, operands)]
 
 
 def _may_redefine_or_finalize(
@@ -1867,18 +1848,11 @@ def _resolve_intrinsic(
     Any other gives a reason.
     """
     if name in INTRINSIC_ROUTINES:
-        return Callees(
-            (Callee(INTRINSIC + name),),
-            external_state=INTRINSIC_ROUTINES[name].external_state,
-        )
+        return Callees((Callee(INTRINSIC + name),))
     if not _is_subroutine_call(call) and (
         of_module or _is_intrinsic_function(name)
     ):
-        # A pure function may still read changing state.
-        # Keep image inquiries, REDUCE (which calls its operation) and
-        # functions of intrinsic modules without a model in place.
-        stateful = {"failed_images", "image_status", "stopped_images", "reduce"}
-        return Callees(external_state=of_module or name in stateful)
+        return Callees()
     return Callees(
         reason=f"calls the intrinsic {name}, which the summary does not know"
     )

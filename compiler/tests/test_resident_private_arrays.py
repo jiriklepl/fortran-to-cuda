@@ -866,12 +866,6 @@ def test_bound_cannot_repeat_input_output_or_stop_through_calls(effect):
         "call cpu_time(r)",
         "call system_clock(count)",
         "call date_and_time(values=values)",
-        "call ieee_get_flag(ieee_overflow, flag)",
-        "call ieee_get_halting_mode(ieee_invalid, flag)",
-        "call ieee_get_modes(modes)",
-        "call ieee_get_rounding_mode(rounding)",
-        "call ieee_get_status(state)",
-        "call ieee_get_underflow_mode(flag)",
         "call ieee_set_flag(ieee_invalid, .false.)",
         "call ieee_set_halting_mode(ieee_invalid, .false.)",
         dedent("""\
@@ -891,8 +885,6 @@ def test_bound_cannot_repeat_intrinsic_with_external_state(bound, effect):
         routine=dedent(f"""\
             integer function width()
               use, intrinsic :: ieee_arithmetic
-              logical :: flag
-              type(ieee_round_type) :: rounding
               type(ieee_modes_type) :: modes
               type(ieee_status_type) :: state
               real :: r

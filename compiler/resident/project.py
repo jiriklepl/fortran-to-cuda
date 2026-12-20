@@ -52,7 +52,6 @@ from compiler.resident.procedures import (
 )
 from compiler.resident.reductions import (
     LOWERED_NESTS,
-    SplitSources,
     lower_element_accumulators,
     lower_element_sums,
     lower_iteration_sums,
@@ -1487,35 +1486,13 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             "element_sums",
             apply_to_each(partial(lower_element_sums, unordered=unordered)),
         ),
-    )
-
-    # Include the versions and their calls.
-    # Scattered sums copy existing calls and zero their scratch before use.
-    # Neither pass changes module declarations.
-    split_sources = SplitSources(
-        list(sources.texts.values()), selection.outside_code
-    )
-
-    run(
         _Pass(
             "scattered_sums",
-            apply_to_each(
-                partial(
-                    lower_scattered_sums,
-                    unordered=unordered,
-                    split_sources=split_sources,
-                )
-            ),
+            apply_to_each(partial(lower_scattered_sums, unordered=unordered)),
         ),
         _Pass(
             "reductions",
-            apply_to_each(
-                partial(
-                    lower_reductions,
-                    unordered=unordered,
-                    split_sources=split_sources,
-                )
-            ),
+            apply_to_each(partial(lower_reductions, unordered=unordered)),
             ("tag",),
         ),
     )

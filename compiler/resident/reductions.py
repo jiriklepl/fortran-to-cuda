@@ -97,7 +97,6 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.openmp import is_ordinary_comment
-from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     find_index_of,
     find_parent_of_kind,
@@ -114,12 +113,6 @@ from compiler.frontend.syntax import (
     walk_ancestors,
     walk_parent_pairs,
     widen_to_one_line_if,
-)
-from compiler.resident.associations import Scopes
-from compiler.resident.change_summaries import (
-    FunctionSummaries,
-    list_explicit_calls,
-    may_access_exposed_storage,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -175,6 +168,7 @@ from compiler.resident.procedures import (
     read_header,
     read_line_span,
 )
+from compiler.resident.result_functions import ResultFunctions
 from compiler.resident.switches import write_switch, write_switch_test
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
@@ -1480,6 +1474,10 @@ class _Routine:
     def names(self) -> Names:
         return Names(self.scope, self.modules)
 
+    @cached_property
+    def result_functions(self) -> ResultFunctions:
+        return ResultFunctions(self.scope, self.modules)
+
     def read_candidate(self, nest: Base, in_loop: bool) -> _Candidate:
         """Read the nest's original lines, operators and private names."""
         first, last = read_line_span(nest)
@@ -1554,7 +1552,6 @@ def _list_routines(
     sources: Sequence[str],
     unordered: RoutinePatterns = (),
     *,
-    split_sources: SplitSources | None = None,
     need_order: bool = False,
 ) -> Iterator[_Routine]:
     """Visit selected routines and declare the names each pass introduces."""
@@ -1566,11 +1563,7 @@ def _list_routines(
     ):
         return
 
-    modules = (
-        split_sources.modules
-        if split_sources is not None
-        else Modules.read(rewrite.text, sources)
-    )
+    modules = Modules.read(rewrite.text, sources)
     for scope, execution in rewrite.list_procedures():
         routine = _Routine(
             scope, execution, rewrite, modules, scope.qualified in free
@@ -2017,83 +2010,10 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
-class SplitSources:
-    """Declarations and call summaries for both passes over the same texts."""
-
-    def __init__(self, texts: Sequence[str], outside_code: Sequence[str] = ()):
-        self._texts = tuple(texts)
-        self._outside_code = tuple(outside_code)
-
-        # A missing module may bring any name for declaration lookups.
-        self.modules = Modules(Resolver.read(self._texts))
-
-    @cached_property
-    def summaries(self) -> FunctionSummaries:
-        return FunctionSummaries(self._texts, self._outside_code)
-
-    def read_calls(self, routine: _Routine) -> _SplitCalls:
-        """Read calls only once a pass finds a candidate routine."""
-        return _SplitCalls(Scopes(routine.scope, routine.names), self)
-
-
-@dataclass(frozen=True)
-class _SplitCalls:
-    """What a split may call and what those calls can see."""
-
-    scopes: Scopes
-    sources: SplitSources
-
-    @cached_property
-    def _can_resolve(self) -> bool:
-        return not (
-            self.scopes.names.modules.may_redefine(self.scopes.routine)
-            or self.sources.summaries.has_conditional_lines(self.scopes)
-        )
-
-    def can_repeat(
-        self, statement: Base, hidden: Collection[str], unseen: Collection[str]
-    ) -> bool:
-        """
-        A call may read an unseen name passed at the call, never a hidden
-        one. Neither may be visible through host or module association.
-        """
-        names = self.scopes.names
-        if not self._can_resolve:
-            return False
-
-        functions = self.sources.summaries.list_repeatable_functions(
-            statement, self.scopes
-        )
-        if functions is None:
-            return False
-        if not functions:
-            return not may_access_exposed_storage(statement, self.scopes)
-
-        protected = set(hidden) | set(unseen)
-        host = self.scopes.routine.qualified
-        return (
-            all(
-                name in names.own and names.locate(name) is not None
-                for name in protected
-            )
-            and all(
-                set(hidden).isdisjoint(list_names_in(call))
-                for call in list_explicit_calls(statement, self.scopes)
-            )
-            and all(
-                not called.routine.qualified.startswith(host + "::")
-                or protected.isdisjoint(list_names_in(called.routine.node))
-                for called in self.sources.summaries.walk_called_scopes(
-                    functions
-                )
-            )
-        )
-
-
 def _loops_count_alike(
     chain: Sequence[Loop],
     statements: Sequence[Base],
-    calls: _SplitCalls,
+    result_functions: ResultFunctions,
 ) -> bool:
     """
     Tell whether copies of a nest's loops count as its loops do.
@@ -2103,13 +2023,13 @@ def _loops_count_alike(
     The copies count alike where the bounds and steps name nothing that the nest
     assigns, neither a loop's own variable nor an inner loop's, and where every
     function they call only computes its result and sees none of that
-    (``_SplitCalls.can_repeat``): each copy calls it again.
+    (``ResultFunctions``): each copy calls it again.
     """
     assigned = collect_assigned_names(statements, target=find_target_base)
     variables = [str(loop.variable) for loop in chain]
     return all(
         not (assigned | set(variables[index:])) & set(list_names_in(limit))
-        and calls.can_repeat(limit, assigned, variables)
+        and result_functions.calls_only_results(limit, assigned, variables)
         for index, loop in enumerate(chain)
         for limit in loop.limits
     )
@@ -2536,13 +2456,13 @@ class _SplitBody(NamedTuple):
     def can_split(
         self,
         nest: Base,
-        calls: _SplitCalls,
+        result_functions: ResultFunctions,
         accumulating: Collection[str] = (),
     ) -> bool:
         """Copies must count alike and only accumulations may carry values."""
-        names = calls.scopes.names
+        names = result_functions.names
         return (
-            _loops_count_alike(self.chain, self.statements, calls)
+            _loops_count_alike(self.chain, self.statements, result_functions)
             and not _carries_scalars(
                 self.statements, self.computed.difference(accumulating)
             )
@@ -2555,13 +2475,13 @@ class _SplitBody(NamedTuple):
 
     def can_copy(
         self,
-        calls: _SplitCalls,
+        result_functions: ResultFunctions,
         statements: Sequence[Base],
         hidden: Collection[str],
     ) -> bool:
         """Rule out calls that see values left by an earlier nest."""
         return all(
-            calls.can_repeat(item, hidden, self.computed)
+            result_functions.calls_only_results(item, hidden, self.computed)
             for item in statements
             if kind_of(item) != "Comment"
         )
@@ -2648,7 +2568,7 @@ class _Addition(NamedTuple):
 
 
 def _divide_scattered_additions(
-    nest: Base, calls: _SplitCalls
+    nest: Base, result_functions: ResultFunctions
 ) -> list[_Addition] | None:
     """
     Divide a nest that adds to array elements through several subscript
@@ -2670,7 +2590,7 @@ def _divide_scattered_additions(
     - writes or counts with a variable that another name may reach, or lies in
       a construct with names of its own (``_has_unaliased_names``);
     - calls a function that does more than compute its result, or that may see
-      the arrays or the scalars the nest computes (``_SplitCalls.can_repeat``).
+      the arrays or the scalars the nest computes (``ResultFunctions``).
     """
     split = _read_split_body(nest)
     if split is None:
@@ -2694,7 +2614,7 @@ def _divide_scattered_additions(
                 for item in additions
             )
         )
-        or not split.can_split(nest, calls)
+        or not split.can_split(nest, result_functions)
     ):
         return None
 
@@ -2707,7 +2627,7 @@ def _divide_scattered_additions(
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
             return None
 
-    if not split.can_copy(calls, body, arrays):
+    if not split.can_copy(result_functions, body, arrays):
         return None
 
     return [
@@ -2772,7 +2692,6 @@ def lower_scattered_sums(
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
-    split_sources: SplitSources | None = None,
 ) -> tuple[str, list[ElementSums]]:
     """
     Let the nests of the selected routines that sum into elements that their
@@ -2824,7 +2743,6 @@ def lower_scattered_sums(
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
     what the names of a module stand for.
-    Both passes that split nests share ``split_sources`` during preparation.
     No nest of a routine is split where the routine or its hosts use a module
     that neither ``text`` nor ``sources`` holds, directly or through the
     modules they use.
@@ -2838,24 +2756,16 @@ def lower_scattered_sums(
     lines = rewrite.lines
     records: list[ElementSums] = []
     numbers = Numbered(Prefix.SCATTERED_SUMS)
-    if split_sources is None:
-        split_sources = SplitSources([text, *sources])
-    for routine in _list_routines(
-        rewrite,
-        sources,
-        unordered,
-        need_order=True,
-        split_sources=split_sources,
-    ):
-        calls = split_sources.read_calls(routine)
+    for routine in _list_routines(rewrite, sources, unordered, need_order=True):
         for candidate in routine.walk_nests():
             if not candidate.is_plain(lines):
                 continue
 
             nest = candidate.nest
+            result_functions = routine.result_functions
             found = _find_scattered_sums(
                 nest,
-                routine.names,
+                result_functions.names,
                 candidate.operators,
                 candidate.private,
                 lines,
@@ -2872,7 +2782,7 @@ def lower_scattered_sums(
                 else None
             )
             if found is None or written is None:
-                parts = _divide_scattered_additions(nest, calls)
+                parts = _divide_scattered_additions(nest, result_functions)
                 if parts is None or not all(
                     routine.unordered
                     or candidate.operators.get(part.array) == "+"
@@ -4514,7 +4424,7 @@ class _Division(NamedTuple):
 def _divide_accumulations(
     nest: Base,
     operators: Mapping[str, str],
-    calls: _SplitCalls,
+    result_functions: ResultFunctions,
 ) -> _Division | None:
     """
     Divide the statements of a nest between the accumulations of the scalars
@@ -4534,7 +4444,7 @@ def _divide_accumulations(
     - would have its second nest read an array that the first one writes;
     - calls a function that does more than compute its result, or that may see
       what the other nest writes or a scalar the nest computes
-      (``_SplitCalls.can_repeat``).
+      (``ResultFunctions``).
     """
     split = _read_split_body(nest)
     if split is None:
@@ -4572,7 +4482,7 @@ def _divide_accumulations(
     ]
     if all(
         kind_of(item) == "Comment" for item in others
-    ) or not split.can_split(nest, calls, accumulating):
+    ) or not split.can_split(nest, result_functions, accumulating):
         return None
 
     # The scalars the accumulations read come with their assignments, and so
@@ -4609,8 +4519,8 @@ def _divide_accumulations(
             for statement in taken
             for name in list_names_in(get_assignment_value(statement))
         )
-        or not split.can_copy(calls, taken, split.arrays)
-        or not split.can_copy(calls, others, set(accumulating))
+        or not split.can_copy(result_functions, taken, split.arrays)
+        or not split.can_copy(result_functions, others, set(accumulating))
     ):
         return None
 
@@ -4651,10 +4561,7 @@ def _write_accumulations(
 
 
 def _split_accumulations(
-    text: str,
-    procedures: Selected,
-    sources: Sequence[str],
-    split_sources: SplitSources,
+    text: str, procedures: Selected, sources: Sequence[str]
 ) -> tuple[str, list[SplitNest]]:
     """
     Split each nest of the selected routines that accumulates the scalars of its
@@ -4703,10 +4610,7 @@ def _split_accumulations(
 
     lines = rewrite.lines
     records: list[SplitNest] = []
-    for routine in _list_routines(
-        rewrite, sources, split_sources=split_sources
-    ):
-        calls = split_sources.read_calls(routine)
+    for routine in _list_routines(rewrite, sources):
         for run in routine.list_runs():
             for candidate in run:
                 if candidate.stated is None:
@@ -4715,7 +4619,7 @@ def _split_accumulations(
                 division = _divide_accumulations(
                     candidate.nest,
                     candidate.operators,
-                    calls,
+                    routine.result_functions,
                 )
                 if division is None:
                     continue
@@ -4748,7 +4652,6 @@ def lower_reductions(
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
-    split_sources: SplitSources | None = None,
 ) -> tuple[str, list[ReductionRecord]]:
     """
     Rewrite the accumulating nests of the selected routines in one source.
@@ -4766,16 +4669,13 @@ def lower_reductions(
     the second nest accumulates (``split``).
     ``sources`` are the texts of the project's other sources, which the split
     reads.
-    Both passes that split nests share ``split_sources`` during preparation.
     No nest of a routine is split where the routine or its hosts use a module
     that neither ``text`` nor ``sources`` holds, directly or through the
     modules they use.
     Intrinsic modules, such as ``iso_fortran_env``, do not count.
     """
     procedures = Selected.make(procedures)
-    if split_sources is None:
-        split_sources = SplitSources([text, *sources])
-    text, split = _split_accumulations(text, procedures, sources, split_sources)
+    text, split = _split_accumulations(text, procedures, sources)
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
         return text, list(split)
@@ -4784,9 +4684,7 @@ def lower_reductions(
     records: list[ReductionRecord] = [*split]
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
-    for routine in _list_routines(
-        rewrite, sources, unordered, split_sources=split_sources
-    ):
+    for routine in _list_routines(rewrite, sources, unordered):
         scope = routine.scope
         procedure = _ProcedureReductions(routine)
 
